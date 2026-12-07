@@ -4,6 +4,10 @@
 !.env.example
 /var/
 
+# Local GitHub Issue sync files
+/scripts/sync_github_issues.py
+/docs/todos/issues-manifest.json
+
 # Python
 .venv/
 __pycache__/

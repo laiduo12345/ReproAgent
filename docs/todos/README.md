@@ -1,6 +1,6 @@
 # 分阶段 TODO 与 GitHub Issue 批量同步指南
 
-本目录存放 ReproAgent 四部分的阶段 TODO 与可批量导入 GitHub 的 Issue 清单，所有任务严格对齐[架构分工与模块契约](../work-division-and-contracts.md)及[代码协作规范](../contributing.md)。
+本目录存放 ReproAgent 四部分的阶段 TODO 和 GitHub Issue 批量同步说明。任务对齐[架构分工与模块契约](../work-division-and-contracts.md)及[代码协作规范](../contributing.md)。
 
 ## 1. 四部分 TODO 清单
 
@@ -11,7 +11,7 @@
 
 ## 2. Issue 清单结构（共 36 条）
 
-完整机器可读清单见 [issues-manifest.json](issues-manifest.json)，采用**滚动波式建单**：
+本地清单 `docs/todos/issues-manifest.json` 按阶段组织。已发布的任务可在 GitHub 查看。[ReproAgent Issues](https://github.com/laiduo12345/ReproAgent/issues)
 
 | 阶段 Milestone | 数量 | 构成说明 |
 | --- | --- | --- |
@@ -24,7 +24,7 @@
 
 ## 3. 使用 `gh` CLI 一键同步
 
-前置条件：已安装 Python 3.12+ 与 [GitHub CLI (`gh`)](https://cli.github.com/)，并完成 `gh auth login`（具备目标仓库写权限）。
+同步需要本地脚本 `scripts/sync_github_issues.py` 和清单 `docs/todos/issues-manifest.json`，这两个文件由 Git 忽略。运行前安装 Python 3.12+ 和 GitHub CLI，并通过 `gh auth login` 登录有目标仓库写权限的账号。[GitHub CLI](https://cli.github.com/)
 
 在仓库根目录执行：
 
