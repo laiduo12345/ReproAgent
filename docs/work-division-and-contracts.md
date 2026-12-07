@@ -43,12 +43,12 @@ flowchart LR
     P2 <-->|"契约 D: Verify / Report / SQLite 租约"| P4
 ```
 
-| 划分 | 职责定位 | 独占目录 | 核心需求覆盖 | 工程实现参照 |
-| --- | --- | --- | --- | --- |
-| **Part 1** | 交互工作台与多端接入 | `apps/web/`<br>`apps/extension/`<br>`apps/tauri/` | FR-01~03, 11, 21~22, 25~26, 29~31, 33 | `VoltAgent/awesome-design-md`（`DESIGN.md` 规范）、`nextlevelbuilder/ui-ux-pro-max-skill`（可用性与视觉准则）、OpenAPI-TS + MSW |
-| **Part 2** | 领域核心、任务编排与控制平面 | `backend/src/reproagent/domain/`<br>`backend/src/reproagent/api/`<br>`backend/src/reproagent/application/`（编排/账本/恢复）<br>`backend/src/reproagent/infrastructure/storage/`<br>`backend/src/reproagent/worker/` | FR-04, 11~12, 21~24, 27~31 | OpenHands Event Stream（Append-only 事件流）、确定性 FSM + 乐观锁、SQLite WAL + `BEGIN IMMEDIATE` 租约队列、原子文件发布 |
-| **Part 3** | Agent 运行时、上下文与 MCP 工具网关 | `backend/src/reproagent/application/agents/`<br>`backend/src/reproagent/infrastructure/agent/`<br>`backend/src/reproagent/infrastructure/mcp/`<br>`backend/src/reproagent/infrastructure/search/` | FR-04~10, 18, 23, 26, 32~33 | OpenAI Codex App Server（JSON-RPC 2.0 `Thread/Turn/Item` + 双向 Approval）、Claude Code / SWE-agent ACI 分层记忆、FastMCP + OWASP LLM01 |
-| **Part 4** | 沙箱运行时、独立验证、资源守护与评测 | `backend/src/reproagent/infrastructure/sandbox/`<br>`backend/src/reproagent/application/verification/`<br>`backend/src/reproagent/supervisor/`<br>`tests/e2e_cases/` | FR-13~17, 19~20, 22, 25, 29~30 | SWE-ReX 沙箱抽象、NIST SP 800-190 容器安全规范、SWE-bench Harness & ACM SIGSIM-PADS 独立工件复现 |
+| 划分 | 职责定位 | 独占目录 | 核心需求覆盖 | 工程实现参照 | 分阶段 TODO |
+| --- | --- | --- | --- | --- | --- |
+| **Part 1** | 交互工作台与多端接入 | `apps/web/`<br>`apps/extension/`<br>`apps/tauri/` | FR-01~03, 11, 21~22, 25~26, 29~31, 33 | `VoltAgent/awesome-design-md`（`DESIGN.md` 规范）、`nextlevelbuilder/ui-ux-pro-max-skill`（可用性与视觉准则）、OpenAPI-TS + MSW | [Part 1 TODO](todos/part1-frontend.md) |
+| **Part 2** | 领域核心、任务编排与控制平面 | `backend/src/reproagent/domain/`<br>`backend/src/reproagent/api/`<br>`backend/src/reproagent/application/`（编排/账本/恢复）<br>`backend/src/reproagent/infrastructure/storage/`<br>`backend/src/reproagent/worker/` | FR-04, 11~12, 21~24, 27~31 | OpenHands Event Stream（Append-only 事件流）、确定性 FSM + 乐观锁、SQLite WAL + `BEGIN IMMEDIATE` 租约队列、原子文件发布 | [Part 2 TODO](todos/part2-orchestration.md) |
+| **Part 3** | Agent 运行时、上下文与 MCP 工具网关 | `backend/src/reproagent/application/agents/`<br>`backend/src/reproagent/infrastructure/agent/`<br>`backend/src/reproagent/infrastructure/mcp/`<br>`backend/src/reproagent/infrastructure/search/` | FR-04~10, 18, 23, 26, 32~33 | OpenAI Codex App Server（JSON-RPC 2.0 `Thread/Turn/Item` + 双向 Approval）、Claude Code / SWE-agent ACI 分层记忆、FastMCP + OWASP LLM01 | [Part 3 TODO](todos/part3-agent-mcp.md) |
+| **Part 4** | 沙箱运行时、独立验证、资源守护与评测 | `backend/src/reproagent/infrastructure/sandbox/`<br>`backend/src/reproagent/application/verification/`<br>`backend/src/reproagent/supervisor/`<br>`tests/e2e_cases/` | FR-13~17, 19~20, 22, 25, 29~30 | SWE-ReX 沙箱抽象、NIST SP 800-190 容器安全规范、SWE-bench Harness & ACM SIGSIM-PADS 独立工件复现 | [Part 4 TODO](todos/part4-sandbox-verifier.md) |
 
 ### 各部分核心交付内容
 
