@@ -1,0 +1,18 @@
+name: 开发任务
+description: 跟踪重构、测试、文档或工程维护工作
+title: '[Task] '
+body:
+  - type: textarea
+    id: scope
+    attributes:
+      label: 目标与范围
+      description: 说明要解决的问题和涉及的模块。
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: 完成标准
+      description: 列出交付物和可验证的完成条件。
+    validations:
+      required: true

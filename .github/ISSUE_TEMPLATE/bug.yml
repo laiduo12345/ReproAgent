@@ -1,0 +1,26 @@
+name: 缺陷报告
+description: 报告可复现的错误或回归
+title: '[Bug] '
+labels: [bug]
+body:
+  - type: input
+    id: environment
+    attributes:
+      label: 运行环境
+      description: 填写操作系统、版本或提交 SHA，以及相关运行时版本。
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 提供触发问题的最小步骤和所需输入。
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: 预期与实际结果
+      description: 写明预期行为和实际表现。可附脱敏日志或截图。
+    validations:
+      required: true

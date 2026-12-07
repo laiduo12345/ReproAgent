@@ -1,0 +1,85 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, edited, ready_for_review]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check contribution format
+        if: github.event_name == 'pull_request'
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import subprocess
+          from pathlib import Path
+
+          pr = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text(encoding='utf-8'))['pull_request']
+          kind = r'(?:feat|fix|docs|refactor|test|build|ci|chore)'
+          slug = r'[a-z0-9]+(?:-[a-z0-9]+)*'
+          branch = re.compile(rf'{kind}/{slug}')
+          subject = re.compile(rf'{kind}(?:\({slug}\))?: \S.*')
+
+          errors = []
+          if not branch.fullmatch(pr['head']['ref']):
+              errors.append('Branch name must follow <type>/<short-slug>.')
+          if not subject.fullmatch(pr['title']):
+              errors.append('PR title must follow <type>(<scope>): <summary>.')
+
+          commit_range = f"{pr['base']['sha']}..{pr['head']['sha']}"
+          commits = subprocess.check_output(
+              ['git', 'log', '--no-merges', '--format=%h %s', commit_range], encoding='utf-8'
+          )
+          for line in commits.splitlines():
+              commit, summary = line.split(' ', 1)
+              if not subject.fullmatch(summary):
+                  errors.append(f'Commit {commit} must follow <type>(<scope>): <summary>.')
+
+          if errors:
+              raise SystemExit('\n'.join(errors) + '\nSee docs/contributing.md for the allowed types.')
+          PY
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+
+      - name: Build Web app
+        working-directory: apps/web
+        run: |
+          npm ci
+          npm run build
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: '0.11.8'
+          python-version: '3.12'
+
+      - name: Check backend health contract
+        working-directory: backend
+        run: |
+          uv sync --locked
+          uv run --locked python - <<'PY'
+          from reproagent.api.main import app, health
+
+          responses = app.openapi()['paths']['/api/health']['get']['responses']
+          assert '200' in responses
+          assert health().model_dump() == {'status': 'ok'}
+          PY
