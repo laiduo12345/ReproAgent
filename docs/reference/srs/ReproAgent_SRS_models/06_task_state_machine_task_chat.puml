@@ -1,0 +1,23 @@
+@startuml
+!include style.iuml
+left to right direction
+hide empty description
+skinparam ranksep 30
+
+state "Clarifying Goal" as CREATED
+state "Researching" as RESEARCHING
+state "Confirming Solution" as WAITING_USER
+state "Reproducing" as REPRODUCING
+state "Applying Solution" as TESTING
+state "Verifying" as VERIFYING
+state "Completed" as COMPLETED
+
+[*] --> CREATED
+CREATED --> RESEARCHING : Confirm goal
+RESEARCHING --> WAITING_USER
+WAITING_USER --> REPRODUCING
+REPRODUCING --> TESTING
+TESTING --> VERIFYING
+VERIFYING --> COMPLETED
+COMPLETED --> [*]
+@enduml

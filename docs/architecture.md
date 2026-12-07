@@ -18,3 +18,5 @@ React 工作台通过 `/api/health` 检查 FastAPI 进程是否可达。Web 入�
 | `backend/src/reproagent/infrastructure/` | 适配 SQLite、本地工件、Docker、Codex App Server 和 MCP |
 | `backend/src/reproagent/worker/` | 作为独立进程消费任务并执行实验 |
 | `backend/src/reproagent/supervisor/` | 作为独立进程监控资源并回收超时实验 |
+
+四部分详细职责边界与跨模块接口契约见[架构分工与模块契约](work-division-and-contracts.md)；完整设计依据见[Assignment 2 系统设计](reference/assignment2/assignment2.md)与[ReproAgent SRS](reference/srs/ReproAgent_SRS.pdf)。

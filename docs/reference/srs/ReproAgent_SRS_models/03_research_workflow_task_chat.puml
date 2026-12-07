@@ -1,0 +1,24 @@
+@startuml
+!include style.iuml
+skinparam ActivityFontSize 14
+skinparam Padding 7
+
+|Local User|
+start
+:Send an issue / link / attachment in chat;
+|Platform|
+:Save conversation and task draft;
+|Research Agent|
+:Clarify the goal through chat\nGenerate a goal card;
+|Local User|
+:Confirm goal, acceptance criteria and budget;
+|Platform|
+:Save goal version and start research;
+|Research Agent|
+:Retrieve information and compile candidate solutions;
+|Local User|
+:Confirm experimental solution and conditions;
+|Platform|
+:Freeze information package and hand over to execution;
+stop
+@enduml

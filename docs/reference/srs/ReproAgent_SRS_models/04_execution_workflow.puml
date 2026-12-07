@@ -1,0 +1,24 @@
+@startuml
+!include style.iuml
+skinparam ActivityFontSize 14
+skinparam ActivityDiamondFontSize 13
+skinparam ArrowFontSize 12
+skinparam Padding 7
+
+start
+:Read confirmed information and prepare sandbox;
+:Reproduce target failure;
+if (Failure reproduced?) then (Yes)
+  :Save baseline and apply selected solution;
+  :Run predefined tests and regression tests;
+  if (Verification passed?) then (Yes)
+    :Record Verified;
+  else (No)
+    :Record Unresolved;
+  endif
+else (No)
+  :Record Inconclusive;
+endif
+:Generate evidence report and reproduction package;
+stop
+@enduml

@@ -1,0 +1,22 @@
+@startuml
+!include style.iuml
+left to right direction
+skinparam nodesep 25
+skinparam ranksep 60
+
+actor "Local User" as User
+
+rectangle "ReproAgent Local Instance" {
+  usecase "Create a Task through Chat" as Create
+  usecase "Research and Confirm Solutions" as Research
+  usecase "Reproduce Failures and Verify Fixes" as Execute
+  usecase "View Reports and Reproduction Files" as Report
+  usecase "Manage Tasks and Environments" as Manage
+}
+
+User -- Create
+User -- Research
+User -- Execute
+User -- Report
+User -- Manage
+@enduml

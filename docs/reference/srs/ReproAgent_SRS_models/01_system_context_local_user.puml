@@ -1,0 +1,26 @@
+@startuml
+!include style.iuml
+left to right direction
+skinparam nodesep 30
+skinparam ranksep 40
+
+actor "Local User" as User
+
+package "ReproAgent Local Instance" {
+  component "Local Workspace" as Platform
+  component "Research Agent" as Research
+  component "Execution Agent" as Execution
+}
+
+component "External Knowledge Sources" as Knowledge
+component "Model API" as Model
+component "Local Isolated Experiment Environment" as Sandbox
+
+User --> Platform
+Platform --> Research
+Platform --> Execution
+Research --> Knowledge
+Research --> Model
+Execution --> Model
+Execution --> Sandbox
+@enduml

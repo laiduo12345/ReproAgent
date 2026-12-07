@@ -1,0 +1,30 @@
+@startuml
+!include style.iuml
+skinparam sequenceMessageAlign center
+skinparam sequenceParticipantPadding 20
+skinparam sequenceMessageSpacing 8
+skinparam maxMessageSize 180
+
+actor "Local User" as User
+participant "Platform" as Platform
+participant "Research Agent" as Research
+participant "Execution Agent" as Execution
+
+User -> Platform : Send issue, link or attachment
+Platform -> Research : Clarify goal through chat
+Research --> Platform : Goal card
+Platform --> User : Display goal and acceptance criteria
+User -> Platform : Confirm goal and budget
+Platform -> Research : Start research based on confirmed goal
+activate Research
+Research --> Platform : Issue information and candidate solutions
+deactivate Research
+Platform --> User : Display research results
+User -> Platform : Confirm experimental solution and conditions
+Platform -> Execution : Send confirmed information
+activate Execution
+Execution -> Execution : Create sandbox and reproduce failure\nApply solution and verify
+Execution --> Platform : Conclusion, evidence and files
+deactivate Execution
+Platform --> User : Results report and reproduction package
+@enduml

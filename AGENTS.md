@@ -16,7 +16,10 @@
 | --- | --- |
 | [开发指南](docs/development.md) | 依赖、启动命令、配置或验证方式变化时 |
 | [系统架构](docs/architecture.md) | 模块职责、进程边界或部署方式变化时 |
+| [架构分工与模块契约](docs/work-division-and-contracts.md) | 四部分边界、跨模块接口契约或阶段基线变化时 |
 | [API 契约](docs/api.md) | 客户端可见的接口行为或约定变化时 |
 | [代码协作规范](docs/contributing.md) | 分支、提交、PR、Issue 或 CI 约定变化时 |
+
+前期需求与设计归档放在 `docs/reference/`（[SRS](docs/reference/srs/ReproAgent_SRS.pdf)、[Assignment 2](docs/reference/assignment2/assignment2.md)），作为只读基线参考，不随日常改动频繁改写。
 
 直接更新对应文档中的现行说明，删去过时内容，并明确标注规划中的能力。逐次变化由 Git 历史记录，纯内部改动沿用现有文档。文档尽量保持简洁。

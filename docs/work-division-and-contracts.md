@@ -1,0 +1,126 @@
+# 架构分工与模块契约
+
+本文档将 ReproAgent 的研发工作划分为 4 个职责清晰、可并行推进的部分，并约定模块间的接口契约与协作边界。
+
+- 需求基线：[ReproAgent SRS](reference/srs/ReproAgent_SRS.pdf) · [SRS 模型图](reference/srs/ReproAgent_SRS_models/)
+- 系统设计基线：[Assignment 2 系统设计](reference/assignment2/assignment2.md)（含架构图与 UI-01~UI-09 原型）
+- 一致性规则：两份基线存在演化差异时，以 `Assignment 2` 的修订日志（CHG-01~CHG-10）和架构决策（ADR-01~ADR-06）为准；细粒度非功能指标与用例细节以 `SRS` 为准。
+
+---
+
+## 1. 基线一致的核心约束
+
+所有模块实现必须严格对齐以下既定设计，不得偏离：
+
+1. **首版范围与部署形态（ADR-01 / ADR-02）**：单机三进程模块化单体（`API`、`Worker`、`Resource Supervisor`），共享 `SQLite (WAL)` 与本地工件库 `var/`；服务端运行于 Linux / WSL + Docker，首版聚焦范围明确、可独立验证的 Python CPU 问题（依赖冲突、配置/启动、局部运行与数据处理异常）。
+2. **两阶段版本化人工确认（ADR-03 / FR-11 / FR-12）**：
+   - 门禁 1（目标确认）：用户点击确认按钮或**在对话中明确文字确认**具有同等效力，固化不可变 `GoalCardVersion`（含事实等级 `confirmed/inferred/unknown` 与来源引用）及 `Confirmation` 后才可进入研究。
+   - 门禁 2（方案确认）：用户勾选候选方案并审阅环境、冻结判据、权限范围与预算后，固化不可变 `IssuePackageVersion`（带 `content_hash`）才可进入执行。
+   - 支持**指定方案验证**（修改核心方法须重新确认）与**多方案自动探索**两种模式（FR-10），候选方案须区分外部出处提炼与 Agent 推导依据。
+3. **隔离复现与独立只读验证（ADR-04 / ADR-05 / FR-16~FR-19）**：
+   - 先复现并冻结 `BaselineExperiment`；同批选定方案从同一基线克隆独立沙箱副本执行，受主机资源与配额约束（默认并发 `1`，超额排队）。
+   - `VerificationOracle` 在执行前冻结并计算 `bundle_hash`，由独立 `Verifier` 在**全新验证容器**中以**只读方式**挂载评测，分别给出**环境准备、原始故障复现、独立验证**三段式结论，并明确 `VERIFIED_CONDITIONAL` 的适用条件与未验证边界。
+4. **安全、预算与恢复（ADR-06 / FR-22~FR-33）**：
+   - 工具调用经 `ToolGateway + PolicyGuard` 逐次核验租约、白名单路径与网络策略；API 凭据仅存宿主机控制平面，首次外发数据前向用户提示。
+   - 预算覆盖**搜索轮次、迭代上限、执行时限与 Token/费用**，调用前原子预留、调用后结算，超额自动熔断转 `WAITING_USER(budget_exhausted)`；账单区分模型、检索、计算资源的实际值与预估值，耗时区分环境下载与本地调度。
+   - 任务完成或取消后按策略释放或按 TTL 保留本地沙箱，由独立 `Resource Supervisor` 兜底回收超时/失控容器并记录清理日志；过期文件清理后仍保留报告元数据与归档摘要。
+   - 前端长历史事件支持分页加载，实时同步与刷新/断线恢复采用 **SSE 游标增量补拉 + 客户端幂等去重**（FR-31）。
+
+---
+
+## 2. 四部分划分、目录归属与工程参照
+
+```mermaid
+flowchart LR
+    P1["Part 1<br/>交互工作台与多端接入<br/>apps/web, extension, tauri"]
+    P2["Part 2<br/>领域核心与控制平面<br/>domain, api, application, storage, worker"]
+    P3["Part 3<br/>Agent 运行时与 MCP 网关<br/>agents, agent, mcp, search"]
+    P4["Part 4<br/>沙箱、独立验证与守护<br/>sandbox, verification, supervisor, e2e"]
+
+    P1 <-->|"契约 A: OpenAPI + SSE"| P2
+    P2 <-->|"契约 B: Runner / Budget / Artifact"| P3
+    P3 -->|"契约 C: ToolGateway -> Sandbox"| P4
+    P2 <-->|"契约 D: Verify / Report / SQLite 租约"| P4
+```
+
+| 划分 | 职责定位 | 独占目录 | 核心需求覆盖 | 工程实现参照 |
+| --- | --- | --- | --- | --- |
+| **Part 1** | 交互工作台与多端接入 | `apps/web/`<br>`apps/extension/`<br>`apps/tauri/` | FR-01~03, 11, 21~22, 25~26, 29~31, 33 | `VoltAgent/awesome-design-md`（`DESIGN.md` 规范）、`nextlevelbuilder/ui-ux-pro-max-skill`（可用性与视觉准则）、OpenAPI-TS + MSW |
+| **Part 2** | 领域核心、任务编排与控制平面 | `backend/src/reproagent/domain/`<br>`backend/src/reproagent/api/`<br>`backend/src/reproagent/application/`（编排/账本/恢复）<br>`backend/src/reproagent/infrastructure/storage/`<br>`backend/src/reproagent/worker/` | FR-04, 11~12, 21~24, 27~31 | OpenHands Event Stream（Append-only 事件流）、确定性 FSM + 乐观锁、SQLite WAL + `BEGIN IMMEDIATE` 租约队列、原子文件发布 |
+| **Part 3** | Agent 运行时、上下文与 MCP 工具网关 | `backend/src/reproagent/application/agents/`<br>`backend/src/reproagent/infrastructure/agent/`<br>`backend/src/reproagent/infrastructure/mcp/`<br>`backend/src/reproagent/infrastructure/search/` | FR-04~10, 18, 23, 26, 32~33 | OpenAI Codex App Server（JSON-RPC 2.0 `Thread/Turn/Item` + 双向 Approval）、Claude Code / SWE-agent ACI 分层记忆、FastMCP + OWASP LLM01 |
+| **Part 4** | 沙箱运行时、独立验证、资源守护与评测 | `backend/src/reproagent/infrastructure/sandbox/`<br>`backend/src/reproagent/application/verification/`<br>`backend/src/reproagent/supervisor/`<br>`tests/e2e_cases/` | FR-13~17, 19~20, 22, 25, 29~30 | SWE-ReX 沙箱抽象、NIST SP 800-190 容器安全规范、SWE-bench Harness & ACM SIGSIM-PADS 独立工件复现 |
+
+### 各部分核心交付内容
+
+- **Part 1（交互工作台与多端接入）**：
+  - 沉淀 `apps/web/DESIGN.md`（严格对齐 `UI-01~UI-09` 的冷静工程风与语义状态色，落实 4.5:1 对比度与键盘导航）；
+  - 实现 6 大 Web 核心页面（Dashboard、Task Chat & Goal Card、Research Workspace、Execution Monitor、Verification Report、Resources & Model Settings）及 HITL 决策弹窗、历史事件分页 + SSE 断线补拉去重、首次外发提示；
+  - M3 扩展 `apps/extension`（MV3 一键导入帖子/选中内容）与 `apps/tauri`（Tauri 2 桌面及移动端单列响应式封装，支持远程 HTTPS 鉴权接入）。
+- **Part 2（领域核心、任务编排与控制平面）**：
+  - 定义 `domain/` 不可变版本实体与三维正交状态（任务主状态含 `waiting_reason`、Run 状态、Sandbox 状态、5 种 `VerificationVerdict`）；
+  - 实现纯函数状态机 + 乐观锁 `commit_transition(expected_revision)`、两阶段版本/哈希绑定校验、四维预算预留与账单统计、基于 `operation_id` 的断点恢复协调；
+  - 实现 SQLite WAL 仓储/作业队列表与 `ArtifactStore`（临时写入 → SHA-256 → `os.replace` 原子发布 → 写库索引）；
+  - 提供完整 FastAPI REST、SSE 增量流与独立 `worker` 消费/心跳进程。
+- **Part 3（Agent 运行时、上下文与 MCP 工具网关）**：
+  - 对接 OpenAI Codex App Server（并保留同接口 OpenAI-compatible 适配层以支撑双 Agent 独立模型配置 FR-26），凭据严格留存宿主机；
+  - 实现 `ResearchAgent`（澄清对话 → 目标卡片 → 多轮检索/去重 → 方案包与 Oracle 草案，以及执行阻塞后的有界补充研究 FR-23）与 `ExecutionAgent`（批准范围内受控修补，越界挂起人工确认）；
+  - 实现 `ContextBuilder` 分层记忆与长日志工件下沉（模型仅持摘要与 `artifact_id`，按需切片查阅）；
+  - 基于 FastMCP 拆分只读 `research-mcp` 与受控 `execution-mcp`，经 `ToolGateway + PolicyGuard` 逐次鉴权并隔离外部不可信文本。
+- **Part 4（沙箱运行时、独立验证、资源守护与评测）**：
+  - 定义统一 `SandboxProvider` 抽象（FR-15）并实现非特权 `DockerSandboxProvider`（主机资源体检、`--cap-drop=ALL`、准备期受限联网/执行验证期断网、快照克隆与 Diff 提取、CPU/RAM 采样、依赖缓存）；
+  - 实现 `BaselineRunner`、`OracleFreezer`、`IndependentVerifier`（全新只读容器评测 + 防篡改哈希复核 + 5 态裁决）与 `ReportBuilder` / `ReproductionPackager`（输出脱敏 `RunManifest` 与一键复现包 `.zip`）；
+  - 实现独立 `supervisor` 进程，带外轮询租约/取消/TTL，兜底强杀失控或过期容器；
+  - 维护黄金案例（如 `pandas CSV Int64`、`NumPy/OpenCV` 依赖冲突、编码/配置异常）及安全对抗/崩溃恢复 E2E 测试集。
+
+---
+
+## 3. 五大核心契约与依赖边界
+
+### 契约 A：前后端通信（Part 1 ↔ Part 2）
+- 载体：[API 契约](api.md) 与 FastAPI 自动导出的 `openapi.json`（Part 1 用 `openapi-typescript` 生成类型）。
+- 实时与分页约定：
+  - 历史事件支持分页查询（`GET /api/tasks/{id}/events?cursor=...&limit=...`）；
+  - 实时流（`GET /api/tasks/{id}/events/stream`）采用统一信封 `{event_id, seq, task_id, run_id?, type, timestamp, payload}`，支持 `Last-Event-ID` / `after_seq` 补拉与客户端按 `event_id` 幂等去重。
+- 并行方式：Part 1 基于 MSW 模拟 REST 与 SSE，独立完成全部页面开发。
+
+### 契约 B：编排器与智能体运行时（Part 2 ↔ Part 3）
+- 载体：`backend/src/reproagent/domain/ports.py` 中定义的 Python `Protocol`：
+  - `ResearchRunner`（澄清回合 / 有界研究 / 阻塞补充）
+  - `ExecutionRunner`（单个 `SolutionAttempt` 受控执行）
+  - `BudgetLedger`（`reserve` / `settle` / 熔断异常）
+  - `ArtifactStore`（原子写入 / 切片读取）
+  - `ApprovalBridge`（将 Codex Approval / 越界请求转为编排器 `WAITING_USER` 挂起与恢复）
+- 边界铁律：**Part 3 不直接修改任务主状态表**；Part 2 用 `FakeAgentRunner` 独立验证状态机与 API。
+
+### 契约 C：工具网关与沙箱运行时（Part 3 ↔ Part 4）
+- 载体：`domain/ports.py` 中的 `SandboxProvider` 原子原语（`exec_cmd`、`read_file`、`write_file`/`apply_patch`、`list_files`、`export_diff`）。
+- 边界铁律：**严禁 `ExecutionAgent` 或 MCP Server 直接调用 Docker SDK**，所有沙箱操作必须穿过 `ToolGateway -> PolicyGuard -> SandboxProvider`。
+
+### 契约 D：执行调度、验证与带外守护（Part 2 ↔ Part 4）
+- 载体：
+  - `domain/ports.py` 中的 `VerificationRunner`（`run_baseline`、`verify_attempt`）与 `ReportBuilder` / `ReproductionPackager`；
+  - SQLite 共享表契约（`jobs` 租约与心跳、`sandboxes` 生命周期与 TTL、任务取消标记）。
+- 边界铁律：`Resource Supervisor` 仅通过 SQLite 状态与 Docker Engine 协同，不与 `API` 或 `Worker` 共享进程内存。
+
+### 契约 E：全局共享领域契约（全体，Part 2 维护）
+- 载体：`backend/src/reproagent/domain/models.py` 与 `enums.py`（`GoalCardVersion`、`IssuePackageVersion`、`VerificationOracle`、`VerificationResult`、`RunManifest` 及三维正交枚举）。
+- 变更规则：破坏性字段变更须独立提交 PR，并由至少 1 名下游模块成员 Review 后合并。
+
+---
+
+## 4. 阶段里程碑与协作约定
+
+| 阶段 | 核心目标 | 跨模块联合验收标准 |
+| --- | --- | --- |
+| **M0 契约冻结** | 锁定 `domain/` 模型与 `ports.py`、`docs/api.md`、`apps/web/DESIGN.md`，跑通 Codex 与 Docker 最小 PoC | 契约基线 PR 合并，四方可用 Mock/Stub 独立开发 |
+| **M1 单案闭环** | 围绕 `pandas CSV Int64` 黄金案例跑通 Web → API → Worker → Research → Execution → Baseline/Verify → Report 全链路 | 真实输入故障到输出 `VERIFIED_CONDITIONAL` 报告与可下载复现包 |
+| **M2 安全与韧性** | 补齐 6 页完整体验、HITL 弹窗、四维预算熔断、PolicyGuard 全拦截、Supervisor 强杀与断点恢复、多候选隔离 | 通过“篡改断言作弊”“越权路径”“强杀 Worker 恢复”三大破坏性演练 |
+| **M3 多端与验收** | 交付浏览器插件（`apps/extension`）、Tauri 2 桌面/移动端（`apps/tauri`）、多案例回归基准与最终文档 | 全量 E2E 基准报告产出，CI 全绿 |
+
+### 协作补充（对齐 [代码协作规范](contributing.md)）
+- 推荐提交与 PR `scope`：
+  - Part 1：`web`、`ext`、`tauri`、`design`
+  - Part 2：`domain`、`api`、`orchestrator`、`storage`、`worker`
+  - Part 3：`agent`、`codex`、`mcp`、`gateway`、`search`
+  - Part 4：`sandbox`、`verifier`、`supervisor`、`report`、`e2e`
+- 优先采用小步 PR（聚焦单一子目标），后端与 Docker 联调统一以 Linux / WSL 环境为准。
