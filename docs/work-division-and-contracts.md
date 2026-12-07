@@ -118,6 +118,7 @@ flowchart LR
 | **M3 多端与验收** | 交付浏览器插件（`apps/extension`）、Tauri 2 桌面/移动端（`apps/tauri`）、多案例回归基准与最终文档 | 全量 E2E 基准报告产出，CI 全绿 |
 
 ### 协作补充（对齐 [代码协作规范](contributing.md)）
+- 分阶段 Issue 化清单与 `gh` CLI 批量同步指南见[分阶段 TODO 与 Issue 同步](todos/README.md)。
 - 推荐提交与 PR `scope`：
   - Part 1：`web`、`ext`、`tauri`、`design`
   - Part 2：`domain`、`api`、`orchestrator`、`storage`、`worker`

@@ -1,0 +1,794 @@
+{
+  "schema_version": 1,
+  "milestones": [
+    {
+      "code": "M0",
+      "title": "M0: 契约冻结与脚手架",
+      "description": "冻结 domain 模型与端口协议、SQLite WAL Schema、OpenAPI/SSE 契约与 DESIGN.md，完成 Codex 与非特权 Docker 最小 PoC，确立四方并行开发基线。"
+    },
+    {
+      "code": "M1",
+      "title": "M1: 单案端到端闭环",
+      "description": "围绕 pandas CSV Int64 黄金案例跑通 Web -> API -> Worker -> Research -> Execution -> Baseline/Readonly Verifier -> Report & 复现包全链路。"
+    },
+    {
+      "code": "M2",
+      "title": "M2: 安全加固与韧性恢复",
+      "description": "补齐 UI-06 设置与 HITL 审批、四维预算熔断、Worker 崩溃断点恢复、PolicyGuard 全量鉴权、Resource Supervisor 看门狗与三大对抗演练。M1 复盘后展开细粒度子 Issue。"
+    },
+    {
+      "code": "M3",
+      "title": "M3: 多端接入与验收交付",
+      "description": "交付浏览器插件 MV3 与 Tauri 2 桌面/移动端、远程鉴权、全量基准评测与最终文档收口。M2 复盘后展开细粒度子 Issue。"
+    }
+  ],
+  "labels": [
+    {
+      "name": "part:1-frontend",
+      "color": "2563EB",
+      "description": "Part 1: 交互工作台与多端接入 (apps/web, extension, tauri)"
+    },
+    {
+      "name": "part:2-orchestration",
+      "color": "7C3AED",
+      "description": "Part 2: 领域核心、任务编排与控制平面 (domain, api, application, storage, worker)"
+    },
+    {
+      "name": "part:3-agent-mcp",
+      "color": "0D9488",
+      "description": "Part 3: Agent 运行时、上下文工程与 MCP 工具网关"
+    },
+    {
+      "name": "part:4-sandbox-verifier",
+      "color": "D97706",
+      "description": "Part 4: 沙箱运行时、独立验证、资源守护与评测闭环"
+    },
+    {
+      "name": "cross-module",
+      "color": "334155",
+      "description": "跨模块联合评审或端到端联调"
+    },
+    {
+      "name": "contract",
+      "color": "DC2626",
+      "description": "涉及跨模块接口契约变更，合并前须受影响下游 Review"
+    },
+    {
+      "name": "gate",
+      "color": "9333EA",
+      "description": "阶段联合验收关口"
+    },
+    {
+      "name": "blocked",
+      "color": "B91C1C",
+      "description": "当前被前置依赖阻塞"
+    },
+    {
+      "name": "priority:p0",
+      "color": "E11D48",
+      "description": "关键路径必保事项"
+    },
+    {
+      "name": "priority:p1",
+      "color": "F59E0B",
+      "description": "重要非阻塞事项"
+    }
+  ],
+  "issues": [
+    {
+      "key": "M0-P2-1",
+      "milestone_code": "M0",
+      "title": "[Task] Part 2 / domain: 冻结核心领域模型、三维正交状态与端口协议",
+      "labels": ["part:2-orchestration", "contract", "priority:p0"],
+      "depends_on": [],
+      "unblocks": ["M0-P2-2", "M0-P2-3", "M0-P3-2", "M0-GATE"],
+      "suggested_branch": "feat/domain-core-contracts",
+      "suggested_pr_title": "feat(domain): 冻结核心领域模型与跨模块端口协议",
+      "scope_doc": "docs/todos/part2-orchestration.md",
+      "directories": ["backend/src/reproagent/domain/"],
+      "requirements": ["FR-04", "FR-11", "FR-12", "FR-15", "FR-19"],
+      "summary": "在 domain/ 冻结全局不可变领域实体、三维正交状态枚举、Canonical JSON SHA-256 哈希工具，以及跨模块 Python Protocol（契约 B/C/D/E），为四方并行开发提供唯一类型事实源。",
+      "cooperation": "作为全组最优先前置单，PR 合并前须邀请 Part 3 与 Part 4 共同确认 ResearchRunner、ExecutionRunner、SandboxProvider、VerificationRunner、BudgetLedger、ArtifactStore、ApprovalBridge 的方法签名。",
+      "acceptance": [
+        "完成 `domain/enums.py`：`TaskStatus`（含 `WaitingReason`）、`RunStatus`、`SandboxStatus`、`VerificationVerdict`、`FactLevel`、`ResearchMode`",
+        "完成 `domain/models.py`：`Task`、`GoalCardVersion`、`SourceEvidence`、`CandidateSolution`、`IssuePackageVersion`、`VerificationOracle`、`Confirmation`、`BaselineExperiment`、`SolutionAttempt`、`VerificationResult`、`RunManifest` 及规范化 SHA-256 哈希计算",
+        "完成 `domain/ports.py`：冻结全部跨模块 `Protocol` 与核心异常类型",
+        "补充模型序列化与防篡改哈希单元测试并通过"
+      ]
+    },
+    {
+      "key": "M0-P2-2",
+      "milestone_code": "M0",
+      "title": "[Task] Part 2 / storage: 建立 SQLite WAL 初始 Schema 与迁移脚本",
+      "labels": ["part:2-orchestration", "contract", "priority:p0"],
+      "depends_on": ["M0-P2-1"],
+      "unblocks": ["M0-GATE", "M1-P2-1", "M1-P2-2"],
+      "suggested_branch": "feat/sqlite-wal-schema",
+      "suggested_pr_title": "feat(storage): 建立 SQLite WAL 初始表结构与迁移脚本",
+      "scope_doc": "docs/todos/part2-orchestration.md",
+      "directories": ["backend/src/reproagent/infrastructure/storage/"],
+      "requirements": ["FR-24", "FR-25", "FR-28"],
+      "summary": "设计并初始化嵌入式 SQLite WAL 数据库连接管理、迁移脚本与核心表结构，明确三进程（API / Worker / Resource Supervisor）共享的租约与沙箱状态字段。",
+      "cooperation": "PR 合并前须与 Part 4 共同核对 `jobs`（`lease_expires_at`、`worker_id`、`status`）与 `sandboxes`（`status`、`quota`、`ttl_expires_at`、`retention_policy`）字段定义。",
+      "acceptance": [
+        "数据库连接统一启用 `PRAGMA journal_mode=WAL`、`synchronous=NORMAL`、`busy_timeout=5000`",
+        "建表覆盖 `tasks`、`messages`、`goal_versions`、`package_versions`、`confirmations`、`runs`、`jobs`、`sandboxes`、`events`、`artifacts`、`budget_ledger`、`settings`",
+        "可在空目录 `var/` 幂等执行初始化并跑通建表与索引单测"
+      ]
+    },
+    {
+      "key": "M0-P2-3",
+      "milestone_code": "M0",
+      "title": "[Task] Part 2 / api: 输出核心 OpenAPI 与 SSE 事件信封契约草案",
+      "labels": ["part:2-orchestration", "contract", "priority:p0"],
+      "depends_on": ["M0-P2-1"],
+      "unblocks": ["M0-P1-2", "M0-GATE", "M1-P2-3"],
+      "suggested_branch": "docs/api-openapi-draft",
+      "suggested_pr_title": "docs(api): 补充核心 REST 接口与 SSE 事件信封契约草案",
+      "scope_doc": "docs/todos/part2-orchestration.md",
+      "directories": ["backend/src/reproagent/api/", "docs/api.md"],
+      "requirements": ["FR-01", "FR-11", "FR-21", "FR-31"],
+      "summary": "定义任务生命周期核心 REST 路由 Schema、分页事件响应与 SSE 统一事件信封，并提供自动导出 `openapi.json` 脚本，使前端可直接生成 TypeScript 类型并构建 MSW 桩。",
+      "cooperation": "与 Part 1 共同评审 Dashboard 聚合统计、任务详情、目标/方案确认、报告下载与 SSE 信封（`{event_id, seq, task_id, run_id?, type, timestamp, payload}`）字段。",
+      "acceptance": [
+        "更新 `docs/api.md` 列出核心端点与 SSE 事件信封规范",
+        "FastAPI 声明核心请求/响应 Pydantic Schema 并支持脚本导出 `openapi.json`",
+        "保持现有 `GET /api/health` 契约不变且 CI 校验通过"
+      ]
+    },
+    {
+      "key": "M0-P1-1",
+      "milestone_code": "M0",
+      "title": "[Task] Part 1 / design: 沉淀 apps/web/DESIGN.md 设计系统规范",
+      "labels": ["part:1-frontend", "priority:p0"],
+      "depends_on": [],
+      "unblocks": ["M0-P1-2", "M0-GATE"],
+      "suggested_branch": "docs/web-design-system",
+      "suggested_pr_title": "docs(design): 编写 apps/web/DESIGN.md 设计系统规范",
+      "scope_doc": "docs/todos/part1-frontend.md",
+      "directories": ["apps/web/"],
+      "requirements": ["FR-21"],
+      "summary": "参照 `VoltAgent/awesome-design-md` 与 `nextlevelbuilder/ui-ux-pro-max-skill`，严格对齐 Assignment 2 的 UI-01~UI-09 原型沉淀 `apps/web/DESIGN.md`，作为前端视觉与 AI 辅助开发的单一事实源。",
+      "cooperation": "完成后在组内简短同步状态色与徽章命名，确保任务态、事实等级（`confirmed`/`inferred`/`unknown`）与 5 种验证结论文案与后端枚举一致。",
+      "acceptance": [
+        "`apps/web/DESIGN.md` 覆盖色彩与语义 Token、排版与等宽字体规则、间距/描边/阴影层级、核心组件样式及 Do's & Don'ts 护栏",
+        "明确文本对比度 ≥ 4.5:1、键盘导航与长日志/Diff 性能底线",
+        "视觉风格与 `docs/reference/assignment2/图片和附件/UI-01~UI-09` 保持一致"
+      ]
+    },
+    {
+      "key": "M0-P1-2",
+      "milestone_code": "M0",
+      "title": "[Task] Part 1 / web: 搭建 Web 路由壳层、基础组件与 OpenAPI-TS/MSW 桩",
+      "labels": ["part:1-frontend", "priority:p0"],
+      "depends_on": ["M0-P1-1", "M0-P2-3"],
+      "unblocks": ["M0-GATE", "M1-P1-1", "M1-P1-2", "M1-P1-3", "M1-P1-4"],
+      "suggested_branch": "feat/web-app-shell-msw",
+      "suggested_pr_title": "feat(web): 搭建前端路由壳层、基础组件与 MSW 契约桩",
+      "scope_doc": "docs/todos/part1-frontend.md",
+      "directories": ["apps/web/"],
+      "requirements": ["FR-21", "FR-31"],
+      "summary": "在 `apps/web/` 搭建完整前端底座：按 `DESIGN.md` 配置样式与路由壳层、封装业务高频基础组件，并接通 `openapi-typescript` 类型生成与 MSW 仿真桩（含模拟 SSE 流）。",
+      "cooperation": "依赖 Part 2 的 OpenAPI/SSE 草案（M0-P2-3）；落地后 Part 1 在 M1 可完全脱离后端并行开发 5 大页面。",
+      "acceptance": [
+        "建立 `/tasks`、`/tasks/:id/{chat,research,execution,report}`、`/settings` 路由与统一侧边栏壳层",
+        "封装 `StatusBadge`、`FactLevelTag`、`VersionTag`、`TerminalLogViewer`、`CodeDiffViewer` 基础组件",
+        "配置 `openapi-typescript` 脚本与 MSW Mock 开关，本地开发可浏览模拟任务流转",
+        "在 `apps/web/` 运行 `npm run build` 零错误通过"
+      ]
+    },
+    {
+      "key": "M0-P3-1",
+      "milestone_code": "M0",
+      "title": "[Task] Part 3 / codex: 完成 Codex App Server 与 OpenAI-compatible 最小调用 PoC",
+      "labels": ["part:3-agent-mcp", "priority:p0"],
+      "depends_on": [],
+      "unblocks": ["M0-GATE", "M1-P3-1", "M1-P3-2"],
+      "suggested_branch": "feat/codex-adapter-poc",
+      "suggested_pr_title": "feat(codex): 实现 Codex App Server 与模型适配最小原型",
+      "scope_doc": "docs/todos/part3-agent-mcp.md",
+      "directories": ["backend/src/reproagent/infrastructure/agent/"],
+      "requirements": ["FR-26", "FR-33"],
+      "summary": "验证 OpenAI Codex App Server（`stdio` JSON-RPC 2.0 `Thread/Turn/Item` 与 `requestApproval`）联通性，并设计统一的 `AgentBackendAdapter` / `ModelAdapter` 抽象以兼容 OpenAI-compatible API，确保成员不同本地环境均可跑通。",
+      "cooperation": "向团队明确本地运行 Codex 或配置外部 API Key 的环境变量约定（仅宿主机保管，严禁透传进容器），并同步至后续开发文档。",
+      "acceptance": [
+        "实现 `CodexAppServerClient` 最小建连、`turn/start`、`item/*` 事件监听与 `requestApproval` 回调挂接",
+        "实现同接口的 OpenAI-compatible 适配层，支持按配置切换不同模型与端点",
+        "提供离线 Mock 单元测试与本地真机冒烟验证说明"
+      ]
+    },
+    {
+      "key": "M0-P3-2",
+      "milestone_code": "M0",
+      "title": "[Task] Part 3 / mcp: 搭建 FastMCP 双工具服务骨架与本地 FakeSandbox 夹具",
+      "labels": ["part:3-agent-mcp", "priority:p0"],
+      "depends_on": ["M0-P2-1"],
+      "unblocks": ["M0-GATE", "M1-P3-1", "M1-P3-3"],
+      "suggested_branch": "feat/fastmcp-tool-skeleton",
+      "suggested_pr_title": "feat(mcp): 搭建只读与执行分离的 FastMCP 工具服务骨架",
+      "scope_doc": "docs/todos/part3-agent-mcp.md",
+      "directories": ["backend/src/reproagent/infrastructure/mcp/"],
+      "requirements": ["FR-05", "FR-18", "FR-32"],
+      "summary": "基于 FastMCP 物理拆分 `research-mcp`（只读网络与工件切片读取）与 `execution-mcp`（受控沙箱读写与命令执行）两套工具定义，并提供基于本地临时目录的 `FakeSandbox` 夹具以解耦 Docker 开发。",
+      "cooperation": "严格对齐 Part 2 `domain/ports.py`（契约 B/C）中的 `SandboxProvider` 签名，确保 `execution-mcp` 不直接依赖 Docker SDK。",
+      "acceptance": [
+        "`research-mcp` 仅注册只读检索/抓取/工件查阅工具，不暴露任何本地写或 Shell 工具",
+        "`execution-mcp` 工具全部通过抽象 `SandboxProvider` 接口调用",
+        "工具 Schema 校验与基于 `FakeSandbox` 的单元测试通过"
+      ]
+    },
+    {
+      "key": "M0-P4-1",
+      "milestone_code": "M0",
+      "title": "[Task] Part 4 / sandbox: 完成非特权 Docker 沙箱（断网执行与 Diff）最小 PoC",
+      "labels": ["part:4-sandbox-verifier", "priority:p0"],
+      "depends_on": [],
+      "unblocks": ["M0-GATE", "M1-P4-1"],
+      "suggested_branch": "feat/docker-sandbox-poc",
+      "suggested_pr_title": "feat(sandbox): 完成非特权 Docker 沙箱最小运行原型",
+      "scope_doc": "docs/todos/part4-sandbox-verifier.md",
+      "directories": ["backend/src/reproagent/infrastructure/sandbox/"],
+      "requirements": ["FR-14", "FR-15"],
+      "summary": "在 Linux / WSL 环境下验证符合 NIST SP 800-190 的 Docker 沙箱最小原型：非特权用户运行、能力剥离、CPU/内存/PID 限额、分阶段断网（准备期受限联网 → 运行期 `--network=none`）以及工作区文件 Diff 提取。",
+      "cooperation": "向团队输出 WSL / Linux 下运行 Docker 沙箱的最低环境要求与验证命令。",
+      "acceptance": [
+        "容器强制启用非特权 UID/GID、`--cap-drop=ALL`、`--security-opt=no-new-privileges` 与资源限额",
+        "可跑通“启动容器 -> `--network=none` 下运行 Python 脚本 -> 导出改动 Diff -> 销毁容器无残留”完整 PoC",
+        "确认宿主机敏感环境变量不会泄漏进容器"
+      ]
+    },
+    {
+      "key": "M0-P4-2",
+      "milestone_code": "M0",
+      "title": "[Task] Part 4 / e2e: 准备 pandas CSV Int64 黄金样例夹具与基线脚本",
+      "labels": ["part:4-sandbox-verifier", "priority:p0"],
+      "depends_on": [],
+      "unblocks": ["M0-GATE", "M1-P4-2", "M1-GATE"],
+      "suggested_branch": "test/golden-pandas-case",
+      "suggested_pr_title": "test(e2e): 准备 pandas CSV Int64 黄金案例测试夹具",
+      "scope_doc": "docs/todos/part4-sandbox-verifier.md",
+      "directories": ["tests/e2e_cases/"],
+      "requirements": ["FR-16", "FR-19"],
+      "summary": "构建 Assignment 2 UI 原型中的核心基准案例 `case_pandas_csv_dtype`（`sample.csv`、触发 `id.dtype == float64` 异常的原始脚本、预期 `Int64` + `<NA>` 验证断言与标准修复补丁），作为 M1 四方联调的统一目标样本。",
+      "cooperation": "为 Part 1（前端展示样例）、Part 2（状态机测试数据）、Part 3（Research/Execution 调优样本）提供统一基准夹具。",
+      "acceptance": [
+        "在 `tests/e2e_cases/case_pandas_csv_dtype/` 提供完整输入样本、触发脚本、冻结 Oracle 断言与参考修复",
+        "原始代码在 Python 3.11 + pandas 2.2.3 下稳定触发预期失败，应用参考补丁后 3 项断言全部通过"
+      ]
+    },
+    {
+      "key": "M0-GATE",
+      "milestone_code": "M0",
+      "title": "[Task] 【关口】M0 四方契约评审与脚手架基线合并",
+      "labels": ["cross-module", "gate", "contract", "priority:p0"],
+      "depends_on": ["M0-P2-1", "M0-P2-2", "M0-P2-3", "M0-P1-1", "M0-P1-2", "M0-P3-1", "M0-P3-2", "M0-P4-1", "M0-P4-2"],
+      "unblocks": ["M1-P2-1", "M1-P2-2", "M1-P1-1", "M1-P1-2", "M1-P1-3", "M1-P1-4", "M1-P3-1", "M1-P3-2", "M1-P3-3", "M1-P4-1"],
+      "suggested_branch": "docs/m0-contract-baseline",
+      "suggested_pr_title": "docs: 确认 M0 契约基线与四方联调前置检查",
+      "scope_doc": "docs/work-division-and-contracts.md",
+      "directories": ["docs/"],
+      "requirements": ["FR-12", "FR-15"],
+      "summary": "四部分联合评审并冻结 M0 全部契约与最小原型，确认 M1 起四条开发线可基于 Mock/Stub 无阻塞并行推进。",
+      "cooperation": "四部分成员共同确认 `domain/`、SQLite Schema、`openapi.json`、`DESIGN.md`、Codex/Docker PoC 与黄金样例夹具全部合入 `main`。",
+      "acceptance": [
+        "M0 全部 9 条前置任务已合并至 `main` 且 CI 全绿",
+        "Part 1 能从 `openapi.json` 生成 TS 类型并在 MSW 下启动工作台",
+        "四方书面确认跨模块契约 A–E 无未决分歧，正式开启 M1 开发"
+      ]
+    },
+
+    {
+      "key": "M1-P2-1",
+      "milestone_code": "M1",
+      "title": "[Task] Part 2 / orchestrator: 实现纯函数状态机、乐观锁与两阶段版本确认",
+      "labels": ["part:2-orchestration", "contract", "priority:p0"],
+      "depends_on": ["M0-GATE", "M0-P2-2"],
+      "unblocks": ["M1-P2-3", "M1-P2-4"],
+      "suggested_branch": "feat/task-fsm-confirmations",
+      "suggested_pr_title": "feat(orchestrator): 实现任务状态机、乐观锁与两阶段版本确认",
+      "scope_doc": "docs/todos/part2-orchestration.md",
+      "directories": ["backend/src/reproagent/domain/", "backend/src/reproagent/application/"],
+      "requirements": ["FR-11", "FR-12", "FR-24"],
+      "summary": "实现确定性任务状态机转移纯函数、仓储乐观锁 `commit_transition(expected_revision)`，以及两阶段版本化人工确认（门禁 1 目标确认支持按钮与对话文本等价触发；门禁 2 方案包确认校验版本号与 `content_hash`）。",
+      "cooperation": "向 Part 1 与 Part 3 提供统一的确认校验错误码与状态跃迁语义；严禁绕过确认直接入队研究或执行。",
+      "acceptance": [
+        "状态机纯函数覆盖合法跃迁并坚决拒绝非法跃迁（如未确认目标直接进入 `RESEARCHING`）",
+        "版本哈希篡改或旧 `expected_revision` 提交被乐观锁拒绝",
+        "两阶段确认分别持久化不可变版本与 `Confirmation` 存根，单测覆盖全部核心分支"
+      ]
+    },
+    {
+      "key": "M1-P2-2",
+      "milestone_code": "M1",
+      "title": "[Task] Part 2 / storage: 实现 EventRepository 与原子发布 ArtifactStore",
+      "labels": ["part:2-orchestration", "priority:p0"],
+      "depends_on": ["M0-GATE", "M0-P2-2"],
+      "unblocks": ["M1-P2-3", "M1-P2-4", "M1-P3-2", "M1-P4-3"],
+      "suggested_branch": "feat/event-repo-artifact-store",
+      "suggested_pr_title": "feat(storage): 实现事件流仓储与原子发布本地工件库",
+      "scope_doc": "docs/todos/part2-orchestration.md",
+      "directories": ["backend/src/reproagent/infrastructure/storage/"],
+      "requirements": ["FR-20", "FR-24", "FR-31"],
+      "summary": "实现 Append-only `EventRepository`（单调递增 `seq` 与唯一 `event_id`）及 `ArtifactStore`（`var/tmp/` 临时写 → SHA-256 → `os.replace` 原子发布 → 写库索引，并提供按行/字节范围切片读取供 Agent 查阅）。",
+      "cooperation": "供 Part 3 `ContextBuilder` 下沉长日志/Diff，并供 Part 4 原子落盘 Baseline、Oracle、报告与复现包。",
+      "acceptance": [
+        "事件写入单调递增且支持按 `after_seq` 查询",
+        "工件发布采用临时文件 + SHA-256 + 原子重命名，模拟中途异常不产生半截脏索引",
+        "支持按 `artifact_id` 校验完整性与分页/区间切片读取，单测全部通过"
+      ]
+    },
+    {
+      "key": "M1-P2-3",
+      "milestone_code": "M1",
+      "title": "[Task] Part 2 / api: 实现核心任务 REST 接口、工件下载与基础 SSE 流",
+      "labels": ["part:2-orchestration", "contract", "priority:p0"],
+      "depends_on": ["M0-P2-3", "M1-P2-1", "M1-P2-2"],
+      "unblocks": ["M1-P1-5"],
+      "suggested_branch": "feat/core-task-api-sse",
+      "suggested_pr_title": "feat(api): 实现核心任务接口、工件下载与实时 SSE 事件流",
+      "scope_doc": "docs/todos/part2-orchestration.md",
+      "directories": ["backend/src/reproagent/api/", "docs/api.md"],
+      "requirements": ["FR-01", "FR-02", "FR-11", "FR-20", "FR-21", "FR-24"],
+      "summary": "实现任务 CRUD、对话消息发送与附件上传、URL 导入、目标/方案包两阶段确认、任务状态与报告查询、工件及复现包下载端点，以及实时 SSE 进度推送流。",
+      "cooperation": "交付后同步刷新 `openapi.json` 并通知 Part 1 切换真实接口联调（M1-P1-5）。",
+      "acceptance": [
+        "FastAPI TestClient 覆盖任务创建、附件上传、两阶段确认、报告读取与工件下载主链路",
+        "SSE 端点按统一信封实时推送事件并定期发送心跳",
+        "`docs/api.md` 与实际 OpenAPI 保持同步"
+      ]
+    },
+    {
+      "key": "M1-P2-4",
+      "milestone_code": "M1",
+      "title": "[Task] Part 2 / worker: 实现 SQLite 作业队列、心跳续租与 Worker 消费进程",
+      "labels": ["part:2-orchestration", "priority:p0"],
+      "depends_on": ["M1-P2-1", "M1-P2-2"],
+      "unblocks": ["M1-GATE"],
+      "suggested_branch": "feat/worker-job-queue",
+      "suggested_pr_title": "feat(worker): 实现 SQLite 租约作业队列与独立 Worker 进程",
+      "scope_doc": "docs/todos/part2-orchestration.md",
+      "directories": ["backend/src/reproagent/worker/", "backend/src/reproagent/infrastructure/storage/"],
+      "requirements": ["FR-21", "FR-24"],
+      "summary": "实现 `BEGIN IMMEDIATE` 原子领取 `jobs`、后台线程定期心跳续租（`lease_expires_at`），以及独立进程 `uv run python -m reproagent.worker` 按作业类型编排调用 Part 3 与 Part 4；内置 `FakeAgentRunner` 与 `FakeSandbox` 支持离线闭环测试。",
+      "cooperation": "M1 前半段用 Stub 跑通 API + Worker 联调；后半段接入 Part 3 真实 Agent 与 Part 4 真实 Docker/Verifier。",
+      "acceptance": [
+        "并发领取测试验证同一作业不会被两个 Worker 重复领取",
+        "心跳线程周期性延长 `lease_expires_at`，任务结束或异常时正确更新作业状态",
+        "Stub 模式下可端到端跑完 `CREATED -> COMPLETED` 全流程"
+      ]
+    },
+    {
+      "key": "M1-P1-1",
+      "milestone_code": "M1",
+      "title": "[Task] Part 1 / web: 实现任务总览页 UI-01（Dashboard）",
+      "labels": ["part:1-frontend", "priority:p0"],
+      "depends_on": ["M0-GATE", "M0-P1-2"],
+      "unblocks": ["M1-P1-5"],
+      "suggested_branch": "feat/web-dashboard-ui",
+      "suggested_pr_title": "feat(web): 实现任务总览页 UI-01",
+      "scope_doc": "docs/todos/part1-frontend.md",
+      "directories": ["apps/web/"],
+      "requirements": ["FR-21"],
+      "summary": "对齐 UI-01 原型实现 Dashboard 页面：顶部 4 指标卡（待确认 / 执行中 / 排队中 / 沙箱占用）、任务搜索与状态筛选表、以及按当前状态直达对应阶段的快捷操作入口。",
+      "cooperation": "先基于 MSW 桩开发；数据字段严格消费 Part 2 OpenAPI 定义。",
+      "acceptance": [
+        "支持按任务编号/名称搜索与按状态筛选，空态与加载态展示清晰",
+        "待确认任务突出展示“审阅目标/审阅方案”按钮并可跳转对应路由",
+        "`npm run build` 通过"
+      ]
+    },
+    {
+      "key": "M1-P1-2",
+      "milestone_code": "M1",
+      "title": "[Task] Part 1 / web: 实现目标对话与卡片页 UI-02（含按钮/对话等价确认）",
+      "labels": ["part:1-frontend", "priority:p0"],
+      "depends_on": ["M0-GATE", "M0-P1-2"],
+      "unblocks": ["M1-P1-5"],
+      "suggested_branch": "feat/web-task-chat-goal",
+      "suggested_pr_title": "feat(web): 实现目标澄清对话与目标卡片页 UI-02",
+      "scope_doc": "docs/todos/part1-frontend.md",
+      "directories": ["apps/web/"],
+      "requirements": ["FR-01", "FR-02", "FR-04", "FR-09", "FR-11", "FR-27"],
+      "summary": "对齐 UI-02 原型实现左右双栏：左栏支持对话流、URL 导入与样本/日志拖拽上传及即时发送状态反馈；右栏展示可编辑的 `Goal Card` 草稿（含 `confirmed`/`inferred`/`unknown` 标记与出处）、四维预算设置与“确认目标并开始研究”门禁。",
+      "cooperation": "确认交互同时支持右侧确认按钮与对话中明确文字确认（SRS 7.1），两者均同步固化目标版本状态。",
+      "acceptance": [
+        "支持文本、链接与文件附件提交，页面刷新后恢复草稿与对话记录",
+        "右侧目标卡片完整展示事实等级与出处，确认后锁定版本号并跳转/解锁研究页",
+        "`npm run build` 通过"
+      ]
+    },
+    {
+      "key": "M1-P1-3",
+      "milestone_code": "M1",
+      "title": "[Task] Part 1 / web: 实现研究与方案审阅页 UI-03（Research Workspace）",
+      "labels": ["part:1-frontend", "priority:p0"],
+      "depends_on": ["M0-GATE", "M0-P1-2"],
+      "unblocks": ["M1-P1-5"],
+      "suggested_branch": "feat/web-research-workspace",
+      "suggested_pr_title": "feat(web): 实现研究与方案审阅页 UI-03",
+      "scope_doc": "docs/todos/part1-frontend.md",
+      "directories": ["apps/web/"],
+      "requirements": ["FR-07", "FR-08", "FR-10", "FR-11", "FR-12"],
+      "summary": "对齐 UI-03 原型实现三栏布局：左栏展示外部证据来源与摘录，中栏支持候选方案对比与勾选（区分外部引用与 Agent 推导），右栏集中展示冻结 `Verification Oracle` 断言、环境、权限范围与预算，点击“确认资料包并开始实验”完成二次确认。",
+      "cooperation": "与 Part 3 核对候选方案差异点、出处链接及未找到方案（Not found）空态展示。",
+      "acceptance": [
+        "完整呈现证据来源、候选方案多选/单选与研究模式标识",
+        "右栏清晰列出冻结判据、网络/写入边界与预算，未勾选方案时禁止提交确认",
+        "`npm run build` 通过"
+      ]
+    },
+    {
+      "key": "M1-P1-4",
+      "milestone_code": "M1",
+      "title": "[Task] Part 1 / web: 实现执行监控页 UI-04（四阶段进度、实时日志与 Diff）",
+      "labels": ["part:1-frontend", "priority:p0"],
+      "depends_on": ["M0-GATE", "M0-P1-2"],
+      "unblocks": ["M1-P1-5"],
+      "suggested_branch": "feat/web-execution-monitor",
+      "suggested_pr_title": "feat(web): 实现沙箱执行监控页 UI-04",
+      "scope_doc": "docs/todos/part1-frontend.md",
+      "directories": ["apps/web/"],
+      "requirements": ["FR-18", "FR-21", "FR-22"],
+      "summary": "对齐 UI-04 原型实现执行监控室：顶部状态栏与基础暂停/取消操作、四阶段步进条（环境准备 → 基线复现 → 方案执行 → 独立验证）、实时终端日志与 Unified Diff 双栏、以及右侧 CPU/内存/剩余时限/Token/Worker 心跳面板。",
+      "cooperation": "消费 Part 2 SSE 实时流推送的阶段、日志、Diff 与资源心跳事件。",
+      "acceptance": [
+        "四阶段进度条与运行日志、文件变更实时同步更新，支持暂停滚动与基础关键字过滤",
+        "顶部“暂停/取消”按钮可触发对应接口并即时反馈状态变化",
+        "`npm run build` 通过"
+      ]
+    },
+    {
+      "key": "M1-P1-5",
+      "milestone_code": "M1",
+      "title": "[Task] Part 1 / web: 实现验证报告页 UI-05 并切换真实 API/SSE 全链路联调",
+      "labels": ["part:1-frontend", "priority:p0"],
+      "depends_on": ["M1-P1-1", "M1-P1-2", "M1-P1-3", "M1-P1-4", "M1-P2-3"],
+      "unblocks": ["M1-GATE"],
+      "suggested_branch": "feat/web-report-and-api-integration",
+      "suggested_pr_title": "feat(web): 实现验证报告页 UI-05 并完成真实后端联调",
+      "scope_doc": "docs/todos/part1-frontend.md",
+      "directories": ["apps/web/"],
+      "requirements": ["FR-19", "FR-20", "FR-24"],
+      "summary": "对齐 UI-05 原型实现验证报告页（5 种结论徽章、环境准备/基线复现/独立验证三段式判断、适用条件与未验证范围、基线 vs 修复断言对比表、单工件与复现包 `.zip` 下载），并将 UI-01~UI-05 全面切换至 Part 2 真实 API 与 SSE 联调。",
+      "cooperation": "依赖 Part 2 M1-P2-3 提供真实 API/SSE，并与 Part 4 核对报告 JSON 与复现包下载流。",
+      "acceptance": [
+        "报告页准确渲染 `VERIFIED_CONDITIONAL`、`NOT_REPRODUCED`、`REPRODUCED_UNRESOLVED`、`INCONCLUSIVE`、`ENVIRONMENT_UNSUPPORTED` 五态及对比表",
+        "全 5 页在真实后端下联调通过，刷新页面不丢失任务与确认状态",
+        "`npm run build` 通过"
+      ]
+    },
+    {
+      "key": "M1-P3-1",
+      "milestone_code": "M1",
+      "title": "[Task] Part 3 / agent: 实现 ResearchAgent 澄清对话、基础社区检索与 Oracle/方案包草案",
+      "labels": ["part:3-agent-mcp", "priority:p0"],
+      "depends_on": ["M0-GATE", "M0-P3-1", "M0-P3-2"],
+      "unblocks": ["M1-GATE"],
+      "suggested_branch": "feat/research-agent-mvp",
+      "suggested_pr_title": "feat(agent): 实现 ResearchAgent 澄清检索与方案包草案生成",
+      "scope_doc": "docs/todos/part3-agent-mcp.md",
+      "directories": ["backend/src/reproagent/application/agents/", "backend/src/reproagent/infrastructure/search/"],
+      "requirements": ["FR-02", "FR-04", "FR-05", "FR-06", "FR-07", "FR-09"],
+      "summary": "实现 `ResearchRunner` 协议：澄清阶段解析报错/链接/附件、追问缺失条件并输出带事实等级的 `GoalCard` 草稿（支持识别对话确认意图）；研究阶段调用 `research-mcp` 检索公开页面，提炼候选方案与可执行 `VerificationOracle` 测试脚本及 `IssuePackage` 草案。",
+      "cooperation": "接入 Part 2 Worker 并通过事件回调输出检索进度与出处；产出结构化 `IssuePackage` 须满足 Part 4 `BaselineRunner` 与 `OracleFreezer` 输入规范。",
+      "acceptance": [
+        "针对 `pandas CSV Int64` 案例可在 2~3 轮对话内生成完整合法的 `GoalCard` 与含可执行断言的 `IssuePackage`",
+        "检索失败或无可用方案时明确返回失败提示或 Not found，不编造出处",
+        "包含离线 Mock 单测与真实 LLM 冒烟记录"
+      ]
+    },
+    {
+      "key": "M1-P3-2",
+      "milestone_code": "M1",
+      "title": "[Task] Part 3 / agent: 实现 ExecutionAgent 受控修补与基础 ContextBuilder 工件下沉",
+      "labels": ["part:3-agent-mcp", "priority:p0"],
+      "depends_on": ["M0-GATE", "M0-P3-1", "M1-P2-2"],
+      "unblocks": ["M1-GATE"],
+      "suggested_branch": "feat/execution-agent-context",
+      "suggested_pr_title": "feat(agent): 实现 ExecutionAgent 受控修补与分层记忆下沉",
+      "scope_doc": "docs/todos/part3-agent-mcp.md",
+      "directories": ["backend/src/reproagent/application/agents/"],
+      "requirements": ["FR-18"],
+      "summary": "实现 `ExecutionRunner` 协议与基础 `ContextBuilder`：仅在锁定 `IssuePackage` 授权范围内调用 `execution-mcp` 完成依赖与代码修补；超过阈值的终端日志与 Diff 自动写入 Part 2 `ArtifactStore`，模型上下文仅保留摘要与 `artifact_id` 引用。",
+      "cooperation": "依赖 Part 2 `ArtifactStore`（M1-P2-2）下沉工件，并与 M1-P3-3 `ToolGateway` 协同操作沙箱。",
+      "acceptance": [
+        "`ContextBuilder` 自动将超阈值输出落盘为工件并返回头尾摘要 + `artifact_id`",
+        "`ExecutionAgent` 严格遵守 `execution_scope`，不修改冻结测试脚本，可输出有效修补快照",
+        "离线 Mock 单元测试通过"
+      ]
+    },
+    {
+      "key": "M1-P3-3",
+      "milestone_code": "M1",
+      "title": "[Task] Part 3 / gateway: 实现基础 ToolGateway 与 PolicyGuard 并接入 SandboxProvider",
+      "labels": ["part:3-agent-mcp", "priority:p0"],
+      "depends_on": ["M0-GATE", "M0-P3-2", "M1-P4-1"],
+      "unblocks": ["M1-GATE"],
+      "suggested_branch": "feat/tool-gateway-base",
+      "suggested_pr_title": "feat(gateway): 实现基础 ToolGateway 权限校验并接入真实沙箱",
+      "scope_doc": "docs/todos/part3-agent-mcp.md",
+      "directories": ["backend/src/reproagent/application/agents/", "backend/src/reproagent/infrastructure/mcp/"],
+      "requirements": ["FR-18", "FR-32"],
+      "summary": "实现 `ToolGateway` 与基础 `PolicyGuard`，拦截全部 MCP 工具调用：隔离 Research/Execution 角色权限、执行路径白名单规范化校验、记录工具审计事件，并将 `execution-mcp` 接入 Part 4 真实 `DockerSandboxProvider`。",
+      "cooperation": "严格遵守契约 C，仅通过 `SandboxProvider` 协议调用 Part 4（M1-P4-1），不直接引入 Docker 依赖。",
+      "acceptance": [
+        "Research 角色调用写/执行工具被直接拒绝，Execution 角色越出工作区路径被拦截",
+        "每次工具调用均向事件流写入脱敏审计记录",
+        "接入 `DockerSandboxProvider` 后可稳定读写文件、应用补丁与执行命令"
+      ]
+    },
+    {
+      "key": "M1-P4-1",
+      "milestone_code": "M1",
+      "title": "[Task] Part 4 / sandbox: 实现主机体检与 DockerSandboxProvider 完整生命周期",
+      "labels": ["part:4-sandbox-verifier", "priority:p0"],
+      "depends_on": ["M0-GATE", "M0-P4-1"],
+      "unblocks": ["M1-P3-3", "M1-P4-2"],
+      "suggested_branch": "feat/docker-sandbox-provider",
+      "suggested_pr_title": "feat(sandbox): 实现主机资源体检与 DockerSandboxProvider",
+      "scope_doc": "docs/todos/part4-sandbox-verifier.md",
+      "directories": ["backend/src/reproagent/infrastructure/sandbox/"],
+      "requirements": ["FR-13", "FR-14", "FR-15"],
+      "summary": "实现 `HostPreflightChecker`（核验 Docker Daemon 及主机 CPU/内存/磁盘）与 `DockerSandboxProvider` 完整实现：唯一 ID、状态机、非特权隔离、分阶段断网、快照克隆、`git diff` 补丁导出与实时资源采样。",
+      "cooperation": "实现 Part 2 `domain/ports.py` 的 `SandboxProvider` 协议，向 Part 3 `ToolGateway` 与本模块 `Verifier` 提供统一能力。",
+      "acceptance": [
+        "资源不足或 Docker 不可用时返回明确原因，支持触发 `ENVIRONMENT_UNSUPPORTED`",
+        "完整覆盖 `CREATING -> READY -> ACTIVE -> STOPPED/EXPIRED -> DESTROYED` 生命周期与资源采样",
+        "支持从同一快照克隆多个相互隔离的容器工作区并准确导出 `changes.patch`"
+      ]
+    },
+    {
+      "key": "M1-P4-2",
+      "milestone_code": "M1",
+      "title": "[Task] Part 4 / verifier: 实现 BaselineRunner、OracleFreezer 与只读 IndependentVerifier",
+      "labels": ["part:4-sandbox-verifier", "priority:p0"],
+      "depends_on": ["M0-P4-2", "M1-P4-1"],
+      "unblocks": ["M1-P4-3"],
+      "suggested_branch": "feat/baseline-readonly-verifier",
+      "suggested_pr_title": "feat(verifier): 实现故障基线冻结与独立只读验证裁判",
+      "scope_doc": "docs/todos/part4-sandbox-verifier.md",
+      "directories": ["backend/src/reproagent/application/verification/"],
+      "requirements": ["FR-16", "FR-17", "FR-19"],
+      "summary": "实现核心可信评测管线：`BaselineRunner`（先证有病并冻结基线，未复现判 `NOT_REPRODUCED`）、`OracleFreezer`（执行前固化测试套件并算 `bundle_hash`）与 `IndependentVerifier`（全新验证容器 `:ro` 只读挂载冻结 Oracle、防篡改复核与 5 态三段式裁决）。",
+      "cooperation": "实现 `VerificationRunner` 协议供 Part 2 Worker 调度，并使用 M0-P4-2 黄金夹具做离线 CLI 端到端自测。",
+      "acceptance": [
+        "原始故障未复现时直接返回 `NOT_REPRODUCED` 且不进入方案修复",
+        "独立验证容器内以只读卷挂载冻结 Oracle，复核 `bundle_hash` 一致后执行断言与回归测试",
+        "输出结构化 `VerificationResult`，明确区分环境准备、基线复现与修复验证三段判断及适用条件"
+      ]
+    },
+    {
+      "key": "M1-P4-3",
+      "milestone_code": "M1",
+      "title": "[Task] Part 4 / report: 实现 ReportBuilder 与自包含本地复现包打包器",
+      "labels": ["part:4-sandbox-verifier", "priority:p0"],
+      "depends_on": ["M1-P4-2", "M1-P2-2"],
+      "unblocks": ["M1-GATE"],
+      "suggested_branch": "feat/report-and-repro-packager",
+      "suggested_pr_title": "feat(report): 实现验证报告构建与自包含复现包打包",
+      "scope_doc": "docs/todos/part4-sandbox-verifier.md",
+      "directories": ["backend/src/reproagent/application/verification/"],
+      "requirements": ["FR-20", "FR-30"],
+      "summary": "实现 `ReportBuilder`（整合基线日志、补丁 Diff、逐项断言对比表与三段式结论）与 `ReproductionPackager`（产出脱敏 `run-manifest.json`、环境配置、补丁、Oracle 测试与一键重演脚本的 `.zip` 复现包），通过 Part 2 `ArtifactStore` 原子发布。",
+      "cooperation": "依赖 Part 2 `ArtifactStore`（M1-P2-2）持久化报告与复现包，确保 Part 1 UI-05 可直接渲染与下载。",
+      "acceptance": [
+        "生成的 `run-manifest.json` 完整记录镜像、依赖、补丁、Oracle 哈希与适用边界，无宿主机敏感路径或密钥",
+        "导出的 `.zip` 复现包在干净目录解压后可独立重演并复现一致验证结果",
+        "通过独立 CLI 驱动跑通 `pandas CSV Int64` 案例从 Baseline 到 `.zip` 输出全流程"
+      ]
+    },
+    {
+      "key": "M1-GATE",
+      "milestone_code": "M1",
+      "title": "[Task] 【关口】M1 pandas CSV Int64 四方端到端闭环验收",
+      "labels": ["cross-module", "gate", "priority:p0"],
+      "depends_on": ["M1-P1-5", "M1-P2-4", "M1-P3-1", "M1-P3-2", "M1-P3-3", "M1-P4-3"],
+      "unblocks": ["M2-P1", "M2-P2", "M2-P3", "M2-P4"],
+      "suggested_branch": "docs/m1-e2e-verification",
+      "suggested_pr_title": "docs: 记录 M1 端到端闭环验收结果并复盘 M2 拆解",
+      "scope_doc": "docs/work-division-and-contracts.md",
+      "directories": ["docs/"],
+      "requirements": ["FR-01", "FR-11", "FR-16", "FR-19", "FR-20"],
+      "summary": "四部分联合启动完整本地栈（Web + FastAPI + Worker + Docker + Agent），围绕 `pandas CSV Int64` 黄金案例执行一次真实端到端演示验收，并根据联调发现展开 M2 细粒度子 Issue。",
+      "cooperation": "四部分全员参与联调录屏与问题归因，任何跨模块契约微调均在进入 M2 前收口。",
+      "acceptance": [
+        "浏览器提交 `sample.csv` 与报错描述 → 澄清并确认 GoalCard → Research 生成方案与 Oracle → 确认 IssuePackage → Docker 复现基线并修复 → 独立只读容器产出 `VERIFIED_CONDITIONAL`",
+        "前端下载复现包并在干净环境中独立重演通过",
+        "评审并展开 M2 细粒度可执行子 Issue"
+      ]
+    },
+
+    {
+      "key": "M2-P1",
+      "milestone_code": "M2",
+      "title": "[Task] M2 追踪 - Part 1: UI-06 设置页、HITL 弹窗、历史分页与 SSE 断线补拉",
+      "labels": ["part:1-frontend", "priority:p0"],
+      "depends_on": ["M1-GATE"],
+      "unblocks": ["M2-GATE"],
+      "suggested_branch": "feat/web-m2-resilience",
+      "suggested_pr_title": "feat(web): 完善设置页、HITL 审批与断线增量同步",
+      "scope_doc": "docs/todos/part1-frontend.md",
+      "directories": ["apps/web/"],
+      "requirements": ["FR-22", "FR-25", "FR-26", "FR-28", "FR-29", "FR-30", "FR-31", "FR-33"],
+      "summary": "M2 阶段 Part 1 追踪父单（M1 复盘后拆分为细粒度子 Issue）：交付 UI-06 资源与模型配置、HITL 审批抽屉、首次外发提示、长日志虚拟滚动与历史分页、SSE 断线游标补拉幂等去重、账单明细与重跑历史对比。",
+      "cooperation": "与 Part 2 对齐分页/补拉/HITL/设置接口，与 Part 4 对齐沙箱停止/释放实时反馈。",
+      "acceptance": [
+        "完成 `docs/todos/part1-frontend.md` 中 M2 全部实施清单",
+        "断网/刷新页面后 SSE 增量补拉 0 丢事件、0 重复渲染",
+        "`npm run build` 与关键交互测试通过"
+      ]
+    },
+    {
+      "key": "M2-P2",
+      "milestone_code": "M2",
+      "title": "[Task] M2 追踪 - Part 2: 四维预算熔断、保留策略、断点恢复与分页同步",
+      "labels": ["part:2-orchestration", "priority:p0"],
+      "depends_on": ["M1-GATE"],
+      "unblocks": ["M2-GATE"],
+      "suggested_branch": "feat/orchestrator-m2-resilience",
+      "suggested_pr_title": "feat(orchestrator): 补齐预算熔断、崩溃恢复与分页增量同步",
+      "scope_doc": "docs/todos/part2-orchestration.md",
+      "directories": ["backend/src/reproagent/application/", "backend/src/reproagent/api/", "backend/src/reproagent/infrastructure/storage/"],
+      "requirements": ["FR-22", "FR-23", "FR-24", "FR-25", "FR-26", "FR-27", "FR-28", "FR-29", "FR-30", "FR-31"],
+      "summary": "M2 阶段 Part 2 追踪父单（M1 复盘后拆分为细粒度子 Issue）：交付四维预算预留与账单耗时统计、暂停/恢复/取消与保留策略、Worker 崩溃断点对齐（`operation_id`）、阻塞回流研究、重跑克隆、以及历史事件分页与 SSE 游标补拉。",
+      "cooperation": "与 Part 3 联调预算与审批桥接，与 Part 4 联调三进程 SQLite WAL 租约与取消协同。",
+      "acceptance": [
+        "完成 `docs/todos/part2-orchestration.md` 中 M2 全部实施清单",
+        "三进程并发写 SQLite 无锁超时，预算超额熔断与崩溃恢复均通过自动化测试"
+      ]
+    },
+    {
+      "key": "M2-P3",
+      "milestone_code": "M2",
+      "title": "[Task] M2 追踪 - Part 3: PolicyGuard 全鉴权、OWASP LLM01 防护、双模式去重与审批联动",
+      "labels": ["part:3-agent-mcp", "priority:p0"],
+      "depends_on": ["M1-GATE"],
+      "unblocks": ["M2-GATE"],
+      "suggested_branch": "feat/agent-m2-security",
+      "suggested_pr_title": "feat(gateway): 加固全量权限校验、注入防护与双模式去重",
+      "scope_doc": "docs/todos/part3-agent-mcp.md",
+      "directories": ["backend/src/reproagent/application/agents/", "backend/src/reproagent/infrastructure/"],
+      "requirements": ["FR-06", "FR-08", "FR-10", "FR-23", "FR-26", "FR-27", "FR-32", "FR-33"],
+      "summary": "M2 阶段 Part 3 追踪父单（M1 复盘后拆分为细粒度子 Issue）：交付 `PolicyGuard` 四道实时闸门、OWASP LLM01 不可信数据隔离、多源方案语义去重与指定/自动双模式、执行阻塞有界补充研究、Context Compaction、预算结算与 Codex 双向审批联动。",
+      "cooperation": "与 Part 2 联调 `BudgetLedger` / `ApprovalBridge`，与 Part 4 联合完成安全对抗演练。",
+      "acceptance": [
+        "完成 `docs/todos/part3-agent-mcp.md` 中 M2 全部实施清单",
+        "越权路径、测试目录写保护、高危命令与间接提示词注入对抗测试全部拦截通过"
+      ]
+    },
+    {
+      "key": "M2-P4",
+      "milestone_code": "M2",
+      "title": "[Task] M2 追踪 - Part 4: Resource Supervisor 看门狗、配额隔离、3 黄金案例与对抗测试",
+      "labels": ["part:4-sandbox-verifier", "priority:p0"],
+      "depends_on": ["M1-GATE"],
+      "unblocks": ["M2-GATE"],
+      "suggested_branch": "feat/supervisor-and-adversarial-e2e",
+      "suggested_pr_title": "feat(supervisor): 实现带外资源守护、缓存配额与安全对抗测试集",
+      "scope_doc": "docs/todos/part4-sandbox-verifier.md",
+      "directories": ["backend/src/reproagent/supervisor/", "backend/src/reproagent/infrastructure/sandbox/", "tests/e2e_cases/"],
+      "requirements": ["FR-17", "FR-19", "FR-22", "FR-25"],
+      "summary": "M2 阶段 Part 4 追踪父单（M1 复盘后拆分为细粒度子 Issue）：交付独立 `Resource Supervisor` 进程、默认并发 `1` 配额排队与依赖缓存、补齐 NumPy/OpenCV 与编码/配置黄金案例，以及篡改断言/越权沙箱/强杀 Worker 三大对抗测试。",
+      "cooperation": "与 Part 2 联调三进程租约与取消协同，与 Part 1 联调 UI-06 沙箱停止与清理记录展示。",
+      "acceptance": [
+        "完成 `docs/todos/part4-sandbox-verifier.md` 中 M2 全部实施清单",
+        "杀 Worker 后 15 秒内 Supervisor 回收容器无残留；3 黄金案例与 3 对抗用例全部通过"
+      ]
+    },
+    {
+      "key": "M2-GATE",
+      "milestone_code": "M2",
+      "title": "[Task] 【关口】M2 安全对抗、预算熔断与强杀崩溃恢复演练",
+      "labels": ["cross-module", "gate", "priority:p0"],
+      "depends_on": ["M2-P1", "M2-P2", "M2-P3", "M2-P4"],
+      "unblocks": ["M3-P1", "M3-P2", "M3-P3", "M3-P4"],
+      "suggested_branch": "docs/m2-resilience-drill",
+      "suggested_pr_title": "docs: 记录 M2 安全对抗与崩溃恢复演练验收报告",
+      "scope_doc": "docs/work-division-and-contracts.md",
+      "directories": ["docs/"],
+      "requirements": ["FR-19", "FR-22", "FR-24", "FR-27", "FR-31", "FR-32"],
+      "summary": "执行 M2 四方联合破坏性演练，验证防作弊验证、预算熔断、沙箱隔离、断线补拉与强杀 Worker 恢复均达到设计目标，并评审展开 M3 子 Issue。",
+      "cooperation": "四部分成员共同执行演练并留存验证日志作为 Part III 实验证据。",
+      "acceptance": [
+        "“篡改测试断言”“越权路径/外网访问”“执行中 SIGKILL 杀 Worker”“预算耗尽挂起”“页面断网刷新对齐”五项演练全部通过",
+        "评审并展开 M3 细粒度可执行子 Issue"
+      ]
+    },
+
+    {
+      "key": "M3-P1",
+      "milestone_code": "M3",
+      "title": "[Task] M3 追踪 - Part 1: 浏览器插件 MV3、Tauri 2 桌面/移动端与跨浏览器回归",
+      "labels": ["part:1-frontend", "priority:p1"],
+      "depends_on": ["M2-GATE"],
+      "unblocks": ["M3-GATE"],
+      "suggested_branch": "feat/extension-and-tauri-clients",
+      "suggested_pr_title": "feat(ext): 交付浏览器插件与 Tauri 2 多端封装",
+      "scope_doc": "docs/todos/part1-frontend.md",
+      "directories": ["apps/extension/", "apps/tauri/", "apps/web/"],
+      "requirements": ["FR-03"],
+      "summary": "M3 阶段 Part 1 追踪父单：交付 Chrome/Edge MV3 浏览器插件（一键导入 GitHub/SO 帖子与选中内容）、Tauri 2 桌面及移动端单列响应式封装（UI-07~UI-09）与跨浏览器可用性核验。",
+      "cooperation": "与 Part 2 联调插件导入 CORS 与远程 HTTPS Bearer Token 鉴权。",
+      "acceptance": [
+        "完成 `docs/todos/part1-frontend.md` 中 M3 全部实施清单",
+        "浏览器插件与 Tauri 客户端均可连接后端跑通任务流程"
+      ]
+    },
+    {
+      "key": "M3-P2",
+      "milestone_code": "M3",
+      "title": "[Task] M3 追踪 - Part 2: 远程接入鉴权、CI 契约门禁升级与文档收口",
+      "labels": ["part:2-orchestration", "priority:p1"],
+      "depends_on": ["M2-GATE"],
+      "unblocks": ["M3-GATE"],
+      "suggested_branch": "feat/remote-auth-and-ci",
+      "suggested_pr_title": "feat(api): 补齐远程访问鉴权并升级后端 CI 门禁",
+      "scope_doc": "docs/todos/part2-orchestration.md",
+      "directories": ["backend/src/reproagent/api/", ".github/workflows/", "docs/"],
+      "requirements": ["FR-33"],
+      "summary": "M3 阶段 Part 2 追踪父单：补齐面向反向代理 HTTPS 远程接入的 Bearer Token 鉴权、升级 CI 增加后端 `pytest` 与 OpenAPI 漂移校验，并完成正式文档终版收口。",
+      "cooperation": "与 Part 1 联调远程鉴权，与 Part 4 整合三进程启动说明。",
+      "acceptance": [
+        "完成 `docs/todos/part2-orchestration.md` 中 M3 全部实施清单",
+        "CI 覆盖前端构建、后端单测与 OpenAPI 契约检查且全绿"
+      ]
+    },
+    {
+      "key": "M3-P3",
+      "milestone_code": "M3",
+      "title": "[Task] M3 追踪 - Part 3: 多案例 Prompt 调优、双模型切换核验与离线单测补全",
+      "labels": ["part:3-agent-mcp", "priority:p1"],
+      "depends_on": ["M2-GATE"],
+      "unblocks": ["M3-GATE"],
+      "suggested_branch": "refactor/agent-m3-tuning",
+      "suggested_pr_title": "refactor(agent): 调优多案例执行稳定性并补全离线单测",
+      "scope_doc": "docs/todos/part3-agent-mcp.md",
+      "directories": ["backend/src/reproagent/application/agents/", "backend/src/reproagent/infrastructure/"],
+      "requirements": ["FR-26", "FR-28"],
+      "summary": "M3 阶段 Part 3 追踪父单：围绕 3+ 代表性故障调优 Research/Execution 收敛率与 Oracle 可执行率、实测双模型热切换与计量精度，并补齐离线 CI 单测。",
+      "cooperation": "配合 Part 4 完成全量基准评测与失败归因分析。",
+      "acceptance": [
+        "完成 `docs/todos/part3-agent-mcp.md` 中 M3 全部实施清单",
+        "离线 Agent/Gateway 单测纳入 CI 且全绿"
+      ]
+    },
+    {
+      "key": "M3-P4",
+      "milestone_code": "M3",
+      "title": "[Task] M3 追踪 - Part 4: 全量基准评测、三进程一键启动脚本与复现包抽检",
+      "labels": ["part:4-sandbox-verifier", "priority:p1"],
+      "depends_on": ["M2-GATE"],
+      "unblocks": ["M3-GATE"],
+      "suggested_branch": "test/m3-benchmark-eval",
+      "suggested_pr_title": "test(e2e): 完成全量端到端基准评测与三进程一键启动脚本",
+      "scope_doc": "docs/todos/part4-sandbox-verifier.md",
+      "directories": ["tests/e2e_cases/", "scripts/", "docs/development.md"],
+      "requirements": ["FR-20", "FR-30"],
+      "summary": "M3 阶段 Part 4 追踪父单：执行全量端到端基准评测（统计成功率、人工介入次数、下载/调度耗时、镜像缓存加速比与成本）、交付三进程一键启动脚本并抽检导出复现包。",
+      "cooperation": "汇总四方指标产出 Part III 验收与答辩所需客观评测数据。",
+      "acceptance": [
+        "完成 `docs/todos/part4-sandbox-verifier.md` 中 M3 全部实施清单",
+        "一键启动脚本可在干净 Linux / WSL 环境拉起全套三进程服务"
+      ]
+    },
+    {
+      "key": "M3-GATE",
+      "milestone_code": "M3",
+      "title": "[Task] 【关口】M3 多端验收、全量基准评测与最终交付",
+      "labels": ["cross-module", "gate", "priority:p1"],
+      "depends_on": ["M3-P1", "M3-P2", "M3-P3", "M3-P4"],
+      "unblocks": [],
+      "suggested_branch": "docs/m3-final-acceptance",
+      "suggested_pr_title": "docs: 完成 M3 最终验收与交付文档收口",
+      "scope_doc": "docs/work-division-and-contracts.md",
+      "directories": ["docs/"],
+      "requirements": ["FR-03", "FR-20"],
+      "summary": "四部分联合完成多端演示、全量基准回归与文档检查，确认代码仓库、CI 与实验验收证据全部就绪。",
+      "cooperation": "四部分全员核对最终交付清单并完成演示彩排。",
+      "acceptance": [
+        "Web、浏览器插件、Tauri 端均可完成核心演示流程",
+        "全量基准指标、复现包抽检结果与最终文档全部归档，CI 全绿"
+      ]
+    }
+  ]
+}
