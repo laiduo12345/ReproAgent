@@ -1,0 +1,18 @@
+# Local settings and run artifacts
+.env
+.env.*
+!.env.example
+/var/
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+
+# Web and build outputs
+node_modules/
+dist/
+*.tsbuildinfo
