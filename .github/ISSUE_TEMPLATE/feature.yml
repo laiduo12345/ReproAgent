@@ -1,0 +1,19 @@
+name: 功能建议
+description: 提出新功能或用户体验改进
+title: '[Feature] '
+labels: [enhancement]
+body:
+  - type: textarea
+    id: use-case
+    attributes:
+      label: 使用场景
+      description: 说明谁在什么情况下遇到了什么问题。
+    validations:
+      required: true
+  - type: textarea
+    id: expected-behavior
+    attributes:
+      label: 期望行为和验收条件
+      description: 描述希望如何操作、得到什么结果，以及如何验证。
+    validations:
+      required: true

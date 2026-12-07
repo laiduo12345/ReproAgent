@@ -1,0 +1,20 @@
+# 系统架构
+
+## 当前结构
+
+React 工作台通过 `/api/health` 检查 FastAPI 进程是否可达。Web 入口位于 `apps/web/`，后端入口位于 `backend/src/reproagent/api/main.py`。
+
+## 规划中的模块
+
+课程设计以单机部署为目标。用户确认复现目标后，后台任务整理技术讨论中的候选修复、在隔离容器中复现和测试，并输出验证报告和复现包。
+
+| 目录 | 规划职责 |
+| --- | --- |
+| `apps/extension/` | 从用户主动选择的讨论页面发起任务 |
+| `apps/tauri/` | Windows 桌面和移动客户端，共用后端 API |
+| `backend/src/reproagent/api/` | 提供任务 REST 接口和 SSE 进度事件 |
+| `backend/src/reproagent/domain/` | 定义任务状态、实验模型和验收标准 |
+| `backend/src/reproagent/application/` | 编排研究、实验、验证和报告 |
+| `backend/src/reproagent/infrastructure/` | 适配 SQLite、本地工件、Docker、Codex App Server 和 MCP |
+| `backend/src/reproagent/worker/` | 作为独立进程消费任务并执行实验 |
+| `backend/src/reproagent/supervisor/` | 作为独立进程监控资源并回收超时实验 |
