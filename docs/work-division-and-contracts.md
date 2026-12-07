@@ -57,7 +57,7 @@ flowchart LR
   - 实现 6 大 Web 核心页面（Dashboard、Task Chat & Goal Card、Research Workspace、Execution Monitor、Verification Report、Resources & Model Settings）及 HITL 决策弹窗、历史事件分页 + SSE 断线补拉去重、首次外发提示；
   - M3 扩展 `apps/extension`（MV3 一键导入帖子/选中内容）与 `apps/tauri`（Tauri 2 桌面及移动端单列响应式封装，支持远程 HTTPS 鉴权接入）。
 - **Part 2（领域核心、任务编排与控制平面）**：
-  - 定义 `domain/` 不可变版本实体与三维正交状态（任务主状态含 `waiting_reason`、Run 状态、Sandbox 状态、5 种 `VerificationVerdict`）；
+  - 维护 `domain/` 不可变版本实体、任务主状态（含 `waiting_reason`）与三维正交状态（Run 状态、Sandbox 状态、5 种 `VerificationVerdict`）；
   - 实现纯函数状态机 + 乐观锁 `commit_transition(expected_revision)`、两阶段版本/哈希绑定校验、四维预算预留与账单统计、基于 `operation_id` 的断点恢复协调；
   - 实现 SQLite WAL 仓储/作业队列表与 `ArtifactStore`（临时写入 → SHA-256 → `os.replace` 原子发布 → 写库索引）；
   - 提供完整 FastAPI REST、SSE 增量流与独立 `worker` 消费/心跳进程。
@@ -84,27 +84,31 @@ flowchart LR
 - 并行方式：Part 1 基于 MSW 模拟 REST 与 SSE，独立完成全部页面开发。
 
 ### 契约 B：编排器与智能体运行时（Part 2 ↔ Part 3）
-- 载体：`backend/src/reproagent/domain/ports.py` 中定义的 Python `Protocol`：
-  - `ResearchRunner`（澄清回合 / 有界研究 / 阻塞补充）
-  - `ExecutionRunner`（单个 `SolutionAttempt` 受控执行）
-  - `BudgetLedger`（`reserve` / `settle` / 熔断异常）
-  - `ArtifactStore`（原子写入 / 切片读取）
-  - `ApprovalBridge`（将 Codex Approval / 越界请求转为编排器 `WAITING_USER` 挂起与恢复）
-- 边界铁律：**Part 3 不直接修改任务主状态表**；Part 2 用 `FakeAgentRunner` 独立验证状态机与 API。
+
+九个异步端口与失败类型定义在 [ports.py](../backend/src/reproagent/domain/ports.py)。`RunContext` 提供任务 ID、运行 ID 和事件回调。编排器拥有任务状态和事件持久化。
+
+- `ResearchRunner` 的 `clarify`、`research`、`research_blocker` 分别返回事实更新、研究草案和补充研究结果。`ExecutionRunner.run_attempt` 接收正式方案包与已分配工作区的单次尝试，返回尝试结果及可选的阻塞证据。
+- `BudgetLedger.reserve` 按操作 ID 预留预算，`settle` 按预留 ID 结算，预算耗尽时抛出 `BudgetExceeded`。时间统一用毫秒，金额用美元百万分之一整数。
+- `ArtifactStore.publish` 接收字节流并返回带 SHA-256 与大小的 `ArtifactRef`。`read_slice` 采用从零开始、终点不含的区间，单位为字节或行。完整文件可通过 `iter_bytes` 流式读取，也可用 `verify_integrity` 核对工件摘要。
+- `ApprovalBridge.request_approval` 通过稳定的请求 ID 获取人工决定，由编排器管理挂起与恢复。超出已确认方案的预算或执行边界时，编排器仍需固化并确认新版本。
 
 ### 契约 C：工具网关与沙箱运行时（Part 3 ↔ Part 4）
-- 载体：`domain/ports.py` 中的 `SandboxProvider` 原子原语（`exec_cmd`、`read_file`、`write_file`/`apply_patch`、`list_files`、`export_diff`）。
-- 边界铁律：**严禁 `ExecutionAgent` 或 MCP Server 直接调用 Docker SDK**，所有沙箱操作必须穿过 `ToolGateway -> PolicyGuard -> SandboxProvider`。
+
+- `ToolGateway` 经 `PolicyGuard` 调用 `SandboxProvider` 的 `exec_cmd`、`read_file`、`write_file`、`apply_patch`、`list_files`、`export_diff`。`exec_cmd` 支持异步输出回调，命令结束时返回退出码、输出预览及截断标记，超时抛出 `SandboxTimeout`。
+- Worker、Verifier 和 Supervisor 使用同一端口的生命周期能力，包括创建、断网、快照与克隆、只读挂载、资源采样、停止与销毁。Agent 和 MCP 工具通过前述原语接入。
 
 ### 契约 D：执行调度、验证与带外守护（Part 2 ↔ Part 4）
-- 载体：
-  - `domain/ports.py` 中的 `VerificationRunner`（`run_baseline`、`verify_attempt`）与 `ReportBuilder` / `ReproductionPackager`；
-  - SQLite 共享表契约（`jobs` 租约与心跳、`sandboxes` 生命周期与 TTL、任务取消标记）。
-- 边界铁律：`Resource Supervisor` 仅通过 SQLite 状态与 Docker Engine 协同，不与 `API` 或 `Worker` 共享进程内存。
+
+- `VerificationRunner.run_baseline` 在无法进入修复阶段时返回终止裁决，此时可以没有 `SolutionAttempt`。`verify_attempt` 产出环境准备、基线复现、修复验证三个阶段的结果及适用边界。
+- `ReportBuilder.build_report` 与 `ReproductionPackager.build_package` 分别返回已发布的结构化报告和复现压缩包引用。打包输入包含 `RunManifest` 及对应报告的工件引用。
+- SQLite 共享表承载 `jobs` 租约、心跳，`sandboxes` 生命周期、TTL 和取消标记。`Resource Supervisor` 通过 SQLite 状态和沙箱端口带外协调。
 
 ### 契约 E：全局共享领域契约（全体，Part 2 维护）
-- 载体：`backend/src/reproagent/domain/models.py` 与 `enums.py`（`GoalCardVersion`、`IssuePackageVersion`、`VerificationOracle`、`VerificationResult`、`RunManifest` 及三维正交枚举）。
-- 变更规则：破坏性字段变更须独立提交 PR，并由至少 1 名下游模块成员 Review 后合并。
+
+- [enums.py](../backend/src/reproagent/domain/enums.py) 是序列化值的来源。`WAITING_USER` 必须提供原因。Run 状态、Sandbox 状态和 Verification 裁决独立记录。
+- [models.py](../backend/src/reproagent/domain/models.py) 的版本化模型通过 `freeze()` 生成摘要，通过 `model_validate` 或 `model_validate_json` 读取并复核已保存的摘要。v1 规范化使用键排序、紧凑 UTF-8 JSON 和 SHA-256，保留业务数组顺序，拒绝非有限数。进入模型的时间统一为 UTC。目标和方案的 `content_hash` 排除自身和顶层创建时间，绑定版本标识与授权内容。Oracle 的 `bundle_hash` 绑定按相对路径排列的测试文件及其工件摘要和断言，Verifier 负责复核实际文件。
+- 方案确认一次提交已审阅草稿的版本号、摘要及选择。后端校验后固化正式方案包，`Confirmation` 绑定正式版本的任务、类型、对象 ID、版本号与摘要。HTTP 请求形状和状态转移分别由 #4 与 #12 落地。
+- 破坏性字段变更须独立提交 PR，并由至少 1 名下游模块成员 Review 后合并。
 
 ---
 

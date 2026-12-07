@@ -1,0 +1,421 @@
+"""Immutable task snapshots and the versioned data exchanged between adapters."""
+
+import hashlib
+import json
+from collections.abc import Mapping
+from datetime import UTC, datetime
+from typing import Annotated, Any, ClassVar, Literal, Self
+
+from pydantic import (
+    AfterValidator,
+    AwareDatetime,
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
+
+from .enums import (
+    FactLevel,
+    ResearchMode,
+    RunStatus,
+    TaskStatus,
+    VerificationStageStatus,
+    VerificationVerdict,
+    WaitingReason,
+)
+
+NonEmptyStr = Annotated[str, Field(min_length=1)]
+NonNegativeInt = Annotated[int, Field(strict=True, ge=0)]
+PositiveInt = Annotated[int, Field(strict=True, gt=0)]
+Sha256 = Annotated[str, Field(min_length=64, max_length=64, pattern=r"^[0-9a-f]+$")]
+
+
+def _utc(value: datetime) -> datetime:
+    return value.astimezone(UTC)
+
+
+UtcDatetime = Annotated[AwareDatetime, AfterValidator(_utc)]
+
+
+def _relative_path(path: str) -> str:
+    if any(part in {"", ".", ".."} for part in path.split("/")) or any(
+        char in path for char in ("\\", ":", "\0")
+    ):
+        raise ValueError("expected a relative path with normalized POSIX separators")
+    return path
+
+
+def _workspace_path(path: str) -> str:
+    return path if path == "." else _relative_path(path)
+
+
+RelativePath = Annotated[str, AfterValidator(_relative_path)]
+WorkspacePath = Annotated[str, AfterValidator(_workspace_path)]
+
+
+def _json_value(value: object) -> Any:
+    if isinstance(value, Mapping):
+        if any(not isinstance(key, str) for key in value):
+            raise TypeError("Canonical JSON object keys must be strings")
+        return {key: _json_value(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_value(item) for item in value]
+    if value is None or isinstance(value, (str, bool, int, float)):
+        return value
+    raise TypeError(f"Unsupported Canonical JSON value: {type(value).__name__}")
+
+
+def canonical_json_bytes(value: object) -> bytes:
+    """Encode Python JSON values as sorted, compact UTF-8 without NaN or Infinity."""
+    return json.dumps(
+        _json_value(value), sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
+    ).encode("utf-8")
+
+
+def canonical_json_sha256(value: object) -> str:
+    return hashlib.sha256(canonical_json_bytes(value)).hexdigest()
+
+
+class _FrozenModel(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid", revalidate_instances="always")
+
+
+_FREEZE = object()
+
+
+class _HashedModel(_FrozenModel):
+    schema_version: Literal[1] = 1
+    _digest_field: ClassVar[str]
+    _digest_exclude: ClassVar[frozenset[str]] = frozenset()
+
+    @classmethod
+    def freeze(cls, **content: Any) -> Self:
+        """Build a new snapshot, computing its digest from validated fields."""
+        if cls._digest_field in content:
+            raise TypeError(f"freeze computes {cls._digest_field}")
+        return cls.model_validate(
+            {**content, cls._digest_field: "0" * 64}, context=(_FREEZE, cls)
+        )
+
+    def _calculate_digest(self) -> str:
+        payload = self.model_dump(mode="json", exclude=self._digest_exclude | {self._digest_field})
+        return canonical_json_sha256(payload)
+
+    def has_valid_digest(self) -> bool:
+        return getattr(self, self._digest_field) == self._calculate_digest()
+
+    @model_validator(mode="after")
+    def _validate_digest(self, info: ValidationInfo) -> Self:
+        digest = self._calculate_digest()
+        if info.context == (_FREEZE, type(self)):
+            object.__setattr__(self, self._digest_field, digest)
+        elif getattr(self, self._digest_field) != digest:
+            raise ValueError(f"{self._digest_field} does not match the snapshot contents")
+        return self
+
+
+class ArtifactRef(_FrozenModel):
+    artifact_id: NonEmptyStr
+    sha256: Sha256
+    size_bytes: NonNegativeInt
+
+
+class VersionRef(_FrozenModel):
+    object_id: NonEmptyStr
+    version: PositiveInt
+    content_hash: Sha256
+
+
+class BudgetLimits(_FrozenModel):
+    max_search_rounds: NonNegativeInt
+    max_iterations: NonNegativeInt
+    max_execution_ms: PositiveInt
+    sandbox_ttl_ms: PositiveInt
+    max_tokens: NonNegativeInt
+    max_cost_usd_micros: NonNegativeInt | None = None
+
+
+class BudgetUsage(_FrozenModel):
+    search_rounds: NonNegativeInt = 0
+    iterations: NonNegativeInt = 0
+    execution_ms: NonNegativeInt = 0
+    tokens: NonNegativeInt = 0
+    cost_usd_micros: NonNegativeInt = 0
+
+
+class EnvironmentSpec(_FrozenModel):
+    base_image: NonEmptyStr
+    python_version: NonEmptyStr | None = None
+    dependencies: tuple[NonEmptyStr, ...] = ()
+    cpu_millicores: PositiveInt
+    memory_bytes: PositiveInt
+
+
+class ExecutionScope(_FrozenModel):
+    writable_paths: tuple[WorkspacePath, ...] = ()
+    setup_network_hosts: tuple[NonEmptyStr, ...] = ()
+
+
+class Task(_FrozenModel):
+    task_id: NonEmptyStr
+    created_at: UtcDatetime
+    updated_at: UtcDatetime
+    status: TaskStatus = TaskStatus.CREATED
+    waiting_reason: WaitingReason | None = None
+    revision: NonNegativeInt = 0
+    goal_version: VersionRef | None = None
+    package_version: VersionRef | None = None
+
+    @model_validator(mode="after")
+    def _check_waiting_reason(self) -> Self:
+        if (self.status is TaskStatus.WAITING_USER) != (self.waiting_reason is not None):
+            raise ValueError("waiting_reason is required for WAITING_USER and absent otherwise")
+        return self
+
+
+class GoalFact(_FrozenModel):
+    value: NonEmptyStr | None
+    level: FactLevel
+    source_refs: tuple[NonEmptyStr, ...] = ()
+
+    @model_validator(mode="after")
+    def _check_attribution(self) -> Self:
+        if self.level is not FactLevel.UNKNOWN and (self.value is None or not self.source_refs):
+            raise ValueError("confirmed and inferred facts require a value and a source")
+        return self
+
+
+class EnvironmentFact(GoalFact):
+    name: NonEmptyStr
+
+
+class GoalCardVersion(_HashedModel):
+    _digest_field = "content_hash"
+    _digest_exclude = frozenset({"created_at"})
+
+    goal_id: NonEmptyStr
+    task_id: NonEmptyStr
+    version: PositiveInt
+    created_at: UtcDatetime
+    goal: GoalFact
+    observed_behavior: GoalFact
+    expected_behavior: GoalFact
+    acceptance_criteria: tuple[GoalFact, ...] = Field(min_length=1)
+    environment: tuple[EnvironmentFact, ...] = ()
+    reproduction_steps: tuple[GoalFact, ...] = ()
+    constraints: tuple[GoalFact, ...] = ()
+    research_mode: ResearchMode
+    specified_solution: NonEmptyStr | None = None
+    budget: BudgetLimits
+    content_hash: Sha256
+
+    @model_validator(mode="after")
+    def _check_research_mode(self) -> Self:
+        if (self.research_mode is ResearchMode.SPECIFIED) != (self.specified_solution is not None):
+            raise ValueError("specified_solution is required for specified mode and absent otherwise")
+        return self
+
+    def reference(self) -> VersionRef:
+        return VersionRef(object_id=self.goal_id, version=self.version, content_hash=self.content_hash)
+
+
+class SourceEvidence(_FrozenModel):
+    evidence_id: NonEmptyStr
+    source_url: NonEmptyStr
+    retrieved_at: UtcDatetime
+    excerpt: NonEmptyStr
+    locator: NonEmptyStr | None = None
+    artifact: ArtifactRef | None = None
+
+
+class CandidateSolution(_FrozenModel):
+    candidate_id: NonEmptyStr
+    title: NonEmptyStr
+    steps: tuple[NonEmptyStr, ...] = Field(min_length=1)
+    prerequisites: tuple[NonEmptyStr, ...] = ()
+    evidence_ids: tuple[NonEmptyStr, ...] = ()
+    derivation: NonEmptyStr | None = None
+
+    @model_validator(mode="after")
+    def _check_basis(self) -> Self:
+        if not self.evidence_ids and self.derivation is None:
+            raise ValueError("candidate solutions require cited evidence or a derivation")
+        return self
+
+
+class OracleFile(_FrozenModel):
+    path: RelativePath
+    artifact: ArtifactRef
+
+
+class OracleSpec(_FrozenModel):
+    files: tuple[OracleFile, ...] = Field(min_length=1)
+    failure_assertions: tuple[NonEmptyStr, ...] = Field(min_length=1)
+    acceptance_assertions: tuple[NonEmptyStr, ...] = Field(min_length=1)
+    regression_assertions: tuple[NonEmptyStr, ...] = ()
+
+    @field_validator("files")
+    @classmethod
+    def _sort_files(cls, files: tuple[OracleFile, ...]) -> tuple[OracleFile, ...]:
+        if len({file.path for file in files}) != len(files):
+            raise ValueError("Oracle file paths must be unique")
+        return tuple(sorted(files, key=lambda file: file.path))
+
+
+class VerificationOracle(OracleSpec, _HashedModel):
+    _digest_field = "bundle_hash"
+
+    oracle_id: NonEmptyStr
+    bundle_hash: Sha256
+
+
+class IssuePackageVersion(_HashedModel):
+    _digest_field = "content_hash"
+    _digest_exclude = frozenset({"created_at"})
+
+    package_id: NonEmptyStr
+    task_id: NonEmptyStr
+    version: PositiveInt
+    created_at: UtcDatetime
+    goal_version: VersionRef
+    observed_behavior: NonEmptyStr
+    expected_behavior: NonEmptyStr
+    reproduction_steps: tuple[NonEmptyStr, ...] = Field(min_length=1)
+    environment_spec: EnvironmentSpec
+    source_evidence: tuple[SourceEvidence, ...] = ()
+    candidates: tuple[CandidateSolution, ...] = Field(min_length=1)
+    selected_candidate_ids: tuple[NonEmptyStr, ...] = Field(min_length=1)
+    verification_oracle: VerificationOracle
+    execution_scope: ExecutionScope
+    budget: BudgetLimits
+    content_hash: Sha256
+
+    @model_validator(mode="after")
+    def _check_references(self) -> Self:
+        evidence_ids = {evidence.evidence_id for evidence in self.source_evidence}
+        candidate_ids = {candidate.candidate_id for candidate in self.candidates}
+        selected_ids = set(self.selected_candidate_ids)
+        if len(evidence_ids) != len(self.source_evidence) or len(candidate_ids) != len(self.candidates):
+            raise ValueError("evidence and candidate IDs must be unique within the package")
+        if not selected_ids <= candidate_ids or len(selected_ids) != len(self.selected_candidate_ids):
+            raise ValueError("selected candidate IDs must be unique and present in the package")
+        if any(not evidence_ids.issuperset(candidate.evidence_ids) for candidate in self.candidates):
+            raise ValueError("candidate evidence must be present in the package")
+        return self
+
+    def reference(self) -> VersionRef:
+        return VersionRef(object_id=self.package_id, version=self.version, content_hash=self.content_hash)
+
+
+class Confirmation(_FrozenModel):
+    confirmation_id: NonEmptyStr
+    task_id: NonEmptyStr
+    target_kind: Literal["goal", "package"]
+    target: VersionRef
+    confirmed_at: UtcDatetime
+    channel: Literal["button", "conversation"]
+
+    def matches(self, snapshot: GoalCardVersion | IssuePackageVersion) -> bool:
+        kind = "goal" if isinstance(snapshot, GoalCardVersion) else "package"
+        return (
+            self.task_id == snapshot.task_id
+            and self.target_kind == kind
+            and self.target == snapshot.reference()
+            and snapshot.has_valid_digest()
+        )
+
+
+class BaselineExperiment(_FrozenModel):
+    baseline_id: NonEmptyStr
+    task_id: NonEmptyStr
+    run_id: NonEmptyStr
+    package_version: VersionRef
+    status: RunStatus
+    sandbox_id: NonEmptyStr | None = None
+    reproduced: bool | None = None
+    snapshot_id: NonEmptyStr | None = None
+    artifacts: tuple[ArtifactRef, ...] = ()
+
+    @model_validator(mode="after")
+    def _check_snapshot(self) -> Self:
+        if self.reproduced is True and self.snapshot_id is None:
+            raise ValueError("a reproduced baseline requires a frozen snapshot")
+        return self
+
+
+class SolutionAttempt(_FrozenModel):
+    attempt_id: NonEmptyStr
+    baseline_id: NonEmptyStr
+    candidate_id: NonEmptyStr
+    run_id: NonEmptyStr
+    sandbox_id: NonEmptyStr
+    status: RunStatus
+    snapshot_id: NonEmptyStr | None = None
+    patch: ArtifactRef | None = None
+    artifacts: tuple[ArtifactRef, ...] = ()
+
+
+class AssertionResult(_FrozenModel):
+    assertion_id: NonEmptyStr
+    passed: bool
+    expected: NonEmptyStr | None = None
+    observed: NonEmptyStr | None = None
+    evidence: ArtifactRef | None = None
+
+
+class VerificationStage(_FrozenModel):
+    status: VerificationStageStatus
+    detail: NonEmptyStr | None = None
+    assertions: tuple[AssertionResult, ...] = ()
+    artifacts: tuple[ArtifactRef, ...] = ()
+
+
+class VerificationResult(_FrozenModel):
+    verification_id: NonEmptyStr
+    baseline_id: NonEmptyStr
+    attempt_id: NonEmptyStr | None = None
+    verdict: VerificationVerdict
+    environment_setup: VerificationStage
+    baseline_reproduction: VerificationStage
+    fix_verification: VerificationStage
+    conditions: tuple[NonEmptyStr, ...] = ()
+    unverified_boundaries: tuple[NonEmptyStr, ...] = ()
+
+    @model_validator(mode="after")
+    def _check_stage_consistency(self) -> Self:
+        if self.attempt_id is None and (
+            self.fix_verification.status is not VerificationStageStatus.NOT_RUN
+        ):
+            raise ValueError("verification of a fix requires a solution attempt")
+        if self.verdict is VerificationVerdict.NOT_REPRODUCED and (
+            self.attempt_id is not None
+            or self.baseline_reproduction.status is not VerificationStageStatus.FAILED
+        ):
+            raise ValueError("a non-reproduced baseline ends before a solution attempt")
+        if self.verdict is VerificationVerdict.VERIFIED_CONDITIONAL and any(
+            stage.status is not VerificationStageStatus.PASSED
+            for stage in (self.environment_setup, self.baseline_reproduction, self.fix_verification)
+        ):
+            raise ValueError("conditional verification requires all three stages to pass")
+        return self
+
+
+class RunManifest(_FrozenModel):
+    schema_version: Literal[1] = 1
+    task_id: NonEmptyStr
+    run_id: NonEmptyStr
+    package_version: VersionRef
+    baseline_id: NonEmptyStr
+    attempt_id: NonEmptyStr | None = None
+    environment_spec: EnvironmentSpec
+    image_digest: Sha256 | None = None
+    oracle_id: NonEmptyStr
+    oracle_bundle_hash: Sha256
+    patch: ArtifactRef | None = None
+    replay_commands: tuple[tuple[NonEmptyStr, ...], ...] = ()
+    artifacts: tuple[ArtifactRef, ...] = ()
+    conditions: tuple[NonEmptyStr, ...] = ()
+    unverified_boundaries: tuple[NonEmptyStr, ...] = ()
