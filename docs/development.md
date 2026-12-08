@@ -44,6 +44,8 @@ uv run --locked python -m unittest discover -s tests -p test_agent_adapters.py -
 uv run --locked python -c "import asyncio; from reproagent.infrastructure.agent.codex import CodexAppServerClient; print(asyncio.run(CodexAppServerClient().run('Reply only with REPROAGENT_OK. Do not use tools.')).text)"
 ```
 
+Windows 下会从 PATH 查找原生 Codex，或从 npm 启动器定位同一安装中的原生程序。自定义安装可通过 `CodexAppServerClient(executable=...)` 传入 `codex.exe` 的完整路径。
+
 也可用提供 Chat Completions 的兼容服务运行同一提示词。在宿主机配置 `REPROAGENT_MODEL_BASE_URL`（包含供应商要求的路径前缀，例如 `/v1`）、`REPROAGENT_MODEL` 和可选的 `REPROAGENT_MODEL_API_KEY`。远程服务使用 HTTPS。
 
 ```sh

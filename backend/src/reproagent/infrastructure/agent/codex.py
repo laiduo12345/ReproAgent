@@ -1,7 +1,12 @@
 import asyncio
 import json
+import shutil
+import sys
 from collections.abc import Awaitable, Callable
+from contextlib import suppress
 from itertools import count
+from pathlib import Path
+from platform import machine
 from typing import Literal
 
 from .adapters import AgentBackendError, AgentTurn, JSON
@@ -14,6 +19,36 @@ _APPROVAL_METHODS = {
     "item/commandExecution/requestApproval",
     "item/fileChange/requestApproval",
 }
+
+
+_SHUTDOWN_GRACE_SECONDS = 2
+
+
+def _windows_codex_executable(executable: str) -> str:
+    launcher = shutil.which(executable)
+    if launcher:
+        path = Path(launcher).absolute()
+        if path.suffix.lower() == ".exe":
+            return str(path)
+        if path.stem.lower() == "codex" and path.suffix.lower() in {"", ".cmd", ".ps1"}:
+            modules = path.parent.parent if path.parent.name.lower() == ".bin" else path.parent / "node_modules"
+            package = modules / "@openai" / "codex"
+            # npm may install the native package inside Codex or hoist it into node_modules.
+            architectures = ("arm64", "x64") if machine().lower() in {"arm64", "aarch64"} else ("x64",)
+            for arch in architectures:
+                prefix = "aarch64" if arch == "arm64" else "x86_64"
+                target = f"{prefix}-pc-windows-msvc"
+                native_package = Path("@openai") / f"codex-win32-{arch}"
+                for root in (package / "node_modules" / native_package, modules / native_package, package):
+                    candidate = root / "vendor" / target / "bin" / "codex.exe"
+                    if candidate.is_file():
+                        return str(candidate)
+
+    if executable == "codex":
+        native = shutil.which("codex.exe")
+        if native:
+            return str(Path(native).absolute())
+    raise AgentBackendError("Could not find a native Codex executable on Windows; pass the path to codex.exe")
 
 
 class CodexAppServerClient:
@@ -37,9 +72,12 @@ class CodexAppServerClient:
         self._on_approval = on_approval
 
     async def run(self, prompt: str) -> AgentTurn:
+        executable = self._executable
+        if sys.platform == "win32":
+            executable = _windows_codex_executable(executable)
         try:
             process = await asyncio.create_subprocess_exec(
-                self._executable, "app-server", "--listen", "stdio://",
+                executable, "app-server", "--listen", "stdio://",
                 "-c", "shell_environment_policy.inherit=none",
                 cwd=self._cwd,
                 stdin=asyncio.subprocess.PIPE,
@@ -61,12 +99,13 @@ class CodexAppServerClient:
         except (KeyError, TypeError, AttributeError):
             raise AgentBackendError("Malformed Codex App Server response") from None
         finally:
-            if process.returncode is None:
-                try:
+            process.stdin.close()
+            try:
+                await asyncio.wait_for(process.communicate(), timeout=_SHUTDOWN_GRACE_SECONDS)
+            except TimeoutError:
+                with suppress(ProcessLookupError):
                     process.kill()
-                except ProcessLookupError:
-                    pass
-            await process.wait()
+                await process.communicate()
 
     async def _run_turn(self, connection: "_Connection", prompt: str) -> AgentTurn:
         await connection.request("initialize", {

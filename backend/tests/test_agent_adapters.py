@@ -2,13 +2,15 @@ import asyncio
 import io
 import json
 import sys
+import time
 import unittest
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from urllib.error import HTTPError
 
 from reproagent.infrastructure.agent.adapters import AgentBackendError, ModelAgentBackend
-from reproagent.infrastructure.agent.codex import CodexAppServerClient
+from reproagent.infrastructure.agent.codex import CodexAppServerClient, _windows_codex_executable
 from reproagent.infrastructure.agent.openai_compatible import OpenAICompatibleModel
 
 
@@ -62,6 +64,42 @@ def fake_codex_server():
         "type": "agentMessage", "phase": "final_answer", "text": "mock reply",
     })
     notify("turn/completed", threadId="thread-1", turn={"id": "turn-1", "status": "completed"})
+    assert sys.stdin.readline() == ""
+    if prompt == "stuck exit":
+        time.sleep(30)
+
+
+class WindowsCodexExecutableTests(unittest.TestCase):
+    def test_resolves_npm_launcher_to_native_binary(self):
+        layouts = (
+            ("codex.cmd", "node_modules/@openai/codex/node_modules", "AMD64", "x64", "x86_64"),
+            ("node_modules/.bin/codex.cmd", "node_modules", "ARM64", "arm64", "aarch64"),
+        )
+        for launcher_path, modules_path, host_arch, package_arch, target_arch in layouts:
+            with self.subTest(launcher=launcher_path), TemporaryDirectory() as folder:
+                root = Path(folder)
+                launcher = root / launcher_path
+                launcher.parent.mkdir(parents=True, exist_ok=True)
+                launcher.touch()
+                binary = (
+                    root / modules_path / "@openai" / f"codex-win32-{package_arch}" / "vendor"
+                    / f"{target_arch}-pc-windows-msvc" / "bin" / "codex.exe"
+                )
+                binary.parent.mkdir(parents=True, exist_ok=True)
+                binary.touch()
+                with (
+                    patch("reproagent.infrastructure.agent.codex.shutil.which", return_value=str(launcher)),
+                    patch("reproagent.infrastructure.agent.codex.machine", return_value=host_arch),
+                ):
+                    self.assertEqual(_windows_codex_executable("codex"), str(binary))
+                    self.assertEqual(_windows_codex_executable(str(launcher)), str(binary))
+
+    def test_uses_native_executable_on_path_when_shim_has_no_package(self):
+        with TemporaryDirectory() as folder:
+            shim = str(Path(folder) / "codex.cmd")
+            binary = str(Path(folder) / "codex.exe")
+            with patch("reproagent.infrastructure.agent.codex.shutil.which", side_effect=[shim, binary]):
+                self.assertEqual(_windows_codex_executable("codex"), binary)
 
 
 class CodexAdapterTests(unittest.IsolatedAsyncioTestCase):
@@ -70,7 +108,8 @@ class CodexAdapterTests(unittest.IsolatedAsyncioTestCase):
 
         async def start_mock(*args, **kwargs):
             self.assertIn("shell_environment_policy.inherit=none", args)
-            return await start(sys.executable, str(Path(__file__).resolve()), "--fake-codex", **kwargs)
+            self.process = await start(sys.executable, str(Path(__file__).resolve()), "--fake-codex", **kwargs)
+            return self.process
 
         patcher = patch("asyncio.create_subprocess_exec", side_effect=start_mock)
         patcher.start()
@@ -85,7 +124,7 @@ class CodexAdapterTests(unittest.IsolatedAsyncioTestCase):
             return "accept"
 
         client = CodexAppServerClient(
-            model="test-model", on_item=lambda method, params: events.append(method),
+            executable=sys.executable, model="test-model", on_item=lambda method, params: events.append(method),
             on_approval=approve,
         )
         self.assertEqual((await client.run("approve")).text, "mock reply")
@@ -93,23 +132,31 @@ class CodexAdapterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(approvals, [("item/commandExecution/requestApproval", "turn-1")])
 
     async def test_default_denies_and_finishes(self):
-        client = CodexAppServerClient(model="test-model")
+        client = CodexAppServerClient(executable=sys.executable, model="test-model")
         self.assertEqual((await client.run("decline")).text, "mock reply")
+        self.assertEqual(self.process.returncode, 0)
+
+    async def test_kills_server_that_does_not_exit_after_stdin_closes(self):
+        client = CodexAppServerClient(executable=sys.executable, model="test-model")
+        with patch("reproagent.infrastructure.agent.codex._SHUTDOWN_GRACE_SECONDS", 0.1):
+            result = await asyncio.wait_for(client.run("stuck exit"), timeout=5)
+        self.assertEqual(result.text, "mock reply")
+        self.assertNotIn(self.process.returncode, (None, 0))
 
     async def test_rpc_error(self):
         with self.assertRaisesRegex(AgentBackendError, "turn/start.*-32602"):
-            await CodexAppServerClient(model="test-model").run("rpc error")
+            await CodexAppServerClient(executable=sys.executable, model="test-model").run("rpc error")
 
     async def test_eof(self):
         with self.assertRaisesRegex(AgentBackendError, "exited"):
-            await CodexAppServerClient(model="test-model").run("eof")
+            await CodexAppServerClient(executable=sys.executable, model="test-model").run("eof")
 
     async def test_timeout_during_approval(self):
         async def wait_for_approval(method, params):
             await asyncio.Event().wait()
 
         client = CodexAppServerClient(
-            model="test-model", timeout=1, on_approval=wait_for_approval,
+            executable=sys.executable, model="test-model", timeout=1, on_approval=wait_for_approval,
         )
         with self.assertRaisesRegex(AgentBackendError, "timed out"):
             await client.run("approve")
