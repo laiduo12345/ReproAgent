@@ -103,6 +103,13 @@ flowchart LR
 - `ReportBuilder.build_report` 与 `ReproductionPackager.build_package` 分别返回已发布的结构化报告和复现压缩包引用。打包输入包含 `RunManifest` 及对应报告的工件引用。
 - SQLite 共享表承载 `jobs` 租约、心跳，`sandboxes` 生命周期、TTL 和取消标记。`Resource Supervisor` 通过 SQLite 状态和沙箱端口带外协调。
 
+首版迁移的共享字段见 [SQLite Schema](../backend/src/reproagent/infrastructure/storage/migrations/0001_initial.sql)。SQLite 中的时间字段统一使用 UTC Unix 毫秒。
+
+| 对象 | 字段含义与写入方 |
+|---|---|
+| `jobs` | 编排器以 `QUEUED` 入队。Worker 领取时将状态改为 `RUNNING` 并同时写入 `worker_id` 和 `lease_expires_at`，续租只推进同一持有者的截止时间。Supervisor 扫描过期租约。重新排队或进入 `SUCCEEDED`、`FAILED`、`CANCELLED` 时同时清除两个租约字段。编排器通过 `cancel_requested_at` 记录已请求取消，等待运行中的作业退出。 |
+| `sandboxes` | `task_id` 标记归属，已关联时记录 `run_id`、`job_id`，容器创建后记录 `provider_ref`。沙箱提供者与 Supervisor 写入 `SandboxStatus`。按沙箱分配的 `quota` 保存 JSON 对象，CPU 用 `cpu_millicores`，内存用 `memory_bytes`。Supervisor 按 `ttl_expires_at` 扫描到期沙箱。默认 `destroy_on_stop` 在停止后销毁，`retain_until_ttl` 保留至 TTL。API 可用 `requested_action` 和 `action_requested_at` 一起记录 `stop` 或 `release`，Supervisor 处理后清除请求。 |
+
 ### 契约 E：全局共享领域契约（全体，Part 2 维护）
 
 - [enums.py](../backend/src/reproagent/domain/enums.py) 是序列化值的来源。`WAITING_USER` 必须提供原因。Run 状态、Sandbox 状态和 Verification 裁决独立记录。

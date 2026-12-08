@@ -1,0 +1,80 @@
+"""Open file-backed SQLite connections and apply bundled SQL migrations."""
+
+import sqlite3
+from contextlib import closing
+from importlib.resources import files
+from os.path import abspath
+from pathlib import Path
+from time import monotonic, sleep
+
+_BUSY_TIMEOUT_MS = 5000
+_MIGRATIONS = ("0001_initial.sql",)
+
+
+def resolve_database_path(path: str | Path | None = None) -> Path:
+    if path is not None:
+        return Path(abspath(Path(path).expanduser()))
+    backend = Path(__file__).resolve().parents[4]
+    if backend.name != "backend" or not (backend / "pyproject.toml").is_file():
+        raise ValueError("Specify a database path when running outside a source checkout.")
+    return backend.parent / "var" / "reproagent.sqlite3"
+
+
+def connect(path: str | Path | None = None) -> sqlite3.Connection:
+    """Open an existing database. Callers close connections and use explicit SQL transactions."""
+    return _connect(resolve_database_path(path), create=False)
+
+
+def _connect(database: Path, *, create: bool) -> sqlite3.Connection:
+    access = "rwc" if create else "rw"
+    connection = sqlite3.connect(f"{database.as_uri()}?mode={access}", uri=True, autocommit=True)
+    try:
+        connection.execute(f"PRAGMA busy_timeout = {_BUSY_TIMEOUT_MS}")
+        mode = _enable_wal(connection)
+        if mode != "wal":
+            raise sqlite3.OperationalError(f"Could not enable WAL for {database} (mode: {mode}).")
+        connection.execute("PRAGMA synchronous = NORMAL")
+        connection.execute("PRAGMA foreign_keys = ON")
+    except BaseException:
+        connection.close()
+        raise
+    return connection
+
+
+def _enable_wal(connection: sqlite3.Connection) -> str:
+    # A simultaneous first open can return SQLITE_BUSY without invoking the busy handler.
+    deadline = monotonic() + _BUSY_TIMEOUT_MS / 1000
+    while True:
+        try:
+            mode, = connection.execute("PRAGMA journal_mode = WAL").fetchone()
+            return mode
+        except sqlite3.OperationalError as error:
+            if error.sqlite_errorcode != sqlite3.SQLITE_BUSY or monotonic() >= deadline:
+                raise
+            sleep(0.025)
+
+
+def migrate(path: str | Path | None = None) -> int:
+    """Create the database directory and upgrade its schema to the latest version."""
+    database = resolve_database_path(path)
+    database.parent.mkdir(parents=True, exist_ok=True)
+    with closing(_connect(database, create=True)) as connection:
+        # Take the write lock before reading the version, so concurrent invocations agree.
+        connection.execute("BEGIN IMMEDIATE")
+        version, = connection.execute("PRAGMA user_version").fetchone()
+        latest = len(_MIGRATIONS)
+        if not 0 <= version <= latest:
+            raise sqlite3.OperationalError(
+                f"Unsupported database schema version {version}. This build supports versions 0–{latest}."
+            )
+
+        migrations = files(__package__).joinpath("migrations")
+        for migration in _MIGRATIONS[version:]:
+            # autocommit=True lets executescript run inside the explicit transaction.
+            # Migration files contain DDL and data changes only, with no transaction control.
+            connection.executescript(migrations.joinpath(migration).read_text(encoding="utf-8"))
+        if version < latest:
+            connection.execute(f"PRAGMA user_version = {latest}")
+        connection.execute("COMMIT")
+        # Closing the connection rolls back any open transaction on failure.
+        return latest
