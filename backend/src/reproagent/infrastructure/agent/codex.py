@@ -91,18 +91,19 @@ class CodexAppServerClient:
         connection.turn_id = turn["turn"]["id"]
 
         messages: list[str] = []
+        final_messages: list[str] = []
         for event in notifications:
-            result = self._handle_event(connection, event, messages)
+            result = self._handle_event(connection, event, messages, final_messages)
             if result is not None:
                 return result
         while True:
             event = await connection.receive()
-            result = self._handle_event(connection, event, messages)
+            result = self._handle_event(connection, event, messages, final_messages)
             if result is not None:
                 return result
 
     def _handle_event(
-        self, connection: "_Connection", message: JSON, messages: list[str]
+        self, connection: "_Connection", message: JSON, messages: list[str], final_messages: list[str]
     ) -> AgentTurn | None:
         method = message.get("method", "")
         params = message.get("params", {})
@@ -112,12 +113,17 @@ class CodexAppServerClient:
             status = params["turn"]["status"]
             if status != "completed":
                 raise AgentBackendError(f"Codex turn ended with status {status}")
-            return AgentTurn("\n".join(messages))
+            return AgentTurn("\n".join(final_messages or messages))
         if method.startswith("item/") and params.get("turnId") == connection.turn_id:
             if self._on_item:
                 self._on_item(method, params)
             if method == "item/completed" and params["item"]["type"] == "agentMessage":
-                messages.append(params["item"]["text"])
+                item = params["item"]
+                phase = item.get("phase")
+                if phase == "final_answer":
+                    final_messages.append(item["text"])
+                elif phase != "commentary":
+                    messages.append(item["text"])
         return None
 
 

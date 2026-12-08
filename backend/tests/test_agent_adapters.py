@@ -55,7 +55,12 @@ def fake_codex_server():
     if prompt == "eof":
         return
 
-    notify("item/completed", **ids, item={"type": "agentMessage", "text": "mock reply"})
+    notify("item/completed", **ids, item={
+        "type": "agentMessage", "phase": "commentary", "text": "progress message",
+    })
+    notify("item/completed", **ids, item={
+        "type": "agentMessage", "phase": "final_answer", "text": "mock reply",
+    })
     notify("turn/completed", threadId="thread-1", turn={"id": "turn-1", "status": "completed"})
 
 
@@ -84,7 +89,7 @@ class CodexAdapterTests(unittest.IsolatedAsyncioTestCase):
             on_approval=approve,
         )
         self.assertEqual((await client.run("approve")).text, "mock reply")
-        self.assertEqual(events, ["item/started", "item/completed"])
+        self.assertEqual(events, ["item/started", "item/completed", "item/completed"])
         self.assertEqual(approvals, [("item/commandExecution/requestApproval", "turn-1")])
 
     async def test_default_denies_and_finishes(self):
