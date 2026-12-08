@@ -1,0 +1,76 @@
+import asyncio
+import json
+from collections.abc import Sequence
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+from .adapters import AgentBackendError, AgentTurn, JSON
+
+
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+class OpenAICompatibleModel:
+    """Chat Completions transport. Function calls are returned for host dispatch."""
+
+    def __init__(
+        self, *, base_url: str, model: str, api_key: str | None = None,
+        timeout: float = 60,
+    ) -> None:
+        url = urlsplit(base_url)
+        if (
+            url.scheme not in {"http", "https"} or not url.hostname
+            or url.username is not None or url.query or url.fragment
+        ):
+            raise ValueError("Expected an HTTP(S) API base URL")
+        if url.scheme == "http" and url.hostname not in {"localhost", "127.0.0.1", "::1"}:
+            raise ValueError("Remote model endpoints require HTTPS")
+        self._endpoint = base_url.rstrip("/") + "/chat/completions"
+        self._model = model
+        self._api_key = api_key
+        self._timeout = timeout
+
+    async def complete(
+        self, messages: Sequence[JSON], *, tools: Sequence[JSON] = ()
+    ) -> AgentTurn:
+        payload: JSON = {"model": self._model, "messages": list(messages)}
+        if tools:
+            payload["tools"] = list(tools)
+        return await asyncio.to_thread(self._complete, payload)
+
+    def _complete(self, payload: JSON) -> AgentTurn:
+        headers = {"Content-Type": "application/json"}
+        if self._api_key:
+            headers["Authorization"] = f"Bearer {self._api_key}"
+        request = Request(self._endpoint, json.dumps(payload).encode(), headers)
+        try:
+            with build_opener(_NoRedirect()).open(request, timeout=self._timeout) as response:
+                body = json.load(response)
+        except HTTPError as exc:
+            exc.close()
+            raise AgentBackendError(f"Model endpoint returned HTTP {exc.code}") from None
+        except (URLError, OSError):
+            raise AgentBackendError("Model endpoint connection failed") from None
+        except (ValueError, UnicodeError):
+            raise AgentBackendError("Model endpoint returned invalid JSON") from None
+
+        try:
+            choice = body["choices"][0]
+            message = choice["message"]
+            text = message.get("content")
+            tool_calls = message.get("tool_calls") or []
+        except (AttributeError, IndexError, KeyError, TypeError):
+            raise AgentBackendError("Missing message in model response") from None
+
+        if (
+            choice.get("finish_reason") in {"length", "content_filter"}
+            or (text is not None and not isinstance(text, str))
+            or not isinstance(tool_calls, list)
+            or not all(isinstance(call, dict) for call in tool_calls)
+            or (text is None and not tool_calls)
+        ):
+            raise AgentBackendError("Model response did not contain a complete turn")
+        return AgentTurn(text, tuple(tool_calls))

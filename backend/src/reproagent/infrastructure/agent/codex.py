@@ -1,0 +1,232 @@
+import asyncio
+import json
+import shutil
+import sys
+from collections.abc import Awaitable, Callable
+from contextlib import suppress
+from itertools import count
+from pathlib import Path
+from platform import machine
+from typing import Literal
+
+from .adapters import AgentBackendError, AgentTurn, JSON
+
+ApprovalDecision = Literal["accept", "decline", "cancel"]
+ApprovalHandler = Callable[[str, JSON], Awaitable[ApprovalDecision]]
+ItemHandler = Callable[[str, JSON], None]
+
+_APPROVAL_METHODS = {
+    "item/commandExecution/requestApproval",
+    "item/fileChange/requestApproval",
+}
+
+
+_SHUTDOWN_GRACE_SECONDS = 2
+
+
+def _windows_codex_executable(executable: str) -> str:
+    launcher = shutil.which(executable)
+    if launcher:
+        path = Path(launcher).absolute()
+        if path.suffix.lower() == ".exe":
+            return str(path)
+        if path.stem.lower() == "codex" and path.suffix.lower() in {"", ".cmd", ".ps1"}:
+            modules = path.parent.parent if path.parent.name.lower() == ".bin" else path.parent / "node_modules"
+            package = modules / "@openai" / "codex"
+            # npm may install the native package inside Codex or hoist it into node_modules.
+            architectures = ("arm64", "x64") if machine().lower() in {"arm64", "aarch64"} else ("x64",)
+            for arch in architectures:
+                prefix = "aarch64" if arch == "arm64" else "x86_64"
+                target = f"{prefix}-pc-windows-msvc"
+                native_package = Path("@openai") / f"codex-win32-{arch}"
+                for root in (package / "node_modules" / native_package, modules / native_package, package):
+                    candidate = root / "vendor" / target / "bin" / "codex.exe"
+                    if candidate.is_file():
+                        return str(candidate)
+
+    if executable == "codex":
+        native = shutil.which("codex.exe")
+        if native:
+            return str(Path(native).absolute())
+    raise AgentBackendError("Could not find a native Codex executable on Windows; pass the path to codex.exe")
+
+
+class CodexAppServerClient:
+    """One ephemeral, read-only Codex thread per invocation over stdio."""
+
+    def __init__(
+        self,
+        *,
+        executable: str = "codex",
+        model: str | None = None,
+        cwd: str | None = None,
+        timeout: float = 120,
+        on_item: ItemHandler | None = None,
+        on_approval: ApprovalHandler | None = None,
+    ) -> None:
+        self._executable = executable
+        self._model = model
+        self._cwd = cwd
+        self._timeout = timeout
+        self._on_item = on_item
+        self._on_approval = on_approval
+
+    async def run(self, prompt: str) -> AgentTurn:
+        executable = self._executable
+        if sys.platform == "win32":
+            executable = _windows_codex_executable(executable)
+        try:
+            process = await asyncio.create_subprocess_exec(
+                executable, "app-server", "--listen", "stdio://",
+                "-c", "shell_environment_policy.inherit=none",
+                cwd=self._cwd,
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL,
+                limit=4 * 1024 * 1024,
+            )
+        except OSError as exc:
+            raise AgentBackendError("Could not launch Codex App Server") from exc
+
+        try:
+            async with asyncio.timeout(self._timeout):
+                connection = _Connection(process.stdin, process.stdout, self._on_approval)
+                return await self._run_turn(connection, prompt)
+        except TimeoutError:
+            raise AgentBackendError("Codex App Server turn timed out") from None
+        except (BrokenPipeError, ConnectionResetError):
+            raise AgentBackendError("Codex App Server closed its input") from None
+        except (KeyError, TypeError, AttributeError):
+            raise AgentBackendError("Malformed Codex App Server response") from None
+        finally:
+            process.stdin.close()
+            try:
+                await asyncio.wait_for(process.communicate(), timeout=_SHUTDOWN_GRACE_SECONDS)
+            except TimeoutError:
+                with suppress(ProcessLookupError):
+                    process.kill()
+                await process.communicate()
+
+    async def _run_turn(self, connection: "_Connection", prompt: str) -> AgentTurn:
+        await connection.request("initialize", {
+            "clientInfo": {"name": "reproagent", "version": "0.1.0"},
+        })
+        await connection.send({"method": "initialized"})
+        settings: JSON = {
+            "ephemeral": True,
+            "sandbox": "read-only",
+            "approvalPolicy": "on-request" if self._on_approval else "never",
+        }
+        if self._model:
+            settings["model"] = self._model
+        thread = await connection.request("thread/start", settings)
+        connection.thread_id = thread["thread"]["id"]
+
+        notifications: list[JSON] = []
+        turn = await connection.request("turn/start", {
+            "threadId": connection.thread_id,
+            "input": [{"type": "text", "text": prompt}],
+        }, notifications)
+        connection.turn_id = turn["turn"]["id"]
+
+        messages: list[str] = []
+        final_messages: list[str] = []
+        for event in notifications:
+            result = self._handle_event(connection, event, messages, final_messages)
+            if result is not None:
+                return result
+        while True:
+            event = await connection.receive()
+            result = self._handle_event(connection, event, messages, final_messages)
+            if result is not None:
+                return result
+
+    def _handle_event(
+        self, connection: "_Connection", message: JSON, messages: list[str], final_messages: list[str]
+    ) -> AgentTurn | None:
+        method = message.get("method", "")
+        params = message.get("params", {})
+        if params.get("threadId") != connection.thread_id:
+            return None
+        if method == "turn/completed" and params["turn"]["id"] == connection.turn_id:
+            status = params["turn"]["status"]
+            if status != "completed":
+                raise AgentBackendError(f"Codex turn ended with status {status}")
+            return AgentTurn("\n".join(final_messages or messages))
+        if method.startswith("item/") and params.get("turnId") == connection.turn_id:
+            if self._on_item:
+                self._on_item(method, params)
+            if method == "item/completed" and params["item"]["type"] == "agentMessage":
+                item = params["item"]
+                phase = item.get("phase")
+                if phase == "final_answer":
+                    final_messages.append(item["text"])
+                elif phase != "commentary":
+                    messages.append(item["text"])
+        return None
+
+
+class _Connection:
+    def __init__(
+        self, writer: asyncio.StreamWriter, reader: asyncio.StreamReader,
+        on_approval: ApprovalHandler | None,
+    ) -> None:
+        self._writer = writer
+        self._reader = reader
+        self._on_approval = on_approval
+        self._ids = count(1)
+        self.thread_id: str | None = None
+        self.turn_id: str | None = None
+
+    async def send(self, message: JSON) -> None:
+        self._writer.write(json.dumps(message).encode() + b"\n")
+        await self._writer.drain()
+
+    async def receive(self) -> JSON:
+        while True:
+            try:
+                line = await self._reader.readline()
+                if not line:
+                    raise AgentBackendError("Codex App Server exited before completing the turn")
+                message = json.loads(line)
+            except ValueError:
+                raise AgentBackendError("Invalid Codex App Server JSONL message") from None
+            if not isinstance(message, dict):
+                raise AgentBackendError("Invalid Codex App Server JSONL message")
+            if "method" not in message or "id" not in message:
+                return message
+            await self._answer_server_request(message)
+
+    async def request(
+        self, method: str, params: JSON, notifications: list[JSON] | None = None
+    ) -> JSON:
+        request_id = next(self._ids)
+        await self.send({"id": request_id, "method": method, "params": params})
+        while True:
+            message = await self.receive()
+            if message.get("id") == request_id:
+                if "error" in message:
+                    code = message["error"].get("code")
+                    raise AgentBackendError(f"Codex rejected {method} (RPC code {code})")
+                return message["result"]
+            if notifications is not None and "method" in message:
+                notifications.append(message)
+
+    async def _answer_server_request(self, message: JSON) -> None:
+        method = message["method"]
+        reply: JSON = {"id": message["id"]}
+        if method in _APPROVAL_METHODS:
+            params = message["params"]
+            decision: ApprovalDecision = "decline"
+            if (
+                self._on_approval is not None and self.turn_id is not None
+                and params.get("threadId") == self.thread_id
+                and params.get("turnId") == self.turn_id
+            ):
+                decision = await self._on_approval(method, params)
+            if decision not in {"accept", "decline", "cancel"}:
+                decision = "decline"
+            reply["result"] = {"decision": decision}
+        else:
+            reply["error"] = {"code": -32601, "message": "Unsupported server request"}
+        await self.send(reply)
