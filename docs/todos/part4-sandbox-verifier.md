@@ -15,7 +15,7 @@
 ### 实施清单
 - [x] **非特权 Docker 沙箱 PoC（`sandbox`）**：已验证断网执行 Python、导出文件补丁和回收容器。见[开发指南](../development.md#docker-沙箱-poc)。
 - [ ] **契约评审与对齐（`sandbox` / `verifier`）**：联合 Part 2 / Part 3 评审 `domain/ports.py` 中的 `SandboxProvider`、`VerificationRunner`、`ReportBuilder` 方法签名，以及 SQLite `jobs`（租约）与 `sandboxes`（状态、配额、TTL、关联任务）表字段。
-- [ ] **首个黄金案例夹具（`e2e`）**：在 `tests/e2e_cases/case_pandas_csv_dtype/` 准备 `sample.csv`、触发 `float64` 异常的原始脚本、预期 `Int64` + `<NA>` 验证断言与标准基线配置，供全组对齐 M1 目标。
+- [x] **首个黄金案例夹具（`e2e`）**：已在 `tests/e2e_cases/case_pandas_csv_dtype/` 提供 `sample.csv`、稳定触发 `float64` 业务断言失败的原始脚本、冻结的三项 Oracle、参考补丁与独立 Python 3.11 + pandas 2.2.3 锁定环境，供全组对齐 M1 目标。见[运行说明](../development.md#pandas-csv-int64-黄金案例)。
 
 ### 跨部分配合
 - **依赖 Part 2**：评审并消费 `domain/models.py`、`domain/ports.py`（契约 C/D）及 SQLite `jobs`/`sandboxes` Schema。
