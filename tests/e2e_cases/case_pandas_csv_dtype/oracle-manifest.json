@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "oracle_id": "case_pandas_csv_dtype/oracle-v1",
+  "files": [
+    {
+      "path": "case.json",
+      "sha256": "92878173528317544d3afc54694883729b81265f90abf3f74429c8ff23ee5a6b"
+    },
+    {
+      "path": "oracle.py",
+      "sha256": "cf5543798a487b000e99f3adce42dc7a60f1d38adea0e07548636eda39b9a02d"
+    },
+    {
+      "path": "sample.csv",
+      "sha256": "4b0a545e981b1228fe8545d873ae1ad6f5fea58e2ea5f36ebca31c0c82f596c2"
+    }
+  ],
+  "bundle_hash": "7bd708006d1277ab07c73726a75753c07a1319de142d83b9e6d9cbe1aebc9be6"
+}

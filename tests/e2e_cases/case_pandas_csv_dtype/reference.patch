@@ -1,0 +1,11 @@
+--- a/reproduce.py
++++ b/reproduce.py
+@@ -6,7 +6,7 @@
+ 
+ 
+ def load_csv(path: Path) -> pd.DataFrame:
+-    return pd.read_csv(path)
++    return pd.read_csv(path, dtype={"id": "Int64"})
+ 
+ 
+ def main() -> None:

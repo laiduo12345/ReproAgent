@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "case_id": "case_pandas_csv_dtype",
+  "issue": "M0-P4-2",
+  "environment": {
+    "python_minor": [3, 11],
+    "pandas": "2.2.3",
+    "numpy": "1.26.4",
+    "lockfile": "uv.lock"
+  },
+  "input": "sample.csv",
+  "entrypoint": "reproduce.py",
+  "baseline": {
+    "command": ["python", "-I", "-B", "reproduce.py"],
+    "expected_exit_code": 1,
+    "expected_stdout": "id.dtype = float64",
+    "expected_error": "AssertionError: Expected id.dtype == Int64, got float64",
+    "assertion_results": [false, false, true]
+  },
+  "oracle": {
+    "id": "case_pandas_csv_dtype/oracle-v1",
+    "script": "oracle.py",
+    "manifest": "oracle-manifest.json",
+    "assertion_ids": ["id_dtype", "missing_values", "non_null_integers"]
+  },
+  "reference_fix": {
+    "patch": "reference.patch",
+    "allowed_files": ["reproduce.py"],
+    "expected_exit_code": 0,
+    "expected_stdout": "id.dtype = Int64",
+    "assertion_results": [true, true, true]
+  }
+}
