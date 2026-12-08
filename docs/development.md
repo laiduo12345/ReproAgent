@@ -52,6 +52,18 @@ npm run api:generate
 
 本地实验数据、数据库和运行日志统一放在仓库根目录的 `var/`，该目录由 Git 忽略。
 
+## 初始化或升级 SQLite
+
+在 `backend/` 执行迁移命令。首次执行会创建仓库根目录下的 `var/reproagent.sqlite3`，重复执行会应用尚未安装的迁移并保留已有数据。API 启动仍可独立检查健康状态。
+
+```sh
+uv run --locked python -m reproagent.infrastructure.storage migrate
+```
+
+可加 `--db-path <文件路径>` 初始化独立数据库。相对的自定义路径从当前目录解析。SQLite 需支持严格类型表和 JSON 函数，本地验收使用 uv 管理的 CPython 3.12。API、Worker 和 Resource Supervisor 接入存储时，从 `reproagent.infrastructure.storage` 导入 `connect` 打开已初始化的数据库，操作完成后关闭连接。多语句写入使用显式 SQL 事务。
+
+SQLite 离线验收使用临时目录，可在 `backend/` 运行 `uv run --locked python -m unittest discover -s tests -p test_sqlite_storage.py`。
+
 ## Agent 接入原型
 
 在 `backend/` 安装锁定依赖后，可以运行以下离线单测。

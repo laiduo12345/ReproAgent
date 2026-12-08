@@ -1,0 +1,191 @@
+import sqlite3
+import subprocess
+import sys
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Barrier
+
+from reproagent.infrastructure.storage import connect, migrate
+
+
+TABLES = {
+    "tasks", "messages", "goal_versions", "package_versions", "confirmations", "runs",
+    "jobs", "sandboxes", "events", "artifacts", "budget_ledger", "settings",
+}
+
+
+def table_names(db: sqlite3.Connection) -> set[str]:
+    return {
+        name
+        for name, in db.execute(
+            "SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT GLOB 'sqlite_*'"
+        )
+    }
+
+
+class SQLiteStorageTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temp = Path(self.enterContext(TemporaryDirectory()))
+        self.database = self.temp / "var" / "reproagent.sqlite3"
+
+    def test_cli_initializes_empty_var_and_preserves_data_when_repeated(self) -> None:
+        self.database.parent.mkdir()
+        command = [
+            sys.executable, "-m", "reproagent.infrastructure.storage",
+            "migrate", "--db-path", str(self.database),
+        ]
+        first = subprocess.run(command, capture_output=True, text=True, timeout=15)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertIn("schema version 1", first.stdout)
+
+        with closing(connect(self.database)) as db:
+            self.assertEqual(table_names(db), TABLES)
+            self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+            db.execute("INSERT INTO settings VALUES ('example', 'true', 1000)")
+
+        second = subprocess.run(command, capture_output=True, text=True, timeout=15)
+        self.assertEqual(second.returncode, 0, second.stderr)
+        with closing(connect(self.database)) as db:
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (1,))
+            self.assertEqual(db.execute("SELECT value_json FROM settings").fetchall(), [("true",)])
+
+    def test_connections_share_data_and_apply_pragmas(self) -> None:
+        migrate(self.database)
+        writer = self.enterContext(closing(connect(self.database)))
+        reader = self.enterContext(closing(connect(self.database)))
+        for db in (writer, reader):
+            self.assertEqual(db.execute("PRAGMA journal_mode").fetchone(), ("wal",))
+            self.assertEqual(db.execute("PRAGMA synchronous").fetchone(), (1,))
+            self.assertEqual(db.execute("PRAGMA busy_timeout").fetchone(), (5000,))
+            self.assertEqual(db.execute("PRAGMA foreign_keys").fetchone(), (1,))
+
+        writer.execute("BEGIN IMMEDIATE")
+        writer.execute("INSERT INTO settings VALUES ('example', '42', 1000)")
+        self.assertEqual(reader.execute("SELECT value_json FROM settings").fetchall(), [])
+        writer.execute("COMMIT")
+        self.assertEqual(reader.execute("SELECT value_json FROM settings").fetchall(), [("42",)])
+
+    def test_opening_connections_does_not_create_database_files(self) -> None:
+        self.database.parent.mkdir()
+        with self.assertRaises(sqlite3.OperationalError):
+            connect(self.database)
+        self.assertFalse(self.database.exists())
+
+    def test_initial_schema_has_indexes_for_queue_lifecycle_and_replay(self) -> None:
+        migrate(self.database)
+        expected = {
+            "messages_task_seq": ("task_id", "seq"),
+            "jobs_claim_order": ("status", "created_at", "job_id"),
+            "jobs_lease_expiry": ("status", "lease_expires_at"),
+            "sandboxes_job": ("task_id", "job_id"),
+            "sandboxes_ttl_expiry": ("status", "ttl_expires_at"),
+            "events_task_seq": ("task_id", "seq"),
+        }
+        with closing(connect(self.database)) as db:
+            for name, columns in expected.items():
+                with self.subTest(index=name):
+                    index = db.execute("SELECT name FROM pragma_index_info(?)", (name,))
+                    self.assertEqual(tuple(column for column, in index), columns)
+
+    def test_confirmations_bind_the_task_version_and_hash(self) -> None:
+        migrate(self.database)
+        with closing(connect(self.database)) as db:
+            db.execute("INSERT INTO tasks (task_id, created_at, updated_at) VALUES ('a', 10, 10)")
+            db.execute("INSERT INTO tasks (task_id, created_at, updated_at) VALUES ('b', 10, 10)")
+            digest = "a" * 64
+            db.execute("INSERT INTO goal_versions VALUES ('a', 'goal', 1, ?, '{}', 10)", (digest,))
+            insert_confirmation = """
+                INSERT INTO confirmations
+                    (confirmation_id, task_id, target_kind, goal_id, target_version,
+                     target_content_hash, channel, confirmed_at)
+                VALUES ('c', ?, 'goal', 'goal', ?, ?, 'button', 20)
+            """
+            for target in (("b", 1, digest), ("a", 2, digest), ("a", 1, "b" * 64)):
+                with self.subTest(target=target), self.assertRaises(sqlite3.IntegrityError):
+                    db.execute(insert_confirmation, target)
+            db.execute(insert_confirmation, ("a", 1, digest))
+            self.assertEqual(db.execute("SELECT count(*) FROM confirmations").fetchone(), (1,))
+
+    def test_jobs_store_the_lease_as_a_pair_and_link_to_sandboxes(self) -> None:
+        migrate(self.database)
+        with closing(connect(self.database)) as db:
+            db.execute("INSERT INTO tasks (task_id, created_at, updated_at) VALUES ('task', 10, 10)")
+            db.execute("""
+                INSERT INTO jobs (job_id, task_id, operation_id, kind, created_at, updated_at)
+                VALUES ('job', 'task', 'operation', 'execute', 10, 10)
+            """)
+            with self.assertRaises(sqlite3.IntegrityError):
+                db.execute("UPDATE jobs SET status = 'RUNNING', worker_id = 'worker'")
+            db.execute("""
+                UPDATE jobs SET status = 'RUNNING', worker_id = 'worker', lease_expires_at = 100
+            """)
+            db.execute("""
+                INSERT INTO sandboxes (sandbox_id, task_id, job_id, quota, ttl_expires_at,
+                                       created_at, updated_at)
+                VALUES ('sandbox', 'task', 'job', '{"cpu_millicores": 500,"memory_bytes": 1024}',
+                        200, 20, 20)
+            """)
+            self.assertEqual(db.execute("""
+                SELECT s.sandbox_id, s.status, s.retention_policy
+                FROM jobs j JOIN sandboxes s USING (task_id, job_id)
+                WHERE j.status = 'RUNNING' AND j.lease_expires_at <= 100
+            """).fetchall(), [("sandbox", "CREATING", "destroy_on_stop")])
+
+    def test_events_have_unique_ids_and_an_increasing_replay_cursor(self) -> None:
+        migrate(self.database)
+        with closing(connect(self.database)) as db:
+            db.execute("INSERT INTO tasks (task_id, created_at, updated_at) VALUES ('task', 10, 10)")
+            append_event = """
+                INSERT INTO events (event_id, task_id, type, timestamp, payload_json)
+                VALUES (?, 'task', 'status', 10, '{}') RETURNING seq
+            """
+            before, = db.execute(append_event, ("first",)).fetchone()
+            after, = db.execute(append_event, ("second",)).fetchone()
+            self.assertGreater(after, before)
+            with self.assertRaises(sqlite3.IntegrityError):
+                db.execute(append_event, ("second",))
+            self.assertEqual(db.execute("""
+                SELECT event_id FROM events WHERE task_id = 'task' AND seq > ? ORDER BY seq
+            """, (before,)).fetchall(), [("second",)])
+
+    def test_failed_migration_rolls_back_the_schema_and_allows_retry(self) -> None:
+        self.database.parent.mkdir()
+        with closing(sqlite3.connect(self.database, autocommit=True)) as db:
+            db.execute("CREATE TABLE events (original TEXT)")
+            db.execute("INSERT INTO events VALUES ('preserve')")
+
+        with self.assertRaisesRegex(sqlite3.OperationalError, "events already exists"):
+            migrate(self.database)
+        with closing(connect(self.database)) as db:
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (0,))
+            self.assertEqual(table_names(db), {"events"})
+            self.assertEqual(db.execute("SELECT original FROM events").fetchall(), [("preserve",)])
+            self.assertEqual(db.execute("SELECT name FROM sqlite_schema WHERE type = 'index'").fetchall(), [])
+            db.execute("DROP TABLE events")
+        self.assertEqual(migrate(self.database), 1)
+
+    def test_newer_schema_is_rejected(self) -> None:
+        migrate(self.database)
+        with closing(connect(self.database)) as db:
+            db.execute("PRAGMA user_version = 5")
+        with self.assertRaisesRegex(sqlite3.OperationalError, "Unsupported database schema version 5"):
+            migrate(self.database)
+        with closing(connect(self.database)) as db:
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (5,))
+
+    def test_concurrent_initializers_serialize_migration(self) -> None:
+        def initialize(database: Path, barrier: Barrier) -> int:
+            barrier.wait(timeout=5)
+            return migrate(database)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            for trial in range(8):
+                database = self.temp / str(trial) / "var" / "reproagent.sqlite3"
+                barrier = Barrier(2)
+                attempts = [pool.submit(initialize, database, barrier) for _ in range(2)]
+                self.assertEqual([attempt.result(timeout=15) for attempt in attempts], [1, 1])
+                with closing(connect(database)) as db:
+                    self.assertEqual(table_names(db), TABLES)
