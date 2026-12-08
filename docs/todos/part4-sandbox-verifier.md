@@ -13,7 +13,7 @@
 在 Linux / WSL 环境跑通符合安全基线的 Docker 沙箱最小原型，锁定沙箱/验证接口契约，准备端到端验证黄金样例。
 
 ### 实施清单
-- [ ] **非特权 Docker 沙箱 PoC（`sandbox`）**：验证以非特权用户、`--cap-drop=ALL`、`--security-opt=no-new-privileges`、CPU/内存/PID 限额与分阶段网络策略（准备期受限联网 → 运行期 `--network=none`）创建和执行 Python 容器。
+- [x] **非特权 Docker 沙箱 PoC（`sandbox`）**：已提供独立运行入口，验证非特权用户、`--cap-drop=ALL`、`--security-opt=no-new-privileges`、CPU/内存/PID 限额、准备期固定官方镜像拉取及运行期 `--network=none`，可导出文件 Diff 并销毁容器。运行步骤与真实验收结果见 [Docker 沙箱 PoC](../sandbox-poc.md)。
 - [ ] **契约评审与对齐（`sandbox` / `verifier`）**：联合 Part 2 / Part 3 评审 `domain/ports.py` 中的 `SandboxProvider`、`VerificationRunner`、`ReportBuilder` 方法签名，以及 SQLite `jobs`（租约）与 `sandboxes`（状态、配额、TTL、关联任务）表字段。
 - [ ] **首个黄金案例夹具（`e2e`）**：在 `tests/e2e_cases/case_pandas_csv_dtype/` 准备 `sample.csv`、触发 `float64` 异常的原始脚本、预期 `Int64` + `<NA>` 验证断言与标准基线配置，供全组对齐 M1 目标。
 
