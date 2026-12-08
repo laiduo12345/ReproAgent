@@ -65,9 +65,9 @@ REPROAGENT_DOCKER_TESTS=1 uv run --locked python -m unittest discover -s tests -
 
 首次运行用 `--pull` 拉取官方 Python 镜像，已有镜像时可省略。实验容器全程断网。运行结果与清理状态保存在 `var/sandbox-poc/<run_id>/result.json`，通过运行检查后会在同目录导出 `changes.patch`。
 
-## pandas CSV 黄金案例（M0 / Issue #10）
+## pandas CSV Int64 黄金案例
 
-该实验使用独立的 Python 3.11 + pandas 2.2.3 环境，不改变后端依赖。从仓库根目录执行：
+该夹具供 M1 联调使用，需要 uv 和 Git。它使用独立的 Python 3.11 环境，锁定 pandas 2.2.3 和 NumPy 1.26.4。从仓库根目录运行以下命令。
 
 ```sh
 uv sync --locked --project tests/e2e_cases/case_pandas_csv_dtype --python 3.11
@@ -75,4 +75,4 @@ uv run --locked --project tests/e2e_cases/case_pandas_csv_dtype python tests/e2e
 uv run --locked --project tests/e2e_cases/case_pandas_csv_dtype python -m unittest discover -s tests/e2e_cases/case_pandas_csv_dtype -p test_fixture.py -v
 ```
 
-重演器会验证原始故障稳定发生，在临时副本应用参考补丁，并检查冻结 Oracle 的三项断言。输入、预期结果、哈希约定及模块接入说明见 [pandas CSV Int64 黄金案例](golden-pandas-case.md)。
+重演器连续三次确认原始脚本因 `id` 列被推断为 `float64` 而触发业务断言，再在临时副本应用参考补丁。冻结 Oracle 验证 `id` 列为 `Int64`、缺失值保留为 `<NA>`、非空整数值和顺序保持一致。成功时输出 `PASS`，日志和逐项断言结果保存在 `var/golden-pandas-case/<run_id>/`。
