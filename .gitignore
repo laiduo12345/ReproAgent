@@ -2,6 +2,7 @@
 .env
 .env.*
 !.env.example
+!apps/web/.env.mock
 /var/
 
 # Local GitHub Issue sync files
