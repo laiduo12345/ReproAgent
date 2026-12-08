@@ -13,8 +13,8 @@
 率先冻结全局领域模型、跨模块 Python Protocol、SQLite Schema 与 OpenAPI 草案，为四个部分提供稳定并行开发基线。
 
 ### 实施清单
-- [ ] **核心领域模型与枚举（`domain`）**：编写 `domain/enums.py`（三维正交状态：`TaskStatus` + `WaitingReason`、`RunStatus`、`SandboxStatus`、`VerificationVerdict`、`FactLevel`、`ResearchMode`）与 `domain/models.py`（`Task`、`GoalCardVersion`、`SourceEvidence`、`CandidateSolution`、`IssuePackageVersion`、`VerificationOracle`、`Confirmation`、`BaselineExperiment`、`SolutionAttempt`、`VerificationResult`、`RunManifest` 及 Canonical JSON SHA-256 哈希工具）。
-- [ ] **跨模块端口协议（`domain`）**：编写 `domain/ports.py`，冻结契约 B/C/D 所需 `Protocol`：`ResearchRunner`、`ExecutionRunner`、`BudgetLedger`、`ArtifactStore`、`ApprovalBridge`、`SandboxProvider`、`VerificationRunner`、`ReportBuilder`。
+- [x] **核心领域模型与枚举（`domain`）**：`domain/enums.py` 与 `domain/models.py` 定义任务主状态、运行/沙箱/裁决三个独立维度、事实等级与研究模式，以及 11 个核心模型与 Canonical JSON SHA-256 校验。
+- [x] **跨模块端口协议（`domain`）**：`domain/ports.py` 定义契约 B/C/D 的九个 `Protocol`，含 `ReportBuilder` 和 `ReproductionPackager`。方法签名以 [跨模块契约](../work-division-and-contracts.md#3-五大核心契约与依赖边界) 为入口。
 - [ ] **数据库 Schema 与 WAL 初始化（`storage`）**：设计 SQLite WAL 迁移脚本（`PRAGMA journal_mode=WAL; synchronous=NORMAL; busy_timeout=5000;`），建表 `tasks`, `messages`, `goal_versions`, `package_versions`, `confirmations`, `runs`, `jobs`, `sandboxes`, `events`, `artifacts`, `budget_ledger`, `settings`。
 - [ ] **OpenAPI 与 SSE 契约草案（`api`）**：更新 [API 契约](../api.md)，在 FastAPI 中声明核心路由 Pydantic Schema 与 SSE 事件信封，并提供 `openapi.json` 导出脚本。
 
