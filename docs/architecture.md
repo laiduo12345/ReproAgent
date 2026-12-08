@@ -4,7 +4,7 @@
 
 React 工作台通过 `/api/health` 检查 FastAPI 进程是否可达。Web 入口位于 `apps/web/`，后端入口位于 `backend/src/reproagent/api/main.py`。
 
-`backend/src/reproagent/infrastructure/sandbox/` 提供独立的 [M0 Docker 沙箱 PoC](sandbox-poc.md)：控制平面通过本地 Docker CLI 准备固定官方镜像，以非特权、资源受限、断网容器运行固定 Python 工作负载，导出文件 Diff 并销毁容器，证据保存至 `var/sandbox-poc/`。该入口尚未接入 API、Worker 或 Agent；正式 `SandboxProvider` 与统一领域端口仍属后续实现。
+`backend/src/reproagent/infrastructure/sandbox/` 提供独立的 Docker 沙箱 PoC，通过本地 Docker CLI 验证隔离执行、文件补丁导出和容器回收。正式的 `DockerSandboxProvider` 仍在规划中。
 
 ## 规划中的模块
 

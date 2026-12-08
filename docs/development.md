@@ -29,13 +29,13 @@ npm run dev
 
 本地实验数据、数据库和运行日志统一放在仓库根目录的 `var/`，该目录由 Git 忽略。
 
-## Docker 沙箱 PoC（M0 / Issue #9）
+## Docker 沙箱 PoC
 
-在 Linux / WSL 2 中确认 `docker info` 可用、启用 cgroup v2 和默认 seccomp，再从 `backend/` 运行：
+在 Linux 或 WSL 2 中使用 Docker CLI 和本地 Docker Engine。Docker 须支持 cgroup v2 的 CPU、内存、swap 和 PID 限额，并启用默认 seccomp。用 `docker -H unix:///var/run/docker.sock info` 确认可访问本地服务后，从 `backend/` 运行以下命令。补丁重演测试需要 Git。
 
 ```sh
 uv run --locked python -m reproagent.infrastructure.sandbox.poc --pull
 REPROAGENT_DOCKER_TESTS=1 uv run --locked python -m unittest discover -s tests -p test_sandbox_poc.py -v
 ```
 
-`--pull` 仅在准备期拉取固定官方 Python 镜像；后续可省略，以本地镜像断网执行。实验使用非特权容器，自动导出文件补丁并回收容器。每次运行的证据保存在 `var/sandbox-poc/<run_id>/`。环境条件、资源限额、失败清理与完整验收步骤见 [Docker 沙箱 PoC](sandbox-poc.md)。
+首次运行用 `--pull` 拉取官方 Python 镜像，已有镜像时可省略。实验容器全程断网。运行结果与清理状态保存在 `var/sandbox-poc/<run_id>/result.json`，通过运行检查后会在同目录导出 `changes.patch`。
