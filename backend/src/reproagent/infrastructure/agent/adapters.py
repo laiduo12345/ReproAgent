@@ -1,0 +1,37 @@
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import Any, Protocol
+
+JSON = dict[str, Any]
+
+
+@dataclass(frozen=True)
+class AgentTurn:
+    text: str | None
+    tool_calls: tuple[JSON, ...] = ()
+
+
+class AgentBackendAdapter(Protocol):
+    """Run one self-contained turn using an agent or model backend."""
+
+    async def run(self, prompt: str) -> AgentTurn: ...
+
+
+class ModelAdapter(Protocol):
+    """Complete a model turn and return proposed function calls to the caller."""
+
+    async def complete(
+        self, messages: Sequence[JSON], *, tools: Sequence[JSON] = ()
+    ) -> AgentTurn: ...
+
+
+class ModelAgentBackend:
+    def __init__(self, model: ModelAdapter) -> None:
+        self._model = model
+
+    async def run(self, prompt: str) -> AgentTurn:
+        return await self._model.complete([{"role": "user", "content": prompt}])
+
+
+class AgentBackendError(RuntimeError):
+    """A backend rejected the turn or failed to produce a usable response."""
