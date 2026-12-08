@@ -26,9 +26,11 @@ npm run dev
 
 在 `apps/web/` 执行 `npm run dev:mock` 可独立启动 MSW 演示，无需后端。普通 `npm run dev` 使用真实 API，当前只检查健康状态，业务页面显示待接入。生产构建默认使用真实模式。演示模式不得用于业务验收。
 
-演示包含 `/tasks`、`/tasks/:id/chat`、`/tasks/:id/research`、`/tasks/:id/execution`、`/tasks/:id/report`、`/settings`。任务列表可搜索和筛选；执行页可筛选日志、分页查看历史，并消费有限 SSE 样例。可打开 `/tasks/demo-4/execution` 查看日志和 Diff，`/tasks/missing/chat` 查看错误重试，搜索不存在的标题查看空态。业务确认、创建、暂停、下载与模型保存仍待 M1/M2 接入。
+演示包含 `/tasks`、`/tasks/:id/chat`、`/tasks/:id/research`、`/tasks/:id/execution`、`/tasks/:id/report`、`/settings`。任务列表可按名称或编号搜索，也可以按状态筛选。打开 `/tasks/demo-flow/chat`，使用带“演示”标识的按钮走完目标确认、方案确认、暂停、恢复与完成。状态保存在当前页面的 Mock 中，直接刷新可重新开始。真实业务操作仍待 M1/M2 接入。
 
-TanStack Query 管理请求和缓存，Zustand 保存当前会话的列表筛选。设计规范见 [DESIGN.md](../apps/web/DESIGN.md)，状态值对齐领域枚举。`src/api/demo.ts` 与 MSW 的任务/事件 REST 形状是临时前端契约；需 Part 2 确定字段、分页游标、版本确认请求以及各事件 payload 后再替换。Mock 提供全部任务状态与五种等待原因的静态样例，未实现服务端状态转换、真实研究或执行。
+打开 `/tasks/demo-4/execution` 检查历史日志分页、关键字筛选和 Diff。初始显示 3 条历史日志，点击“加载下一页历史”后显示 6 条。点击“播放实时日志演示”后分两次收到新增事件。演示结束后，可再次加载历史，确认重叠事件只显示一次。打开 `/tasks/missing/chat` 可检查错误重试，搜索不存在的标题可检查空态。
+
+TanStack Query 管理请求和缓存，Zustand 保存当前会话的列表筛选。设计规范见 [DESIGN.md](../apps/web/DESIGN.md)，状态值对齐领域枚举。任务摘要、事件信封、分页游标和 `log` 样例参考 [Part 2 契约草案](https://github.com/laiduo12345/ReproAgent/pull/36)。Mock 覆盖全部任务状态与五种等待原因的展示，流转演示专用请求仅由 MSW 响应。正式业务类型和确认请求随 Part 2 契约冻结后接入。
 
 `apps/web/openapi.json` 是现有 FastAPI 的导出快照，`src/api/generated.ts` 仅由此生成正式 API 类型，当前只包含健康接口。更新方式（从 `apps/web/` 执行）：
 
@@ -39,7 +41,7 @@ npm run api:generate
 
 导出需要已完成 `backend/` 的 `uv sync --locked`。也可启动 8010 端口的本地 API，运行 `npm run api:generate:live` 直接从 `/openapi.json` 更新类型；提交前应同时刷新快照。不要手工修改生成文件，不能把临时 Mock 字段当成正式后端接口。
 
-`npm test` 验证 Mock 状态覆盖、分页、SSE 游标和事件去重。当前演示 SSE 会发送六条事件后断开，EventSource 会自动重连并使用 `Last-Event-ID`；完整连接生命周期、持久游标和故障恢复属于 M2。首次页面加载会重新获取样例。
+`npm test` 验证 Mock 状态流转、版本冲突、历史分页、SSE 游标和事件去重。演示 SSE 使用 `after_seq` 或 `Last-Event-ID` 补拉，用 `demo-end` 通知页面主动关闭连接。完整断线恢复属于 M2。
 
 ## 验证
 

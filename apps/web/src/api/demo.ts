@@ -1,4 +1,4 @@
-// Temporary UI fixtures; not the Part 2 REST contract.
+// Mock types for the M0 UI. The formal API types are generated separately.
 export const taskStatuses = [
   "CREATED",
   "WAITING_USER",
@@ -31,12 +31,17 @@ export interface DemoTask {
   waiting_reason?: WaitingReason;
   updated_at: string;
 }
+export interface DemoTaskDetail extends DemoTask {
+  created_at: string;
+  revision: number;
+  demo_next_action?: string;
+}
 export interface TaskEvent {
   event_id: string;
   seq: number;
   task_id: string;
-  run_id?: string;
-  type: string;
+  run_id: string;
+  type: "log";
   timestamp: string;
   payload: { message: string };
 }

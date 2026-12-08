@@ -4,7 +4,7 @@
 
 React 工作台通过 `/api/health` 检查 FastAPI 进程是否可达。Web 入口位于 `apps/web/`，后端入口位于 `backend/src/reproagent/api/main.py`。
 
-Web 已提供六个核心页面的 M0 路由与组件壳层，使用 React Router、TanStack Query 和 Zustand。`npm run dev:mock` 通过浏览器 MSW 提供静态任务状态、事件分页及有限 SSE 演示；正常开发和默认生产构建使用真实 API。正式 OpenAPI 类型与临时 Mock 类型分开维护，业务接口和确认门禁尚未接入。启动和生成命令见[开发指南](development.md)。
+Web 已提供六个核心页面的 M0 路由与组件壳层，使用 React Router、TanStack Query 和 Zustand。`npm run dev:mock` 通过浏览器 MSW 提供任务流转、历史分页和实时日志演示。正常开发和默认生产构建使用真实 API。正式 OpenAPI 类型与临时 Mock 类型分开维护，业务接口和确认门禁尚未接入。启动和生成命令见[开发指南](development.md)。
 
 `backend/src/reproagent/infrastructure/sandbox/` 提供独立的 Docker 沙箱 PoC，通过本地 Docker CLI 验证隔离执行、文件补丁导出和容器回收。正式的 `DockerSandboxProvider` 仍在规划中。
 

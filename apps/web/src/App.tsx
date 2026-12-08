@@ -1,5 +1,10 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { useQuery, useInfiniteQuery } from "@tanstack/react-query";
+import {
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import {
   Link,
   NavLink,
@@ -8,6 +13,7 @@ import {
   Route,
   Routes,
   useLocation,
+  useNavigate,
   useParams,
 } from "react-router-dom";
 import { api, isMock } from "./api/client";
@@ -15,6 +21,7 @@ import {
   mergeEvents,
   taskStatuses,
   type DemoTask,
+  type DemoTaskDetail,
   type TaskEvent,
   type TaskStatus,
   type Verdict,
@@ -100,7 +107,7 @@ function Shell() {
               ? "● Mock 演示"
               : health.isPending
                 ? "检查 API 连接…"
-                : health.data?.status === "ok"
+                : health.isSuccess && health.data.status === "ok"
                   ? "● API 已连接"
                   : "○ API 不可达"}
           </span>
@@ -148,10 +155,12 @@ function Dashboard() {
     enabled: isMock,
   });
   const { search, status, setSearch, setStatus } = useWorkspace();
+  const keyword = search.trim().toLowerCase();
   const tasks = query.data ?? [],
     filtered = tasks.filter(
       (task) =>
-        task.title.toLowerCase().includes(search.toLowerCase()) &&
+        (task.title.toLowerCase().includes(keyword) ||
+          task.id.toLowerCase().includes(keyword)) &&
         (!status || task.status === status),
     );
   return (
@@ -174,7 +183,11 @@ function Dashboard() {
             {[
               [
                 "待确认",
-                tasks.filter((t) => t.status === "WAITING_USER").length,
+                tasks.filter(
+                  (task) =>
+                    task.waiting_reason === "confirm_goal" ||
+                    task.waiting_reason === "confirm_package",
+                ).length,
                 "需要你的决策",
               ],
               [
@@ -197,7 +210,7 @@ function Dashboard() {
               <label className="field grow">
                 搜索任务
                 <input
-                  placeholder="搜索问题或实验名称"
+                  placeholder="搜索任务名称或编号"
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                 />
@@ -277,6 +290,32 @@ function Dashboard() {
     </>
   );
 }
+function DemoFlowControls({ task }: { task: DemoTaskDetail }) {
+  const client = useQueryClient();
+  const navigate = useNavigate();
+  const location = useLocation();
+  const advance = useMutation({
+    mutationFn: () => api.advanceDemo(task.id, task.revision),
+    onSuccess: (updated) => {
+      client.setQueryData(["task", task.id], updated);
+      void client.invalidateQueries({ queryKey: ["tasks"] });
+      const destination = taskPath(updated);
+      if (destination !== location.pathname) navigate(destination);
+    },
+    onError: () => void client.invalidateQueries({ queryKey: ["task", task.id] }),
+  });
+  if (!task.demo_next_action && !advance.isError) return null;
+  return (
+    <div className="notice">
+      {task.demo_next_action && (
+        <button disabled={advance.isPending} onClick={() => advance.mutate()}>
+          演示：{task.demo_next_action}
+        </button>
+      )}
+      {advance.isError && <ErrorNotice message={advance.error.message} />}
+    </div>
+  );
+}
 function TaskLayout() {
   const { id = "" } = useParams();
   const query = useQuery({
@@ -308,6 +347,7 @@ function TaskLayout() {
           等待用户：{query.data.waiting_reason}（示例状态）
         </p>
       )}
+      <DemoFlowControls key={`demo:${id}`} task={query.data} />
       <nav className="tabs" aria-label="任务阶段">
         {[
           ["chat", "01 目标对话"],
@@ -320,7 +360,7 @@ function TaskLayout() {
           </NavLink>
         ))}
       </nav>
-      <Outlet />
+      <Outlet key={`stage:${id}`} />
     </>
   );
 }
@@ -403,8 +443,10 @@ function Research() {
 }
 function Execution() {
   const { id = "" } = useParams();
+  const client = useQueryClient();
   const [live, setLive] = useState<TaskEvent[]>([]),
-    [connection, setConnection] = useState("连接中");
+    [connection, setConnection] = useState("尚未开始"),
+    [afterSeq, setAfterSeq] = useState<number | null>(null);
   const history = useInfiniteQuery({
     queryKey: ["events", id],
     queryFn: ({ pageParam }) => api.events(id, pageParam),
@@ -412,9 +454,9 @@ function Execution() {
     getNextPageParam: (page) => page.next_cursor ?? undefined,
   });
   useEffect(() => {
-    setLive([]);
+    if (afterSeq === null) return;
     const source = new EventSource(
-      `/api/tasks/${encodeURIComponent(id)}/events/stream`,
+      `/api/tasks/${encodeURIComponent(id)}/events/stream?after_seq=${afterSeq}`,
     );
     source.onopen = () => setConnection("已连接");
     source.onmessage = (event) => {
@@ -426,13 +468,20 @@ function Execution() {
         source.close();
       }
     };
-    source.onerror = () => setConnection("等待重连（演示流为有限样例）");
+    source.addEventListener("demo-end", () => {
+      source.close();
+      setConnection("演示已结束");
+      void client.invalidateQueries({ queryKey: ["events", id] });
+    });
+    source.onerror = () => {
+      setConnection(
+        source.readyState === EventSource.CLOSED ? "连接失败" : "等待重连",
+      );
+    };
     return () => source.close();
-  }, [id]);
-  const events = mergeEvents(
-    history.data?.pages.flatMap((page) => page.items) ?? [],
-    live,
-  );
+  }, [afterSeq, client, id]);
+  const historyEvents = history.data?.pages.flatMap((page) => page.items) ?? [];
+  const events = mergeEvents(historyEvents, live);
   return (
     <>
       <div className="stage-strip">
@@ -465,6 +514,16 @@ function Execution() {
               disabled={history.isFetchingNextPage}
             >
               加载下一页历史
+            </button>
+          )}
+          {history.isSuccess && !history.hasNextPage && afterSeq === null && (
+            <button
+              onClick={() => {
+                setConnection("连接中");
+                setAfterSeq(historyEvents.at(-1)?.seq ?? 0);
+              }}
+            >
+              播放实时日志演示
             </button>
           )}
         </Panel>
