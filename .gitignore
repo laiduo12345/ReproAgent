@@ -9,6 +9,7 @@
 /docs/todos/issues-manifest.json
 
 # Python
+/backend/openapi.json
 .venv/
 __pycache__/
 *.py[cod]

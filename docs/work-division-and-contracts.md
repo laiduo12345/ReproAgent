@@ -81,6 +81,7 @@ flowchart LR
 - 实时与分页约定：
   - 历史事件支持分页查询（`GET /api/tasks/{id}/events?cursor=...&limit=...`）；
   - 实时流（`GET /api/tasks/{id}/events/stream`）采用统一信封 `{event_id, seq, task_id, run_id?, type, timestamp, payload}`，支持 `Last-Event-ID` / `after_seq` 补拉与客户端按 `event_id` 幂等去重。
+  - 历史分页和 SSE 共享首轮核心 `TaskEvent` 类型，按 `type` 区分 `payload`。目标、方案草案和报告更新事件携带引用，前端收到通知后通过 REST 读取详情。
 - 并行方式：Part 1 基于 MSW 模拟 REST 与 SSE，独立完成全部页面开发。
 
 ### 契约 B：编排器与智能体运行时（Part 2 ↔ Part 3）
