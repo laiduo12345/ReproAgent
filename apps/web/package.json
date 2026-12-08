@@ -8,17 +8,33 @@
   },
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit && vite build"
+    "dev:mock": "vite --mode mock",
+    "build": "tsc --noEmit && vite build",
+    "test": "vitest run",
+    "api:snapshot": "node scripts/export-openapi.mjs",
+    "api:generate": "openapi-typescript openapi.json -o src/api/generated.ts",
+    "api:generate:live": "openapi-typescript http://127.0.0.1:8010/openapi.json -o src/api/generated.ts"
   },
   "dependencies": {
+    "@tanstack/react-query": "^5.108.7",
     "react": "^19.0.0",
-    "react-dom": "^19.0.0"
+    "react-dom": "^19.0.0",
+    "react-router-dom": "^7.18.7",
+    "zustand": "^5.1.0"
   },
   "devDependencies": {
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@vitejs/plugin-react": "^6.3.1",
+    "msw": "^3.0.10",
+    "openapi-typescript": "^7.13.0",
     "typescript": "~5.9.3",
-    "vite": "^8.4.1"
+    "vite": "^8.4.1",
+    "vitest": "^5.1.2"
+  },
+  "msw": {
+    "workerDirectory": [
+      "public"
+    ]
   }
 }
