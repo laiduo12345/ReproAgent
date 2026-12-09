@@ -4,7 +4,7 @@
 
 React 工作台通过 `/api/health` 检查 FastAPI 进程是否可达。Web 入口位于 `apps/web/`，后端入口位于 `backend/src/reproagent/api/main.py`。
 
-Web 采用 Tailwind CSS v4 与 `lucide-react` 构建单一深色工作台，提供默认 Research Agent 对话首页（`/`，展示 Tool Gateway 平台工具与实时任务画布）及六个核心页面路由与组件壳层，使用 React Router、TanStack Query 和 Zustand。`npm run dev:mock` 通过浏览器 MSW 提供对话建单演示、任务流转、历史分页和实时日志演示。正常开发和默认生产构建使用真实 API。正式 OpenAPI 类型与临时 Mock 类型分开维护，业务接口和确认门禁尚未接入。启动和生成命令见[开发指南](development.md)。
+Web 使用 React Router、TanStack Query、Zustand 和 Tailwind CSS v4，提供默认 Research Agent 对话首页（`/`）及六个工作台路由。Web 客户端与 MSW 共用 FastAPI OpenAPI 草案生成的类型。在 Mock 模式下，对话和表单创建的任务共用任务记录，后续页面读取同一任务的确认版本、进度、事件和报告。普通开发和默认生产构建使用真实 API，业务接口由 M1 接入。启动和生成命令见[开发指南](development.md)。
 
 `backend/src/reproagent/infrastructure/sandbox/` 提供独立的 Docker 沙箱 PoC，通过本地 Docker CLI 验证隔离执行、文件补丁导出和容器回收。正式的 `DockerSandboxProvider` 仍在规划中。
 

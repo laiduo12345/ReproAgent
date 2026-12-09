@@ -4,6 +4,23 @@
  */
 
 export interface paths {
+    "/api/dashboard/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Dashboard Summary */
+        get: operations["get_dashboard_summary_api_dashboard_summary_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/health": {
         parameters: {
             query?: never;
@@ -21,10 +38,518 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/tasks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Tasks */
+        get: operations["list_tasks_api_tasks_get"];
+        put?: never;
+        /** Create Task */
+        post: operations["create_task_api_tasks_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tasks/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Task */
+        get: operations["get_task_api_tasks__id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tasks/{id}/artifacts/{artifact_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Download Artifact */
+        get: operations["download_artifact_api_tasks__id__artifacts__artifact_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tasks/{id}/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Events */
+        get: operations["list_events_api_tasks__id__events_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tasks/{id}/events/stream": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Stream Events */
+        get: operations["stream_events_api_tasks__id__events_stream_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tasks/{id}/goal": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Goal */
+        get: operations["get_goal_api_tasks__id__goal_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tasks/{id}/goal/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Confirm Goal */
+        post: operations["confirm_goal_api_tasks__id__goal_confirm_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tasks/{id}/messages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Messages */
+        get: operations["list_messages_api_tasks__id__messages_get"];
+        put?: never;
+        /** Add Message */
+        post: operations["add_message_api_tasks__id__messages_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tasks/{id}/plan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Plan */
+        get: operations["get_plan_api_tasks__id__plan_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tasks/{id}/plan/confirm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Confirm Plan */
+        post: operations["confirm_plan_api_tasks__id__plan_confirm_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tasks/{id}/progress": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Progress */
+        get: operations["get_progress_api_tasks__id__progress_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tasks/{id}/runs/{run_id}/report": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Report */
+        get: operations["get_report_api_tasks__id__runs__run_id__report_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tasks/{id}/runs/{run_id}/reproduction-package": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Download Reproduction Package */
+        get: operations["download_reproduction_package_api_tasks__id__runs__run_id__reproduction_package_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** ApiError */
+        ApiError: {
+            detail: components["schemas"]["ApiErrorDetail"];
+        };
+        /** ApiErrorDetail */
+        ApiErrorDetail: {
+            /**
+             * Code
+             * @enum {string}
+             */
+            code: "not_found" | "stale_confirmation" | "confirmation_conflict" | "invalid_cursor" | "not_implemented";
+            /** Message */
+            message: string;
+        };
+        /** ArtifactRef */
+        ArtifactRef: {
+            /** Artifact Id */
+            artifact_id: string;
+            /** Sha256 */
+            sha256: string;
+            /** Size Bytes */
+            size_bytes: number;
+        };
+        /** AssertionResult */
+        AssertionResult: {
+            /** Assertion Id */
+            assertion_id: string;
+            evidence?: components["schemas"]["ArtifactRef"] | null;
+            /** Expected */
+            expected?: string | null;
+            /** Observed */
+            observed?: string | null;
+            /** Passed */
+            passed: boolean;
+        };
+        /** BudgetLimits */
+        BudgetLimits: {
+            /** Max Cost Usd Micros */
+            max_cost_usd_micros?: number | null;
+            /** Max Execution Ms */
+            max_execution_ms: number;
+            /** Max Iterations */
+            max_iterations: number;
+            /** Max Search Rounds */
+            max_search_rounds: number;
+            /** Max Tokens */
+            max_tokens: number;
+            /** Sandbox Ttl Ms */
+            sandbox_ttl_ms: number;
+        };
+        /** CandidateSolution */
+        CandidateSolution: {
+            /** Candidate Id */
+            candidate_id: string;
+            /** Derivation */
+            derivation?: string | null;
+            /**
+             * Evidence Ids
+             * @default []
+             */
+            evidence_ids: string[];
+            /**
+             * Prerequisites
+             * @default []
+             */
+            prerequisites: string[];
+            /** Steps */
+            steps: string[];
+            /** Title */
+            title: string;
+        };
+        /** Confirmation */
+        Confirmation: {
+            /**
+             * Channel
+             * @enum {string}
+             */
+            channel: "button" | "conversation";
+            /** Confirmation Id */
+            confirmation_id: string;
+            /**
+             * Confirmed At
+             * Format: date-time
+             */
+            confirmed_at: string;
+            target: components["schemas"]["VersionRef"];
+            /**
+             * Target Kind
+             * @enum {string}
+             */
+            target_kind: "goal" | "package";
+            /** Task Id */
+            task_id: string;
+        };
+        /** ConfirmationRequest */
+        ConfirmationRequest: {
+            /** Expected Revision */
+            expected_revision: number;
+            reviewed: components["schemas"]["VersionRef"];
+        };
+        /** ConfirmationResponse */
+        ConfirmationResponse: {
+            confirmation: components["schemas"]["Confirmation"];
+            task: components["schemas"]["TaskDetail"];
+        };
+        /** DashboardSummary */
+        DashboardSummary: {
+            /** Executing */
+            executing: number;
+            /** Queued */
+            queued: number;
+            sandbox_usage: components["schemas"]["SandboxUsage"];
+            /** Waiting Confirmation */
+            waiting_confirmation: number;
+        };
+        /** EnvironmentFact */
+        EnvironmentFact: {
+            level: components["schemas"]["FactLevel"];
+            /** Name */
+            name: string;
+            /**
+             * Source Refs
+             * @default []
+             */
+            source_refs: string[];
+            /** Value */
+            value: string | null;
+        };
+        /** EnvironmentSpec */
+        EnvironmentSpec: {
+            /** Base Image */
+            base_image: string;
+            /** Cpu Millicores */
+            cpu_millicores: number;
+            /**
+             * Dependencies
+             * @default []
+             */
+            dependencies: string[];
+            /** Memory Bytes */
+            memory_bytes: number;
+            /** Python Version */
+            python_version?: string | null;
+        };
+        /** EventPage */
+        EventPage: {
+            /** Items */
+            items: components["schemas"]["TaskEvent"][];
+            /** Next Cursor */
+            next_cursor: string | null;
+        };
+        /** ExecutionScope */
+        ExecutionScope: {
+            /**
+             * Setup Network Hosts
+             * @default []
+             */
+            setup_network_hosts: string[];
+            /**
+             * Writable Paths
+             * @default []
+             */
+            writable_paths: string[];
+        };
+        /**
+         * ExecutionStage
+         * @enum {string}
+         */
+        ExecutionStage: "environment_setup" | "baseline_reproduction" | "solution_execution" | "independent_verification";
+        /** ExecutionStageChanged */
+        ExecutionStageChanged: {
+            /** Event Id */
+            event_id: string;
+            payload: components["schemas"]["ExecutionStagePayload"];
+            /** Run Id */
+            run_id: string;
+            /** Seq */
+            seq: number;
+            /** Task Id */
+            task_id: string;
+            /**
+             * Timestamp
+             * Format: date-time
+             */
+            timestamp: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "execution.stage_changed";
+        };
+        /** ExecutionStagePayload */
+        ExecutionStagePayload: {
+            stage: components["schemas"]["ExecutionStage"];
+            status: components["schemas"]["RunStatus"];
+        };
+        /**
+         * FactLevel
+         * @enum {string}
+         */
+        FactLevel: "confirmed" | "inferred" | "unknown";
+        /** GoalCardVersion */
+        GoalCardVersion: {
+            /** Acceptance Criteria */
+            acceptance_criteria: components["schemas"]["GoalFact"][];
+            budget: components["schemas"]["BudgetLimits"];
+            /**
+             * Constraints
+             * @default []
+             */
+            constraints: components["schemas"]["GoalFact"][];
+            /** Content Hash */
+            content_hash: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Environment
+             * @default []
+             */
+            environment: components["schemas"]["EnvironmentFact"][];
+            expected_behavior: components["schemas"]["GoalFact"];
+            goal: components["schemas"]["GoalFact"];
+            /** Goal Id */
+            goal_id: string;
+            observed_behavior: components["schemas"]["GoalFact"];
+            /**
+             * Reproduction Steps
+             * @default []
+             */
+            reproduction_steps: components["schemas"]["GoalFact"][];
+            research_mode: components["schemas"]["ResearchMode"];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /** Specified Solution */
+            specified_solution?: string | null;
+            /** Task Id */
+            task_id: string;
+            /** Version */
+            version: number;
+        };
+        /** GoalFact */
+        GoalFact: {
+            level: components["schemas"]["FactLevel"];
+            /**
+             * Source Refs
+             * @default []
+             */
+            source_refs: string[];
+            /** Value */
+            value: string | null;
+        };
+        /** GoalUpdated */
+        GoalUpdated: {
+            /** Event Id */
+            event_id: string;
+            payload: components["schemas"]["VersionPayload"];
+            /** Run Id */
+            run_id?: string | null;
+            /** Seq */
+            seq: number;
+            /** Task Id */
+            task_id: string;
+            /**
+             * Timestamp
+             * Format: date-time
+             */
+            timestamp: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "goal.updated";
+        };
+        /** HTTPValidationError */
+        HTTPValidationError: {
+            /** Detail */
+            detail?: components["schemas"]["ValidationError"][];
+        };
         /** HealthResponse */
         HealthResponse: {
             /**
@@ -33,6 +558,393 @@ export interface components {
              */
             status: "ok";
         };
+        /** LogEvent */
+        LogEvent: {
+            /** Event Id */
+            event_id: string;
+            payload: components["schemas"]["LogPayload"];
+            /** Run Id */
+            run_id: string;
+            /** Seq */
+            seq: number;
+            /** Task Id */
+            task_id: string;
+            /**
+             * Timestamp
+             * Format: date-time
+             */
+            timestamp: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "log";
+        };
+        /** LogPayload */
+        LogPayload: {
+            /** Channel */
+            channel?: ("stdout" | "stderr" | "system") | null;
+            /** Message */
+            message: string;
+        };
+        /** MessageAdded */
+        MessageAdded: {
+            /** Event Id */
+            event_id: string;
+            payload: components["schemas"]["MessagePayload"];
+            /** Run Id */
+            run_id?: string | null;
+            /** Seq */
+            seq: number;
+            /** Task Id */
+            task_id: string;
+            /**
+             * Timestamp
+             * Format: date-time
+             */
+            timestamp: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "message.added";
+        };
+        /** MessageCreateRequest */
+        MessageCreateRequest: {
+            /** Text */
+            text: string;
+        };
+        /** MessagePayload */
+        MessagePayload: {
+            /** Message Id */
+            message_id: string;
+        };
+        /** OracleFile */
+        OracleFile: {
+            artifact: components["schemas"]["ArtifactRef"];
+            /** Path */
+            path: string;
+        };
+        /** OracleSpec */
+        OracleSpec: {
+            /** Acceptance Assertions */
+            acceptance_assertions: string[];
+            /** Failure Assertions */
+            failure_assertions: string[];
+            /** Files */
+            files: components["schemas"]["OracleFile"][];
+            /**
+             * Regression Assertions
+             * @default []
+             */
+            regression_assertions: string[];
+        };
+        /** PlanConfirmationRequest */
+        PlanConfirmationRequest: {
+            /** Expected Revision */
+            expected_revision: number;
+            reviewed: components["schemas"]["VersionRef"];
+            /** Selected Candidate Ids */
+            selected_candidate_ids: string[];
+        };
+        /** PlanDraft */
+        PlanDraft: {
+            budget: components["schemas"]["BudgetLimits"];
+            /** Candidates */
+            candidates: components["schemas"]["CandidateSolution"][];
+            environment_spec: components["schemas"]["EnvironmentSpec"];
+            execution_scope: components["schemas"]["ExecutionScope"];
+            /** Expected Behavior */
+            expected_behavior: string;
+            goal_version: components["schemas"]["VersionRef"];
+            /** Observed Behavior */
+            observed_behavior: string;
+            reference: components["schemas"]["VersionRef"];
+            /** Reproduction Steps */
+            reproduction_steps: string[];
+            /** Source Evidence */
+            source_evidence: components["schemas"]["SourceEvidence"][];
+            verification_oracle: components["schemas"]["OracleSpec"];
+        };
+        /** PlanUpdated */
+        PlanUpdated: {
+            /** Event Id */
+            event_id: string;
+            payload: components["schemas"]["VersionPayload"];
+            /** Run Id */
+            run_id?: string | null;
+            /** Seq */
+            seq: number;
+            /** Task Id */
+            task_id: string;
+            /**
+             * Timestamp
+             * Format: date-time
+             */
+            timestamp: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "plan.updated";
+        };
+        /** ReportReady */
+        ReportReady: {
+            /** Event Id */
+            event_id: string;
+            payload: components["schemas"]["ReportReadyPayload"];
+            /** Run Id */
+            run_id: string;
+            /** Seq */
+            seq: number;
+            /** Task Id */
+            task_id: string;
+            /**
+             * Timestamp
+             * Format: date-time
+             */
+            timestamp: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "report.ready";
+        };
+        /** ReportReadyPayload */
+        ReportReadyPayload: {
+            report: components["schemas"]["ArtifactRef"];
+        };
+        /** ReportResponse */
+        ReportResponse: {
+            /** Artifacts */
+            artifacts: components["schemas"]["ArtifactRef"][];
+            report: components["schemas"]["ArtifactRef"];
+            reproduction_package?: components["schemas"]["ArtifactRef"] | null;
+            /** Run Id */
+            run_id: string;
+            verification: components["schemas"]["VerificationResult"];
+        };
+        /**
+         * ResearchMode
+         * @enum {string}
+         */
+        ResearchMode: "specified" | "auto_discover";
+        /** RunProgress */
+        RunProgress: {
+            /** Run Id */
+            run_id: string;
+            stage?: components["schemas"]["ExecutionStage"] | null;
+            status: components["schemas"]["RunStatus"];
+        };
+        /**
+         * RunStatus
+         * @enum {string}
+         */
+        RunStatus: "QUEUED" | "PROVISIONING" | "RUNNING" | "FINISHED" | "FAILED" | "CANCELLED";
+        /** SandboxUsage */
+        SandboxUsage: {
+            /** Capacity */
+            capacity: number;
+            /** Used */
+            used: number;
+        };
+        /** SourceEvidence */
+        SourceEvidence: {
+            artifact?: components["schemas"]["ArtifactRef"] | null;
+            /** Evidence Id */
+            evidence_id: string;
+            /** Excerpt */
+            excerpt: string;
+            /** Locator */
+            locator?: string | null;
+            /**
+             * Retrieved At
+             * Format: date-time
+             */
+            retrieved_at: string;
+            /** Source Url */
+            source_url: string;
+        };
+        /** TaskCreateRequest */
+        TaskCreateRequest: {
+            /** Prompt */
+            prompt?: string | null;
+        };
+        /** TaskDetail */
+        TaskDetail: {
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            goal_version?: components["schemas"]["VersionRef"] | null;
+            /** Id */
+            id: string;
+            /** Latest Run Id */
+            latest_run_id?: string | null;
+            package_version?: components["schemas"]["VersionRef"] | null;
+            /** Revision */
+            revision: number;
+            status: components["schemas"]["TaskStatus"];
+            /** Title */
+            title: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+            waiting_reason?: components["schemas"]["WaitingReason"] | null;
+        };
+        /**
+         * TaskEvent
+         * @description An event whose type determines the payload schema.
+         */
+        TaskEvent: components["schemas"]["TaskStatusChanged"] | components["schemas"]["MessageAdded"] | components["schemas"]["GoalUpdated"] | components["schemas"]["PlanUpdated"] | components["schemas"]["ExecutionStageChanged"] | components["schemas"]["LogEvent"] | components["schemas"]["ReportReady"];
+        /** TaskMessage */
+        TaskMessage: {
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Message Id */
+            message_id: string;
+            /**
+             * Role
+             * @enum {string}
+             */
+            role: "user" | "assistant";
+            /** Text */
+            text: string;
+        };
+        /**
+         * TaskStatus
+         * @enum {string}
+         */
+        TaskStatus: "CREATED" | "WAITING_USER" | "RESEARCHING" | "EXECUTING" | "PAUSED" | "CANCELLING" | "CANCELLED" | "COMPLETED" | "FAILED";
+        /** TaskStatusChanged */
+        TaskStatusChanged: {
+            /** Event Id */
+            event_id: string;
+            payload: components["schemas"]["TaskStatusPayload"];
+            /** Run Id */
+            run_id?: string | null;
+            /** Seq */
+            seq: number;
+            /** Task Id */
+            task_id: string;
+            /**
+             * Timestamp
+             * Format: date-time
+             */
+            timestamp: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "task.status_changed";
+        };
+        /** TaskStatusPayload */
+        TaskStatusPayload: {
+            /** Revision */
+            revision: number;
+            status: components["schemas"]["TaskStatus"];
+            waiting_reason?: components["schemas"]["WaitingReason"] | null;
+        };
+        /** TaskSummary */
+        TaskSummary: {
+            /** Id */
+            id: string;
+            status: components["schemas"]["TaskStatus"];
+            /** Title */
+            title: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+            waiting_reason?: components["schemas"]["WaitingReason"] | null;
+        };
+        /** ValidationError */
+        ValidationError: {
+            /** Context */
+            ctx?: Record<string, never>;
+            /** Input */
+            input?: unknown;
+            /** Location */
+            loc: (string | number)[];
+            /** Message */
+            msg: string;
+            /** Error Type */
+            type: string;
+        };
+        /** VerificationResult */
+        VerificationResult: {
+            /** Attempt Id */
+            attempt_id?: string | null;
+            /** Baseline Id */
+            baseline_id: string;
+            baseline_reproduction: components["schemas"]["VerificationStage"];
+            /**
+             * Conditions
+             * @default []
+             */
+            conditions: string[];
+            environment_setup: components["schemas"]["VerificationStage"];
+            fix_verification: components["schemas"]["VerificationStage"];
+            /**
+             * Unverified Boundaries
+             * @default []
+             */
+            unverified_boundaries: string[];
+            verdict: components["schemas"]["VerificationVerdict"];
+            /** Verification Id */
+            verification_id: string;
+        };
+        /** VerificationStage */
+        VerificationStage: {
+            /**
+             * Artifacts
+             * @default []
+             */
+            artifacts: components["schemas"]["ArtifactRef"][];
+            /**
+             * Assertions
+             * @default []
+             */
+            assertions: components["schemas"]["AssertionResult"][];
+            /** Detail */
+            detail?: string | null;
+            status: components["schemas"]["VerificationStageStatus"];
+        };
+        /**
+         * VerificationStageStatus
+         * @enum {string}
+         */
+        VerificationStageStatus: "NOT_RUN" | "PASSED" | "FAILED" | "INCONCLUSIVE";
+        /**
+         * VerificationVerdict
+         * @enum {string}
+         */
+        VerificationVerdict: "VERIFIED_CONDITIONAL" | "REPRODUCED_UNRESOLVED" | "NOT_REPRODUCED" | "INCONCLUSIVE" | "ENVIRONMENT_UNSUPPORTED";
+        /** VersionPayload */
+        VersionPayload: {
+            version: components["schemas"]["VersionRef"];
+        };
+        /** VersionRef */
+        VersionRef: {
+            /** Content Hash */
+            content_hash: string;
+            /** Object Id */
+            object_id: string;
+            /** Version */
+            version: number;
+        };
+        /**
+         * WaitingReason
+         * @enum {string}
+         */
+        WaitingReason: "confirm_goal" | "confirm_package" | "budget_exhausted" | "plan_change" | "recovery_uncertain";
     };
     responses: never;
     parameters: never;
@@ -42,6 +954,35 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    get_dashboard_summary_api_dashboard_summary_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DashboardSummary"];
+                };
+            };
+            /** @description Draft route without a runtime implementation */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
     health_api_health_get: {
         parameters: {
             query?: never;
@@ -58,6 +999,787 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HealthResponse"];
+                };
+            };
+        };
+    };
+    list_tasks_api_tasks_get: {
+        parameters: {
+            query?: {
+                search?: string | null;
+                status?: components["schemas"]["TaskStatus"] | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskSummary"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Draft route without a runtime implementation */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    create_task_api_tasks_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TaskCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskDetail"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Draft route without a runtime implementation */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    get_task_api_tasks__id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskDetail"];
+                };
+            };
+            /** @description Task or requested resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Draft route without a runtime implementation */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    download_artifact_api_tasks__id__artifacts__artifact_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                artifact_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Artifact bytes */
+            200: {
+                headers: {
+                    "Content-Disposition"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
+                };
+            };
+            /** @description Task or requested resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Draft route without a runtime implementation */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    list_events_api_tasks__id__events_get: {
+        parameters: {
+            query?: {
+                /** @description Opaque cursor from the previous page */
+                cursor?: string | null;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EventPage"];
+                };
+            };
+            /** @description Cursor cannot be resolved for this task */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Task or requested resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Draft route without a runtime implementation */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    stream_events_api_tasks__id__events_stream_get: {
+        parameters: {
+            query?: {
+                after_seq?: number | null;
+            };
+            header?: {
+                "Last-Event-ID"?: string | null;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description SSE stream. Each data field is one JSON TaskEvent. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": string;
+                };
+            };
+            /** @description Cursor cannot be resolved for this task */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Task or requested resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Draft route without a runtime implementation */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    get_goal_api_tasks__id__goal_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GoalCardVersion"];
+                };
+            };
+            /** @description Task or requested resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Draft route without a runtime implementation */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    confirm_goal_api_tasks__id__goal_confirm_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConfirmationRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfirmationResponse"];
+                };
+            };
+            /** @description Task or requested resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Reviewed revision or confirmation conflicts */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Draft route without a runtime implementation */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    list_messages_api_tasks__id__messages_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskMessage"][];
+                };
+            };
+            /** @description Task or requested resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Draft route without a runtime implementation */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    add_message_api_tasks__id__messages_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MessageCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskMessage"];
+                };
+            };
+            /** @description Task or requested resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Draft route without a runtime implementation */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    get_plan_api_tasks__id__plan_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlanDraft"];
+                };
+            };
+            /** @description Task or requested resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Draft route without a runtime implementation */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    confirm_plan_api_tasks__id__plan_confirm_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PlanConfirmationRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConfirmationResponse"];
+                };
+            };
+            /** @description Task or requested resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Reviewed revision or confirmation conflicts */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Draft route without a runtime implementation */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    get_progress_api_tasks__id__progress_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunProgress"] | null;
+                };
+            };
+            /** @description Task or requested resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Draft route without a runtime implementation */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    get_report_api_tasks__id__runs__run_id__report_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReportResponse"];
+                };
+            };
+            /** @description Task or requested resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Draft route without a runtime implementation */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    download_reproduction_package_api_tasks__id__runs__run_id__reproduction_package_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Reproduction ZIP archive */
+            200: {
+                headers: {
+                    "Content-Disposition"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/zip": string;
+                };
+            };
+            /** @description Task or requested resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Draft route without a runtime implementation */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
                 };
             };
         };

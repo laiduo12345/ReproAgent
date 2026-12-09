@@ -14,9 +14,9 @@
 
 ### 实施清单
 - [ ] **设计系统文档（`design`）**：编写 `apps/web/DESIGN.md`（参考 `awesome-design-md` 与 `ui-ux-pro-max-skill`），对齐 `UI-01~UI-09` 视觉基调，固化色彩/字体/间距/语义徽章 Token（任务状态、事实等级 `confirmed/inferred/unknown`、5 种验证结论）及对比度 ≥ 4.5:1、键盘导航等 Do's & Don'ts 规范。
-- [ ] **基础工程与路由（`web`）**：在 `apps/web/` 接入样式体系、路由（`/tasks`、`/tasks/:id/chat`、`/tasks/:id/research`、`/tasks/:id/execution`、`/tasks/:id/report`、`/settings`）、侧边栏壳层与状态管理（TanStack Query + Zustand）。
-- [ ] **通用基础组件（`web`）**：封装 `StatusBadge`、`FactLevelTag`、`VersionTag`、`TerminalLogViewer`、`CodeDiffViewer` 及骨架屏/错误提示组件。
-- [ ] **契约生成与 Mock 桩（`web`）**：配置 `openapi-typescript` 从后端 `openapi.json` 生成类型；搭建 MSW（Mock Service Worker）模拟任务全状态机与流式 SSE 事件。
+- [x] **基础工程与路由（`web`）**：在 `apps/web/` 接入样式体系、Research Agent 对话首页（`/`）、任务总览、四个任务阶段页、设置页、侧边栏壳层与状态管理（TanStack Query + Zustand）。
+- [x] **通用基础组件（`web`）**：封装 `StatusBadge`、`FactLevelTag`、`VersionTag`、`TerminalLogViewer`、`CodeDiffViewer` 及骨架屏/错误提示组件。
+- [x] **契约生成与 Mock 桩（`web`）**：通过 `openapi-typescript` 生成任务生命周期类型，由 MSW 驱动两阶段确认、历史分页、SSE 及报告下载样例。
 
 ### 跨部分配合
 - **依赖 Part 2**：获取初版 [API 契约](../api.md)、`openapi.json` 与 SSE 事件信封格式（`{event_id, seq, task_id, run_id?, type, timestamp, payload}`），并联合评审字段完整性。
@@ -27,7 +27,7 @@
 - `apps/web/DESIGN.md` 经团队评审冻结；
 - `apps/web` 可通过路由浏览空态/Mock 壳层，`npm run build` 通过。
 
-当前已提供设计规范初版、六页路由壳层、通用组件、MSW 全状态样例与主流程演示、历史分页和实时日志、正式健康接口的 OpenAPI 快照及类型生成命令。团队设计评审与业务契约冻结仍待完成。实现与验证方法见[开发指南](../development.md#前端-m0-演示与契约生成)。
+深色工作台的设计见 [DESIGN.md](../../apps/web/DESIGN.md)，MSW 演示和契约生成的验证方法见[开发指南](../development.md#前端-m0-演示与契约生成)。
 
 ---
 

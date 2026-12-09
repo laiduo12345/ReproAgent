@@ -1,112 +1,231 @@
 import { http, HttpResponse } from "msw";
+import type { Schema } from "../api/contracts";
+import { demoActions, type DemoAction } from "../api/demo";
 import {
-  advanceFlow,
-  eventsFor,
+  addMessage,
+  advanceDemo,
+  confirm,
+  createTask,
+  dashboardSummary,
+  goalFor,
   listTasks,
-  publishedThrough,
-  publishEvent,
+  nextLiveEvent,
+  planFor,
+  reportFor,
   taskFor,
 } from "./fixtures";
+import { reportText, reproductionZip } from "./pandas";
 
-function notFound() {
-  return HttpResponse.json(
-    { detail: { code: "not_found", message: "任务不存在" } },
-    { status: 404 },
+const tasks = "*/api/tasks";
+const task = `${tasks}/:id`;
+
+function error(status: number, code: Schema["ApiErrorDetail"]["code"], message: string): Response {
+  return HttpResponse.json<Schema["ApiError"]>({ detail: { code, message } }, { status });
+}
+
+const notFound = () => error(404, "not_found", "任务或所请求的资源不存在");
+const invalidCursor = () => error(400, "invalid_cursor", "无法解析事件游标");
+
+function invalid(location: "body" | "query", field: string, message: string): Response {
+  return HttpResponse.json<Schema["HTTPValidationError"]>(
+    { detail: [{ loc: [location, field], msg: message, type: "value_error" }] },
+    { status: 422 },
   );
 }
 
-function invalidCursor() {
-  return HttpResponse.json(
-    { detail: { code: "invalid_cursor", message: "无法解析事件游标" } },
-    { status: 400 },
-  );
+async function readBody<T>(request: Request): Promise<Partial<T> | null> {
+  const value = await request.json().catch(() => null);
+  return value && typeof value === "object" && !Array.isArray(value) ? value : null;
+}
+
+function isText(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
+function isInteger(value: unknown, min: number): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= min;
+}
+
+function download(body: BodyInit, type: string, name: string) {
+  return new HttpResponse(body, {
+    headers: { "Content-Type": type, "Content-Disposition": `attachment; filename="${name}"` },
+  });
+}
+
+function confirmRoute(kind: "goal" | "plan") {
+  return http.post(`${task}/${kind}/confirm`, async ({ params, request }) => {
+    const current = taskFor(String(params.id));
+    if (!current) return notFound();
+    const input = await readBody<Schema["PlanConfirmationRequest"]>(request);
+    const reviewed = input?.reviewed;
+    const permitted = kind === "goal"
+      ? ["reviewed", "expected_revision"]
+      : ["reviewed", "expected_revision", "selected_candidate_ids"];
+    if (!input || Object.keys(input).some((key) => !permitted.includes(key)) ||
+        !reviewed || !isText(reviewed.object_id) || !isInteger(reviewed.version, 1) ||
+        typeof reviewed.content_hash !== "string" || !/^[0-9a-f]{64}$/.test(reviewed.content_hash) ||
+        !isInteger(input.expected_revision, 0)) {
+      return invalid("body", "reviewed", "需要对象编号、版本、内容摘要及任务修订号");
+    }
+    const body = { reviewed, expected_revision: input.expected_revision };
+    const selected = input.selected_candidate_ids;
+    if (kind === "plan" && (!Array.isArray(selected) || !selected.length || !selected.every(isText))) {
+      return invalid("body", "selected_candidate_ids", "至少需要一个候选方案编号");
+    }
+    const result = confirm(current, kind, kind === "plan" ? { ...body, selected_candidate_ids: selected! } : body);
+    if (result === "stale_confirmation") return error(409, result, "版本或任务状态已更新，请重新审阅");
+    if (result === "confirmation_conflict") return error(409, result, "当前阶段或所选方案无法确认");
+    return HttpResponse.json<Schema["ConfirmationResponse"]>(result);
+  });
 }
 
 export const handlers = [
-  http.get("*/api/health", () => HttpResponse.json({ status: "ok" })),
-  http.get("*/api/tasks", () => HttpResponse.json(listTasks())),
-  http.get("*/api/tasks/:id", ({ params }) => {
-    const task = taskFor(String(params.id));
-    return task ? HttpResponse.json(task) : notFound();
+  http.get("*/api/health", () => HttpResponse.json<Schema["HealthResponse"]>({ status: "ok" })),
+  http.get("*/api/dashboard/summary", () => HttpResponse.json(dashboardSummary())),
+  http.get(tasks, ({ request }) => {
+    const query = new URL(request.url).searchParams;
+    const search = query.get("search")?.toLowerCase();
+    const status = query.get("status");
+    const items = listTasks();
+    if (search === "") return invalid("query", "search", "搜索内容不能为空");
+    if (status !== null && !items.some((item) => item.status === status)) {
+      return invalid("query", "status", "无效的任务状态");
+    }
+    return HttpResponse.json(items.filter((item) =>
+      (!status || item.status === status) &&
+      (!search || item.title.toLowerCase().includes(search) || item.id.toLowerCase().includes(search)),
+    ));
+  }),
+  http.post(tasks, async ({ request }) => {
+    const input = await readBody<Schema["TaskCreateRequest"]>(request);
+    if (!input || (input.prompt != null && !isText(input.prompt))) {
+      return invalid("body", "prompt", "请提供任务描述或空对象");
+    }
+    return HttpResponse.json(createTask(input), { status: 201 });
+  }),
+  http.get(task, ({ params }) => {
+    const current = taskFor(String(params.id));
+    return current ? HttpResponse.json(current.detail) : notFound();
+  }),
+  http.get(`${task}/messages`, ({ params }) => {
+    const current = taskFor(String(params.id));
+    return current ? HttpResponse.json(current.messages) : notFound();
+  }),
+  http.post(`${task}/messages`, async ({ params, request }) => {
+    const current = taskFor(String(params.id));
+    if (!current) return notFound();
+    const input = await readBody<Schema["MessageCreateRequest"]>(request);
+    if (!isText(input?.text)) return invalid("body", "text", "消息不能为空");
+    return HttpResponse.json(addMessage(current, "user", input.text), { status: 201 });
+  }),
+  http.get(`${task}/goal`, ({ params }) => {
+    const current = taskFor(String(params.id));
+    const goal = current && goalFor(current);
+    return goal ? HttpResponse.json(goal) : notFound();
+  }),
+  confirmRoute("goal"),
+  http.get(`${task}/plan`, ({ params }) => {
+    const current = taskFor(String(params.id));
+    const plan = current && planFor(current);
+    return plan ? HttpResponse.json(plan) : notFound();
+  }),
+  confirmRoute("plan"),
+  http.get(`${task}/progress`, ({ params }) => {
+    const current = taskFor(String(params.id));
+    return current ? HttpResponse.json(current.progress) : notFound();
+  }),
+  http.get(`${task}/runs/:runId/report`, ({ params }) => {
+    const current = taskFor(String(params.id));
+    const report = current && reportFor(current);
+    return report && report.run_id === params.runId ? HttpResponse.json(report) : notFound();
+  }),
+  http.get(`${task}/artifacts/:artifactId`, ({ params }) => {
+    const current = taskFor(String(params.id));
+    const report = current && reportFor(current);
+    if (report && report.report.artifact_id === params.artifactId) {
+      return download(reportText, "application/octet-stream", report.report.artifact_id);
+    }
+    if (report?.reproduction_package && report.reproduction_package.artifact_id === params.artifactId) {
+      return download(zipBytes(), "application/octet-stream", report.reproduction_package.artifact_id);
+    }
+    return notFound();
+  }),
+  http.get(`${task}/runs/:runId/reproduction-package`, ({ params }) => {
+    const current = taskFor(String(params.id));
+    const report = current && reportFor(current);
+    return report && report.run_id === params.runId && report.reproduction_package
+      ? download(zipBytes(), "application/zip", report.reproduction_package.artifact_id)
+      : notFound();
   }),
   http.post("*/api/mock/tasks/:id/advance", async ({ params, request }) => {
-    const id = String(params.id);
-    if (!taskFor(id)) return notFound();
-    const input = (await request.json().catch(() => null)) as {
-      expected_revision?: unknown;
-    } | null;
-    const revision = input?.expected_revision;
-    if (
-      typeof revision !== "number" || !Number.isInteger(revision) || revision < 0
-    )
-      return HttpResponse.json({ detail: "无效的演示版本" }, { status: 400 });
-    const next = advanceFlow(id, revision);
-    return next
-      ? HttpResponse.json(next)
-      : HttpResponse.json({ detail: "演示步骤已改变或结束" }, { status: 409 });
+    const current = taskFor(String(params.id));
+    if (!current) return notFound();
+    const input = await readBody<{ action: DemoAction; expected_revision: number }>(request);
+    if (!input?.action || !Object.hasOwn(demoActions, input.action) || !isInteger(input.expected_revision, 0)) {
+      return invalid("body", "action", "需要演示动作和任务修订号");
+    }
+    if (input.expected_revision !== current.detail.revision) {
+      return error(409, "stale_confirmation", "演示步骤已改变，请重新审阅");
+    }
+    const next = advanceDemo(current, input.action);
+    return next ? HttpResponse.json(next) : error(409, "confirmation_conflict", "当前阶段无法执行演示动作");
   }),
-  http.get("*/api/tasks/:id/events", ({ params, request }) => {
-    const id = String(params.id);
-    if (!taskFor(id)) return notFound();
+  http.get(`${task}/events`, ({ params, request }) => {
+    const current = taskFor(String(params.id));
+    if (!current) return notFound();
     const query = new URL(request.url).searchParams;
     const limit = Number(query.get("limit") ?? 50);
-    if (!Number.isInteger(limit) || limit < 1 || limit > 100)
-      return new HttpResponse(null, { status: 400 });
-    const published = publishedThrough(id);
-    const all = eventsFor(id).filter((event) => event.seq <= published);
+    if (!isInteger(limit, 1) || limit > 100) return invalid("query", "limit", "limit 应在 1 至 100 之间");
     const cursor = query.get("cursor");
-    const after = cursor === null
-      ? 0
-      : all.find((event) => event.event_id === cursor)?.seq;
+    if (cursor === "") return invalid("query", "cursor", "游标不能为空");
+    const after = cursor === null ? 0 : current.events.find((event) => event.event_id === cursor)?.seq;
     if (after === undefined) return invalidCursor();
-    const remaining = all.filter((event) => event.seq > after);
+    const remaining = current.events.filter((event) => event.seq > after);
     const items = remaining.slice(0, limit);
-    return HttpResponse.json({
-      items,
-      next_cursor: remaining.length > limit ? items[limit - 1].event_id : null,
+    return HttpResponse.json<Schema["EventPage"]>({
+      items, next_cursor: remaining.length > limit ? items[limit - 1].event_id : null,
     });
   }),
-  http.get("*/api/tasks/:id/events/stream", ({ params, request }) => {
-    const id = String(params.id);
-    if (!taskFor(id)) return notFound();
-    const all = eventsFor(id);
-    const published = publishedThrough(id);
+  http.get(`${task}/events/stream`, ({ params, request }) => {
+    const current = taskFor(String(params.id));
+    if (!current) return notFound();
+    const afterSeq = new URL(request.url).searchParams.get("after_seq");
+    const requested = Number(afterSeq ?? 0);
+    if (afterSeq?.trim() === "" || !isInteger(requested, 0)) {
+      return invalid("query", "after_seq", "需要非负序号");
+    }
     const lastId = request.headers.get("last-event-id");
-    const after =
-      lastId !== null
-        ? all.find((event) => event.event_id === lastId && event.seq <= published)?.seq
-        : Number(new URL(request.url).searchParams.get("after_seq") ?? 0);
-    if (after === undefined || !Number.isInteger(after) || after < 0)
-      return invalidCursor();
+    const after = lastId === null ? requested : current.events.find((event) => event.event_id === lastId)?.seq;
+    if (after === undefined) return invalidCursor();
 
-    const pending = all.filter((event) => event.seq > after);
     const encoder = new TextEncoder();
+    let position = after;
     let cancelled = false;
     const stream = new ReadableStream({
       async pull(controller) {
-        const event = pending.shift();
+        if (position >= (current.events.at(-1)?.seq ?? 0)) {
+          await new Promise((resolve) => setTimeout(resolve, 350));
+        }
+        if (cancelled) return;
+        const event = nextLiveEvent(current, position);
         if (!event) {
           controller.enqueue(encoder.encode("event: demo-end\ndata: {}\n\n"));
           controller.close();
           return;
         }
-        if (event.seq > published)
-          await new Promise((resolve) => setTimeout(resolve, 500));
-        if (cancelled) return;
-        publishEvent(event);
-        controller.enqueue(
-          encoder.encode(`id: ${event.event_id}\ndata: ${JSON.stringify(event)}\n\n`),
-        );
+        position = event.seq;
+        controller.enqueue(encoder.encode(`id: ${event.event_id}\ndata: ${JSON.stringify(event)}\n\n`));
       },
       cancel() {
         cancelled = true;
       },
     });
     return new HttpResponse(stream, {
-      headers: {
-        "Content-Type": "text/event-stream",
-        "Cache-Control": "no-cache",
-      },
+      headers: { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" },
     });
   }),
 ];
+
+function zipBytes() {
+  return Uint8Array.from(atob(reproductionZip), (byte) => byte.charCodeAt(0));
+}

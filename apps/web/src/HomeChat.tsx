@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowRight,
   ArrowUp,
@@ -21,9 +22,10 @@ import {
   Wrench,
   X,
 } from "lucide-react";
-import { Link } from "react-router-dom";
-import { isMock } from "./api/client";
-import { Button, FactLevelTag, StatusBadge, VersionTag } from "./components";
+import { Link, useNavigate } from "react-router-dom";
+import { api, isMock } from "./api/client";
+import { goalReference, type Schema } from "./api/contracts";
+import { Button, ErrorNotice, FactLevelTag, StatusBadge, VersionTag } from "./components";
 
 export interface RegisteredTool {
   name: string;
@@ -95,6 +97,8 @@ interface LiveTaskDraft {
   title: string;
   stage: "drafting" | "goal_frozen" | "dispatched";
   goalVersion: number;
+  reviewedGoal: Schema["VersionRef"];
+  revision: number;
   goalFrozen: boolean;
   symptom: string;
   expected: string[];
@@ -103,6 +107,8 @@ interface LiveTaskDraft {
   planTitle?: string;
   planSnippet?: string;
   oracleChecks?: string[];
+  reviewedPlan?: Schema["PlanDraft"];
+  packageVersion?: number;
 }
 
 const starterPrompts = [
@@ -181,25 +187,30 @@ function ToolCallCard({ item }: { item: ToolCallItem }) {
   );
 }
 
+const goalConfirmation = "确认目标卡片内容，请冻结目标并检索候选方案。";
+const planConfirmation = "确认方案包与沙箱安全边界，立即移交给 Execution Agent 执行。";
+const goalReplies = [
+  "确认：Python 3.11 + pandas 2.2.3，缺失值保留为 <NA>，请开始研究方案",
+  "直接按默认环境冻结目标并搜索候选修复",
+];
+const planReply = "确认方案包，移交给 Execution Agent 开始沙箱实验";
+
 function deriveTitle(text: string): string {
-  if (text.toLowerCase().includes("numpy") || text.toLowerCase().includes("cv2")) {
+  const normalized = text.toLowerCase();
+  if (normalized.includes("numpy") || normalized.includes("cv2")) {
     return "NumPy 2.x 与 OpenCV ABI 兼容冲突复现";
   }
-  if (text.includes("config") || text.includes("配置") || text.includes(".env")) {
+  if (normalized.includes("config") || text.includes("配置") || normalized.includes(".env")) {
     return "配置加载优先级与启动端口异常排查";
   }
-  if (text.includes("github.com")) {
-    return "GitHub Issue 线索复现与最小补丁验证";
-  }
+  if (normalized.includes("github.com")) return "GitHub Issue 线索复现与最小补丁验证";
   return "pandas CSV 含空值列 Int64 类型转换修复";
 }
 
 export function HomeChat({
-  sessionKey,
   onResetSession,
   onOpenManualCreate,
 }: {
-  sessionKey: number;
   onResetSession: () => void;
   onOpenManualCreate: () => void;
 }) {
@@ -210,31 +221,14 @@ export function HomeChat({
   const [attachedSample, setAttachedSample] = useState<string | null>(null);
   const [realModeNotice, setRealModeNotice] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    setMessages([]);
-    setDraft(null);
-    setInput("");
-    setAttachedSample(null);
-    setToolsOpen(false);
-    setRealModeNotice(false);
-  }, [sessionKey]);
+  const taskId = useRef<string | null>(null);
+  const client = useQueryClient();
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages.length]);
 
-  const sendPrompt = (text: string, attachment?: string) => {
-    const trimmed = text.trim();
-    if (!trimmed) return;
-    if (!isMock) {
-      setRealModeNotice(true);
-      return;
-    }
-    const usedAttachment = attachment ?? attachedSample ?? undefined;
-    setInput("");
-    setAttachedSample(null);
-
+  async function applyPrompt(trimmed: string, usedAttachment?: string) {
     const userMsg: ChatTurn = {
       id: `u-${Date.now()}`,
       role: "user",
@@ -242,38 +236,41 @@ export function HomeChat({
       attachment: usedAttachment,
     };
 
-    // Stage 0 -> Stage 1: Research Agent parses intent, invokes Tool Gateway to create task & Goal Card
+    // The transcript depicts the Agent. Task state is stored through the mock API.
     if (!draft) {
-      const title = deriveTitle(trimmed);
+      let task = taskId.current ? await api.task(taskId.current)
+        : await api.createTask({ prompt: `${deriveTitle(trimmed)}\n${trimmed}` });
+      taskId.current = task.id;
+      if (task.status === "CREATED") {
+        task = await api.advanceDemo(task.id, "prepare_goal", task.revision);
+      }
+      const goal = await api.goal(task.id);
+      const { id, title } = task;
       const nextDraft: LiveTaskDraft = {
-        id: "demo-flow",
+        id,
         title,
         stage: "drafting",
-        goalVersion: 1,
+        goalVersion: goal.version,
+        reviewedGoal: goalReference(goal),
+        revision: task.revision,
         goalFrozen: false,
-        symptom: trimmed.length > 76 ? `${trimmed.slice(0, 76)}…` : trimmed,
-        expected: [
-          "在隔离沙箱中稳定复现原始报错基线",
-          "保留缺失值语义，非空数据结果保持一致",
-          "通过独立只读 Verification Oracle 全部断言",
-        ],
-        envTags: trimmed.toLowerCase().includes("numpy")
-          ? ["Python 3.11", "numpy 2.1", "opencv-python"]
-          : ["Python 3.11", "pandas (版本待确认)"],
+        symptom: goal.observed_behavior.value ?? trimmed,
+        expected: goal.acceptance_criteria.flatMap((fact) => fact.value ? [fact.value] : []),
+        envTags: goal.environment.flatMap((fact) => fact.value ? [fact.value] : []),
         envConfirmed: false,
       };
       const agentMsg: ChatTurn = {
         id: `a-${Date.now() + 1}`,
         role: "agent",
         content:
-          "我已通过 Tool Gateway 自动创建任务草稿，并从你的描述中提取了问题现象与验收边界（见右侧实时目标卡片），无需手动填表。为了冻结可复现的目标版本，只需再确认一下运行环境与缺失值期望：",
+          "演示任务已创建。右侧目标卡片使用 pandas 样例，请审阅复现环境和预期行为后确认。",
         toolCalls: [
           {
             id: "tc-1",
             tool: "orchestrator.create_task",
             status: "done",
             durationMs: 42,
-            summary: "创建草稿 demo-flow",
+            summary: `创建草稿 ${id}`,
             argsPreview: JSON.stringify(
               { title, source: "research_chat", budget_profile: "default" },
               null,
@@ -285,10 +282,10 @@ export function HomeChat({
             tool: "orchestrator.update_goal_card",
             status: "done",
             durationMs: 68,
-            summary: "写入事实分级与 3 项验收标准",
+            summary: `写入事实分级与 ${goal.acceptance_criteria.length} 项验收标准`,
             argsPreview: JSON.stringify(
               {
-                task_id: "demo-flow",
+                task_id: id,
                 facts: [
                   { field: "symptom", level: "confirmed" },
                   { field: "runtime", level: "inferred" },
@@ -299,10 +296,7 @@ export function HomeChat({
             ),
           },
         ],
-        quickReplies: [
-          "确认：Python 3.11 + pandas 2.2.3，缺失值保留为 <NA>，请开始研究方案",
-          "直接按默认环境冻结目标并搜索候选修复",
-        ],
+        quickReplies: goalReplies,
       };
       setMessages([userMsg, agentMsg]);
       setDraft(nextDraft);
@@ -310,40 +304,47 @@ export function HomeChat({
     }
 
     // Stage 1 -> Stage 2: Freeze Goal Card, run research_mcp, generate candidate plan + Oracle
-    if (draft.stage === "drafting") {
+    if (draft.stage === "drafting" && (trimmed === goalConfirmation || goalReplies.includes(trimmed))) {
+      let task = await api.task(draft.id);
+      if (!task.goal_version) {
+        const result = await api.confirmGoal(draft.id, {
+          reviewed: draft.reviewedGoal, expected_revision: draft.revision,
+        });
+        task = result.task;
+      }
+      if (task.status === "RESEARCHING") {
+        task = await api.advanceDemo(draft.id, "prepare_plan", task.revision);
+      }
+      const plan = await api.plan(task.id);
       const nextDraft: LiveTaskDraft = {
         ...draft,
         stage: "goal_frozen",
-        goalVersion: 2,
+        goalVersion: plan.goal_version.version,
         goalFrozen: true,
-        envTags: ["Python 3.11", "pandas 2.2.3"],
+        envTags: plan.environment_spec.dependencies,
         envConfirmed: true,
-        planTitle: '读取时显式指定 dtype={"id": "Int64"}',
-        planSnippet: 'df = pd.read_csv(path, dtype={"id": "Int64"})',
-        oracleChecks: [
-          'df["id"].dtype == "Int64"',
-          'df["id"].isna().sum() == 1 且缺失值为 pd.NA',
-          "非空整数值与原始样本逐行相等",
-        ],
+        planTitle: plan.candidates[0]?.title,
+        planSnippet: plan.candidates[0]?.steps.join("\n"),
+        oracleChecks: plan.verification_oracle.acceptance_assertions,
+        reviewedPlan: plan,
+        revision: task.revision,
       };
       const agentMsg: ChatTurn = {
         id: `a-${Date.now() + 1}`,
         role: "agent",
         content:
-          "目标卡片已冻结为 v2（不可变快照）。我已调用只读检索工具整理出候选方案与独立验证判据（Verification Oracle），并填入右侧方案包。确认安全边界（离线沙箱、仅写工作区）后，我将正式移交给 Execution Agent 执行复现与验证：",
+          `目标卡片已冻结为 v${plan.goal_version.version}。右侧显示候选方案、独立验证判据和执行边界，确认后即可开始 Mock 实验。`,
         toolCalls: [
           {
             id: "tc-3",
             tool: "orchestrator.freeze_goal",
             status: "done",
             durationMs: 31,
-            summary: "固化 GoalCardVersion v2",
+            summary: `固化 GoalCardVersion v${plan.goal_version.version}`,
             argsPreview: JSON.stringify(
               {
                 task_id: draft.id,
-                version: 2,
-                confirmation: "chat_explicit_confirm",
-                content_hash: "sha256:9f3c...a81e",
+                ...plan.goal_version,
               },
               null,
               2,
@@ -354,7 +355,7 @@ export function HomeChat({
             tool: "research_mcp.search_docs",
             status: "done",
             durationMs: 318,
-            summary: "命中 2 条 pandas 官方文档证据",
+            summary: `载入 ${plan.source_evidence.length} 条样例文档证据`,
             argsPreview: JSON.stringify(
               { query: "pandas read_csv nullable Int64 NA", top_k: 2 },
               null,
@@ -366,20 +367,20 @@ export function HomeChat({
             tool: "orchestrator.build_package",
             status: "gated",
             durationMs: 54,
-            summary: "生成候选方案包 Pkg v1 与 Oracle",
+            summary: `生成方案草稿 v${plan.reference.version} 与 Oracle`,
             argsPreview: JSON.stringify(
               {
                 task_id: draft.id,
                 network_policy: "offline",
                 write_scope: "/workspace",
-                oracle_assertions: 3,
+                oracle_assertions: plan.verification_oracle.acceptance_assertions.length,
               },
               null,
               2,
             ),
           },
         ],
-        quickReplies: ["确认方案包，移交给 Execution Agent 开始沙箱实验"],
+        quickReplies: [planReply],
       };
       setMessages((prev) => [...prev, userMsg, agentMsg]);
       setDraft(nextDraft);
@@ -387,27 +388,38 @@ export function HomeChat({
     }
 
     // Stage 2 -> Stage 3: Dispatch to Execution Agent!
-    if (draft.stage === "goal_frozen") {
+    if (draft.stage === "goal_frozen" && draft.reviewedPlan && (trimmed === planConfirmation || trimmed === planReply)) {
+      const plan = draft.reviewedPlan;
+      const candidate = plan.candidates[0];
+      if (!candidate) throw new Error("当前方案草稿没有可确认的候选方案");
+      const current = await api.task(draft.id);
+      const task = current.package_version ? current : (await api.confirmPlan(draft.id, {
+        reviewed: plan.reference,
+        expected_revision: draft.revision,
+        selected_candidate_ids: [candidate.candidate_id],
+      })).task;
       const nextDraft: LiveTaskDraft = {
         ...draft,
         stage: "dispatched",
+        packageVersion: task.package_version?.version,
       };
       const agentMsg: ChatTurn = {
         id: `a-${Date.now() + 1}`,
         role: "agent",
         content:
-          "已通过 Tool Gateway 完成方案包冻结并派发给 Execution Agent（隔离沙箱任务已入队）。你可以直接点击下方入口进入实时执行监控台，查看流式日志、代码 Diff 与独立验证报告。",
+          "方案包已冻结。进入执行监控台可以查看演示进度、实时日志、代码 Diff 和验证报告。",
         toolCalls: [
           {
             id: "tc-6",
             tool: "orchestrator.dispatch_execution",
             status: "done",
             durationMs: 85,
-            summary: "移交 Execution Agent · Run R-024",
+            summary: `移交 Execution Agent · ${task.latest_run_id}`,
             argsPreview: JSON.stringify(
               {
                 task_id: draft.id,
-                package_version: 1,
+                package_version: task.package_version,
+                run_id: task.latest_run_id,
                 sandbox_profile: "python3.11-cpu-offline",
                 worker_queue: "local-default",
               },
@@ -423,15 +435,46 @@ export function HomeChat({
       return;
     }
 
-    // Follow-up after dispatch
+    await api.addMessage(draft.id, { text: trimmed });
+    const awaitingGoal = draft.stage === "drafting";
     const followUp: ChatTurn = {
       id: `a-${Date.now() + 1}`,
       role: "agent",
-      content:
-        "当前任务已交给 Execution Agent 运行。你可以在执行监控台实时观察进度，或在出现阻塞时触发我的补充研究能力；也可以点击左侧「+ 新对话」开启新的排错会话。",
-      handoffTaskId: draft.id,
+      content: draft.stage === "dispatched" ? "补充信息已记录，可继续查看演示运行。"
+        : awaitingGoal ? "补充信息已记录，请审阅右侧目标卡片并确认。"
+          : "补充信息已记录，请审阅右侧方案并确认执行边界。",
+      quickReplies: draft.stage === "dispatched" ? undefined : awaitingGoal ? goalReplies : [planReply],
+      handoffTaskId: draft.stage === "dispatched" ? draft.id : undefined,
     };
     setMessages((prev) => [...prev, userMsg, followUp]);
+  }
+
+  const submit = useMutation({
+    mutationFn: ({ text, attachment }: { text: string; attachment?: string }) =>
+      applyPrompt(text, attachment),
+    onSuccess: () => {
+      setInput("");
+      setAttachedSample(null);
+    },
+    onSettled: () => {
+      void client.invalidateQueries({ queryKey: ["tasks"] });
+      void client.invalidateQueries({ queryKey: ["dashboard"] });
+      if (taskId.current) {
+        void client.invalidateQueries({ queryKey: ["task", taskId.current] });
+        void client.invalidateQueries({ queryKey: ["messages", taskId.current] });
+        void client.invalidateQueries({ queryKey: ["events", taskId.current] });
+        void client.invalidateQueries({ queryKey: ["progress", taskId.current] });
+        void client.invalidateQueries({ queryKey: ["plan", taskId.current] });
+      }
+    },
+  });
+  const sendPrompt = (text: string, attachment?: string) => {
+    if (!text.trim() || submit.isPending) return;
+    if (!isMock) {
+      setRealModeNotice(true);
+      return;
+    }
+    submit.mutate({ text: text.trim(), attachment: attachment ?? attachedSample ?? undefined });
   };
 
   const hasConversation = messages.length > 0;
@@ -511,7 +554,9 @@ export function HomeChat({
 
         <textarea
           rows={hasConversation ? 2 : 3}
+          aria-label="Research Agent 对话输入"
           value={input}
+          disabled={submit.isPending}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.shiftKey) {
@@ -562,7 +607,7 @@ export function HomeChat({
             </span>
             <button
               type="button"
-              disabled={!input.trim()}
+              disabled={!input.trim() || submit.isPending}
               onClick={() => sendPrompt(input)}
               aria-label="发送消息"
               className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-[#4F46E5] text-white shadow-[0_1px_2px_rgba(0,0,0,0.4)] transition-colors hover:bg-[#4338CA] disabled:bg-[#1E2334] disabled:text-[#5B6478]"
@@ -572,6 +617,7 @@ export function HomeChat({
           </div>
         </div>
       </div>
+      {submit.isError && <ErrorNotice message={submit.error.message} />}
     </div>
   );
 
@@ -764,6 +810,7 @@ export function HomeChat({
                           <button
                             key={reply}
                             type="button"
+                            disabled={submit.isPending}
                             onClick={() => sendPrompt(reply)}
                             className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-400/35 bg-indigo-500/12 px-3 py-1.5 text-xs font-medium text-indigo-200 transition-colors hover:bg-indigo-500/22 hover:text-white"
                           >
@@ -885,7 +932,7 @@ export function HomeChat({
                       候选方案包 &amp; 冻结判据
                     </span>
                     <VersionTag
-                      version={1}
+                      version={draft.packageVersion ?? draft.reviewedPlan?.reference.version ?? 1}
                       frozen={draft.stage === "dispatched"}
                       prefix="Pkg v"
                     />
@@ -918,11 +965,8 @@ export function HomeChat({
                 <Button
                   variant="primary"
                   className="w-full"
-                  onClick={() =>
-                    sendPrompt(
-                      "确认目标卡片内容，请冻结目标并检索候选方案。",
-                    )
-                  }
+                  disabled={submit.isPending}
+                  onClick={() => sendPrompt(goalConfirmation)}
                 >
                   确认目标并开始研究
                   <ArrowRight className="h-4 w-4" />
@@ -932,11 +976,8 @@ export function HomeChat({
                 <Button
                   variant="primary"
                   className="w-full"
-                  onClick={() =>
-                    sendPrompt(
-                      "确认方案包与沙箱安全边界，立即移交给 Execution Agent 执行。",
-                    )
-                  }
+                  disabled={submit.isPending}
+                  onClick={() => sendPrompt(planConfirmation)}
                 >
                   <Cpu className="h-4 w-4" />
                   确认并交给 Execution Agent
@@ -978,7 +1019,26 @@ export function ManualOrchestratorModal({
   const [title, setTitle] = useState("");
   const [symptom, setSymptom] = useState("");
   const [runtime, setRuntime] = useState("Python 3.11 / pandas 2.2.3");
+  const [researchMode, setResearchMode] = useState("多方案自动探索");
   const [submitted, setSubmitted] = useState(false);
+  const client = useQueryClient();
+  const navigate = useNavigate();
+  const create = useMutation({
+    mutationFn: () => api.createTask({
+      prompt: [
+        title.trim(), symptom.trim(), runtime.trim() && `运行环境：${runtime.trim()}`,
+        `研究模式：${researchMode}`,
+      ].filter(Boolean).join("\n"),
+    }),
+    onSuccess: (task) => {
+      void client.invalidateQueries({ queryKey: ["tasks"] });
+      void client.invalidateQueries({ queryKey: ["dashboard"] });
+      setTitle("");
+      setSymptom("");
+      onClose();
+      navigate(`/tasks/${encodeURIComponent(task.id)}/chat`);
+    },
+  });
 
   useEffect(() => {
     if (!open) return;
@@ -1026,31 +1086,16 @@ export function ManualOrchestratorModal({
         </header>
 
         <div className="space-y-4 p-5">
-          {submitted && (
+          {!isMock && submitted && (
             <div className="rounded-xl border border-indigo-400/35 bg-indigo-500/12 px-3.5 py-2.5 text-xs text-indigo-200">
-              {isMock ? (
-                <>
-                  Mock 演示：表单字段已校验（真实任务创建接口将在 M1 接入）。你可以前往{" "}
-                  <Link
-                    to="/tasks/demo-flow/chat"
-                    onClick={onClose}
-                    className="font-semibold text-white underline underline-offset-2"
-                  >
-                    demo-flow 任务流转演示
-                  </Link>{" "}
-                  体验完整阶段。
-                </>
-              ) : (
-                <>
-                  当前为真实 API 模式，任务创建接口将在 M1 接入。运行{" "}
-                  <code className="rounded bg-black/30 px-1 py-0.5 font-mono text-[11px]">
-                    npm run dev:mock
-                  </code>{" "}
-                  可浏览 Mock 演示流程。
-                </>
-              )}
+              当前为真实 API 模式，任务创建接口将在 M1 接入。运行{" "}
+              <code className="rounded bg-black/30 px-1 py-0.5 font-mono text-[11px]">
+                npm run dev:mock
+              </code>{" "}
+              可浏览 Mock 演示流程。
             </div>
           )}
+          {create.isError && <ErrorNotice message={create.error.message} />}
 
           <label className="block space-y-1.5 text-xs">
             <span className="font-medium text-[#CBD5E1]">任务标题</span>
@@ -1085,11 +1130,12 @@ export function ManualOrchestratorModal({
             <label className="block space-y-1.5 text-xs">
               <span className="font-medium text-[#CBD5E1]">研究模式</span>
               <select
-                defaultValue="auto"
+                value={researchMode}
+                onChange={(event) => setResearchMode(event.target.value)}
                 className="h-9 w-full rounded-lg border border-[#252D40] bg-[#151A26] px-2.5 text-xs text-[#E5E7EB] focus:border-indigo-400/60 focus:outline-none"
               >
-                <option value="auto">多方案自动探索</option>
-                <option value="specified">指定方案验证</option>
+                <option>多方案自动探索</option>
+                <option>指定方案验证</option>
               </select>
             </label>
           </div>
@@ -1102,7 +1148,8 @@ export function ManualOrchestratorModal({
           <Button
             size="sm"
             variant="primary"
-            onClick={() => setSubmitted(true)}
+            disabled={isMock && (!title.trim() || create.isPending)}
+            onClick={() => isMock ? create.mutate() : setSubmitted(true)}
           >
             {isMock ? "提交草稿（Mock）" : "提交草稿 · M1 接入"}
           </Button>

@@ -27,7 +27,7 @@ import type {
   TaskStatus,
   Verdict,
   WaitingReason,
-} from "./api/demo";
+} from "./api/contracts";
 
 export const statusLabels: Record<TaskStatus, string> = {
   CREATED: "草稿",

@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
+  keepPreviousData,
+  skipToken,
   useInfiniteQuery,
   useMutation,
   useQuery,
@@ -20,7 +22,6 @@ import {
   Download,
   FileCheck2,
   FileCode2,
-  FileSpreadsheet,
   FileText,
   FlaskConical,
   HardDrive,
@@ -56,18 +57,19 @@ import {
   Routes,
   useLocation,
   useNavigate,
+  useOutletContext,
   useParams,
 } from "react-router-dom";
 import { api, isMock } from "./api/client";
 import {
+  goalReference,
   mergeEvents,
-  taskStatuses,
-  type DemoTask,
-  type DemoTaskDetail,
+  type Schema,
   type TaskEvent,
   type TaskStatus,
   type Verdict,
-} from "./api/demo";
+} from "./api/contracts";
+import { demoActions, isDemoFlow, type DemoAction } from "./api/demo";
 import {
   Button,
   CodeDiffViewer,
@@ -88,7 +90,7 @@ import {
 import { useWorkspace } from "./store";
 import { HomeChat, ManualOrchestratorModal } from "./HomeChat";
 
-export function taskPath(task: DemoTask) {
+export function taskPath(task: Schema["TaskSummary"]) {
   const stage =
     task.status === "COMPLETED"
       ? "report"
@@ -102,10 +104,10 @@ export function taskPath(task: DemoTask) {
           : task.waiting_reason && task.waiting_reason !== "confirm_goal"
             ? "execution"
             : "chat";
-  return `/tasks/${task.id}/${stage}`;
+  return `/tasks/${encodeURIComponent(task.id)}/${stage}`;
 }
 
-function taskActionLabel(task: DemoTask): string {
+function taskActionLabel(task: Schema["TaskSummary"]): string {
   if (task.status === "COMPLETED") return "查看报告";
   if (task.waiting_reason === "confirm_goal") return "审阅目标";
   if (task.waiting_reason === "confirm_package") return "审阅方案";
@@ -121,7 +123,7 @@ function taskActionLabel(task: DemoTask): string {
   return "进入对话";
 }
 
-function activeStageKey(task: DemoTask): "chat" | "research" | "execution" | "report" {
+function activeStageKey(task: Schema["TaskSummary"]): "chat" | "research" | "execution" | "report" {
   const parts = taskPath(task).split("/");
   return (parts[3] as "chat" | "research" | "execution" | "report") ?? "chat";
 }
@@ -167,7 +169,7 @@ function Shell({
   });
   const tasksQuery = useQuery({
     queryKey: ["tasks"],
-    queryFn: api.tasks,
+    queryFn: () => api.tasks(),
     enabled: isMock,
   });
   const location = useLocation();
@@ -303,7 +305,7 @@ function Shell({
             </div>
             <div className="space-y-0.5 overflow-y-auto pr-1">
               {quickTasks.map((task) => {
-                const active = location.pathname.startsWith(`/tasks/${task.id}/`);
+                const active = location.pathname.startsWith(`/tasks/${encodeURIComponent(task.id)}/`);
                 return (
                   <Link
                     key={task.id}
@@ -412,27 +414,20 @@ function Dashboard({
   onStartNewChat: () => void;
 }) {
   const navigate = useNavigate();
+  const { search, status, setSearch, setStatus } = useWorkspace();
   const query = useQuery({
-    queryKey: ["tasks"],
-    queryFn: api.tasks,
+    queryKey: ["tasks", search.trim(), status],
+    queryFn: () => api.tasks(search, status),
+    enabled: isMock,
+    placeholderData: keepPreviousData,
+  });
+  const summary = useQuery({
+    queryKey: ["dashboard"],
+    queryFn: api.dashboard,
     enabled: isMock,
   });
-  const { search, status, setSearch, setStatus } = useWorkspace();
-  const keyword = search.trim().toLowerCase();
-  const tasks = query.data ?? [];
-  const filtered = tasks.filter(
-    (task) =>
-      (task.title.toLowerCase().includes(keyword) ||
-        task.id.toLowerCase().includes(keyword)) &&
-      (!status || task.status === status),
-  );
-
-  const waitingCount = tasks.filter(
-    (t) =>
-      t.waiting_reason === "confirm_goal" ||
-      t.waiting_reason === "confirm_package",
-  ).length;
-  const executingCount = tasks.filter((t) => t.status === "EXECUTING").length;
+  const filtered = query.data ?? [];
+  const sandbox = summary.data?.sandbox_usage;
 
   return (
     <div className="space-y-6">
@@ -486,6 +481,9 @@ function Dashboard({
         />
       ) : (
         <>
+          {summary.isError && (
+            <ErrorNotice message={summary.error.message} retry={() => void summary.refetch()} />
+          )}
           {/* 4 Bento KPI Cards */}
           <div className="grid grid-cols-2 gap-3.5 lg:grid-cols-4">
             <div className="rounded-xl border border-[#1F2533] bg-[#11151E] p-4 transition-colors hover:border-[#2C354A]">
@@ -497,7 +495,7 @@ function Dashboard({
               </div>
               <div className="mt-3 flex items-baseline gap-2">
                 <strong className="text-3xl font-semibold tracking-tight text-amber-300 tabular-nums">
-                  {waitingCount}
+                  {summary.data?.waiting_confirmation ?? "—"}
                 </strong>
                 <span className="text-[11px] text-[#7C859B]">项待审阅</span>
               </div>
@@ -515,7 +513,7 @@ function Dashboard({
               </div>
               <div className="mt-3 flex items-baseline gap-2">
                 <strong className="text-3xl font-semibold tracking-tight text-[#F3F4F6] tabular-nums">
-                  {executingCount}
+                  {summary.data?.executing ?? "—"}
                 </strong>
                 <span className="text-[11px] text-[#7C859B]">项运行中</span>
               </div>
@@ -533,11 +531,11 @@ function Dashboard({
               </div>
               <div className="mt-3 flex items-baseline gap-2">
                 <strong className="text-3xl font-semibold tracking-tight text-[#9CA3B4] tabular-nums">
-                  —
+                  {summary.data?.queued ?? "—"}
                 </strong>
               </div>
               <p className="mt-1.5 text-[11px] text-[#7C859B]">
-                等待 Run 调度契约接入
+                等待分配运行资源
               </p>
             </div>
 
@@ -550,14 +548,15 @@ function Dashboard({
               </div>
               <div className="mt-3 flex items-baseline gap-2">
                 <strong className="text-3xl font-semibold tracking-tight text-[#9CA3B4] tabular-nums">
-                  —
+                  {sandbox ? `${sandbox.used} / ${sandbox.capacity}` : "—"}
                 </strong>
               </div>
               <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-[#1A202E]">
-                <div className="h-full w-1/4 rounded-full bg-indigo-500/40" />
+                <div className="h-full rounded-full bg-indigo-500/40"
+                  style={{ width: sandbox?.capacity ? `${sandbox.used / sandbox.capacity * 100}%` : "0%" }} />
               </div>
               <p className="mt-1.5 text-[11px] text-[#7C859B]">
-                等待本地资源配额契约
+                已占用 / 沙箱总量
               </p>
             </div>
           </div>
@@ -590,7 +589,7 @@ function Dashboard({
                   className="h-8 rounded-lg border border-[#252C3E] bg-[#161B26] px-2.5 text-xs text-[#E5E7EB] focus:border-indigo-400/60 focus:outline-none"
                 >
                   <option value="">全部状态</option>
-                  {taskStatuses.map((value) => (
+                  {(Object.keys(statusLabels) as TaskStatus[]).map((value) => (
                     <option key={value} value={value}>
                       {statusLabels[value]}
                     </option>
@@ -695,34 +694,54 @@ function Dashboard({
   );
 }
 
-function DemoFlowAdvanceButton({ task }: { task: DemoTaskDetail }) {
+function useTaskUpdate(id: string) {
   const client = useQueryClient();
   const navigate = useNavigate();
   const location = useLocation();
-  const advance = useMutation({
-    mutationFn: () => api.advanceDemo(task.id, task.revision),
-    onSuccess: (updated) => {
-      client.setQueryData(["task", task.id], updated);
+  return {
+    onSuccess: (updated: Schema["TaskDetail"]) => {
+      client.setQueryData(["task", id], updated);
       void client.invalidateQueries({ queryKey: ["tasks"] });
+      void client.invalidateQueries({ queryKey: ["dashboard"] });
+      void client.invalidateQueries({ queryKey: ["messages", id] });
+      void client.invalidateQueries({ queryKey: ["progress", id] });
+      void client.invalidateQueries({ queryKey: ["events", id] });
       const destination = taskPath(updated);
       if (destination !== location.pathname) navigate(destination);
     },
-    onError: () => void client.invalidateQueries({ queryKey: ["task", task.id] }),
-  });
+    onError: () => {
+      void client.invalidateQueries({ queryKey: ["task", id] });
+      void client.invalidateQueries({ queryKey: ["goal", id] });
+      void client.invalidateQueries({ queryKey: ["plan", id] });
+    },
+  };
+}
 
-  if (!task.demo_next_action && !advance.isError) return null;
+function useDemoAdvance(task: Schema["TaskDetail"]) {
+  return useMutation({
+    mutationFn: (action: DemoAction) => api.advanceDemo(task.id, action, task.revision),
+    ...useTaskUpdate(task.id),
+  });
+}
+
+function DemoFlowAdvanceButton({ task }: { task: Schema["TaskDetail"] }) {
+  const advance = useDemoAdvance(task);
+  const action = task.status === "CREATED" ? "prepare_goal"
+    : task.status === "RESEARCHING" ? "prepare_plan" : null;
+
+  if (!isDemoFlow(task.id) || (!action && !advance.isError)) return null;
 
   return (
     <div className="flex flex-col items-end gap-2">
-      {task.demo_next_action && (
+      {action && (
         <Button
           variant="primary"
           size="sm"
           disabled={advance.isPending}
-          onClick={() => advance.mutate()}
+          onClick={() => advance.mutate(action)}
         >
           <Play className="h-3.5 w-3.5" aria-hidden="true" />
-          演示推进：{task.demo_next_action}
+          演示推进：{demoActions[action]}
         </Button>
       )}
       {advance.isError && <ErrorNotice message={advance.error.message} />}
@@ -818,7 +837,7 @@ function TaskLayout() {
             return (
               <NavLink
                 key={key}
-                to={`/tasks/${id}/${key}`}
+                to={`/tasks/${encodeURIComponent(id)}/${key}`}
                 className={({ isActive }) =>
                   `inline-flex items-center gap-2 whitespace-nowrap rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
                     isActive
@@ -844,12 +863,43 @@ function TaskLayout() {
         </nav>
       </header>
 
-      <Outlet key={`stage:${id}`} />
+      <Outlet key={`stage:${id}`} context={task} />
     </div>
   );
 }
 
 function Chat() {
+  const task = useOutletContext<Schema["TaskDetail"]>();
+  const { id } = task;
+  const [text, setText] = useState("");
+  const client = useQueryClient();
+  const messages = useQuery({ queryKey: ["messages", id], queryFn: () => api.messages(id) });
+  const hasGoal = task.status !== "CREATED";
+  const goal = useQuery({
+    queryKey: ["goal", id],
+    queryFn: () => api.goal(id),
+    enabled: hasGoal,
+  });
+  const send = useMutation({
+    mutationFn: (value: string) => api.addMessage(id, { text: value }),
+    onSuccess: () => {
+      setText("");
+      void client.invalidateQueries({ queryKey: ["messages", id] });
+      void client.invalidateQueries({ queryKey: ["events", id] });
+    },
+  });
+  const update = useTaskUpdate(id);
+  const confirm = useMutation({
+    mutationFn: (reviewed: Schema["VersionRef"]) =>
+      api.confirmGoal(id, { reviewed, expected_revision: task.revision }),
+    onSuccess: (result) => update.onSuccess(result.task),
+    onError: update.onError,
+  });
+  const goalCard = goal.data;
+  const isConfirmed = goalCard?.content_hash === task.goal_version?.content_hash &&
+    goalCard?.goal_id === task.goal_version?.object_id &&
+    goalCard?.version === task.goal_version?.version;
+
   return (
     <div className="grid grid-cols-1 gap-5 lg:grid-cols-[1.22fr_0.9fr]">
       {/* Left: Conversational Clarification Stream */}
@@ -864,81 +914,57 @@ function Chat() {
           </Button>
         }
         footer={
-          <div className="space-y-2.5">
+          <form onSubmit={(event) => {
+            event.preventDefault();
+            if (text.trim()) send.mutate(text.trim());
+          }}>
             <div className="rounded-xl border border-[#262E42] bg-[#131823] p-2.5 transition-colors focus-within:border-indigo-400/50">
               <textarea
-                disabled
                 rows={3}
-                placeholder="补充问题现象、报错堆栈、环境版本或粘贴公开 Issue URL（M1 接入发送）…"
+                aria-label="补充问题"
+                value={text}
+                disabled={send.isPending}
+                onChange={(event) => setText(event.target.value)}
+                placeholder="补充问题现象、报错堆栈或环境版本…"
                 className="w-full resize-none bg-transparent text-[13px] leading-relaxed text-[#E5E7EB] placeholder:text-[#6E778D] focus:outline-none"
               />
               <div className="mt-2 flex items-center justify-between gap-2 border-t border-[#1D2434] pt-2">
-                <span className="text-[11px] text-[#7C859B]">
-                  支持拖拽样本文件或粘贴 GitHub / SO 链接
-                </span>
-                <Button variant="primary" size="sm" disabled>
+                <span className="text-[11px] text-[#7C859B]">文本消息</span>
+                <Button type="submit" variant="primary" size="sm" disabled={!text.trim() || send.isPending}>
                   <Send className="h-3.5 w-3.5" aria-hidden="true" />
-                  发送 · 待接入
+                  发送
                 </Button>
               </div>
             </div>
-          </div>
+            {send.isError && <ErrorNotice message={send.error.message} />}
+          </form>
         }
       >
         <div className="space-y-4">
-          {/* User Message */}
-          <div className="flex justify-end">
-            <div className="max-w-[88%] space-y-2 rounded-2xl rounded-tr-sm border border-indigo-400/25 bg-indigo-500/12 px-4 py-3">
-              <div className="flex items-center justify-between gap-4 text-[11px] text-indigo-200/80">
-                <span className="inline-flex items-center gap-1.5 font-medium">
-                  <User className="h-3 w-3" aria-hidden="true" />
-                  你 · 示例输入
-                </span>
-                <span className="font-mono text-[10px] tabular-nums">11:16</span>
+          {messages.isPending && <Skeleton />}
+          {messages.isError && (
+            <ErrorNotice message={messages.error.message} retry={() => void messages.refetch()} />
+          )}
+          {messages.data?.length === 0 && <EmptyState title="暂无消息" />}
+          {messages.data?.map((message) => {
+            const fromUser = message.role === "user";
+            const Icon = fromUser ? User : Bot;
+            return (
+              <div key={message.message_id} className={fromUser ? "flex justify-end" : "flex"}>
+                <article className={`max-w-[88%] break-words rounded-2xl border px-4 py-3 ${
+                  fromUser ? "rounded-tr-sm border-indigo-400/25 bg-indigo-500/12"
+                    : "rounded-tl-sm border-[#22293A] bg-[#151A26]"
+                }`}>
+                  <div className="flex items-center gap-2 text-[11px] text-[#A1A9BC]">
+                    <Icon className="h-3.5 w-3.5 text-indigo-300" aria-hidden="true" />
+                    <span>{fromUser ? "你" : "Research Agent · 样例回复"}</span>
+                    <time dateTime={message.created_at} className="font-mono">{formatTime(message.created_at)}</time>
+                  </div>
+                  <p className="mt-2 whitespace-pre-wrap text-[13px] text-[#D4DCEB]">{message.text}</p>
+                </article>
               </div>
-              <p className="text-[13px] leading-relaxed text-[#F3F4F6]">
-                CSV 列包含空值，转换为整数时失败（
-                <code className="rounded bg-black/30 px-1.5 py-0.5 font-mono text-[12px] text-indigo-200">
-                  ValueError: cannot convert float NaN to integer
-                </code>
-                ），希望保留空值并正常读取为整数列。
-              </p>
-              <div className="inline-flex items-center gap-2 rounded-lg border border-indigo-400/25 bg-[#101420] px-2.5 py-1.5 text-xs text-[#D1D5DB]">
-                <FileSpreadsheet
-                  className="h-3.5 w-3.5 text-emerald-400"
-                  aria-hidden="true"
-                />
-                <span className="font-mono text-[11px]">sample.csv</span>
-                <span className="text-[10px] text-[#7C859B]">样例附件</span>
-              </div>
-            </div>
-          </div>
-
-          {/* Research Agent Message */}
-          <div className="flex items-start gap-3">
-            <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-indigo-400/30 bg-indigo-500/15 text-indigo-300">
-              <Bot className="h-4 w-4" aria-hidden="true" />
-            </span>
-            <div className="min-w-0 flex-1 space-y-2.5">
-              <div className="flex items-center gap-2 text-[11px] text-[#8B94A8]">
-                <span className="font-medium text-[#E5E7EB]">Research Agent</span>
-                <span>·</span>
-                <span>示例回复</span>
-              </div>
-              <div className="rounded-xl border border-[#22293A] bg-[#151A26] px-4 py-3 text-[13px] leading-relaxed text-[#D4DCEB]">
-                <p>
-                  已从你的描述提取核心现象与预期行为，并写入右侧目标卡片。为锁定精确的复现环境，请确认以下两点：
-                </p>
-                <div className="mt-3 rounded-lg border-l-2 border-amber-400 bg-amber-500/8 px-3 py-2 text-xs text-amber-100">
-                  1. 缺失值是否期望保留为 pandas 的{" "}
-                  <code className="font-mono text-amber-300">&lt;NA&gt;</code>？
-                  <br />
-                  2. 请补充当前 <code className="font-mono text-amber-300">pandas</code>{" "}
-                  版本与完整报错堆栈。
-                </div>
-              </div>
-            </div>
-          </div>
+            );
+          })}
         </div>
       </Panel>
 
@@ -948,7 +974,7 @@ function Chat() {
         subtitle="确认后冻结版本并启动研究"
         accentBar
         icon={<Target className="h-4 w-4" />}
-        headerRight={<VersionTag version={1} />}
+        headerRight={goalCard && <VersionTag version={goalCard.version} frozen={isConfirmed} />}
         footer={
           <div className="flex items-center justify-between gap-2.5">
             <Button size="sm" disabled title="M1 接入草稿保存">
@@ -957,8 +983,8 @@ function Chat() {
             <Button
               variant="primary"
               size="sm"
-              disabled
-              title="M1 接入目标确认"
+              disabled={!goalCard || !isDemoFlow(id) || task.waiting_reason !== "confirm_goal" || confirm.isPending}
+              onClick={() => goalCard && confirm.mutate(goalReference(goalCard))}
               className="flex-1 sm:flex-initial"
             >
               确认目标并开始研究
@@ -967,146 +993,79 @@ function Chat() {
           </div>
         }
       >
-        <div className="space-y-3">
-          <div className="rounded-lg border border-[#202737] bg-[#151A25] p-3">
-            <div className="mb-1.5 flex items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-[#E5E7EB]">
-                问题现象
-              </span>
-              <FactLevelTag level="confirmed" />
-            </div>
-            <p className="text-[13px] text-[#D4DCEB]">
-              含空值的 CSV 列无法直接转换为{" "}
-              <code className="rounded bg-[#0C0F16] px-1.5 py-0.5 font-mono text-[11px] text-rose-300">
-                int
-              </code>
-              。
-            </p>
-            <p className="mt-1.5 font-mono text-[11px] text-[#7C859B]">
-              来源：用户示例输入
-            </p>
-          </div>
-
-          <div className="rounded-lg border border-[#202737] bg-[#151A25] p-3">
-            <div className="mb-1.5 flex items-center justify-between gap-2">
-              <span className="text-xs font-semibold text-[#E5E7EB]">
-                预期行为与验收标准
-              </span>
-              <FactLevelTag level="confirmed" />
-            </div>
-            <ul className="space-y-1 text-xs text-[#D4DCEB]">
-              <li className="flex items-center gap-2">
-                <CheckCircle2
-                  className="h-3.5 w-3.5 shrink-0 text-emerald-400"
-                  aria-hidden="true"
-                />
-                保留缺失值，得到可空整数列（Int64）
-              </li>
-              <li className="flex items-center gap-2">
-                <CheckCircle2
-                  className="h-3.5 w-3.5 shrink-0 text-emerald-400"
-                  aria-hidden="true"
-                />
-                非空整数值与原始输入完全一致
-              </li>
-            </ul>
-            <p className="mt-1.5 font-mono text-[11px] text-[#7C859B]">
-              来源：用户示例输入
-            </p>
-          </div>
-
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        {!hasGoal && <EmptyState title="等待生成目标卡片" />}
+        {hasGoal && goal.isPending && <Skeleton />}
+        {goal.isError && (
+          <ErrorNotice message={goal.error.message} retry={() => void goal.refetch()} />
+        )}
+        {goalCard && (
+          <div className="space-y-3">
+            {[
+              { ...goalCard.observed_behavior, name: "问题现象" },
+              { ...goalCard.expected_behavior, name: "预期行为" },
+              ...goalCard.environment,
+            ].map((fact) => (
+              <div key={fact.name} className="rounded-lg border border-[#202737] bg-[#151A25] p-3">
+                <div className="mb-1.5 flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-[#E5E7EB]">{fact.name}</span>
+                  <FactLevelTag level={fact.level} />
+                </div>
+                <p className="text-[13px] text-[#D4DCEB]">{fact.value ?? "待补充"}</p>
+              </div>
+            ))}
             <div className="rounded-lg border border-[#202737] bg-[#151A25] p-3">
-              <div className="mb-1.5 flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-[#E5E7EB]">
-                  运行环境
-                </span>
-                <FactLevelTag level="inferred" />
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                <span className="rounded border border-[#2A3348] bg-[#0F131C] px-2 py-0.5 font-mono text-[11px] text-[#D4DCEB]">
-                  Python
-                </span>
-                <span className="rounded border border-[#2A3348] bg-[#0F131C] px-2 py-0.5 font-mono text-[11px] text-[#D4DCEB]">
-                  pandas
-                </span>
-              </div>
-              <p className="mt-1.5 text-[11px] text-[#7C859B]">
-                依据：问题上下文推断
-              </p>
+              <h3 className="mb-2 text-xs font-semibold text-[#E5E7EB]">验收标准</h3>
+              <ul className="space-y-1 text-xs text-[#D4DCEB]">
+                {goalCard.acceptance_criteria.map((fact, index) => (
+                  <li key={index}>{fact.value ?? "待补充"}</li>
+                ))}
+              </ul>
             </div>
-
-            <div className="rounded-lg border border-[#202737] bg-[#151A25] p-3">
-              <div className="mb-1.5 flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-[#E5E7EB]">
-                  版本与样本
-                </span>
-                <FactLevelTag level="unknown" />
-              </div>
-              <p className="text-xs text-[#9CA3B4]">
-                待补充 pandas 版本与最小复现样本
-              </p>
+            <div className="rounded-lg border border-[#1E2535] bg-[#0F131B] px-3 py-2.5 text-[11px] text-[#8B94A8]">
+              搜索 {goalCard.budget.max_search_rounds} 轮 · 迭代 {goalCard.budget.max_iterations} 次 ·{" "}
+              {goalCard.budget.max_execution_ms / 1000} 秒 · {goalCard.budget.max_tokens} Token
             </div>
           </div>
-
-          <div className="rounded-lg border border-[#1E2535] bg-[#0F131B] px-3 py-2.5 text-[11px] text-[#8B94A8]">
-            <span className="font-medium text-[#CBD5E1]">四维预算：</span>
-            搜索轮次、方案迭代、执行时限与 Token / 费用上限将在 M1 开放配置。
-          </div>
-        </div>
+        )}
+        {confirm.isError && <ErrorNotice message={confirm.error.message} />}
       </Panel>
     </div>
   );
 }
 
-const sampleSources = [
-  {
-    id: "src-1",
-    tag: "来源 01",
-    title: "pandas.read_csv 文档",
-    summary: "支持通过 dtype 字典为指定列显式声明可空整数类型 Int64。",
-  },
-  {
-    id: "src-2",
-    tag: "来源 02",
-    title: "Nullable integer data type",
-    summary: "pandas 使用 pd.NA 表达缺失值，避免 NaN 强转 float64。",
-  },
-];
-
-const samplePlans = [
-  {
-    id: "plan-1",
-    title: "读取时显式指定 dtype={'id': 'Int64'}",
-    desc: "在 read_csv 阶段直接应用可空整数类型，避免先转 float64 造成精度损失。",
-    snippet: 'df = pd.read_csv(path, dtype={"id": "Int64"})',
-    sources: ["src-1", "src-2"],
-    badge: "Agent 推导示例",
-  },
-  {
-    id: "plan-2",
-    title: "读取后转换 astype('Int64')",
-    desc: "保留现有读取链路，在清洗阶段对目标列执行可空整数转换。",
-    snippet: 'df["id"] = df["id"].astype("Int64")',
-    sources: ["src-2"],
-    badge: "Agent 推导示例",
-  },
-];
-
 function Research() {
-  const [selectedPlanId, setSelectedPlanId] = useState(samplePlans[0].id);
-  const [highlightedSourceId, setHighlightedSourceId] = useState<string | null>(
-    null,
-  );
-  const selectedPlan =
-    samplePlans.find((p) => p.id === selectedPlanId) ?? samplePlans[0];
+  const task = useOutletContext<Schema["TaskDetail"]>();
+  const { id } = task;
+  const [selectedPlanId, setSelectedPlanId] = useState<string | null>(null);
+  const [highlightedSourceId, setHighlightedSourceId] = useState<string | null>(null);
+  const hasPlan = task.waiting_reason === "confirm_package" || Boolean(task.latest_run_id);
+  const query = useQuery({
+    queryKey: ["plan", id],
+    queryFn: () => api.plan(id),
+    enabled: hasPlan,
+  });
+  const update = useTaskUpdate(id);
+  const confirm = useMutation({
+    mutationFn: (body: Schema["PlanConfirmationRequest"]) => api.confirmPlan(id, body),
+    onSuccess: (result) => update.onSuccess(result.task),
+    onError: update.onError,
+  });
+  if (!hasPlan) return <EmptyState title="等待生成候选方案" />;
+  if (query.isPending) return <Skeleton />;
+  if (query.isError) {
+    return <ErrorNotice message={query.error.message} retry={() => void query.refetch()} />;
+  }
+  const draft = query.data;
+  const sources = draft.source_evidence;
+  const selectedPlan = draft.candidates.find((candidate) => candidate.candidate_id === selectedPlanId)
+    ?? draft.candidates[0];
 
   return (
     <div className="space-y-3">
       <div className="flex items-center justify-between gap-2 rounded-lg border border-[#22293A] bg-[#11151E] px-3.5 py-2 text-xs text-[#9CA3B4]">
         <span className="inline-flex items-center gap-2">
           <Sparkles className="h-3.5 w-3.5 text-indigo-400" aria-hidden="true" />
-          交互预览：点击候选方案可切换右侧审阅内容，点击「来源」标签可联动高亮左侧证据（真实检索在 M1 接入）。
+          点击候选方案可以切换审阅内容，点击来源标签可以定位证据。
         </span>
       </div>
 
@@ -1114,23 +1073,23 @@ function Research() {
         {/* Left: Evidence Sources */}
         <Panel
           title="证据来源"
-          subtitle="样例摘录 · 真实检索待接入"
+          subtitle="Mock 证据摘录"
           icon={<BookOpen className="h-4 w-4" />}
           headerRight={
             <span className="rounded bg-[#171C28] px-2 py-0.5 font-mono text-[11px] text-[#9CA3B4] tabular-nums">
-              {sampleSources.length}
+              {sources.length}
             </span>
           }
         >
           <div className="space-y-3">
-            {sampleSources.map((src) => {
-              const highlighted = highlightedSourceId === src.id;
+            {sources.map((src) => {
+              const highlighted = highlightedSourceId === src.evidence_id;
               return (
                 <button
-                  key={src.id}
+                  key={src.evidence_id}
                   type="button"
                   onClick={() =>
-                    setHighlightedSourceId(highlighted ? null : src.id)
+                    setHighlightedSourceId(highlighted ? null : src.evidence_id)
                   }
                   className={`w-full rounded-xl border p-3 text-left transition-all ${
                     highlighted
@@ -1140,17 +1099,17 @@ function Research() {
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-mono text-[10px] font-medium text-indigo-300">
-                      {src.tag}
+                      {src.locator ?? src.evidence_id}
                     </span>
                     <span className="rounded bg-[#0E121A] px-1.5 py-0.5 text-[10px] text-[#7C859B]">
                       演示样例
                     </span>
                   </div>
                   <h3 className="mt-1.5 text-[13px] font-semibold text-[#F3F4F6]">
-                    {src.title}
+                    {src.source_url.split("/")[2] ?? src.evidence_id}
                   </h3>
                   <p className="mt-1 text-xs leading-relaxed text-[#9CA3B4]">
-                    {src.summary}
+                    {src.excerpt}
                   </p>
                 </button>
               );
@@ -1163,19 +1122,19 @@ function Research() {
           title="候选方案"
           subtitle="区分外部出处与 Agent 推导"
           accentBar
-          headerRight={<VersionTag version={1} />}
+          headerRight={<VersionTag version={draft.reference.version} />}
         >
           <div className="space-y-3">
-            {samplePlans.map((plan) => {
-              const selected = plan.id === selectedPlanId;
+            {draft.candidates.map((plan) => {
+              const selected = plan.candidate_id === selectedPlan?.candidate_id;
               return (
                 <div
-                  key={plan.id}
-                  onClick={() => setSelectedPlanId(plan.id)}
+                  key={plan.candidate_id}
+                  onClick={() => setSelectedPlanId(plan.candidate_id)}
                   onKeyDown={(e) => {
                     if (e.key === "Enter" || e.key === " ") {
                       e.preventDefault();
-                      setSelectedPlanId(plan.id);
+                      setSelectedPlanId(plan.candidate_id);
                     }
                   }}
                   role="radio"
@@ -1205,22 +1164,22 @@ function Research() {
                       </h3>
                     </div>
                     <span className="shrink-0 rounded-md border border-indigo-400/25 bg-indigo-500/12 px-2 py-0.5 text-[10px] font-medium text-indigo-300">
-                      {plan.badge}
+                      候选方案
                     </span>
                   </div>
 
                   <p className="mt-2 pl-6.5 text-xs leading-relaxed text-[#A1A9BC]">
-                    {plan.desc}
+                    {plan.prerequisites.join(" ")}
                   </p>
 
                   <pre className="mt-3 overflow-x-auto rounded-lg border border-[#1E2536] bg-[#0B0E15] px-3 py-2 font-mono text-[12px] text-indigo-200">
-                    {plan.snippet}
+                    {plan.steps.join("\n")}
                   </pre>
 
                   <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5">
-                      {plan.sources.map((srcId) => {
-                        const src = sampleSources.find((s) => s.id === srcId);
+                      {plan.evidence_ids.map((srcId) => {
+                        const src = sources.find((source) => source.evidence_id === srcId);
                         if (!src) return null;
                         return (
                           <button
@@ -1232,7 +1191,7 @@ function Research() {
                             }}
                             className="rounded border border-[#283249] bg-[#11151E] px-2 py-0.5 font-mono text-[10px] text-indigo-300 transition-colors hover:border-indigo-400/50 hover:bg-indigo-500/15"
                           >
-                            {src.tag}
+                            {src.locator ?? src.evidence_id}
                           </button>
                         );
                       })}
@@ -1253,12 +1212,16 @@ function Research() {
           subtitle="确认冻结判据与安全边界"
           accentBar
           icon={<ShieldCheck className="h-4 w-4" />}
-          headerRight={<VersionTag version={1} prefix="Pkg v" />}
+          headerRight={<VersionTag version={task.package_version?.version ?? draft.reference.version} frozen={Boolean(task.package_version)} prefix="Pkg v" />}
           footer={
             <Button
               variant="primary"
-              disabled
-              title="M1 接入资料包确认"
+              disabled={!selectedPlan || !isDemoFlow(id) || task.waiting_reason !== "confirm_package" || confirm.isPending}
+              onClick={() => selectedPlan && confirm.mutate({
+                reviewed: draft.reference,
+                expected_revision: task.revision,
+                selected_candidate_ids: [selectedPlan.candidate_id],
+              })}
               className="w-full"
             >
               确认资料包并开始实验
@@ -1271,7 +1234,7 @@ function Research() {
               <div className="flex items-center justify-between gap-2 text-xs">
                 <span className="text-[#8B94A8]">当前选定方案</span>
                 <span className="truncate font-medium text-[#F3F4F6]">
-                  {selectedPlan.title}
+                  {selectedPlan?.title ?? "请选择候选方案"}
                 </span>
               </div>
             </div>
@@ -1282,22 +1245,16 @@ function Research() {
                   冻结验证判据 (Oracle)
                 </h3>
                 <span className="rounded border border-[#262F42] bg-[#151A26] px-1.5 py-0.5 font-mono text-[10px] text-[#9CA3B4]">
-                  待冻结
+                  {task.package_version ? "已冻结" : "待冻结"}
                 </span>
               </div>
               <ul className="space-y-1.5 rounded-lg border border-[#202737] bg-[#0F131C] p-3 text-xs text-[#D4DCEB]">
-                <li className="flex items-center gap-2">
-                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
-                  列类型为可空整数 Int64
-                </li>
-                <li className="flex items-center gap-2">
-                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
-                  缺失值保留为 &lt;NA&gt;
-                </li>
-                <li className="flex items-center gap-2">
-                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
-                  非空值转换后与输入相等
-                </li>
+                {draft.verification_oracle.acceptance_assertions.map((assertion) => (
+                  <li key={assertion} className="flex items-center gap-2">
+                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" aria-hidden="true" />
+                    {assertion}
+                  </li>
+                ))}
               </ul>
             </div>
 
@@ -1307,10 +1264,11 @@ function Research() {
               </h3>
               <dl className="divide-y divide-[#1C2230] rounded-lg border border-[#202737] bg-[#151A25] text-xs">
                 {[
-                  ["网络权限", "默认关闭（离线沙箱）"],
-                  ["写入边界", "仅当前沙箱工作区"],
-                  ["执行时限", "待后端预算契约"],
-                  ["Token 上限", "待后端预算契约"],
+                  ["运行镜像", draft.environment_spec.base_image],
+                  ["网络权限", draft.execution_scope.setup_network_hosts.join("、") || "离线"],
+                  ["写入边界", draft.execution_scope.writable_paths.join("、") || "只读"],
+                  ["执行时限", `${draft.budget.max_execution_ms / 1000} 秒`],
+                  ["Token 上限", draft.budget.max_tokens],
                 ].map(([label, val]) => (
                   <div
                     key={label}
@@ -1324,6 +1282,7 @@ function Research() {
                 ))}
               </dl>
             </div>
+            {confirm.isError && <ErrorNotice message={confirm.error.message} />}
           </div>
         </Panel>
       </div>
@@ -1332,8 +1291,10 @@ function Research() {
 }
 
 function Execution() {
-  const { id = "" } = useParams();
+  const task = useOutletContext<Schema["TaskDetail"]>();
+  const { id } = task;
   const client = useQueryClient();
+  const advance = useDemoAdvance(task);
   const [live, setLive] = useState<TaskEvent[]>([]);
   const [connection, setConnection] = useState("尚未开始");
   const [afterSeq, setAfterSeq] = useState<number | null>(null);
@@ -1344,17 +1305,19 @@ function Execution() {
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (page) => page.next_cursor ?? undefined,
   });
+  const progress = useQuery({ queryKey: ["progress", id], queryFn: () => api.progress(id) });
 
   useEffect(() => {
     if (afterSeq === null) return;
-    const source = new EventSource(
-      `/api/tasks/${encodeURIComponent(id)}/events/stream?after_seq=${afterSeq}`,
-    );
+    const source = new EventSource(api.eventStreamUrl(id, afterSeq));
     source.onopen = () => setConnection("已连接");
     source.onmessage = (event) => {
       try {
         const item = JSON.parse(event.data) as TaskEvent;
         setLive((previous) => mergeEvents(previous, [item]));
+        if (item.type === "execution.stage_changed") {
+          void client.invalidateQueries({ queryKey: ["progress", id] });
+        }
       } catch {
         setConnection("事件解析失败");
         source.close();
@@ -1376,26 +1339,27 @@ function Execution() {
   const historyEvents = history.data?.pages.flatMap((page) => page.items) ?? [];
   const events = mergeEvents(historyEvents, live);
 
-  const completedStages =
-    events.length >= 8 ? 4 : events.length >= 6 ? 3 : events.length >= 4 ? 2 : 1;
-
   const pipeline = [
-    { num: "01", label: "环境准备" },
-    { num: "02", label: "基线复现" },
-    { num: "03", label: "方案执行" },
-    { num: "04", label: "独立验证" },
+    { num: "01", label: "环境准备", stage: "environment_setup" },
+    { num: "02", label: "基线复现", stage: "baseline_reproduction" },
+    { num: "03", label: "方案执行", stage: "solution_execution" },
+    { num: "04", label: "独立验证", stage: "independent_verification" },
   ];
+  const activeStage = pipeline.findIndex((step) => step.stage === progress.data?.stage);
+  const finished = progress.data?.status === "FINISHED";
+  const canControl = isDemoFlow(id) && (task.status === "EXECUTING" || task.status === "PAUSED");
 
   return (
     <div className="space-y-5">
       {/* 4-Stage Pipeline Bar */}
       <div className="grid grid-cols-2 gap-2 rounded-xl border border-[#1F2533] bg-[#11151E] p-2 lg:grid-cols-4">
         {pipeline.map((step, index) => {
-          const done = index < completedStages - 1;
-          const active = index === completedStages - 1;
+          const done = finished || index < activeStage;
+          const active = !finished && index === activeStage;
           return (
             <div
               key={step.num}
+              aria-current={active ? "step" : undefined}
               className={`flex items-center gap-2.5 rounded-lg border px-3 py-2.5 text-xs font-medium transition-colors ${
                 active
                   ? "border-indigo-400/40 bg-indigo-500/12 text-[#F3F4F6]"
@@ -1411,7 +1375,7 @@ function Execution() {
                 />
               ) : active ? (
                 <span className="relative flex h-4 w-4 shrink-0 items-center justify-center">
-                  <span className="absolute h-3 w-3 animate-ping rounded-full bg-indigo-400/60" />
+                  {task.status === "EXECUTING" && <span className="absolute h-3 w-3 animate-ping rounded-full bg-indigo-400/60" />}
                   <span className="relative h-2 w-2 rounded-full bg-indigo-400" />
                 </span>
               ) : (
@@ -1426,6 +1390,10 @@ function Execution() {
           );
         })}
       </div>
+      {progress.isError && (
+        <ErrorNotice message={progress.error.message} retry={() => void progress.refetch()} />
+      )}
+      {advance.isError && <ErrorNotice message={advance.error.message} />}
 
       {/* Main 3-Zone Execution Grid */}
       <div className="grid grid-cols-1 gap-5 xl:grid-cols-[1.35fr_1fr_0.72fr]">
@@ -1438,7 +1406,7 @@ function Execution() {
             />
           )}
           <TerminalLogViewer
-            lines={events.map(
+            lines={events.filter((event) => event.type === "log").map(
               (event) => `[${event.seq}] ${event.payload.message}`,
             )}
             statusText={`事件流：${connection}`}
@@ -1482,10 +1450,13 @@ function Execution() {
           noPadding
           headerRight={
             <div className="flex items-center gap-1.5">
-              <Button size="sm" disabled title="M1 接入暂停">
-                <Pause className="h-3.5 w-3.5" aria-hidden="true" />
-                暂停
-              </Button>
+              {canControl && (
+                <Button size="sm" disabled={advance.isPending}
+                  onClick={() => advance.mutate(task.status === "PAUSED" ? "resume" : "pause")}>
+                  {task.status === "PAUSED" ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
+                  {task.status === "PAUSED" ? "恢复实验" : "暂停实验"}
+                </Button>
+              )}
               <Button variant="danger" size="sm" disabled title="M1 接入取消">
                 <Square className="h-3 w-3" aria-hidden="true" />
                 取消
@@ -1496,10 +1467,18 @@ function Execution() {
           <div className="p-3">
             <CodeDiffViewer
               diff={
-                '--- a/repro.py\n+++ b/repro.py\n@@ -1,4 +1,4 @@\n import pandas as pd\n def load_csv(path):\n-    return pd.read_csv(path)["value"].astype(int)\n+    return pd.read_csv(path)["value"].astype("Int64")'
+                  '--- a/reproduce.py\n+++ b/reproduce.py\n@@ -1,3 +1,3 @@\n import pandas as pd\n def load_csv(path):\n-    return pd.read_csv(path)\n+    return pd.read_csv(path, dtype={"id": "Int64"})'
               }
             />
           </div>
+          {canControl && task.status === "EXECUTING" && (
+            <div className="border-t border-border p-3">
+              <Button size="sm" disabled={advance.isPending} onClick={() => advance.mutate("complete")}>
+                <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                完成演示实验
+              </Button>
+            </div>
+          )}
         </Panel>
 
         {/* Resource & Lease Telemetry */}
@@ -1557,10 +1536,28 @@ function Execution() {
 }
 
 function Report() {
+  const task = useOutletContext<Schema["TaskDetail"]>();
+  const runId = task.status === "COMPLETED" ? task.latest_run_id : null;
+  const query = useQuery({
+    queryKey: ["report", task.id, runId],
+    queryFn: runId ? () => api.report(task.id, runId) : skipToken,
+  });
+  const download = useMutation({
+    mutationFn: (file: { artifactId: string } | { runId: string }) =>
+      "artifactId" in file ? api.downloadArtifact(task.id, file.artifactId)
+        : api.downloadPackage(task.id, file.runId),
+  });
   const [previewVerdict, setPreviewVerdict] = useState<Verdict>(
     "VERIFIED_CONDITIONAL",
   );
-  const tone = statusTone(previewVerdict);
+  if (runId && query.isPending) return <Skeleton />;
+  if (query.isError) {
+    return <ErrorNotice message={query.error.message} retry={() => void query.refetch()} />;
+  }
+  const report = query.data;
+  const verification = report?.verification;
+  const verdict = verification?.verdict ?? previewVerdict;
+  const tone = statusTone(verdict);
   const heroBorder = {
     success: "border-l-emerald-400 bg-emerald-500/[0.05]",
     danger: "border-l-rose-400 bg-rose-500/[0.05]",
@@ -1568,6 +1565,15 @@ function Report() {
     info: "border-l-indigo-400 bg-indigo-500/[0.05]",
     neutral: "border-l-slate-400 bg-slate-500/[0.05]",
   }[tone];
+  const stageLabels: Record<Schema["VerificationStage"]["status"], string> = {
+    NOT_RUN: "未运行",
+    PASSED: "通过",
+    FAILED: "失败",
+    INCONCLUSIVE: "证据不足",
+  };
+  const baseline = verification?.baseline_reproduction.assertions ?? [];
+  const fix = verification?.fix_verification.assertions ?? [];
+  const assertionIds = [...new Set([...baseline, ...fix].map(({ assertion_id }) => assertion_id))];
 
   return (
     <div className="space-y-5">
@@ -1578,21 +1584,21 @@ function Report() {
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="space-y-1.5">
             <div className="flex flex-wrap items-center gap-2.5">
-              <StatusBadge status={previewVerdict} size="md" />
+              <StatusBadge status={verdict} size="md" />
               <span className="font-mono text-[11px] text-[#7C859B]">
-                组件裁决预览 · 真实报告在 M1 接入
+                {report ? `Mock 验证报告 · ${report.run_id}` : "尚无报告 · 裁决样式预览"}
               </span>
             </div>
             <h2 className="text-lg font-semibold text-[#F3F4F6]">
-              {verdictLabels[previewVerdict]}
+              {verdictLabels[verdict]}
             </h2>
             <p className="max-w-2xl text-xs leading-relaxed text-[#A1A9BC]">
-              {verdictDescriptions[previewVerdict]}
+              {verdictDescriptions[verdict]}
             </p>
           </div>
         </div>
 
-        <div className="mt-4 flex flex-wrap items-center gap-1.5 border-t border-white/[0.06] pt-3">
+        {!report && <div className="mt-4 flex flex-wrap items-center gap-1.5 border-t border-white/[0.06] pt-3">
           <span className="mr-1 text-[11px] text-[#7C859B]">切换预览 5 种裁决：</span>
           {(Object.keys(verdictLabels) as Verdict[]).map((verdict) => {
             const active = verdict === previewVerdict;
@@ -1611,7 +1617,7 @@ function Report() {
               </button>
             );
           })}
-        </div>
+        </div>}
       </section>
 
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-[1.35fr_0.85fr]">
@@ -1628,16 +1634,19 @@ function Report() {
                   step: "01",
                   name: "环境准备",
                   desc: "拉起隔离镜像并校验依赖版本",
+                  result: verification?.environment_setup,
                 },
                 {
                   step: "02",
                   name: "原始故障复现",
                   desc: "冻结基线堆栈与失败输出证据",
+                  result: verification?.baseline_reproduction,
                 },
                 {
                   step: "03",
                   name: "独立验证",
                   desc: "以冻结 Oracle 逐项校验修复结果",
+                  result: verification?.fix_verification,
                 },
               ].map((item) => (
                 <li
@@ -1656,7 +1665,7 @@ function Report() {
                     </div>
                   </div>
                   <span className="rounded-md border border-[#242C3E] bg-[#151A26] px-2 py-0.5 text-[11px] text-[#9CA3B4]">
-                    待验证
+                    {item.result ? stageLabels[item.result.status] : "待验证"}
                   </span>
                 </li>
               ))}
@@ -1665,7 +1674,7 @@ function Report() {
 
           <Panel
             title="基线与修复断言对照"
-            subtitle="样式预览 · 真实断言结果由 Verifier 输出"
+            subtitle="原始基线与应用方案后的观测值"
             noPadding
           >
             <div className="overflow-x-auto">
@@ -1679,28 +1688,31 @@ function Report() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#1A202D]">
-                  {[
-                    ["id 数据类型", "float64", "Int64"],
-                    ["缺失值表达", "NaN", "<NA>"],
-                    ["非空整数值", "一致", "一致"],
-                  ].map(([name, before, after]) => (
+                  {assertionIds.map((name) => {
+                    const before = baseline.find((item) => item.assertion_id === name);
+                    const after = fix.find((item) => item.assertion_id === name);
+                    return (
                     <tr key={name} className="hover:bg-[#151A26]">
                       <td className="px-4 py-2.5 font-medium text-[#E5E7EB]">
                         {name}
                       </td>
                       <td className="px-4 py-2.5 font-mono text-rose-300/90">
-                        {before}
+                        {before?.observed ?? "—"}
                       </td>
                       <td className="px-4 py-2.5 font-mono text-emerald-300">
-                        {after}
+                        {after?.observed ?? "—"}
                       </td>
                       <td className="px-4 py-2.5 text-right">
                         <span className="rounded-full border border-[#242C3E] bg-[#151A26] px-2 py-0.5 text-[10px] text-[#9CA3B4]">
-                          待接入
+                          {after ? after.passed ? "通过" : "失败" : "—"}
                         </span>
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
+                  {assertionIds.length === 0 && (
+                    <tr><td colSpan={4} className="px-4 py-3 text-ink-muted">暂无断言结果</td></tr>
+                  )}
                 </tbody>
               </table>
             </div>
@@ -1714,33 +1726,34 @@ function Report() {
           accentBar
           icon={<HardDrive className="h-4 w-4" />}
           footer={
-            <Button variant="primary" disabled className="w-full">
+            <Button
+              variant="primary"
+              disabled={!report?.reproduction_package || download.isPending}
+              onClick={() => runId && download.mutate({ runId })}
+              className="w-full"
+            >
               <Download className="h-4 w-4" aria-hidden="true" />
-              下载复现包 (.zip) · 待接入
+              下载复现包 (.zip)
             </Button>
           }
         >
           <div className="space-y-4">
             <div className="rounded-lg border border-[#202737] bg-[#151A25] p-3 text-xs">
               <p className="font-medium text-[#E5E7EB]">适用范围与未验证边界</p>
-              <p className="mt-1 leading-relaxed text-[#8B94A8]">
-                真实报告将在此列出适用的 Python/依赖版本范围、以及未覆盖的性能或并发边界。
-              </p>
+              <ul className="mt-1 space-y-1 leading-relaxed text-[#8B94A8]">
+                {(verification ? [...verification.conditions, ...verification.unverified_boundaries]
+                  : ["暂无验证结果"]).map((line) => <li key={line}>{line}</li>)}
+              </ul>
             </div>
 
             <div>
               <h3 className="mb-2 text-xs font-semibold text-[#E5E7EB]">
-                复现工件清单（M1 接入）
+                复现工件清单
               </h3>
               <ul className="divide-y divide-[#1C2230] rounded-lg border border-[#202737] bg-[#141925]">
-                {[
-                  "baseline.log",
-                  "verification.json",
-                  "changes.patch",
-                  "run-manifest.json",
-                ].map((file) => (
+                {report?.artifacts.map((file) => (
                   <li
-                    key={file}
+                    key={file.artifact_id}
                     className="flex items-center justify-between gap-2 px-3 py-2 text-xs"
                   >
                     <span className="inline-flex items-center gap-2 font-mono text-[11px] text-[#CBD5E1]">
@@ -1748,13 +1761,18 @@ function Report() {
                         className="h-3.5 w-3.5 text-[#7C859B]"
                         aria-hidden="true"
                       />
-                      {file}
+                      {file.artifact_id}
                     </span>
-                    <span className="text-[11px] text-[#6E778D]">待生成</span>
+                    <Button size="sm" disabled={download.isPending}
+                      onClick={() => download.mutate({ artifactId: file.artifact_id })}>
+                      下载 {file.artifact_id}
+                    </Button>
                   </li>
                 ))}
+                {!report?.artifacts.length && <li className="px-3 py-2 text-xs text-ink-muted">暂无工件</li>}
               </ul>
             </div>
+            {download.isError && <ErrorNotice message={download.error.message} />}
           </div>
         </Panel>
       </div>
@@ -1904,7 +1922,7 @@ export function App() {
           index
           element={
             <HomeChat
-              sessionKey={chatSessionKey}
+              key={chatSessionKey}
               onResetSession={resetChat}
               onOpenManualCreate={() => setManualCreateOpen(true)}
             />
