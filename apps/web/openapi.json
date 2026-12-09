@@ -1,44 +1,3123 @@
 {
-  "openapi": "3.1.0",
+  "components": {
+    "schemas": {
+      "ApiError": {
+        "properties": {
+          "detail": {
+            "$ref": "#/components/schemas/ApiErrorDetail"
+          }
+        },
+        "required": [
+          "detail"
+        ],
+        "title": "ApiError",
+        "type": "object"
+      },
+      "ApiErrorDetail": {
+        "properties": {
+          "code": {
+            "enum": [
+              "not_found",
+              "stale_confirmation",
+              "confirmation_conflict",
+              "invalid_cursor",
+              "not_implemented"
+            ],
+            "title": "Code",
+            "type": "string"
+          },
+          "message": {
+            "minLength": 1,
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ],
+        "title": "ApiErrorDetail",
+        "type": "object"
+      },
+      "ArtifactRef": {
+        "additionalProperties": false,
+        "properties": {
+          "artifact_id": {
+            "minLength": 1,
+            "title": "Artifact Id",
+            "type": "string"
+          },
+          "sha256": {
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]+$",
+            "title": "Sha256",
+            "type": "string"
+          },
+          "size_bytes": {
+            "minimum": 0.0,
+            "title": "Size Bytes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "artifact_id",
+          "sha256",
+          "size_bytes"
+        ],
+        "title": "ArtifactRef",
+        "type": "object"
+      },
+      "AssertionResult": {
+        "additionalProperties": false,
+        "properties": {
+          "assertion_id": {
+            "minLength": 1,
+            "title": "Assertion Id",
+            "type": "string"
+          },
+          "evidence": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ArtifactRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "expected": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected"
+          },
+          "observed": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Observed"
+          },
+          "passed": {
+            "title": "Passed",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "assertion_id",
+          "passed"
+        ],
+        "title": "AssertionResult",
+        "type": "object"
+      },
+      "BudgetLimits": {
+        "additionalProperties": false,
+        "properties": {
+          "max_cost_usd_micros": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Cost Usd Micros"
+          },
+          "max_execution_ms": {
+            "exclusiveMinimum": 0.0,
+            "title": "Max Execution Ms",
+            "type": "integer"
+          },
+          "max_iterations": {
+            "minimum": 0.0,
+            "title": "Max Iterations",
+            "type": "integer"
+          },
+          "max_search_rounds": {
+            "minimum": 0.0,
+            "title": "Max Search Rounds",
+            "type": "integer"
+          },
+          "max_tokens": {
+            "minimum": 0.0,
+            "title": "Max Tokens",
+            "type": "integer"
+          },
+          "sandbox_ttl_ms": {
+            "exclusiveMinimum": 0.0,
+            "title": "Sandbox Ttl Ms",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "max_search_rounds",
+          "max_iterations",
+          "max_execution_ms",
+          "sandbox_ttl_ms",
+          "max_tokens"
+        ],
+        "title": "BudgetLimits",
+        "type": "object"
+      },
+      "CandidateSolution": {
+        "additionalProperties": false,
+        "properties": {
+          "candidate_id": {
+            "minLength": 1,
+            "title": "Candidate Id",
+            "type": "string"
+          },
+          "derivation": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Derivation"
+          },
+          "evidence_ids": {
+            "default": [],
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "title": "Evidence Ids",
+            "type": "array"
+          },
+          "prerequisites": {
+            "default": [],
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "title": "Prerequisites",
+            "type": "array"
+          },
+          "steps": {
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "minItems": 1,
+            "title": "Steps",
+            "type": "array"
+          },
+          "title": {
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "candidate_id",
+          "title",
+          "steps"
+        ],
+        "title": "CandidateSolution",
+        "type": "object"
+      },
+      "Confirmation": {
+        "additionalProperties": false,
+        "properties": {
+          "channel": {
+            "enum": [
+              "button",
+              "conversation"
+            ],
+            "title": "Channel",
+            "type": "string"
+          },
+          "confirmation_id": {
+            "minLength": 1,
+            "title": "Confirmation Id",
+            "type": "string"
+          },
+          "confirmed_at": {
+            "format": "date-time",
+            "title": "Confirmed At",
+            "type": "string"
+          },
+          "target": {
+            "$ref": "#/components/schemas/VersionRef"
+          },
+          "target_kind": {
+            "enum": [
+              "goal",
+              "package"
+            ],
+            "title": "Target Kind",
+            "type": "string"
+          },
+          "task_id": {
+            "minLength": 1,
+            "title": "Task Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "confirmation_id",
+          "task_id",
+          "target_kind",
+          "target",
+          "confirmed_at",
+          "channel"
+        ],
+        "title": "Confirmation",
+        "type": "object"
+      },
+      "ConfirmationRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "expected_revision": {
+            "minimum": 0.0,
+            "title": "Expected Revision",
+            "type": "integer"
+          },
+          "reviewed": {
+            "$ref": "#/components/schemas/VersionRef"
+          }
+        },
+        "required": [
+          "reviewed",
+          "expected_revision"
+        ],
+        "title": "ConfirmationRequest",
+        "type": "object"
+      },
+      "ConfirmationResponse": {
+        "properties": {
+          "confirmation": {
+            "$ref": "#/components/schemas/Confirmation"
+          },
+          "task": {
+            "$ref": "#/components/schemas/TaskDetail"
+          }
+        },
+        "required": [
+          "task",
+          "confirmation"
+        ],
+        "title": "ConfirmationResponse",
+        "type": "object"
+      },
+      "DashboardSummary": {
+        "properties": {
+          "executing": {
+            "minimum": 0.0,
+            "title": "Executing",
+            "type": "integer"
+          },
+          "queued": {
+            "minimum": 0.0,
+            "title": "Queued",
+            "type": "integer"
+          },
+          "sandbox_usage": {
+            "$ref": "#/components/schemas/SandboxUsage"
+          },
+          "waiting_confirmation": {
+            "minimum": 0.0,
+            "title": "Waiting Confirmation",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "waiting_confirmation",
+          "executing",
+          "queued",
+          "sandbox_usage"
+        ],
+        "title": "DashboardSummary",
+        "type": "object"
+      },
+      "EnvironmentFact": {
+        "additionalProperties": false,
+        "properties": {
+          "level": {
+            "$ref": "#/components/schemas/FactLevel"
+          },
+          "name": {
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "source_refs": {
+            "default": [],
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "title": "Source Refs",
+            "type": "array"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          }
+        },
+        "required": [
+          "value",
+          "level",
+          "name"
+        ],
+        "title": "EnvironmentFact",
+        "type": "object"
+      },
+      "EnvironmentSpec": {
+        "additionalProperties": false,
+        "properties": {
+          "base_image": {
+            "minLength": 1,
+            "title": "Base Image",
+            "type": "string"
+          },
+          "cpu_millicores": {
+            "exclusiveMinimum": 0.0,
+            "title": "Cpu Millicores",
+            "type": "integer"
+          },
+          "dependencies": {
+            "default": [],
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "title": "Dependencies",
+            "type": "array"
+          },
+          "memory_bytes": {
+            "exclusiveMinimum": 0.0,
+            "title": "Memory Bytes",
+            "type": "integer"
+          },
+          "python_version": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Python Version"
+          }
+        },
+        "required": [
+          "base_image",
+          "cpu_millicores",
+          "memory_bytes"
+        ],
+        "title": "EnvironmentSpec",
+        "type": "object"
+      },
+      "EventPage": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/TaskEvent"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "title": "EventPage",
+        "type": "object"
+      },
+      "ExecutionScope": {
+        "additionalProperties": false,
+        "properties": {
+          "setup_network_hosts": {
+            "default": [],
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "title": "Setup Network Hosts",
+            "type": "array"
+          },
+          "writable_paths": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Writable Paths",
+            "type": "array"
+          }
+        },
+        "title": "ExecutionScope",
+        "type": "object"
+      },
+      "ExecutionStage": {
+        "enum": [
+          "environment_setup",
+          "baseline_reproduction",
+          "solution_execution",
+          "independent_verification"
+        ],
+        "title": "ExecutionStage",
+        "type": "string"
+      },
+      "ExecutionStageChanged": {
+        "properties": {
+          "event_id": {
+            "minLength": 1,
+            "title": "Event Id",
+            "type": "string"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/ExecutionStagePayload"
+          },
+          "run_id": {
+            "minLength": 1,
+            "title": "Run Id",
+            "type": "string"
+          },
+          "seq": {
+            "exclusiveMinimum": 0.0,
+            "title": "Seq",
+            "type": "integer"
+          },
+          "task_id": {
+            "minLength": 1,
+            "title": "Task Id",
+            "type": "string"
+          },
+          "timestamp": {
+            "format": "date-time",
+            "title": "Timestamp",
+            "type": "string"
+          },
+          "type": {
+            "const": "execution.stage_changed",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "event_id",
+          "seq",
+          "task_id",
+          "run_id",
+          "timestamp",
+          "type",
+          "payload"
+        ],
+        "title": "ExecutionStageChanged",
+        "type": "object"
+      },
+      "ExecutionStagePayload": {
+        "properties": {
+          "stage": {
+            "$ref": "#/components/schemas/ExecutionStage"
+          },
+          "status": {
+            "$ref": "#/components/schemas/RunStatus"
+          }
+        },
+        "required": [
+          "stage",
+          "status"
+        ],
+        "title": "ExecutionStagePayload",
+        "type": "object"
+      },
+      "FactLevel": {
+        "enum": [
+          "confirmed",
+          "inferred",
+          "unknown"
+        ],
+        "title": "FactLevel",
+        "type": "string"
+      },
+      "GoalCardVersion": {
+        "additionalProperties": false,
+        "properties": {
+          "acceptance_criteria": {
+            "items": {
+              "$ref": "#/components/schemas/GoalFact"
+            },
+            "minItems": 1,
+            "title": "Acceptance Criteria",
+            "type": "array"
+          },
+          "budget": {
+            "$ref": "#/components/schemas/BudgetLimits"
+          },
+          "constraints": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/GoalFact"
+            },
+            "title": "Constraints",
+            "type": "array"
+          },
+          "content_hash": {
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]+$",
+            "title": "Content Hash",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "environment": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/EnvironmentFact"
+            },
+            "title": "Environment",
+            "type": "array"
+          },
+          "expected_behavior": {
+            "$ref": "#/components/schemas/GoalFact"
+          },
+          "goal": {
+            "$ref": "#/components/schemas/GoalFact"
+          },
+          "goal_id": {
+            "minLength": 1,
+            "title": "Goal Id",
+            "type": "string"
+          },
+          "observed_behavior": {
+            "$ref": "#/components/schemas/GoalFact"
+          },
+          "reproduction_steps": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/GoalFact"
+            },
+            "title": "Reproduction Steps",
+            "type": "array"
+          },
+          "research_mode": {
+            "$ref": "#/components/schemas/ResearchMode"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "specified_solution": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Specified Solution"
+          },
+          "task_id": {
+            "minLength": 1,
+            "title": "Task Id",
+            "type": "string"
+          },
+          "version": {
+            "exclusiveMinimum": 0.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "goal_id",
+          "task_id",
+          "version",
+          "created_at",
+          "goal",
+          "observed_behavior",
+          "expected_behavior",
+          "acceptance_criteria",
+          "research_mode",
+          "budget",
+          "content_hash"
+        ],
+        "title": "GoalCardVersion",
+        "type": "object"
+      },
+      "GoalFact": {
+        "additionalProperties": false,
+        "properties": {
+          "level": {
+            "$ref": "#/components/schemas/FactLevel"
+          },
+          "source_refs": {
+            "default": [],
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "title": "Source Refs",
+            "type": "array"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          }
+        },
+        "required": [
+          "value",
+          "level"
+        ],
+        "title": "GoalFact",
+        "type": "object"
+      },
+      "GoalUpdated": {
+        "properties": {
+          "event_id": {
+            "minLength": 1,
+            "title": "Event Id",
+            "type": "string"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/VersionPayload"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          },
+          "seq": {
+            "exclusiveMinimum": 0.0,
+            "title": "Seq",
+            "type": "integer"
+          },
+          "task_id": {
+            "minLength": 1,
+            "title": "Task Id",
+            "type": "string"
+          },
+          "timestamp": {
+            "format": "date-time",
+            "title": "Timestamp",
+            "type": "string"
+          },
+          "type": {
+            "const": "goal.updated",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "event_id",
+          "seq",
+          "task_id",
+          "timestamp",
+          "type",
+          "payload"
+        ],
+        "title": "GoalUpdated",
+        "type": "object"
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "title": "Detail",
+            "type": "array"
+          }
+        },
+        "title": "HTTPValidationError",
+        "type": "object"
+      },
+      "HealthResponse": {
+        "properties": {
+          "status": {
+            "const": "ok",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "HealthResponse",
+        "type": "object"
+      },
+      "LogEvent": {
+        "properties": {
+          "event_id": {
+            "minLength": 1,
+            "title": "Event Id",
+            "type": "string"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/LogPayload"
+          },
+          "run_id": {
+            "minLength": 1,
+            "title": "Run Id",
+            "type": "string"
+          },
+          "seq": {
+            "exclusiveMinimum": 0.0,
+            "title": "Seq",
+            "type": "integer"
+          },
+          "task_id": {
+            "minLength": 1,
+            "title": "Task Id",
+            "type": "string"
+          },
+          "timestamp": {
+            "format": "date-time",
+            "title": "Timestamp",
+            "type": "string"
+          },
+          "type": {
+            "const": "log",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "event_id",
+          "seq",
+          "task_id",
+          "run_id",
+          "timestamp",
+          "type",
+          "payload"
+        ],
+        "title": "LogEvent",
+        "type": "object"
+      },
+      "LogPayload": {
+        "properties": {
+          "channel": {
+            "anyOf": [
+              {
+                "enum": [
+                  "stdout",
+                  "stderr",
+                  "system"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Channel"
+          },
+          "message": {
+            "minLength": 1,
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "message"
+        ],
+        "title": "LogPayload",
+        "type": "object"
+      },
+      "MessageAdded": {
+        "properties": {
+          "event_id": {
+            "minLength": 1,
+            "title": "Event Id",
+            "type": "string"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/MessagePayload"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          },
+          "seq": {
+            "exclusiveMinimum": 0.0,
+            "title": "Seq",
+            "type": "integer"
+          },
+          "task_id": {
+            "minLength": 1,
+            "title": "Task Id",
+            "type": "string"
+          },
+          "timestamp": {
+            "format": "date-time",
+            "title": "Timestamp",
+            "type": "string"
+          },
+          "type": {
+            "const": "message.added",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "event_id",
+          "seq",
+          "task_id",
+          "timestamp",
+          "type",
+          "payload"
+        ],
+        "title": "MessageAdded",
+        "type": "object"
+      },
+      "MessageCreateRequest": {
+        "properties": {
+          "text": {
+            "minLength": 1,
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "title": "MessageCreateRequest",
+        "type": "object"
+      },
+      "MessagePayload": {
+        "properties": {
+          "message_id": {
+            "minLength": 1,
+            "title": "Message Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "message_id"
+        ],
+        "title": "MessagePayload",
+        "type": "object"
+      },
+      "OracleFile": {
+        "additionalProperties": false,
+        "properties": {
+          "artifact": {
+            "$ref": "#/components/schemas/ArtifactRef"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "artifact"
+        ],
+        "title": "OracleFile",
+        "type": "object"
+      },
+      "OracleSpec": {
+        "additionalProperties": false,
+        "properties": {
+          "acceptance_assertions": {
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "minItems": 1,
+            "title": "Acceptance Assertions",
+            "type": "array"
+          },
+          "failure_assertions": {
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "minItems": 1,
+            "title": "Failure Assertions",
+            "type": "array"
+          },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/OracleFile"
+            },
+            "minItems": 1,
+            "title": "Files",
+            "type": "array"
+          },
+          "regression_assertions": {
+            "default": [],
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "title": "Regression Assertions",
+            "type": "array"
+          }
+        },
+        "required": [
+          "files",
+          "failure_assertions",
+          "acceptance_assertions"
+        ],
+        "title": "OracleSpec",
+        "type": "object"
+      },
+      "PlanConfirmationRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "expected_revision": {
+            "minimum": 0.0,
+            "title": "Expected Revision",
+            "type": "integer"
+          },
+          "reviewed": {
+            "$ref": "#/components/schemas/VersionRef"
+          },
+          "selected_candidate_ids": {
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "minItems": 1,
+            "title": "Selected Candidate Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "reviewed",
+          "expected_revision",
+          "selected_candidate_ids"
+        ],
+        "title": "PlanConfirmationRequest",
+        "type": "object"
+      },
+      "PlanDraft": {
+        "properties": {
+          "budget": {
+            "$ref": "#/components/schemas/BudgetLimits"
+          },
+          "candidates": {
+            "items": {
+              "$ref": "#/components/schemas/CandidateSolution"
+            },
+            "minItems": 1,
+            "title": "Candidates",
+            "type": "array"
+          },
+          "environment_spec": {
+            "$ref": "#/components/schemas/EnvironmentSpec"
+          },
+          "execution_scope": {
+            "$ref": "#/components/schemas/ExecutionScope"
+          },
+          "expected_behavior": {
+            "minLength": 1,
+            "title": "Expected Behavior",
+            "type": "string"
+          },
+          "goal_version": {
+            "$ref": "#/components/schemas/VersionRef"
+          },
+          "observed_behavior": {
+            "minLength": 1,
+            "title": "Observed Behavior",
+            "type": "string"
+          },
+          "reference": {
+            "$ref": "#/components/schemas/VersionRef"
+          },
+          "reproduction_steps": {
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "minItems": 1,
+            "title": "Reproduction Steps",
+            "type": "array"
+          },
+          "source_evidence": {
+            "items": {
+              "$ref": "#/components/schemas/SourceEvidence"
+            },
+            "title": "Source Evidence",
+            "type": "array"
+          },
+          "verification_oracle": {
+            "$ref": "#/components/schemas/OracleSpec"
+          }
+        },
+        "required": [
+          "reference",
+          "goal_version",
+          "observed_behavior",
+          "expected_behavior",
+          "reproduction_steps",
+          "environment_spec",
+          "source_evidence",
+          "candidates",
+          "verification_oracle",
+          "execution_scope",
+          "budget"
+        ],
+        "title": "PlanDraft",
+        "type": "object"
+      },
+      "PlanUpdated": {
+        "properties": {
+          "event_id": {
+            "minLength": 1,
+            "title": "Event Id",
+            "type": "string"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/VersionPayload"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          },
+          "seq": {
+            "exclusiveMinimum": 0.0,
+            "title": "Seq",
+            "type": "integer"
+          },
+          "task_id": {
+            "minLength": 1,
+            "title": "Task Id",
+            "type": "string"
+          },
+          "timestamp": {
+            "format": "date-time",
+            "title": "Timestamp",
+            "type": "string"
+          },
+          "type": {
+            "const": "plan.updated",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "event_id",
+          "seq",
+          "task_id",
+          "timestamp",
+          "type",
+          "payload"
+        ],
+        "title": "PlanUpdated",
+        "type": "object"
+      },
+      "ReportReady": {
+        "properties": {
+          "event_id": {
+            "minLength": 1,
+            "title": "Event Id",
+            "type": "string"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/ReportReadyPayload"
+          },
+          "run_id": {
+            "minLength": 1,
+            "title": "Run Id",
+            "type": "string"
+          },
+          "seq": {
+            "exclusiveMinimum": 0.0,
+            "title": "Seq",
+            "type": "integer"
+          },
+          "task_id": {
+            "minLength": 1,
+            "title": "Task Id",
+            "type": "string"
+          },
+          "timestamp": {
+            "format": "date-time",
+            "title": "Timestamp",
+            "type": "string"
+          },
+          "type": {
+            "const": "report.ready",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "event_id",
+          "seq",
+          "task_id",
+          "run_id",
+          "timestamp",
+          "type",
+          "payload"
+        ],
+        "title": "ReportReady",
+        "type": "object"
+      },
+      "ReportReadyPayload": {
+        "properties": {
+          "report": {
+            "$ref": "#/components/schemas/ArtifactRef"
+          }
+        },
+        "required": [
+          "report"
+        ],
+        "title": "ReportReadyPayload",
+        "type": "object"
+      },
+      "ReportResponse": {
+        "properties": {
+          "artifacts": {
+            "items": {
+              "$ref": "#/components/schemas/ArtifactRef"
+            },
+            "title": "Artifacts",
+            "type": "array"
+          },
+          "report": {
+            "$ref": "#/components/schemas/ArtifactRef"
+          },
+          "reproduction_package": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ArtifactRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "run_id": {
+            "minLength": 1,
+            "title": "Run Id",
+            "type": "string"
+          },
+          "verification": {
+            "$ref": "#/components/schemas/VerificationResult"
+          }
+        },
+        "required": [
+          "run_id",
+          "report",
+          "verification",
+          "artifacts"
+        ],
+        "title": "ReportResponse",
+        "type": "object"
+      },
+      "ResearchMode": {
+        "enum": [
+          "specified",
+          "auto_discover"
+        ],
+        "title": "ResearchMode",
+        "type": "string"
+      },
+      "RunProgress": {
+        "properties": {
+          "run_id": {
+            "minLength": 1,
+            "title": "Run Id",
+            "type": "string"
+          },
+          "stage": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExecutionStage"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "status": {
+            "$ref": "#/components/schemas/RunStatus"
+          }
+        },
+        "required": [
+          "run_id",
+          "status"
+        ],
+        "title": "RunProgress",
+        "type": "object"
+      },
+      "RunStatus": {
+        "enum": [
+          "QUEUED",
+          "PROVISIONING",
+          "RUNNING",
+          "FINISHED",
+          "FAILED",
+          "CANCELLED"
+        ],
+        "title": "RunStatus",
+        "type": "string"
+      },
+      "SandboxUsage": {
+        "properties": {
+          "capacity": {
+            "minimum": 0.0,
+            "title": "Capacity",
+            "type": "integer"
+          },
+          "used": {
+            "minimum": 0.0,
+            "title": "Used",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "used",
+          "capacity"
+        ],
+        "title": "SandboxUsage",
+        "type": "object"
+      },
+      "SourceEvidence": {
+        "additionalProperties": false,
+        "properties": {
+          "artifact": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ArtifactRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "evidence_id": {
+            "minLength": 1,
+            "title": "Evidence Id",
+            "type": "string"
+          },
+          "excerpt": {
+            "minLength": 1,
+            "title": "Excerpt",
+            "type": "string"
+          },
+          "locator": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Locator"
+          },
+          "retrieved_at": {
+            "format": "date-time",
+            "title": "Retrieved At",
+            "type": "string"
+          },
+          "source_url": {
+            "minLength": 1,
+            "title": "Source Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "evidence_id",
+          "source_url",
+          "retrieved_at",
+          "excerpt"
+        ],
+        "title": "SourceEvidence",
+        "type": "object"
+      },
+      "TaskCreateRequest": {
+        "properties": {
+          "prompt": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prompt"
+          }
+        },
+        "title": "TaskCreateRequest",
+        "type": "object"
+      },
+      "TaskDetail": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "goal_version": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/VersionRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "id": {
+            "minLength": 1,
+            "title": "Id",
+            "type": "string"
+          },
+          "latest_run_id": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Latest Run Id"
+          },
+          "package_version": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/VersionRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "revision": {
+            "minimum": 0.0,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "status": {
+            "$ref": "#/components/schemas/TaskStatus"
+          },
+          "title": {
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          },
+          "waiting_reason": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WaitingReason"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "status",
+          "id",
+          "title",
+          "updated_at",
+          "created_at",
+          "revision"
+        ],
+        "title": "TaskDetail",
+        "type": "object"
+      },
+      "TaskEvent": {
+        "description": "An event whose type determines the payload schema.",
+        "discriminator": {
+          "mapping": {
+            "execution.stage_changed": "#/components/schemas/ExecutionStageChanged",
+            "goal.updated": "#/components/schemas/GoalUpdated",
+            "log": "#/components/schemas/LogEvent",
+            "message.added": "#/components/schemas/MessageAdded",
+            "plan.updated": "#/components/schemas/PlanUpdated",
+            "report.ready": "#/components/schemas/ReportReady",
+            "task.status_changed": "#/components/schemas/TaskStatusChanged"
+          },
+          "propertyName": "type"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/TaskStatusChanged"
+          },
+          {
+            "$ref": "#/components/schemas/MessageAdded"
+          },
+          {
+            "$ref": "#/components/schemas/GoalUpdated"
+          },
+          {
+            "$ref": "#/components/schemas/PlanUpdated"
+          },
+          {
+            "$ref": "#/components/schemas/ExecutionStageChanged"
+          },
+          {
+            "$ref": "#/components/schemas/LogEvent"
+          },
+          {
+            "$ref": "#/components/schemas/ReportReady"
+          }
+        ],
+        "title": "TaskEvent"
+      },
+      "TaskMessage": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "message_id": {
+            "minLength": 1,
+            "title": "Message Id",
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "user",
+              "assistant"
+            ],
+            "title": "Role",
+            "type": "string"
+          },
+          "text": {
+            "minLength": 1,
+            "title": "Text",
+            "type": "string"
+          }
+        },
+        "required": [
+          "message_id",
+          "role",
+          "text",
+          "created_at"
+        ],
+        "title": "TaskMessage",
+        "type": "object"
+      },
+      "TaskStatus": {
+        "enum": [
+          "CREATED",
+          "WAITING_USER",
+          "RESEARCHING",
+          "EXECUTING",
+          "PAUSED",
+          "CANCELLING",
+          "CANCELLED",
+          "COMPLETED",
+          "FAILED"
+        ],
+        "title": "TaskStatus",
+        "type": "string"
+      },
+      "TaskStatusChanged": {
+        "properties": {
+          "event_id": {
+            "minLength": 1,
+            "title": "Event Id",
+            "type": "string"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/TaskStatusPayload"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          },
+          "seq": {
+            "exclusiveMinimum": 0.0,
+            "title": "Seq",
+            "type": "integer"
+          },
+          "task_id": {
+            "minLength": 1,
+            "title": "Task Id",
+            "type": "string"
+          },
+          "timestamp": {
+            "format": "date-time",
+            "title": "Timestamp",
+            "type": "string"
+          },
+          "type": {
+            "const": "task.status_changed",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "event_id",
+          "seq",
+          "task_id",
+          "timestamp",
+          "type",
+          "payload"
+        ],
+        "title": "TaskStatusChanged",
+        "type": "object"
+      },
+      "TaskStatusPayload": {
+        "properties": {
+          "revision": {
+            "minimum": 0.0,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "status": {
+            "$ref": "#/components/schemas/TaskStatus"
+          },
+          "waiting_reason": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WaitingReason"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "status",
+          "revision"
+        ],
+        "title": "TaskStatusPayload",
+        "type": "object"
+      },
+      "TaskSummary": {
+        "properties": {
+          "id": {
+            "minLength": 1,
+            "title": "Id",
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/TaskStatus"
+          },
+          "title": {
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          },
+          "waiting_reason": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/WaitingReason"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "status",
+          "id",
+          "title",
+          "updated_at"
+        ],
+        "title": "TaskSummary",
+        "type": "object"
+      },
+      "ValidationError": {
+        "properties": {
+          "ctx": {
+            "title": "Context",
+            "type": "object"
+          },
+          "input": {
+            "title": "Input"
+          },
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "title": "Location",
+            "type": "array"
+          },
+          "msg": {
+            "title": "Message",
+            "type": "string"
+          },
+          "type": {
+            "title": "Error Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError",
+        "type": "object"
+      },
+      "VerificationResult": {
+        "additionalProperties": false,
+        "properties": {
+          "attempt_id": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Attempt Id"
+          },
+          "baseline_id": {
+            "minLength": 1,
+            "title": "Baseline Id",
+            "type": "string"
+          },
+          "baseline_reproduction": {
+            "$ref": "#/components/schemas/VerificationStage"
+          },
+          "conditions": {
+            "default": [],
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "title": "Conditions",
+            "type": "array"
+          },
+          "environment_setup": {
+            "$ref": "#/components/schemas/VerificationStage"
+          },
+          "fix_verification": {
+            "$ref": "#/components/schemas/VerificationStage"
+          },
+          "unverified_boundaries": {
+            "default": [],
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "title": "Unverified Boundaries",
+            "type": "array"
+          },
+          "verdict": {
+            "$ref": "#/components/schemas/VerificationVerdict"
+          },
+          "verification_id": {
+            "minLength": 1,
+            "title": "Verification Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "verification_id",
+          "baseline_id",
+          "verdict",
+          "environment_setup",
+          "baseline_reproduction",
+          "fix_verification"
+        ],
+        "title": "VerificationResult",
+        "type": "object"
+      },
+      "VerificationStage": {
+        "additionalProperties": false,
+        "properties": {
+          "artifacts": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/ArtifactRef"
+            },
+            "title": "Artifacts",
+            "type": "array"
+          },
+          "assertions": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/AssertionResult"
+            },
+            "title": "Assertions",
+            "type": "array"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          },
+          "status": {
+            "$ref": "#/components/schemas/VerificationStageStatus"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "VerificationStage",
+        "type": "object"
+      },
+      "VerificationStageStatus": {
+        "enum": [
+          "NOT_RUN",
+          "PASSED",
+          "FAILED",
+          "INCONCLUSIVE"
+        ],
+        "title": "VerificationStageStatus",
+        "type": "string"
+      },
+      "VerificationVerdict": {
+        "enum": [
+          "VERIFIED_CONDITIONAL",
+          "REPRODUCED_UNRESOLVED",
+          "NOT_REPRODUCED",
+          "INCONCLUSIVE",
+          "ENVIRONMENT_UNSUPPORTED"
+        ],
+        "title": "VerificationVerdict",
+        "type": "string"
+      },
+      "VersionPayload": {
+        "properties": {
+          "version": {
+            "$ref": "#/components/schemas/VersionRef"
+          }
+        },
+        "required": [
+          "version"
+        ],
+        "title": "VersionPayload",
+        "type": "object"
+      },
+      "VersionRef": {
+        "additionalProperties": false,
+        "properties": {
+          "content_hash": {
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]+$",
+            "title": "Content Hash",
+            "type": "string"
+          },
+          "object_id": {
+            "minLength": 1,
+            "title": "Object Id",
+            "type": "string"
+          },
+          "version": {
+            "exclusiveMinimum": 0.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "object_id",
+          "version",
+          "content_hash"
+        ],
+        "title": "VersionRef",
+        "type": "object"
+      },
+      "WaitingReason": {
+        "enum": [
+          "confirm_goal",
+          "confirm_package",
+          "budget_exhausted",
+          "plan_change",
+          "recovery_uncertain"
+        ],
+        "title": "WaitingReason",
+        "type": "string"
+      }
+    }
+  },
   "info": {
     "title": "ReproAgent",
     "version": "0.1.0"
   },
+  "openapi": "3.1.0",
   "paths": {
+    "/api/dashboard/summary": {
+      "get": {
+        "operationId": "get_dashboard_summary_api_dashboard_summary_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DashboardSummary"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Draft route without a runtime implementation"
+          }
+        },
+        "summary": "Get Dashboard Summary",
+        "tags": [
+          "Task lifecycle (draft)"
+        ]
+      }
+    },
     "/api/health": {
       "get": {
-        "summary": "Health",
         "operationId": "health_api_health_get",
         "responses": {
           "200": {
-            "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HealthResponse"
                 }
               }
-            }
-          }
-        }
-      }
-    }
-  },
-  "components": {
-    "schemas": {
-      "HealthResponse": {
-        "properties": {
-          "status": {
-            "type": "string",
-            "const": "ok",
-            "title": "Status"
+            },
+            "description": "Successful Response"
           }
         },
-        "type": "object",
-        "required": [
-          "status"
+        "summary": "Health"
+      }
+    },
+    "/api/tasks": {
+      "get": {
+        "operationId": "list_tasks_api_tasks_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "search",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Search"
+            }
+          },
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/TaskStatus"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          }
         ],
-        "title": "HealthResponse"
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/TaskSummary"
+                  },
+                  "title": "Response List Tasks Api Tasks Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Draft route without a runtime implementation"
+          }
+        },
+        "summary": "List Tasks",
+        "tags": [
+          "Task lifecycle (draft)"
+        ]
+      },
+      "post": {
+        "operationId": "create_task_api_tasks_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TaskCreateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskDetail"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Draft route without a runtime implementation"
+          }
+        },
+        "summary": "Create Task",
+        "tags": [
+          "Task lifecycle (draft)"
+        ]
+      }
+    },
+    "/api/tasks/{id}": {
+      "get": {
+        "operationId": "get_task_api_tasks__id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskDetail"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Task or requested resource not found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Draft route without a runtime implementation"
+          }
+        },
+        "summary": "Get Task",
+        "tags": [
+          "Task lifecycle (draft)"
+        ]
+      }
+    },
+    "/api/tasks/{id}/artifacts/{artifact_id}": {
+      "get": {
+        "operationId": "download_artifact_api_tasks__id__artifacts__artifact_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "artifact_id",
+            "required": true,
+            "schema": {
+              "title": "Artifact Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Artifact bytes",
+            "headers": {
+              "Content-Disposition": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Task or requested resource not found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Draft route without a runtime implementation"
+          }
+        },
+        "summary": "Download Artifact",
+        "tags": [
+          "Task lifecycle (draft)"
+        ]
+      }
+    },
+    "/api/tasks/{id}/events": {
+      "get": {
+        "operationId": "list_events_api_tasks__id__events_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Opaque cursor from the previous page",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Opaque cursor from the previous page",
+              "title": "Cursor"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EventPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Cursor cannot be resolved for this task"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Task or requested resource not found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Draft route without a runtime implementation"
+          }
+        },
+        "summary": "List Events",
+        "tags": [
+          "Task lifecycle (draft)"
+        ]
+      }
+    },
+    "/api/tasks/{id}/events/stream": {
+      "get": {
+        "operationId": "stream_events_api_tasks__id__events_stream_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "after_seq",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "After Seq"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Last-Event-ID",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Last-Event-Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                },
+                "x-event-data-schema": {
+                  "$ref": "#/components/schemas/TaskEvent"
+                }
+              }
+            },
+            "description": "SSE stream. Each data field is one JSON TaskEvent."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Cursor cannot be resolved for this task"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Task or requested resource not found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Draft route without a runtime implementation"
+          }
+        },
+        "summary": "Stream Events",
+        "tags": [
+          "Task lifecycle (draft)"
+        ]
+      }
+    },
+    "/api/tasks/{id}/goal": {
+      "get": {
+        "operationId": "get_goal_api_tasks__id__goal_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GoalCardVersion"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Task or requested resource not found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Draft route without a runtime implementation"
+          }
+        },
+        "summary": "Get Goal",
+        "tags": [
+          "Task lifecycle (draft)"
+        ]
+      }
+    },
+    "/api/tasks/{id}/goal/confirm": {
+      "post": {
+        "operationId": "confirm_goal_api_tasks__id__goal_confirm_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfirmationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfirmationResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Task or requested resource not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Reviewed revision or confirmation conflicts"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Draft route without a runtime implementation"
+          }
+        },
+        "summary": "Confirm Goal",
+        "tags": [
+          "Task lifecycle (draft)"
+        ]
+      }
+    },
+    "/api/tasks/{id}/messages": {
+      "get": {
+        "operationId": "list_messages_api_tasks__id__messages_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/TaskMessage"
+                  },
+                  "title": "Response List Messages Api Tasks  Id  Messages Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Task or requested resource not found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Draft route without a runtime implementation"
+          }
+        },
+        "summary": "List Messages",
+        "tags": [
+          "Task lifecycle (draft)"
+        ]
+      },
+      "post": {
+        "operationId": "add_message_api_tasks__id__messages_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MessageCreateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskMessage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Task or requested resource not found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Draft route without a runtime implementation"
+          }
+        },
+        "summary": "Add Message",
+        "tags": [
+          "Task lifecycle (draft)"
+        ]
+      }
+    },
+    "/api/tasks/{id}/plan": {
+      "get": {
+        "operationId": "get_plan_api_tasks__id__plan_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlanDraft"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Task or requested resource not found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Draft route without a runtime implementation"
+          }
+        },
+        "summary": "Get Plan",
+        "tags": [
+          "Task lifecycle (draft)"
+        ]
+      }
+    },
+    "/api/tasks/{id}/plan/confirm": {
+      "post": {
+        "operationId": "confirm_plan_api_tasks__id__plan_confirm_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlanConfirmationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConfirmationResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Task or requested resource not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Reviewed revision or confirmation conflicts"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Draft route without a runtime implementation"
+          }
+        },
+        "summary": "Confirm Plan",
+        "tags": [
+          "Task lifecycle (draft)"
+        ]
+      }
+    },
+    "/api/tasks/{id}/progress": {
+      "get": {
+        "operationId": "get_progress_api_tasks__id__progress_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/RunProgress"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Response Get Progress Api Tasks  Id  Progress Get"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Task or requested resource not found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Draft route without a runtime implementation"
+          }
+        },
+        "summary": "Get Progress",
+        "tags": [
+          "Task lifecycle (draft)"
+        ]
+      }
+    },
+    "/api/tasks/{id}/runs/{run_id}/report": {
+      "get": {
+        "operationId": "get_report_api_tasks__id__runs__run_id__report_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReportResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Task or requested resource not found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Draft route without a runtime implementation"
+          }
+        },
+        "summary": "Get Report",
+        "tags": [
+          "Task lifecycle (draft)"
+        ]
+      }
+    },
+    "/api/tasks/{id}/runs/{run_id}/reproduction-package": {
+      "get": {
+        "operationId": "download_reproduction_package_api_tasks__id__runs__run_id__reproduction_package_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/zip": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Reproduction ZIP archive",
+            "headers": {
+              "Content-Disposition": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Task or requested resource not found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Draft route without a runtime implementation"
+          }
+        },
+        "summary": "Download Reproduction Package",
+        "tags": [
+          "Task lifecycle (draft)"
+        ]
       }
     }
   }

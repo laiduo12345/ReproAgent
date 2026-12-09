@@ -1,58 +1,15 @@
-// Mock types for the M0 UI. The formal API types are generated separately.
-export const taskStatuses = [
-  "CREATED",
-  "WAITING_USER",
-  "RESEARCHING",
-  "EXECUTING",
-  "PAUSED",
-  "CANCELLING",
-  "CANCELLED",
-  "COMPLETED",
-  "FAILED",
-] as const;
-export type TaskStatus = (typeof taskStatuses)[number];
-export type FactLevel = "confirmed" | "inferred" | "unknown";
-export type Verdict =
-  | "VERIFIED_CONDITIONAL"
-  | "REPRODUCED_UNRESOLVED"
-  | "NOT_REPRODUCED"
-  | "INCONCLUSIVE"
-  | "ENVIRONMENT_UNSUPPORTED";
-export type WaitingReason =
-  | "confirm_goal"
-  | "confirm_package"
-  | "budget_exhausted"
-  | "plan_change"
-  | "recovery_uncertain";
-export interface DemoTask {
-  id: string;
-  title: string;
-  status: TaskStatus;
-  waiting_reason?: WaitingReason;
-  updated_at: string;
+export const demoFlowId = "demo-flow";
+
+export function isDemoFlow(id: string) {
+  return id === demoFlowId || id.startsWith("demo-new-");
 }
-export interface DemoTaskDetail extends DemoTask {
-  created_at: string;
-  revision: number;
-  demo_next_action?: string;
-}
-export interface TaskEvent {
-  event_id: string;
-  seq: number;
-  task_id: string;
-  run_id: string;
-  type: "log";
-  timestamp: string;
-  payload: { message: string };
-}
-export interface EventPage {
-  items: TaskEvent[];
-  next_cursor: string | null;
-}
-export function mergeEvents(current: TaskEvent[], incoming: TaskEvent[]) {
-  return [
-    ...new Map(
-      [...current, ...incoming].map((event) => [event.event_id, event]),
-    ).values(),
-  ].sort((a, b) => a.seq - b.seq);
-}
+
+export const demoActions = {
+  prepare_goal: "生成待确认目标",
+  prepare_plan: "生成待确认方案",
+  pause: "暂停实验",
+  resume: "恢复实验",
+  complete: "完成实验",
+};
+
+export type DemoAction = keyof typeof demoActions;

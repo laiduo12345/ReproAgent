@@ -26,22 +26,22 @@ npm run dev
 
 在 `apps/web/` 执行 `npm run dev:mock` 可独立启动 MSW 演示，无需后端。普通 `npm run dev` 使用真实 API，当前只检查健康状态，业务页面显示待接入。生产构建默认使用真实模式。演示模式不得用于业务验收。
 
-演示包含 `/tasks`、`/tasks/:id/chat`、`/tasks/:id/research`、`/tasks/:id/execution`、`/tasks/:id/report`、`/settings`。任务列表可按名称或编号搜索，也可以按状态筛选。打开 `/tasks/demo-flow/chat`，使用带“演示”标识的按钮走完目标确认、方案确认、暂停、恢复与完成。状态保存在当前页面的 Mock 中，直接刷新可重新开始。真实业务操作仍待 M1/M2 接入。
+演示包含 `/tasks`、`/tasks/:id/chat`、`/tasks/:id/research`、`/tasks/:id/execution`、`/tasks/:id/report`、`/settings`。打开 `/tasks/demo-flow/chat`，生成并确认目标，再生成并确认方案。执行页可暂停、恢复和完成实验，报告页可下载样例验证报告和复现 ZIP。也可从任务列表创建新的演示任务。Mock 状态保存在当前页面的内存中，刷新可重新开始。
 
 打开 `/tasks/demo-4/execution` 检查历史日志分页、关键字筛选和 Diff。初始显示 3 条历史日志，点击“加载下一页历史”后显示 6 条。点击“播放实时日志演示”后分两次收到新增事件。演示结束后，可再次加载历史，确认重叠事件只显示一次。打开 `/tasks/missing/chat` 可检查错误重试，搜索不存在的标题可检查空态。
 
-TanStack Query 管理请求和缓存，Zustand 保存当前会话的列表筛选。设计规范见 [DESIGN.md](../apps/web/DESIGN.md)，状态值对齐领域枚举。任务摘要、事件信封、分页游标和 `log` 样例参考 [Part 2 契约草案](https://github.com/laiduo12345/ReproAgent/pull/36)。Mock 覆盖全部任务状态与五种等待原因的展示，流转演示专用请求仅由 MSW 响应。正式业务类型和确认请求随 Part 2 契约冻结后接入。
+TanStack Query 管理请求和缓存，Zustand 保存任务列表的搜索和筛选条件。MSW 按 [API 契约草案](api.md#m0-任务生命周期契约草案) 提供任务、目标与方案确认、进度、报告、下载及事件端点，并覆盖全部任务状态和五种等待原因。生成目标、生成方案及执行控制使用演示专用端点 `/api/mock/tasks/:id/advance`。页面样式遵循 [DESIGN.md](../apps/web/DESIGN.md)。
 
-`apps/web/openapi.json` 是现有 FastAPI 的导出快照，`src/api/generated.ts` 仅由此生成正式 API 类型，当前只包含健康接口。更新方式（从 `apps/web/` 执行）：
+从 `apps/web/` 执行以下命令，经后端离线导出任务生命周期与健康检查契约，再从快照生成 TypeScript。提交时一起更新 `openapi.json` 和 `src/api/generated.ts`。
 
 ```sh
 npm run api:snapshot
 npm run api:generate
 ```
 
-导出需要已完成 `backend/` 的 `uv sync --locked`。也可启动 8010 端口的本地 API，运行 `npm run api:generate:live` 直接从 `/openapi.json` 更新类型；提交前应同时刷新快照。不要手工修改生成文件，不能把临时 Mock 字段当成正式后端接口。
+离线导出需要 `backend/` 已安装锁定依赖（`uv sync --locked`）。联调时也可用 `npm run api:generate:live` 从本地 API 的 `/openapi.json` 读取类型，提交前再运行上述命令同步快照和类型。
 
-`npm test` 验证 Mock 状态流转、版本冲突、历史分页、SSE 游标和事件去重。演示 SSE 使用 `after_seq` 或 `Last-Event-ID` 补拉，用 `demo-end` 通知页面主动关闭连接。完整断线恢复属于 M2。
+`npm test` 验证任务流转、确认冲突、历史分页、SSE 游标、事件去重和下载内容。历史分页和 SSE 使用同一 `TaskEvent` 类型，按 `event_id` 合并。演示流用 `demo-end` 通知客户端主动关闭连接，完整断线恢复属于 M2。
 
 ## 验证
 

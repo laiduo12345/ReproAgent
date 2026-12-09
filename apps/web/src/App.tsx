@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import {
+  keepPreviousData,
   useInfiniteQuery,
   useMutation,
   useQuery,
@@ -14,18 +15,18 @@ import {
   Routes,
   useLocation,
   useNavigate,
+  useOutletContext,
   useParams,
 } from "react-router-dom";
 import { api, isMock } from "./api/client";
 import {
   mergeEvents,
-  taskStatuses,
-  type DemoTask,
-  type DemoTaskDetail,
+  type Schema,
   type TaskEvent,
   type TaskStatus,
   type Verdict,
-} from "./api/demo";
+} from "./api/contracts";
+import { demoActions, isDemoFlow, type DemoAction } from "./api/demo";
 import {
   CodeDiffViewer,
   EmptyState,
@@ -115,7 +116,7 @@ function Shell() {
         <main id="main" ref={heading} tabIndex={-1}>
           {isMock && (
             <div className="notice">
-              演示模式：数据为本地样例，确认、执行和下载将在后续阶段接入。
+              演示模式：任务、确认结果、执行日志和下载均由本地样例提供。
             </div>
           )}
           <Outlet />
@@ -128,11 +129,11 @@ function Shell() {
 function ContractPending() {
   return (
     <EmptyState title="业务接口待接入">
-      当前真实 API 仅提供健康检查。运行 npm run dev:mock 可浏览 M0 示例。
+      运行 npm run dev:mock 可浏览完整的 M0 样例。
     </EmptyState>
   );
 }
-export function taskPath(task: DemoTask) {
+export function taskPath(task: Schema["TaskSummary"]) {
   const stage =
     task.status === "COMPLETED"
       ? "report"
@@ -146,23 +147,31 @@ export function taskPath(task: DemoTask) {
           : task.waiting_reason && task.waiting_reason !== "confirm_goal"
             ? "execution"
             : "chat";
-  return `/tasks/${task.id}/${stage}`;
+  return `/tasks/${encodeURIComponent(task.id)}/${stage}`;
 }
 function Dashboard() {
+  const { search, status, setSearch, setStatus } = useWorkspace();
+  const navigate = useNavigate();
+  const client = useQueryClient();
   const query = useQuery({
-    queryKey: ["tasks"],
-    queryFn: api.tasks,
+    queryKey: ["tasks", search.trim(), status],
+    queryFn: () => api.tasks(search, status),
+    enabled: isMock,
+    placeholderData: keepPreviousData,
+  });
+  const summary = useQuery({
+    queryKey: ["dashboard"],
+    queryFn: api.dashboard,
     enabled: isMock,
   });
-  const { search, status, setSearch, setStatus } = useWorkspace();
-  const keyword = search.trim().toLowerCase();
-  const tasks = query.data ?? [],
-    filtered = tasks.filter(
-      (task) =>
-        (task.title.toLowerCase().includes(keyword) ||
-          task.id.toLowerCase().includes(keyword)) &&
-        (!status || task.status === status),
-    );
+  const create = useMutation({
+    mutationFn: () => api.createTask({}),
+    onSuccess: (task) => {
+      void client.invalidateQueries({ queryKey: ["tasks"] });
+      void client.invalidateQueries({ queryKey: ["dashboard"] });
+      navigate(taskPath(task));
+    },
+  });
   return (
     <>
       <PageTitle eyebrow="OVERVIEW / UI-01" title="任务工作台">
@@ -179,24 +188,14 @@ function Dashboard() {
         />
       ) : (
         <>
-          <div className="metrics">
+          {summary.isError ? (
+            <ErrorNotice message={summary.error.message} retry={() => void summary.refetch()} />
+          ) : summary.data && <div className="metrics">
             {[
-              [
-                "待确认",
-                tasks.filter(
-                  (task) =>
-                    task.waiting_reason === "confirm_goal" ||
-                    task.waiting_reason === "confirm_package",
-                ).length,
-                "需要你的决策",
-              ],
-              [
-                "执行中",
-                tasks.filter((t) => t.status === "EXECUTING").length,
-                "独立实验进行中",
-              ],
-              ["排队中", "—", "等待 Run 契约"],
-              ["沙箱占用", "—", "等待资源契约"],
+              ["待确认", summary.data.waiting_confirmation, "等待审阅目标或方案"],
+              ["执行中", summary.data.executing, "进行中的运行"],
+              ["排队中", summary.data.queued, "等待执行的任务"],
+              ["沙箱占用", `${summary.data.sandbox_usage.used} / ${summary.data.sandbox_usage.capacity}`, "本地样例配额"],
             ].map(([label, count, note]) => (
               <div className="metric" key={label}>
                 <span>{label}</span>
@@ -204,7 +203,7 @@ function Dashboard() {
                 <small>{note}</small>
               </div>
             ))}
-          </div>
+          </div>}
           <Panel title="近期任务">
             <div className="toolbar">
               <label className="field grow">
@@ -222,18 +221,19 @@ function Dashboard() {
                   onChange={(e) => setStatus(e.target.value as TaskStatus | "")}
                 >
                   <option value="">全部状态</option>
-                  {taskStatuses.map((value) => (
+                  {(Object.keys(statusLabels) as TaskStatus[]).map((value) => (
                     <option key={value} value={value}>
                       {statusLabels[value]}
                     </option>
                   ))}
                 </select>
               </label>
-              <button disabled title="M1 接入任务创建">
-                新建任务 · 待接入
+              <button disabled={create.isPending} onClick={() => create.mutate()}>
+                新建演示任务
               </button>
             </div>
-            {filtered.length ? (
+            {create.isError && <ErrorNotice message={create.error.message} />}
+            {query.data.length ? (
               <div className="table-scroll">
                 <table>
                   <thead>
@@ -245,7 +245,7 @@ function Dashboard() {
                     </tr>
                   </thead>
                   <tbody>
-                    {filtered.map((task) => (
+                    {query.data.map((task) => (
                       <tr key={task.id}>
                         <td>
                           <Link className="task-title" to={taskPath(task)}>
@@ -290,28 +290,51 @@ function Dashboard() {
     </>
   );
 }
-function DemoFlowControls({ task }: { task: DemoTaskDetail }) {
+function useTaskUpdate(id: string) {
   const client = useQueryClient();
   const navigate = useNavigate();
   const location = useLocation();
-  const advance = useMutation({
-    mutationFn: () => api.advanceDemo(task.id, task.revision),
-    onSuccess: (updated) => {
-      client.setQueryData(["task", task.id], updated);
+  return {
+    onSuccess: (task: Schema["TaskDetail"]) => {
+      client.setQueryData(["task", id], task);
       void client.invalidateQueries({ queryKey: ["tasks"] });
-      const destination = taskPath(updated);
+      void client.invalidateQueries({ queryKey: ["dashboard"] });
+      void client.invalidateQueries({ queryKey: ["messages", id] });
+      void client.invalidateQueries({ queryKey: ["progress", id] });
+      void client.invalidateQueries({ queryKey: ["events", id] });
+      const destination = taskPath(task);
       if (destination !== location.pathname) navigate(destination);
     },
-    onError: () => void client.invalidateQueries({ queryKey: ["task", task.id] }),
+    onError: () => {
+      void client.invalidateQueries({ queryKey: ["task", id] });
+      void client.invalidateQueries({ queryKey: ["goal", id] });
+      void client.invalidateQueries({ queryKey: ["plan", id] });
+    },
+  };
+}
+
+const actionsByStatus: Partial<Record<TaskStatus, DemoAction[]>> = {
+  CREATED: ["prepare_goal"],
+  RESEARCHING: ["prepare_plan"],
+  EXECUTING: ["pause", "complete"],
+  PAUSED: ["resume"],
+};
+
+function DemoFlowControls({ task }: { task: Schema["TaskDetail"] }) {
+  const update = useTaskUpdate(task.id);
+  const advance = useMutation({
+    mutationFn: (action: DemoAction) => api.advanceDemo(task.id, action, task.revision),
+    ...update,
   });
-  if (!task.demo_next_action && !advance.isError) return null;
+  const actions = isDemoFlow(task.id) ? actionsByStatus[task.status] ?? [] : [];
+  if (!actions.length && !advance.isError) return null;
   return (
-    <div className="notice">
-      {task.demo_next_action && (
-        <button disabled={advance.isPending} onClick={() => advance.mutate()}>
-          演示：{task.demo_next_action}
+    <div className="notice badge-list">
+      {actions.map((action) => (
+        <button key={action} disabled={advance.isPending} onClick={() => advance.mutate(action)}>
+          演示：{demoActions[action]}
         </button>
-      )}
+      ))}
       {advance.isError && <ErrorNotice message={advance.error.message} />}
     </div>
   );
@@ -355,94 +378,183 @@ function TaskLayout() {
           ["execution", "03 执行监控"],
           ["report", "04 验证报告"],
         ].map(([path, label]) => (
-          <NavLink key={path} to={`/tasks/${id}/${path}`}>
+          <NavLink key={path} to={`/tasks/${encodeURIComponent(id)}/${path}`}>
             {label}
           </NavLink>
         ))}
       </nav>
-      <Outlet key={`stage:${id}`} />
+      <Outlet key={`stage:${id}`} context={query.data} />
     </>
   );
 }
 function Chat() {
+  const task = useOutletContext<Schema["TaskDetail"]>();
+  const { id } = task;
+  const client = useQueryClient();
+  const update = useTaskUpdate(id);
+  const [text, setText] = useState("");
+  const messages = useQuery({ queryKey: ["messages", id], queryFn: () => api.messages(id) });
+  const hasGoal = task.status !== "CREATED";
+  const goal = useQuery({
+    queryKey: ["goal", id],
+    queryFn: () => api.goal(id),
+    enabled: hasGoal,
+  });
+  const send = useMutation({
+    mutationFn: (message: string) => api.addMessage(id, { text: message }),
+    onSuccess: () => {
+      setText("");
+      void client.invalidateQueries({ queryKey: ["messages", id] });
+      void client.invalidateQueries({ queryKey: ["events", id] });
+    },
+  });
+  const confirm = useMutation({
+    mutationFn: (body: Schema["ConfirmationRequest"]) => api.confirmGoal(id, body),
+    onSuccess: ({ task }) => update.onSuccess(task),
+    onError: update.onError,
+  });
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (text.trim()) send.mutate(text.trim());
+  }
+
   return (
     <div className="columns">
       <Panel title="目标对话">
-        <div className="message user-message">
-          <small>你 · 示例输入</small>
-          <p>CSV 列包含空值，转换为整数时失败，希望保留空值并正常读取。</p>
-        </div>
-        <div className="message">
-          <small>Research Agent · 示例回复</small>
-          <p>请补充 pandas 版本、最小 CSV 样本及完整堆栈，以便明确复现边界。</p>
-        </div>
-        <label className="field">
-          补充问题
-          <textarea disabled placeholder="对话发送将在 M1 接入" rows={5} />
-        </label>
-        <button disabled>发送 · 待接入</button>
+        {messages.isPending && <Skeleton />}
+        {messages.isError && <ErrorNotice message={messages.error.message} retry={() => void messages.refetch()} />}
+        {messages.data?.map((message) => (
+          <div key={message.message_id} className={message.role === "user" ? "message user-message" : "message"}>
+            <small>{message.role === "user" ? "你" : "Research Agent · 样例回复"}</small>
+            <p>{message.text}</p>
+          </div>
+        ))}
+        <form onSubmit={submit}>
+          <label className="field">
+            补充问题
+            <textarea value={text} onChange={(event) => setText(event.target.value)} disabled={send.isPending} rows={4} />
+          </label>
+          <button disabled={send.isPending || !text.trim()}>发送</button>
+        </form>
+        {send.isError && <ErrorNotice message={send.error.message} />}
       </Panel>
       <Panel title="目标卡片">
-        <VersionTag version={1} />
-        <dl className="facts">
-          <dt>
-            问题现象 <FactLevelTag level="confirmed" />
-          </dt>
-          <dd>
-            含空值的 CSV 列无法直接转换为 int。<small>来源：用户示例输入</small>
-          </dd>
-          <dt>
-            预期行为 <FactLevelTag level="confirmed" />
-          </dt>
-          <dd>
-            保留缺失值，得到可空整数列。<small>来源：用户示例输入</small>
-          </dd>
-          <dt>
-            环境 <FactLevelTag level="inferred" />
-          </dt>
-          <dd>
-            Python / pandas<small>依据：问题上下文，尚待版本信息</small>
-          </dd>
-          <dt>
-            版本与样本 <FactLevelTag level="unknown" />
-          </dt>
-          <dd>待补充</dd>
-        </dl>
-        <p className="muted">
-          四维预算：搜索轮次、迭代次数、执行时限、Token / 费用将在 M1 审阅。
-        </p>
-        <button disabled>确认目标并开始研究 · 待接入</button>
+        {!hasGoal ? <EmptyState title="等待生成目标卡片" /> : goal.isPending ? (
+          <Skeleton />
+        ) : goal.isError ? (
+          <ErrorNotice message={goal.error.message} retry={() => void goal.refetch()} />
+        ) : (
+          <GoalPreview goal={goal.data} task={task} onConfirm={confirm.mutate} pending={confirm.isPending} />
+        )}
+        {confirm.isError && <ErrorNotice message={confirm.error.message} />}
       </Panel>
     </div>
   );
 }
+function GoalPreview({ goal, task, onConfirm, pending }: {
+  goal: Schema["GoalCardVersion"];
+  task: Schema["TaskDetail"];
+  onConfirm: (body: Schema["ConfirmationRequest"]) => void;
+  pending: boolean;
+}) {
+  const facts = [
+    { ...goal.observed_behavior, name: "问题现象" },
+    { ...goal.expected_behavior, name: "预期行为" },
+    ...goal.environment,
+  ];
+  return (
+    <>
+      <VersionTag version={goal.version} frozen={task.goal_version?.content_hash === goal.content_hash} />
+      <dl className="facts">
+        {facts.map(({ name, level, value }) => (
+          <div key={name}>
+            <dt>{name} <FactLevelTag level={level} /></dt>
+            <dd>{value ?? "待补充"}</dd>
+          </div>
+        ))}
+      </dl>
+      {isDemoFlow(task.id) && task.waiting_reason === "confirm_goal" && (
+        <button disabled={pending} onClick={() => onConfirm({
+          reviewed: { object_id: goal.goal_id, version: goal.version, content_hash: goal.content_hash },
+          expected_revision: task.revision,
+        })}>
+          确认目标并开始研究
+        </button>
+      )}
+    </>
+  );
+}
 function Research() {
+  const task = useOutletContext<Schema["TaskDetail"]>();
+  const { id } = task;
+  const update = useTaskUpdate(id);
+  const hasPlan = task.waiting_reason === "confirm_package" || Boolean(task.latest_run_id);
+  const query = useQuery({
+    queryKey: ["plan", id],
+    queryFn: () => api.plan(id),
+    enabled: hasPlan,
+  });
+  const confirm = useMutation({
+    mutationFn: (body: Schema["PlanConfirmationRequest"]) => api.confirmPlan(id, body),
+    onSuccess: ({ task }) => update.onSuccess(task),
+    onError: update.onError,
+  });
+  const [selection, setSelection] = useState<string | null>(null);
+  if (!hasPlan) return <EmptyState title="等待生成候选方案" />;
+  if (query.isPending) return <Skeleton />;
+  if (query.isError) return <ErrorNotice message={query.error.message} retry={() => void query.refetch()} />;
+
+  const plan = query.data;
+  const selected = plan.candidates.some(({ candidate_id }) => candidate_id === selection)
+    ? selection : plan.candidates[0]?.candidate_id;
   return (
     <div className="columns research">
       <Panel title="证据来源">
-        <EmptyState title="尚未执行真实检索">
-          外部出处、原文摘录与 Agent 推导依据会分别呈现。
-        </EmptyState>
+        {plan.source_evidence.map((evidence) => (
+          <p key={evidence.evidence_id}>
+            {evidence.excerpt}{" "}
+            <a href={evidence.source_url} target="_blank" rel="noreferrer">查看文档</a>
+          </p>
+        ))}
       </Panel>
-      <Panel title="候选方案 · 示例">
-        <VersionTag version={1} />
-        <h3>使用 pandas nullable Int64</h3>
-        <p>将包含缺失值的列转为可空整数类型。</p>
-        <span className="badge info">Agent 推导示例</span>
-        <p className="muted">并非已研究或已验证的修复建议。</p>
+      <Panel title="候选方案">
+        <VersionTag version={plan.reference.version} />
+        {plan.candidates.map((candidate) => (
+          <div className="message" key={candidate.candidate_id}>
+            <label>
+              <input type="radio" name="candidate" value={candidate.candidate_id}
+                checked={selected === candidate.candidate_id}
+                disabled={task.waiting_reason !== "confirm_package"}
+                onChange={() => setSelection(candidate.candidate_id)} />
+              {candidate.title}
+            </label>
+            <p>{candidate.steps.join(" ")}</p>
+          </div>
+        ))}
       </Panel>
       <Panel title="执行前审阅">
-        <h3>冻结验证判据</h3>
-        <p>保留缺失值，非空值转换后相等。</p>
+        <h3>验证判据</h3>
+        <ul>{plan.verification_oracle.acceptance_assertions.map((assertion) => (
+          <li key={assertion}>{assertion}</li>
+        ))}</ul>
         <h3>环境与权限</h3>
-        <p>待后端提供镜像、写入边界、网络策略及预算。</p>
-        <button disabled>确认资料包并开始实验 · 待接入</button>
+        <p>{plan.environment_spec.base_image} · 可写 {plan.execution_scope.writable_paths.join("、")}</p>
+        {isDemoFlow(id) && task.waiting_reason === "confirm_package" && selected && (
+          <button disabled={confirm.isPending} onClick={() => confirm.mutate({
+            reviewed: plan.reference,
+            expected_revision: task.revision,
+            selected_candidate_ids: [selected],
+          })}>
+            确认资料包并开始实验
+          </button>
+        )}
+        {confirm.isError && <ErrorNotice message={confirm.error.message} />}
       </Panel>
     </div>
   );
 }
 function Execution() {
-  const { id = "" } = useParams();
+  const { id } = useOutletContext<Schema["TaskDetail"]>();
   const client = useQueryClient();
   const [live, setLive] = useState<TaskEvent[]>([]),
     [connection, setConnection] = useState("尚未开始"),
@@ -453,16 +565,18 @@ function Execution() {
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (page) => page.next_cursor ?? undefined,
   });
+  const progress = useQuery({ queryKey: ["progress", id], queryFn: () => api.progress(id) });
   useEffect(() => {
     if (afterSeq === null) return;
-    const source = new EventSource(
-      `/api/tasks/${encodeURIComponent(id)}/events/stream?after_seq=${afterSeq}`,
-    );
+    const source = new EventSource(api.eventStreamUrl(id, afterSeq));
     source.onopen = () => setConnection("已连接");
     source.onmessage = (event) => {
       try {
         const item = JSON.parse(event.data) as TaskEvent;
         setLive((previous) => mergeEvents(previous, [item]));
+        if (item.type === "execution.stage_changed") {
+          void client.invalidateQueries({ queryKey: ["progress", id] });
+        }
       } catch {
         setConnection("事件解析失败");
         source.close();
@@ -485,16 +599,19 @@ function Execution() {
   return (
     <>
       <div className="stage-strip">
-        {["环境准备", "基线复现", "方案执行", "独立验证"].map((stage, i) => (
-          <span key={stage}>
-            <b>0{i + 1}</b>
-            {stage}
+        {([
+          ["environment_setup", "环境准备"],
+          ["baseline_reproduction", "基线复现"],
+          ["solution_execution", "方案执行"],
+          ["independent_verification", "独立验证"],
+        ] as const).map(([stage, label], i) => (
+          <span key={stage} aria-current={progress.data?.stage === stage ? "step" : undefined}>
+            <b>0{i + 1}</b> {label}
           </span>
         ))}
       </div>
-      <p className="muted" role="status">
-        事件流：{connection} · 以下为日志组件示例，阶段进度尚未接入。
-      </p>
+      <p className="muted" role="status">事件流：{connection}</p>
+      {progress.isError && <ErrorNotice message={progress.error.message} retry={() => void progress.refetch()} />}
       <div className="columns">
         <Panel title="终端输出">
           {history.isError && (
@@ -504,9 +621,8 @@ function Execution() {
             />
           )}
           <TerminalLogViewer
-            lines={events.map(
-              (event) => `[${event.seq}] ${event.payload.message}`,
-            )}
+            lines={events.filter((event) => event.type === "log")
+              .map((event) => `[${event.seq}] ${event.payload.message}`)}
           />
           {history.hasNextPage && (
             <button
@@ -530,11 +646,10 @@ function Execution() {
         <Panel title="工作区改动 · 示例">
           <CodeDiffViewer
             diff={
-              '--- a/repro.py\n+++ b/repro.py\n@@ -1 +1 @@\n-df["value"].astype(int)\n+df["value"].astype("Int64")'
+              '--- a/reproduce.py\n+++ b/reproduce.py\n@@ -1 +1 @@\n-return pd.read_csv(path)\n+return pd.read_csv(path, dtype={"id": "Int64"})'
             }
           />
           <p className="muted">CPU、内存、Worker 心跳和四维预算待接入。</p>
-          <button disabled>暂停 · 待接入</button>{" "}
           <button disabled>取消 · 待接入</button>
         </Panel>
       </div>
@@ -542,37 +657,73 @@ function Execution() {
   );
 }
 function Report() {
+  const task = useOutletContext<Schema["TaskDetail"]>();
+  const runId = task.latest_run_id;
+  const query = useQuery({
+    queryKey: ["report", task.id, runId],
+    queryFn: () => api.report(task.id, runId!),
+    enabled: task.status === "COMPLETED" && Boolean(runId),
+  });
+  const download = useMutation({
+    mutationFn: (artifact?: string) => artifact
+      ? api.downloadArtifact(task.id, artifact)
+      : api.downloadPackage(task.id, runId!),
+  });
+  if (task.status === "COMPLETED" && runId && query.isPending) return <Skeleton />;
+  if (query.isError) return <ErrorNotice message={query.error.message} retry={() => void query.refetch()} />;
+  if (query.data) {
+    const { verification, artifacts, reproduction_package } = query.data;
+    const stages = [
+      ["环境准备", verification.environment_setup],
+      ["原始故障复现", verification.baseline_reproduction],
+      ["独立验证", verification.fix_verification],
+    ] as const;
+    return (
+      <div className="columns">
+        <Panel title="验证结论">
+          <StatusBadge status={verification.verdict} />
+          <ol className="checks">
+            {stages.map(([label, stage]) => (
+              <li key={label}>
+                {label} <span>{stage.status}</span>
+                {stage.assertions.map((assertion) => (
+                  <p key={assertion.assertion_id}>{assertion.observed}</p>
+                ))}
+              </li>
+            ))}
+          </ol>
+        </Panel>
+        <Panel title="适用范围与复现材料">
+          {verification.conditions.map((condition) => <p key={condition}>{condition}</p>)}
+          {verification.unverified_boundaries.map((boundary) => <p key={boundary}>{boundary}</p>)}
+          <div className="badge-list">
+            {artifacts.map((artifact) => (
+              <button key={artifact.artifact_id} disabled={download.isPending}
+                onClick={() => download.mutate(artifact.artifact_id)}>
+                下载 {artifact.artifact_id}
+              </button>
+            ))}
+            {reproduction_package && (
+              <button disabled={download.isPending} onClick={() => download.mutate(undefined)}>
+                下载复现包
+              </button>
+            )}
+          </div>
+          {download.isError && <ErrorNotice message={download.error.message} />}
+        </Panel>
+      </div>
+    );
+  }
   return (
     <>
       <Panel title="验证结论组件预览">
-        <p>当前任务尚无真实报告。以下展示全部五种裁决样式。</p>
+        <p>当前任务尚无报告。以下展示五种裁决样式。</p>
         <div className="badge-list">
           {(Object.keys(verdictLabels) as Verdict[]).map((verdict) => (
             <StatusBadge key={verdict} status={verdict} />
           ))}
         </div>
       </Panel>
-      <div className="columns">
-        <Panel title="三段式验证">
-          <ol className="checks">
-            <li>
-              环境准备 <span>待验证</span>
-            </li>
-            <li>
-              原始故障复现 <span>待验证</span>
-            </li>
-            <li>
-              独立验证 <span>待验证</span>
-            </li>
-          </ol>
-        </Panel>
-        <Panel title="适用范围与复现材料">
-          <EmptyState title="尚无验证工件">
-            条件、未验证边界、断言对比与复现包将在 M1 接入。
-          </EmptyState>
-          <button disabled>下载复现包 · 待接入</button>
-        </Panel>
-      </div>
     </>
   );
 }

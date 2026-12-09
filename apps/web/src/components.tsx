@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import type { FactLevel, TaskStatus, Verdict } from "./api/demo";
+import type { FactLevel, TaskStatus, Verdict } from "./api/contracts";
 export const statusLabels: Record<TaskStatus, string> = {
   CREATED: "草稿",
   WAITING_USER: "待确认",

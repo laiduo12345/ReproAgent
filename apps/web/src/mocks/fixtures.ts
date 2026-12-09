@@ -1,138 +1,275 @@
-import {
-  taskStatuses,
-  type DemoTask,
-  type DemoTaskDetail,
-  type TaskEvent,
-} from "../api/demo";
-const titles = [
-  "配置启动异常",
-  "审阅 CSV 复现目标",
-  "NumPy 依赖冲突研究",
-  "pandas CSV Int64 类型转换异常",
-  "编码异常调查",
-  "停止配置实验",
-  "已取消的依赖实验",
-  "CSV 修复验证",
-  "环境准备失败",
-];
-const createdAt = "2026-12-08T02:00:00Z";
-const flowId = "demo-flow";
-const tasks: DemoTask[] = taskStatuses.map((status, index) => ({
-  id: `demo-${index + 1}`,
-  title: titles[index],
-  status,
-  ...(status === "WAITING_USER"
-    ? { waiting_reason: "confirm_goal" as const }
-    : {}),
-  updated_at: createdAt,
-}));
-tasks.push(
-  ...(
-    [
-      "confirm_package",
-      "budget_exhausted",
-      "plan_change",
-      "recovery_uncertain",
-    ] as const
-  ).map((reason, index) => ({
-    id: `waiting-${index}`,
-    title: `人工决策示例 · ${reason}`,
-    status: "WAITING_USER" as const,
-    waiting_reason: reason,
-    updated_at: createdAt,
-  })),
-);
+import type { Schema, TaskEvent, TaskStatus } from "../api/contracts";
+import { demoFlowId, isDemoFlow, type DemoAction } from "../api/demo";
+import { createdAt, prompt, sampleGoal, samplePlan, sampleReport, sampleVersion } from "./pandas";
 
-const flowSteps: Pick<
-  DemoTaskDetail,
-  "status" | "waiting_reason" | "demo_next_action"
->[] = [
-  { status: "CREATED", demo_next_action: "生成待确认目标" },
-  {
-    status: "WAITING_USER",
-    waiting_reason: "confirm_goal",
-    demo_next_action: "确认目标",
-  },
-  { status: "RESEARCHING", demo_next_action: "生成待确认方案" },
-  {
-    status: "WAITING_USER",
-    waiting_reason: "confirm_package",
-    demo_next_action: "确认方案",
-  },
-  { status: "EXECUTING", demo_next_action: "暂停实验" },
-  { status: "PAUSED", demo_next_action: "恢复实验" },
-  { status: "EXECUTING", demo_next_action: "完成实验" },
-  { status: "COMPLETED" },
-];
-let flowRevision = 0;
-let flowUpdatedAt = createdAt;
+type EventInput = {
+  [Kind in TaskEvent["type"]]: Omit<
+    Extract<TaskEvent, { type: Kind }>,
+    "event_id" | "seq" | "task_id" | "timestamp"
+  >;
+}[TaskEvent["type"]];
 
-function flowTask(): DemoTaskDetail {
+type MockTask = {
+  detail: Schema["TaskDetail"];
+  messages: Schema["TaskMessage"][];
+  events: TaskEvent[];
+  progress: Schema["RunProgress"] | null;
+  sampleStep: number;
+};
+
+function makeTask(detail: Schema["TaskDetail"]): MockTask {
+  return { detail, messages: [], events: [], progress: null, sampleStep: 0 };
+}
+
+function appendEvent(task: MockTask, input: EventInput) {
+  const seq = (task.events.at(-1)?.seq ?? 0) + 1;
+  const event: TaskEvent = {
+    ...input,
+    event_id: `${task.detail.id}-event-${seq}`,
+    seq,
+    task_id: task.detail.id,
+    timestamp: new Date().toISOString(),
+  };
+  task.events.push(event);
+  return event;
+}
+
+function newTask(id: string, title: string, date: string) {
+  return makeTask({
+    id, title, status: "CREATED", revision: 0, created_at: date, updated_at: date,
+  });
+}
+
+function seedMessages(task: MockTask) {
+  addMessage(task, "user", prompt);
+  addMessage(task, "assistant", "请审阅目标中的 CSV 样本、运行环境和预期类型。");
+}
+
+const samples = [
+  ["配置启动异常", "CREATED"],
+  ["审阅 CSV 复现目标", "WAITING_USER", "confirm_goal"],
+  ["NumPy 依赖冲突研究", "RESEARCHING"],
+  ["pandas CSV Int64 类型转换异常", "EXECUTING"],
+  ["编码异常调查", "PAUSED"],
+  ["停止配置实验", "CANCELLING"],
+  ["已取消的依赖实验", "CANCELLED"],
+  ["CSV 修复验证", "COMPLETED"],
+  ["环境准备失败", "FAILED"],
+  ["等待审阅候选方案", "WAITING_USER", "confirm_package"],
+  ["等待追加预算", "WAITING_USER", "budget_exhausted"],
+  ["等待确认方案变更", "WAITING_USER", "plan_change"],
+  ["等待确认恢复", "WAITING_USER", "recovery_uncertain"],
+] as const satisfies readonly [string, TaskStatus, Schema["WaitingReason"]?][];
+
+const tasks = new Map<string, MockTask>([
+  [demoFlowId, newTask(demoFlowId, "pandas CSV Int64 任务流转演示", createdAt)],
+]);
+for (const [index, [title, status, waiting_reason]] of samples.entries()) {
+  const id = index < 9 ? `demo-${index + 1}` : `waiting-${index - 9}`;
+  const task = makeTask({
+    id, title, status, waiting_reason, revision: 0, created_at: createdAt, updated_at: createdAt,
+  });
+  tasks.set(id, task);
+}
+seedMessages(tasks.get(demoFlowId)!);
+
+const liveSample = tasks.get("demo-4")!;
+liveSample.detail.latest_run_id = "demo-4-run-1";
+liveSample.progress = { run_id: "demo-4-run-1", status: "RUNNING", stage: "baseline_reproduction" };
+for (const message of [
+  "准备隔离环境（示例）",
+  "Python 3.11 / pandas 2.2.3",
+  "基线：read_csv 推断 id.dtype 为 float64",
+  "已记录基线（示例）",
+  "方案：读取时指定 nullable Int64",
+  "独立验证等待启动",
+]) {
+  appendEvent(liveSample, { type: "log", run_id: liveSample.progress.run_id, payload: { message } });
+}
+const completed = tasks.get("demo-8")!;
+completed.detail.latest_run_id = "demo-8-run-1";
+completed.progress = { run_id: "demo-8-run-1", status: "FINISHED", stage: "independent_verification" };
+
+export function taskFor(id: string) {
+  return tasks.get(id);
+}
+
+export function listTasks(): Schema["TaskSummary"][] {
+  return [...tasks.values()]
+    .map(({ detail: { id, title, status, waiting_reason, updated_at } }) => ({
+      id, title, status, waiting_reason, updated_at,
+    }))
+    .sort((a, b) => b.updated_at.localeCompare(a.updated_at));
+}
+
+export function dashboardSummary(): Schema["DashboardSummary"] {
+  const all = [...tasks.values()];
+  const running = all.filter(({ progress }) =>
+    progress?.status === "RUNNING" || progress?.status === "PROVISIONING",
+  ).length;
   return {
-    ...flowSteps[flowRevision],
-    id: flowId,
-    title: "pandas CSV Int64 任务流转演示",
-    revision: flowRevision,
-    created_at: createdAt,
-    updated_at: flowUpdatedAt,
+    waiting_confirmation: all.filter(({ detail }) =>
+      detail.waiting_reason === "confirm_goal" || detail.waiting_reason === "confirm_package",
+    ).length,
+    executing: running,
+    queued: all.filter(({ progress }) => progress?.status === "QUEUED").length,
+    sandbox_usage: { used: running, capacity: 4 },
   };
 }
 
-export function listTasks(): DemoTask[] {
-  const { id, title, status, waiting_reason, updated_at } = flowTask();
-  return [{ id, title, status, waiting_reason, updated_at }, ...tasks];
+let taskCount = 0;
+export function createTask(body: Schema["TaskCreateRequest"]) {
+  const id = `demo-new-${++taskCount}`;
+  const task = newTask(id, body.prompt ?? "pandas CSV Int64 演示任务", new Date().toISOString());
+  if (body.prompt) addMessage(task, "user", body.prompt);
+  tasks.set(id, task);
+  return task.detail;
 }
 
-export function taskFor(id: string): DemoTaskDetail | undefined {
-  if (id === flowId) return flowTask();
-  const task = tasks.find((task) => task.id === id);
-  if (task) return { ...task, created_at: createdAt, revision: 0 };
+export function addMessage(task: MockTask, role: Schema["TaskMessage"]["role"], text: string) {
+  const message: Schema["TaskMessage"] = {
+    message_id: `${task.detail.id}-message-${task.messages.length + 1}`,
+    role,
+    text,
+    created_at: new Date().toISOString(),
+  };
+  task.messages.push(message);
+  appendEvent(task, { type: "message.added", payload: { message_id: message.message_id } });
+  return message;
 }
 
-export function advanceFlow(
-  id: string,
-  revision: number,
-): DemoTaskDetail | undefined {
-  if (
-    id !== flowId ||
-    revision !== flowRevision ||
-    !flowSteps[flowRevision].demo_next_action
-  )
-    return;
-  flowRevision += 1;
-  flowUpdatedAt = new Date().toISOString();
-  return flowTask();
+export function goalFor(task: MockTask) {
+  const { id, status } = task.detail;
+  if (status !== "CREATED") return sampleGoal(id, task.messages[0]?.message_id);
 }
 
-const historyLength = 6;
-const publishedSeq = new Map<string, number>();
-
-export function publishedThrough(taskId: string): number {
-  return publishedSeq.get(taskId) ?? historyLength;
+export function planFor(task: MockTask) {
+  const { id, waiting_reason, latest_run_id } = task.detail;
+  if (waiting_reason === "confirm_package" || latest_run_id) return samplePlan(id);
 }
 
-export function publishEvent(event: TaskEvent) {
-  const previous = publishedThrough(event.task_id);
-  if (event.seq > previous) publishedSeq.set(event.task_id, event.seq);
+export function reportFor(task: MockTask) {
+  const { latest_run_id, status } = task.detail;
+  if (latest_run_id && status === "COMPLETED") return sampleReport(latest_run_id);
 }
 
-export function eventsFor(taskId: string): TaskEvent[] {
-  return [
-    "准备隔离环境（示例）",
-    "Python 3.12 / pandas 2.2",
-    "基线：ValueError: cannot convert float NaN to integer",
-    "已冻结基线（示例）",
-    "方案：使用 nullable Int64",
-    "独立验证等待接入",
-    "实时样例：开始逐项检查 Oracle",
-    "实时样例：日志推送结束",
-  ].map((message, index) => ({
-    event_id: `${taskId}-event-${index + 1}`,
-    seq: index + 1,
-    task_id: taskId,
-    run_id: `${taskId}-run-1`,
+function transition(task: MockTask, status: TaskStatus, waiting_reason?: Schema["WaitingReason"]) {
+  const revision = task.detail.revision + 1;
+  task.detail = {
+    ...task.detail, status, waiting_reason, revision, updated_at: new Date().toISOString(),
+  };
+  appendEvent(task, { type: "task.status_changed", payload: { status, waiting_reason, revision } });
+}
+
+function setStage(task: MockTask, stage: Schema["ExecutionStage"], status: Schema["RunStatus"]) {
+  const run_id = task.detail.latest_run_id!;
+  task.progress = { run_id, stage, status };
+  return appendEvent(task, { type: "execution.stage_changed", run_id, payload: { stage, status } });
+}
+
+export function advanceDemo(task: MockTask, action: DemoAction) {
+  const { id, status } = task.detail;
+  if (!isDemoFlow(id)) return;
+  switch (action) {
+    case "prepare_goal":
+      if (status !== "CREATED") return;
+      if (!task.messages.length) seedMessages(task);
+      transition(task, "WAITING_USER", "confirm_goal");
+      appendEvent(task, { type: "goal.updated", payload: { version: sampleVersion(id, "goal") } });
+      break;
+    case "prepare_plan":
+      if (status !== "RESEARCHING") return;
+      transition(task, "WAITING_USER", "confirm_package");
+      appendEvent(task, { type: "plan.updated", payload: { version: sampleVersion(id, "plan") } });
+      break;
+    case "pause":
+      if (status !== "EXECUTING") return;
+      transition(task, "PAUSED");
+      break;
+    case "resume":
+      if (status !== "PAUSED") return;
+      transition(task, "EXECUTING");
+      break;
+    case "complete":
+      if (status !== "EXECUTING") return;
+      transition(task, "COMPLETED");
+      setStage(task, "independent_verification", "FINISHED");
+      appendEvent(task, {
+        type: "report.ready",
+        run_id: task.detail.latest_run_id!,
+        payload: { report: reportFor(task)!.report },
+      });
+      break;
+  }
+  return task.detail;
+}
+
+export function confirm(
+  task: MockTask,
+  kind: "goal" | "plan",
+  body: Schema["ConfirmationRequest"] | Schema["PlanConfirmationRequest"],
+): Schema["ConfirmationResponse"] | "stale_confirmation" | "confirmation_conflict" {
+  const id = task.detail.id;
+  const ref = sampleVersion(id, kind);
+  const { reviewed, expected_revision } = body;
+  if (expected_revision !== task.detail.revision || reviewed.object_id !== ref.object_id ||
+      reviewed.version !== ref.version || reviewed.content_hash !== ref.content_hash) {
+    return "stale_confirmation";
+  }
+  if (task.detail.waiting_reason !== (kind === "goal" ? "confirm_goal" : "confirm_package")) {
+    return "confirmation_conflict";
+  }
+
+  let target = ref;
+  if (kind === "goal") {
+    task.detail.goal_version = ref;
+    transition(task, "RESEARCHING");
+  } else {
+    const candidates = samplePlan(id).candidates;
+    if (!("selected_candidate_ids" in body) ||
+        new Set(body.selected_candidate_ids).size !== body.selected_candidate_ids.length ||
+        body.selected_candidate_ids.some((id) => !candidates.some((candidate) => candidate.candidate_id === id))) {
+      return "confirmation_conflict";
+    }
+    target = sampleVersion(id, "package");
+    task.detail.package_version = target;
+    task.detail.latest_run_id = `${id}-run-1`;
+    transition(task, "EXECUTING");
+    setStage(task, "environment_setup", "RUNNING");
+    appendEvent(task, {
+      type: "log",
+      run_id: task.detail.latest_run_id,
+      payload: { message: "准备 Python 3.11 / pandas 2.2.3（演示）" },
+    });
+  }
+  return {
+    task: task.detail,
+    confirmation: {
+      confirmation_id: `${id}-confirmation-${kind}`,
+      task_id: id,
+      target_kind: kind === "goal" ? "goal" : "package",
+      target,
+      channel: "button",
+      confirmed_at: task.detail.updated_at,
+    },
+  };
+}
+
+export function nextLiveEvent(task: MockTask, after: number) {
+  const published = task.events.find((event) => event.seq > after);
+  if (published) return published;
+  const progress = task.progress;
+  if (task.detail.status !== "EXECUTING" || progress?.status !== "RUNNING" || task.sampleStep >= 3) return;
+  if (after > (task.events.at(-1)?.seq ?? 0)) return;
+  const step = task.sampleStep++;
+  if (step === 0) return setStage(task, "independent_verification", "RUNNING");
+  return appendEvent(task, {
     type: "log",
-    timestamp: `2026-12-08T02:00:0${index}Z`,
-    payload: { message },
-  }));
+    run_id: progress.run_id,
+    payload: {
+      message: step === 1
+        ? "实时样例：核对 id.dtype 和缺失值位置"
+        : "实时样例：检查完成，id.dtype 为 Int64",
+    },
+  });
 }

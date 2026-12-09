@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import type { TaskStatus } from "./api/demo";
+import type { TaskStatus } from "./api/contracts";
 export const useWorkspace = create<{
   search: string;
   status: TaskStatus | "";

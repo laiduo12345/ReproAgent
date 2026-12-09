@@ -1,115 +1,169 @@
 // @vitest-environment node
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { setupServer } from "msw/node";
+import { mergeEvents, type Schema, type TaskEvent } from "../api/contracts";
+import type { DemoAction } from "../api/demo";
 import { handlers } from "./handlers";
-import {
-  mergeEvents,
-  taskStatuses,
-  type DemoTask,
-  type DemoTaskDetail,
-  type EventPage,
-} from "../api/demo";
+
 const server = setupServer(...handlers);
 beforeAll(() => server.listen({ onUnhandledFrame: "error" }));
 afterAll(() => server.close());
-const base = "http://localhost/api/tasks";
-describe("M0 provisional mock contract", () => {
-  it("covers all task and waiting states without treating queueing as a task status", async () => {
-    const tasks: DemoTask[] = await (await fetch(base)).json();
-    expect(new Set(tasks.map((task) => task.status))).toEqual(
-      new Set(taskStatuses),
-    );
-    expect(
-      tasks
-        .filter((task) => task.status === "WAITING_USER")
-        .map((task) => task.waiting_reason),
-    ).toEqual([
-      "confirm_goal",
-      "confirm_package",
-      "budget_exhausted",
-      "plan_change",
-      "recovery_uncertain",
-    ]);
-    expect((await fetch(`${base}/missing`)).status).toBe(404);
+
+const base = "http://localhost/api";
+function post(path: string, body: unknown) {
+  return fetch(`${base}${path}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
   });
-  it("paginates events and deduplicates overlap with live delivery", async () => {
-    const first: EventPage = await (
-      await fetch(`${base}/demo-4/events?limit=3`)
-    ).json();
-    const second: EventPage = await (
-      await fetch(`${base}/demo-4/events?cursor=${first.next_cursor}&limit=3`)
-    ).json();
+}
+
+async function read<T>(request: Promise<Response>, status = 200): Promise<T> {
+  const response = await request;
+  expect(response.status).toBe(status);
+  return response.json();
+}
+
+const get = <T>(path: string) => read<T>(fetch(`${base}${path}`));
+const advance = (id: string, expected_revision: number, action: DemoAction) =>
+  post(`/mock/tasks/${id}/advance`, { expected_revision, action });
+
+describe("M0 OpenAPI mock contract", () => {
+  it("keeps all task and waiting states and serves dashboard and list filters", async () => {
+    const tasks = await get<Schema["TaskSummary"][]>("/tasks");
+    expect(new Set(tasks.map(({ status }) => status))).toEqual(new Set([
+      "CREATED", "WAITING_USER", "RESEARCHING", "EXECUTING", "PAUSED",
+      "CANCELLING", "CANCELLED", "COMPLETED", "FAILED",
+    ]));
+    expect(tasks.filter((task) => task.status === "WAITING_USER").map((task) => task.waiting_reason))
+      .toEqual(["confirm_goal", "confirm_package", "budget_exhausted", "plan_change", "recovery_uncertain"]);
+    expect(await get<Schema["TaskSummary"][]>("/tasks?search=DEMO-4&status=EXECUTING"))
+      .toMatchObject([{ id: "demo-4" }]);
+    expect(await get<Schema["TaskSummary"][]>("/tasks?search=DEMO-4&status=FAILED")).toEqual([]);
+    expect(await get<Schema["DashboardSummary"]>("/dashboard/summary")).toMatchObject({
+      waiting_confirmation: 2, executing: 1, queued: 0, sandbox_usage: { used: 1, capacity: 4 },
+    });
+    expect((await fetch(`${base}/tasks/missing`)).status).toBe(404);
+  });
+
+  it("creates a task, sends text, and keeps the message reference in history", async () => {
+    const task = await read<Schema["TaskDetail"]>(post("/tasks", { prompt: "保留空值" }), 201);
+    const path = `/tasks/${task.id}`;
+    expect(task).toMatchObject({ status: "CREATED", title: "保留空值", revision: 0 });
+    expect(await get(`${path}/progress`)).toBeNull();
+    expect((await fetch(`${base}${path}/goal`)).status).toBe(404);
+    expect((await post(`${path}/messages`, { text: "" })).status).toBe(422);
+    const message = await read<Schema["TaskMessage"]>(post(`${path}/messages`, { text: "新增样本" }), 201);
+    expect(await get(`${path}/messages`)).toMatchObject([{ text: "保留空值" }, message]);
+    expect((await get<Schema["EventPage"]>(`${path}/events`)).items.at(-1)).toMatchObject({
+      type: "message.added", payload: { message_id: message.message_id },
+    });
+  });
+
+  it("binds both confirmations to the reviewed version and handles conflicting submissions", async () => {
+    const { id } = await read<Schema["TaskDetail"]>(post("/tasks", {}), 201);
+    const path = `/tasks/${id}`;
+    expect((await advance(id, 0, "prepare_goal")).status).toBe(200);
+    const goal = await get<Schema["GoalCardVersion"]>(`${path}/goal`);
+    const reviewed = { object_id: goal.goal_id, version: goal.version, content_hash: goal.content_hash };
+    const body = { reviewed, expected_revision: 1 };
+    for (const stale of [
+      { ...body, expected_revision: 0 },
+      { ...body, reviewed: { ...reviewed, version: goal.version + 1 } },
+      { ...body, reviewed: { ...reviewed, content_hash: "0".repeat(64) } },
+      { ...body, reviewed: { ...reviewed, object_id: "another-goal" } },
+    ]) {
+      expect(await read<Schema["ApiError"]>(post(`${path}/goal/confirm`, stale), 409))
+        .toMatchObject({ detail: { code: "stale_confirmation" } });
+    }
+    const attempts = await Promise.all([post(`${path}/goal/confirm`, body), post(`${path}/goal/confirm`, body)]);
+    expect(attempts.map((response) => response.status).sort()).toEqual([200, 409]);
+    const goalConfirmation: Schema["ConfirmationResponse"] = await attempts.find((response) => response.ok)!.json();
+    expect(goalConfirmation).toMatchObject({
+      task: { status: "RESEARCHING", revision: 2, goal_version: reviewed },
+      confirmation: { target: reviewed, target_kind: "goal", channel: "button" },
+    });
+    expect((await advance(id, 2, "prepare_plan")).status).toBe(200);
+    const plan = await get<Schema["PlanDraft"]>(`${path}/plan`);
+    const selection = { reviewed: plan.reference, expected_revision: 3 };
+    expect((await post(`${path}/plan/confirm`, { ...selection, selected_candidate_ids: [] })).status).toBe(422);
+    expect(await read<Schema["ApiError"]>(post(`${path}/plan/confirm`, {
+      ...selection, reviewed: { ...plan.reference, content_hash: "0".repeat(64) },
+      selected_candidate_ids: [plan.candidates[0].candidate_id],
+    }), 409)).toMatchObject({ detail: { code: "stale_confirmation" } });
+    expect(await read<Schema["ApiError"]>(
+      post(`${path}/plan/confirm`, { ...selection, selected_candidate_ids: ["missing"] }), 409,
+    )).toMatchObject({ detail: { code: "confirmation_conflict" } });
+    const result = await read<Schema["ConfirmationResponse"]>(post(`${path}/plan/confirm`, {
+      ...selection, selected_candidate_ids: [plan.candidates[0].candidate_id],
+    }));
+    expect(result.task).toMatchObject({ status: "EXECUTING", revision: 4, goal_version: reviewed });
+    expect(result.confirmation).toMatchObject({ target_kind: "package", target: result.task.package_version });
+    expect(result.task.package_version?.object_id).not.toBe(plan.reference.object_id);
+    expect(await get(`${path}/progress`)).toMatchObject({ run_id: result.task.latest_run_id, status: "RUNNING" });
+    expect((await advance(id, 4, "pause")).status).toBe(200);
+    expect((await advance(id, 4, "resume")).status).toBe(409);
+    expect((await advance(id, 5, "resume")).status).toBe(200);
+    expect((await advance(id, 6, "complete")).status).toBe(200);
+    expect(await get(`${path}/runs/${result.task.latest_run_id}/report`))
+      .toMatchObject({ verification: { verdict: "VERIFIED_CONDITIONAL" } });
+    const history = await get<Schema["EventPage"]>(`${path}/events`);
+    expect(new Set(history.items.map(({ type }) => type))).toEqual(new Set([
+      "message.added", "task.status_changed", "goal.updated", "plan.updated",
+      "execution.stage_changed", "log", "report.ready",
+    ]));
+  });
+
+  it("uses the same events for opaque pagination, SSE resume and deduplication", async () => {
+    const path = "/tasks/demo-4/events";
+    const first = await get<Schema["EventPage"]>(`${path}?limit=3`);
+    const second = await get<Schema["EventPage"]>(`${path}?cursor=${first.next_cursor}&limit=3`);
     expect(second.next_cursor).toBeNull();
-    expect(
-      mergeEvents([...second.items, ...first.items], first.items).map(
-        (item) => item.seq,
-      ),
-    ).toEqual([1, 2, 3, 4, 5, 6]);
-    expect((await fetch(`${base}/demo-4/events?cursor=-1`)).status).toBe(400);
-  });
-  it("resumes SSE by sequence or Last-Event-ID", async () => {
-    const url = `${base}/demo-4/events/stream`;
-    const response = await fetch(`${url}?after_seq=3`);
+    expect((await fetch(`${base}${path}?cursor=unrecognized`)).status).toBe(400);
+    expect((await fetch(`${base}${path}?limit=101`)).status).toBe(422);
+    const response = await fetch(`${base}${path}/stream?after_seq=6`);
     expect(response.headers.get("content-type")).toContain("text/event-stream");
     const body = await response.text();
-    expect(body).toContain("id: demo-4-event-4");
-    expect(body).not.toContain("id: demo-4-event-3");
-    const resumed = await (
-      await fetch(`${url}?after_seq=7`, {
-        headers: { "Last-Event-ID": "demo-4-event-5" },
-      })
-    ).text();
-    expect(resumed).toContain("id: demo-4-event-6");
-    expect(resumed).not.toContain("id: demo-4-event-5");
+    expect(body.endsWith("event: demo-end\ndata: {}\n\n")).toBe(true);
+    const events = (body.match(/^id: .+\ndata: .+$/gm) ?? []).map((frame) => {
+      const [id, data] = frame.split("\n");
+      const event: TaskEvent = JSON.parse(data.slice(6));
+      expect(id.slice(4)).toBe(event.event_id);
+      return event;
+    });
+    expect(events.map(({ type }) => type)).toEqual(["execution.stage_changed", "log", "log"]);
+    const remaining = await get<Schema["EventPage"]>(`${path}?cursor=${second.items.at(-1)?.event_id}`);
+    expect(remaining.items).toEqual(events);
+    expect(mergeEvents([...second.items, ...first.items, ...remaining.items], events).map(({ seq }) => seq))
+      .toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    const resumed = await (await fetch(`${base}${path}/stream?after_seq=9`, {
+      headers: { "Last-Event-ID": events[0].event_id },
+    })).text();
+    expect(resumed).toContain(`id: ${events[1].event_id}\n`);
+    expect(resumed).not.toContain(`id: ${events[0].event_id}\n`);
+    expect((await fetch(`${base}/tasks/demo-flow/events/stream`, {
+      headers: { "Last-Event-ID": events[0].event_id },
+    })).status).toBe(400);
   });
 
-  it("publishes new logs to both the stream and history and signals the end", async () => {
-    const url = `${base}/demo-6/events`;
-    const before: EventPage = await (await fetch(url)).json();
-    expect(before.items.map(({ seq }) => seq)).toEqual([1, 2, 3, 4, 5, 6]);
-    const stream = await (await fetch(`${url}/stream?after_seq=6`)).text();
-    expect(stream.match(/^id: .+$/gm)).toEqual([
-      "id: demo-6-event-7",
-      "id: demo-6-event-8",
-    ]);
-    expect(stream.endsWith("event: demo-end\ndata: {}\n\n")).toBe(true);
-    const after: EventPage = await (await fetch(url)).json();
-    expect(after.items.slice(-2).map(({ seq }) => seq)).toEqual([7, 8]);
-  });
-
-  it("advances both confirmation gates and pause/resume without accepting stale steps", async () => {
-    const advance = (revision: number) =>
-      fetch("http://localhost/api/mock/tasks/demo-flow/advance", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ expected_revision: revision }),
-      });
-    const getTask = async (): Promise<DemoTaskDetail> =>
-      (await fetch(`${base}/demo-flow`)).json();
-    expect(await getTask()).toMatchObject({ status: "CREATED", revision: 0 });
-    const states = [
-      ["WAITING_USER", "confirm_goal"],
-      ["RESEARCHING", undefined],
-      ["WAITING_USER", "confirm_package"],
-      ["EXECUTING", undefined],
-      ["PAUSED", undefined],
-      ["EXECUTING", undefined],
-      ["COMPLETED", undefined],
-    ] as const;
-    for (const [revision, [status, reason]] of states.entries()) {
-      const response = await advance(revision);
-      expect(response.status).toBe(200);
-      const task: DemoTaskDetail = await response.json();
-      expect([task.status, task.waiting_reason, task.revision]).toEqual([
-        status,
-        reason,
-        revision + 1,
-      ]);
-      expect((await advance(revision)).status).toBe(409);
+  it("serves named downloads whose contents match the report references", async () => {
+    const basePath = "/tasks/demo-8";
+    const runPath = `${basePath}/runs/demo-8-run-1`;
+    const report = await get<Schema["ReportResponse"]>(`${runPath}/report`);
+    for (const [ref, endpoint, mediaType] of [
+      [report.report, `${basePath}/artifacts/${report.report.artifact_id}`, "application/octet-stream"],
+      [report.reproduction_package!, `${runPath}/reproduction-package`, "application/zip"],
+    ] as const) {
+      const download = await fetch(`${base}${endpoint}`);
+      expect(download.status).toBe(200);
+      expect(download.headers.get("content-type")).toBe(mediaType);
+      expect(download.headers.get("content-disposition")).toBe(`attachment; filename="${ref.artifact_id}"`);
+      const bytes = await download.arrayBuffer();
+      expect(bytes.byteLength).toBe(ref.size_bytes);
+      const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+      expect([...digest].map((byte) => byte.toString(16).padStart(2, "0")).join("")).toBe(ref.sha256);
     }
-    expect((await advance(states.length)).status).toBe(409);
-    expect(await getTask()).toMatchObject({ status: "COMPLETED" });
-    const tasks: DemoTask[] = await (await fetch(base)).json();
-    expect(tasks.find((task) => task.id === "demo-flow")?.status).toBe("COMPLETED");
+    expect((await fetch(`${base}${basePath}/runs/missing/report`)).status).toBe(404);
+    expect((await fetch(`${base}${basePath}/artifacts/missing`)).status).toBe(404);
   });
 });

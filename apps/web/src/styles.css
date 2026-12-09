@@ -57,6 +57,10 @@ input:disabled,
 textarea:disabled {
   background: #f5f7fa;
 }
+input[type="radio"] {
+  width: auto;
+  margin: 0 8px 0 0;
+}
 input::placeholder,
 textarea::placeholder {
   color: #626e7e;
@@ -429,6 +433,9 @@ td:first-child {
 .stage-strip span {
   padding: 16px;
   font-size: 12px;
+}
+.stage-strip span[aria-current="step"] {
+  font-weight: 700;
 }
 .stage-strip b {
   color: #64748b;
