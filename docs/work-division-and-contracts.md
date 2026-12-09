@@ -115,7 +115,9 @@ flowchart LR
 
 - [enums.py](../backend/src/reproagent/domain/enums.py) 是序列化值的来源。`WAITING_USER` 必须提供原因。Run 状态、Sandbox 状态和 Verification 裁决独立记录。
 - [models.py](../backend/src/reproagent/domain/models.py) 的版本化模型通过 `freeze()` 生成摘要，通过 `model_validate` 或 `model_validate_json` 读取并复核已保存的摘要。v1 规范化使用键排序、紧凑 UTF-8 JSON 和 SHA-256，保留业务数组顺序，拒绝非有限数。进入模型的时间统一为 UTC。目标和方案的 `content_hash` 排除自身和顶层创建时间，绑定版本标识与授权内容。Oracle 的 `bundle_hash` 绑定按相对路径排列的测试文件及其工件摘要和断言，Verifier 负责复核实际文件。
-- 方案确认一次提交已审阅草稿的版本号、摘要及选择。后端校验后固化正式方案包，`Confirmation` 绑定正式版本的任务、类型、对象 ID、版本号与摘要。HTTP 请求形状和状态转移分别由 #4 与 #12 落地。
+- [TaskOrchestrator](../backend/src/reproagent/application/orchestrator.py) 的按钮和对话确认共用版本校验。#14 和 #17 接入后，对话消息可附带前端显示的审阅上下文（`reviewed_goal` 含 `reviewed` 与 `expected_revision`）。Part 3 的 `ClarificationResult.confirms_goal` 只标记明确确认原目标的用户消息，版本和修订号取自发送消息时捕获的审阅上下文。版本、摘要或修订号变化返回 `stale_confirmation`，阶段或候选选择冲突返回 `confirmation_conflict`，缺少资源返回 `not_found`。
+- 方案确认一次提交已审阅草稿的版本号、摘要及选择。后端按已确认的目标校验草稿，冻结已审阅的 Oracle 引用及正式方案包。`Confirmation` 绑定正式版本的任务、类型、对象 ID、版本号与摘要。
+- [TaskRepository.commit_transition](../backend/src/reproagent/infrastructure/storage/task_repository.py) 在同一 SQLite 事务写入已确认版本、`Confirmation`、递增的任务修订号和首条 `QUEUED` 作业。Worker 按 `jobs.kind` 分派。`research` 从载荷 `goal_version` 读取准确的 `VersionRef`。`execute` 从载荷 `package_version` 读取准确的 `VersionRef`，并使用同事务创建的 `run_id`。两类作业的 `operation_id` 均为作业类型、冒号与正式版本摘要的拼接。发布审阅草稿也递增修订号，确认只读取当前持久化的草稿。
 - 破坏性字段变更须独立提交 PR，并由至少 1 名下游模块成员 Review 后合并。
 
 ---

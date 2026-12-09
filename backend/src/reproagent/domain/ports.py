@@ -94,6 +94,8 @@ class FactUpdate:
 class ClarificationResult:
     fact_updates: tuple[FactUpdate, ...] = ()
     questions: tuple[str, ...] = ()
+    # True only when the latest user message explicitly confirms the goal without changes.
+    confirms_goal: bool = False
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

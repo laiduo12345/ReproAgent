@@ -1,0 +1,281 @@
+"""SQLite task state, versioned reviews, and atomic transition commits."""
+
+import sqlite3
+from contextlib import closing
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+from reproagent.domain.models import (
+    Confirmation,
+    GoalCardVersion,
+    IssuePackageVersion,
+    PlanDraft,
+    Task,
+    VersionRef,
+    canonical_json_bytes,
+)
+from reproagent.domain.state_machine import (
+    ApprovedVersion,
+    ConfirmGoal,
+    ConfirmPlan,
+    NotFound,
+    ReviewDraft,
+    StaleConfirmation,
+    TaskChange,
+    Transition,
+    transition,
+)
+
+from .database import connect
+
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+_MILLISECOND = timedelta(milliseconds=1)
+
+
+class TaskRepository:
+    def __init__(self, path: str | Path | None = None) -> None:
+        self.path = path
+
+    def create_task(self, task_id: str, *, at: datetime) -> Task:
+        now = _at_to_millis(at)
+        timestamp = _from_millis(now)
+        task = Task(task_id=task_id, created_at=timestamp, updated_at=timestamp)
+        with closing(connect(self.path)) as db:
+            db.execute(
+                "INSERT INTO tasks (task_id, created_at, updated_at) VALUES (?, ?, ?)",
+                (task_id, now, now),
+            )
+        return task
+
+    def get_task(self, task_id: str) -> Task:
+        with closing(connect(self.path)) as db:
+            return _read_task(db, task_id)
+
+    def get_goal_draft(self, task_id: str) -> GoalCardVersion | None:
+        with closing(connect(self.path)) as db:
+            return _read_draft(db, task_id, "goal", GoalCardVersion)
+
+    def get_plan_draft(self, task_id: str) -> PlanDraft | None:
+        with closing(connect(self.path)) as db:
+            return _read_draft(db, task_id, "plan", PlanDraft)
+
+    def get_goal_version(self, task_id: str, reference: VersionRef) -> GoalCardVersion:
+        with closing(connect(self.path)) as db:
+            row = db.execute(
+                """SELECT snapshot_json FROM goal_versions
+                   WHERE task_id = ? AND goal_id = ? AND version = ? AND content_hash = ?""",
+                (task_id, reference.object_id, reference.version, reference.content_hash),
+            ).fetchone()
+        return _load_version(row, task_id, reference, GoalCardVersion)
+
+    def get_package_version(self, task_id: str, reference: VersionRef) -> IssuePackageVersion:
+        with closing(connect(self.path)) as db:
+            row = db.execute(
+                """SELECT snapshot_json FROM package_versions
+                   WHERE task_id = ? AND package_id = ? AND version = ? AND content_hash = ?""",
+                (task_id, reference.object_id, reference.version, reference.content_hash),
+            ).fetchone()
+        return _load_version(row, task_id, reference, IssuePackageVersion)
+
+    def commit_transition(
+        self, task_id: str, expected_revision: int, change: TaskChange, *, at: datetime
+    ) -> Transition:
+        """Compare and advance one revision, persisting all effects before returning."""
+
+        now = _at_to_millis(at)
+        with closing(connect(self.path)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            task = _read_task(db, task_id)
+            if task.revision != expected_revision:
+                raise StaleConfirmation("The task revision has changed.")
+
+            current_draft = None
+            if isinstance(change, (GoalCardVersion, ConfirmGoal)):
+                current_draft = _read_draft(db, task_id, "goal", GoalCardVersion)
+            elif isinstance(change, (PlanDraft, ConfirmPlan)):
+                current_draft = _read_draft(db, task_id, "plan", PlanDraft)
+
+            result = transition(task, change, at=_from_millis(now), current_draft=current_draft)
+            if result.draft is not None:
+                _write_draft(db, result.draft)
+            if result.approved is not None:
+                _write_approval(db, result.approved, now)
+
+            _update_task(db, result.task, expected_revision, now)
+            if result.approved is not None:
+                _enqueue(db, result.approved.confirmation, now)
+
+            db.execute("COMMIT")
+            # Closing the connection rolls back any uncommitted work on failure.
+            return result
+
+
+def _at_to_millis(at: datetime) -> int:
+    return (at - _EPOCH) // _MILLISECOND
+
+
+def _from_millis(value: int) -> datetime:
+    return _EPOCH + value * _MILLISECOND
+
+
+def _read_task(db: sqlite3.Connection, task_id: str) -> Task:
+    row = db.execute(
+        """
+        SELECT t.status, t.waiting_reason, t.revision, t.created_at, t.updated_at,
+               g.goal_id, g.version, g.content_hash, p.package_id, p.version, p.content_hash
+          FROM tasks t
+          LEFT JOIN goal_versions g
+            ON (g.task_id, g.goal_id, g.version) = (t.task_id, t.goal_id, t.goal_version)
+          LEFT JOIN package_versions p
+            ON (p.task_id, p.package_id, p.version) = (t.task_id, t.package_id, t.package_version)
+         WHERE t.task_id = ?
+        """,
+        (task_id,),
+    ).fetchone()
+    if row is None:
+        raise NotFound("The task does not exist.")
+
+    status, reason, revision, created, updated, *references = row
+    return Task(
+        task_id=task_id, status=status, waiting_reason=reason, revision=revision,
+        created_at=_from_millis(created), updated_at=_from_millis(updated),
+        goal_version=_version_ref(*references[:3]), package_version=_version_ref(*references[3:]),
+    )
+
+
+def _version_ref(object_id: str | None, version: int | None, digest: str | None) -> VersionRef | None:
+    if object_id is None:
+        return None
+    return VersionRef(object_id=object_id, version=version, content_hash=digest)
+
+
+def _read_draft[D: (GoalCardVersion, PlanDraft)](
+    db: sqlite3.Connection, task_id: str, kind: str, model: type[D]
+) -> D | None:
+    row = db.execute(
+        """SELECT object_id, version, content_hash, snapshot_json
+           FROM review_drafts WHERE task_id = ? AND kind = ?""",
+        (task_id, kind),
+    ).fetchone()
+    if row is None:
+        return None
+
+    object_id, version, digest, payload = row
+    draft = model.model_validate_json(payload)
+    if draft.task_id != task_id or draft.reference() != _version_ref(object_id, version, digest):
+        raise sqlite3.DatabaseError("The stored draft does not match its index.")
+    return draft
+
+
+def _load_version[V: (GoalCardVersion, IssuePackageVersion)](
+    row: tuple[str] | None, task_id: str, reference: VersionRef, model: type[V]
+) -> V:
+    if row is None:
+        raise NotFound("The confirmed version does not exist.")
+    version = model.model_validate_json(row[0])
+    if version.task_id != task_id or version.reference() != reference:
+        raise sqlite3.DatabaseError("The stored snapshot does not match its version reference.")
+    return version
+
+
+def _write_draft(db: sqlite3.Connection, draft: ReviewDraft) -> None:
+    reference = draft.reference()
+    db.execute(
+        """
+        INSERT INTO review_drafts (task_id, kind, object_id, version, content_hash, snapshot_json)
+        VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT (task_id, kind) DO UPDATE SET
+            object_id = excluded.object_id, version = excluded.version,
+            content_hash = excluded.content_hash, snapshot_json = excluded.snapshot_json
+        """,
+        (
+            draft.task_id, "goal" if isinstance(draft, GoalCardVersion) else "plan",
+            reference.object_id, reference.version, reference.content_hash, draft.model_dump_json(),
+        ),
+    )
+
+
+def _write_approval(db: sqlite3.Connection, approved: ApprovedVersion, now: int) -> None:
+    snapshot, record = approved.snapshot, approved.confirmation
+    common = (
+        snapshot.task_id, record.target.object_id, record.target.version, record.target.content_hash,
+        snapshot.model_dump_json(), _at_to_millis(snapshot.created_at),
+    )
+    if isinstance(snapshot, GoalCardVersion):
+        goal_id, package_id = snapshot.goal_id, None
+        db.execute(
+            """INSERT INTO goal_versions
+               (task_id, goal_id, version, content_hash, snapshot_json, created_at)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            common,
+        )
+    else:
+        goal_id, package_id = None, snapshot.package_id
+        db.execute(
+            """INSERT INTO package_versions
+               (task_id, package_id, version, content_hash, snapshot_json, created_at,
+                goal_id, goal_version, goal_content_hash)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (*common, snapshot.goal_version.object_id, snapshot.goal_version.version,
+             snapshot.goal_version.content_hash),
+        )
+    db.execute(
+        """
+        INSERT INTO confirmations
+            (confirmation_id, task_id, target_kind, goal_id, package_id, target_version,
+             target_content_hash, channel, confirmed_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            record.confirmation_id, record.task_id, record.target_kind, goal_id, package_id,
+            record.target.version, record.target.content_hash, record.channel, now,
+        ),
+    )
+
+
+def _update_task(db: sqlite3.Connection, task: Task, expected_revision: int, now: int) -> None:
+    goal, package = task.goal_version, task.package_version
+    cursor = db.execute(
+        """
+        UPDATE tasks SET status = ?, waiting_reason = ?, revision = ?, updated_at = ?,
+                         goal_id = ?, goal_version = ?, package_id = ?, package_version = ?
+         WHERE task_id = ? AND revision = ?
+        """,
+        (
+            task.status, task.waiting_reason, task.revision, now,
+            goal.object_id if goal else None, goal.version if goal else None,
+            package.object_id if package else None, package.version if package else None,
+            task.task_id, expected_revision,
+        ),
+    )
+    if cursor.rowcount != 1:
+        raise StaleConfirmation("The task revision has changed.")
+
+
+def _enqueue(db: sqlite3.Connection, record: Confirmation, now: int) -> None:
+    target = record.target
+    run_id = None
+    if record.target_kind == "package":
+        kind = "execute"
+        run_id = f"run-{record.confirmation_id}"
+        db.execute(
+            """INSERT INTO runs
+               (run_id, task_id, kind, package_id, package_version, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            (run_id, record.task_id, kind, target.object_id, target.version, now, now),
+        )
+    else:
+        kind = "research"
+
+    payload = canonical_json_bytes({f"{record.target_kind}_version": target.model_dump()}).decode()
+    db.execute(
+        """
+        INSERT INTO jobs (job_id, task_id, run_id, operation_id, kind, payload_json,
+                          created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            f"job-{record.confirmation_id}", record.task_id, run_id,
+            f"{kind}:{target.content_hash}", kind, payload, now, now,
+        ),
+    )
