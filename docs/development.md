@@ -26,11 +26,11 @@ npm run dev
 
 在 `apps/web/` 执行 `npm run dev:mock` 可独立启动 MSW 演示，无需后端。普通 `npm run dev` 使用真实 API，当前只检查健康状态，业务页面显示待接入。生产构建默认使用真实模式。演示模式不得用于业务验收。
 
-演示包含 `/tasks`、`/tasks/:id/chat`、`/tasks/:id/research`、`/tasks/:id/execution`、`/tasks/:id/report`、`/settings`。任务列表可按名称或编号搜索，也可以按状态筛选。打开 `/tasks/demo-flow/chat`，使用带“演示”标识的按钮走完目标确认、方案确认、暂停、恢复与完成。状态保存在当前页面的 Mock 中，直接刷新可重新开始。真实业务操作仍待 M1/M2 接入。
+演示包含 `/`（默认 Research Agent 对话首页，含 Tool Gateway 工具列表与传统表单新建弹窗）、`/tasks`、`/tasks/:id/chat`、`/tasks/:id/research`、`/tasks/:id/execution`、`/tasks/:id/report`、`/settings`。首页支持通过快捷场景或输入文本体验 Research Agent 调用平台工具生成目标卡片、冻结方案包并移交 Execution Agent 的完整演示；任务列表可按名称或编号搜索，也可以按状态筛选。打开 `/tasks/demo-flow/chat`，使用顶部“演示推进”按钮走完目标确认、方案确认、暂停、恢复与完成。状态保存在当前页面的 Mock 中，直接刷新可重新开始。真实业务操作仍待 M1/M2 接入。
 
 打开 `/tasks/demo-4/execution` 检查历史日志分页、关键字筛选和 Diff。初始显示 3 条历史日志，点击“加载下一页历史”后显示 6 条。点击“播放实时日志演示”后分两次收到新增事件。演示结束后，可再次加载历史，确认重叠事件只显示一次。打开 `/tasks/missing/chat` 可检查错误重试，搜索不存在的标题可检查空态。
 
-TanStack Query 管理请求和缓存，Zustand 保存当前会话的列表筛选。设计规范见 [DESIGN.md](../apps/web/DESIGN.md)，状态值对齐领域枚举。任务摘要、事件信封、分页游标和 `log` 样例参考 [Part 2 契约草案](https://github.com/laiduo12345/ReproAgent/pull/36)。Mock 覆盖全部任务状态与五种等待原因的展示，流转演示专用请求仅由 MSW 响应。正式业务类型和确认请求随 Part 2 契约冻结后接入。
+前端采用 Tailwind CSS v4 与 `lucide-react` 构建深色工作台，TanStack Query 管理请求和缓存，Zustand 保存当前会话的列表筛选。设计规范见 [DESIGN.md](../apps/web/DESIGN.md)，状态值对齐领域枚举。任务摘要、事件信封、分页游标和 `log` 样例参考 [Part 2 契约草案](https://github.com/laiduo12345/ReproAgent/pull/36)。Mock 覆盖全部任务状态与五种等待原因的展示，流转演示专用请求仅由 MSW 响应。正式业务类型和确认请求随 Part 2 契约冻结后接入。
 
 `apps/web/openapi.json` 是现有 FastAPI 的导出快照，`src/api/generated.ts` 仅由此生成正式 API 类型，当前只包含健康接口。更新方式（从 `apps/web/` 执行）：
 

@@ -1,0 +1,1113 @@
+import { useEffect, useRef, useState } from "react";
+import {
+  ArrowRight,
+  ArrowUp,
+  Bot,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Cpu,
+  FileCode2,
+  FileSpreadsheet,
+  FlaskConical,
+  Link2,
+  Paperclip,
+  RotateCcw,
+  ShieldCheck,
+  Sparkles,
+  Target,
+  Terminal,
+  User,
+  Wrench,
+  X,
+} from "lucide-react";
+import { Link } from "react-router-dom";
+import { isMock } from "./api/client";
+import { Button, FactLevelTag, StatusBadge, VersionTag } from "./components";
+
+export interface RegisteredTool {
+  name: string;
+  namespace: "orchestrator" | "research-mcp" | "execution-mcp";
+  summary: string;
+  policy: "只读" | "写草稿" | "人工门禁";
+}
+
+export const registeredGatewayTools: RegisteredTool[] = [
+  {
+    name: "orchestrator.create_task",
+    namespace: "orchestrator",
+    summary: "从对话上下文创建任务草稿并分配 task_id",
+    policy: "写草稿",
+  },
+  {
+    name: "orchestrator.update_goal_card",
+    namespace: "orchestrator",
+    summary: "自动填充问题现象、验收标准、环境与事实等级",
+    policy: "写草稿",
+  },
+  {
+    name: "research_mcp.search_docs",
+    namespace: "research-mcp",
+    summary: "检索官方文档、Issue 讨论与依赖兼容矩阵",
+    policy: "只读",
+  },
+  {
+    name: "orchestrator.freeze_goal",
+    namespace: "orchestrator",
+    summary: "固化不可变 GoalCardVersion（门禁 1）",
+    policy: "人工门禁",
+  },
+  {
+    name: "orchestrator.build_package",
+    namespace: "orchestrator",
+    summary: "整理候选修复方案与独立 Verification Oracle",
+    policy: "写草稿",
+  },
+  {
+    name: "orchestrator.dispatch_execution",
+    namespace: "execution-mcp",
+    summary: "冻结方案包并派发给 Execution Agent 隔离执行（门禁 2）",
+    policy: "人工门禁",
+  },
+];
+
+interface ToolCallItem {
+  id: string;
+  tool: string;
+  status: "done" | "gated";
+  durationMs: number;
+  summary: string;
+  argsPreview: string;
+}
+
+interface ChatTurn {
+  id: string;
+  role: "user" | "agent";
+  content: string;
+  attachment?: string;
+  toolCalls?: ToolCallItem[];
+  quickReplies?: string[];
+  handoffTaskId?: string;
+}
+
+interface LiveTaskDraft {
+  id: string;
+  title: string;
+  stage: "drafting" | "goal_frozen" | "dispatched";
+  goalVersion: number;
+  goalFrozen: boolean;
+  symptom: string;
+  expected: string[];
+  envTags: string[];
+  envConfirmed: boolean;
+  planTitle?: string;
+  planSnippet?: string;
+  oracleChecks?: string[];
+}
+
+const starterPrompts = [
+  {
+    label: "pandas CSV 含空值转 int 报错",
+    tag: "数据处理",
+    prompt:
+      "我用 pandas 读取 sample.csv 时，id 列因为有空值变成了 float64，强制 astype(int) 报 ValueError: cannot convert float NaN to integer，帮我复现并给出保留空值的修复方案。",
+    attachment: "sample.csv",
+  },
+  {
+    label: "NumPy 2.x 与旧版 OpenCV 冲突",
+    tag: "依赖冲突",
+    prompt:
+      "升级到 numpy 2.1 后导入 cv2 报 _ARRAY_API not found，帮我定位兼容版本组合并在隔离容器里验证最小依赖约束。",
+  },
+  {
+    label: "粘贴 GitHub Issue 链接自动复现",
+    tag: "外部线索",
+    prompt:
+      "帮我分析这个 Issue 里的报错并在沙箱中复现验证：https://github.com/pandas-dev/pandas/issues/example-int64-na",
+  },
+  {
+    label: "配置文件加载顺序导致启动异常",
+    tag: "配置排错",
+    prompt:
+      "本地 .env 和 config.yaml 同时存在时，服务启动读取了错误的默认端口，帮我写最小复现并验证加载优先级修复。",
+  },
+];
+
+function ToolCallCard({ item }: { item: ToolCallItem }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="overflow-hidden rounded-lg border border-[#22293A] bg-[#0D1119] text-xs">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left transition-colors hover:bg-[#141A26]"
+      >
+        <div className="flex min-w-0 items-center gap-2">
+          {open ? (
+            <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[#7C859B]" />
+          ) : (
+            <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[#7C859B]" />
+          )}
+          <Wrench className="h-3 w-3 shrink-0 text-indigo-400" aria-hidden="true" />
+          <span className="truncate font-mono text-[11px] font-medium text-indigo-200">
+            {item.tool}
+          </span>
+          <span className="hidden truncate text-[11px] text-[#8B94A8] sm:inline">
+            · {item.summary}
+          </span>
+        </div>
+        <div className="flex shrink-0 items-center gap-2">
+          <span className="font-mono text-[10px] text-[#6E778D] tabular-nums">
+            {item.durationMs}ms
+          </span>
+          <span
+            className={`inline-flex items-center gap-1 rounded-full border px-1.5 py-0.5 text-[10px] font-medium ${
+              item.status === "done"
+                ? "border-emerald-500/25 bg-emerald-500/10 text-emerald-300"
+                : "border-amber-500/30 bg-amber-500/10 text-amber-300"
+            }`}
+          >
+            <CheckCircle2 className="h-2.5 w-2.5" aria-hidden="true" />
+            {item.status === "done" ? "Policy OK" : "待确认门禁"}
+          </span>
+        </div>
+      </button>
+      {open && (
+        <pre className="overflow-x-auto border-t border-[#1B2230] bg-[#080B11] px-3 py-2 font-mono text-[11px] leading-relaxed text-[#A7B2C8]">
+          {item.argsPreview}
+        </pre>
+      )}
+    </div>
+  );
+}
+
+function deriveTitle(text: string): string {
+  if (text.toLowerCase().includes("numpy") || text.toLowerCase().includes("cv2")) {
+    return "NumPy 2.x 与 OpenCV ABI 兼容冲突复现";
+  }
+  if (text.includes("config") || text.includes("配置") || text.includes(".env")) {
+    return "配置加载优先级与启动端口异常排查";
+  }
+  if (text.includes("github.com")) {
+    return "GitHub Issue 线索复现与最小补丁验证";
+  }
+  return "pandas CSV 含空值列 Int64 类型转换修复";
+}
+
+export function HomeChat({
+  sessionKey,
+  onResetSession,
+  onOpenManualCreate,
+}: {
+  sessionKey: number;
+  onResetSession: () => void;
+  onOpenManualCreate: () => void;
+}) {
+  const [input, setInput] = useState("");
+  const [messages, setMessages] = useState<ChatTurn[]>([]);
+  const [draft, setDraft] = useState<LiveTaskDraft | null>(null);
+  const [toolsOpen, setToolsOpen] = useState(false);
+  const [attachedSample, setAttachedSample] = useState<string | null>(null);
+  const [realModeNotice, setRealModeNotice] = useState(false);
+  const bottomRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    setMessages([]);
+    setDraft(null);
+    setInput("");
+    setAttachedSample(null);
+    setToolsOpen(false);
+    setRealModeNotice(false);
+  }, [sessionKey]);
+
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [messages.length]);
+
+  const sendPrompt = (text: string, attachment?: string) => {
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    if (!isMock) {
+      setRealModeNotice(true);
+      return;
+    }
+    const usedAttachment = attachment ?? attachedSample ?? undefined;
+    setInput("");
+    setAttachedSample(null);
+
+    const userMsg: ChatTurn = {
+      id: `u-${Date.now()}`,
+      role: "user",
+      content: trimmed,
+      attachment: usedAttachment,
+    };
+
+    // Stage 0 -> Stage 1: Research Agent parses intent, invokes Tool Gateway to create task & Goal Card
+    if (!draft) {
+      const title = deriveTitle(trimmed);
+      const nextDraft: LiveTaskDraft = {
+        id: "demo-flow",
+        title,
+        stage: "drafting",
+        goalVersion: 1,
+        goalFrozen: false,
+        symptom: trimmed.length > 76 ? `${trimmed.slice(0, 76)}…` : trimmed,
+        expected: [
+          "在隔离沙箱中稳定复现原始报错基线",
+          "保留缺失值语义，非空数据结果保持一致",
+          "通过独立只读 Verification Oracle 全部断言",
+        ],
+        envTags: trimmed.toLowerCase().includes("numpy")
+          ? ["Python 3.11", "numpy 2.1", "opencv-python"]
+          : ["Python 3.11", "pandas (版本待确认)"],
+        envConfirmed: false,
+      };
+      const agentMsg: ChatTurn = {
+        id: `a-${Date.now() + 1}`,
+        role: "agent",
+        content:
+          "我已通过 Tool Gateway 自动创建任务草稿，并从你的描述中提取了问题现象与验收边界（见右侧实时目标卡片），无需手动填表。为了冻结可复现的目标版本，只需再确认一下运行环境与缺失值期望：",
+        toolCalls: [
+          {
+            id: "tc-1",
+            tool: "orchestrator.create_task",
+            status: "done",
+            durationMs: 42,
+            summary: "创建草稿 demo-flow",
+            argsPreview: JSON.stringify(
+              { title, source: "research_chat", budget_profile: "default" },
+              null,
+              2,
+            ),
+          },
+          {
+            id: "tc-2",
+            tool: "orchestrator.update_goal_card",
+            status: "done",
+            durationMs: 68,
+            summary: "写入事实分级与 3 项验收标准",
+            argsPreview: JSON.stringify(
+              {
+                task_id: "demo-flow",
+                facts: [
+                  { field: "symptom", level: "confirmed" },
+                  { field: "runtime", level: "inferred" },
+                ],
+              },
+              null,
+              2,
+            ),
+          },
+        ],
+        quickReplies: [
+          "确认：Python 3.11 + pandas 2.2.3，缺失值保留为 <NA>，请开始研究方案",
+          "直接按默认环境冻结目标并搜索候选修复",
+        ],
+      };
+      setMessages([userMsg, agentMsg]);
+      setDraft(nextDraft);
+      return;
+    }
+
+    // Stage 1 -> Stage 2: Freeze Goal Card, run research_mcp, generate candidate plan + Oracle
+    if (draft.stage === "drafting") {
+      const nextDraft: LiveTaskDraft = {
+        ...draft,
+        stage: "goal_frozen",
+        goalVersion: 2,
+        goalFrozen: true,
+        envTags: ["Python 3.11", "pandas 2.2.3"],
+        envConfirmed: true,
+        planTitle: '读取时显式指定 dtype={"id": "Int64"}',
+        planSnippet: 'df = pd.read_csv(path, dtype={"id": "Int64"})',
+        oracleChecks: [
+          'df["id"].dtype == "Int64"',
+          'df["id"].isna().sum() == 1 且缺失值为 pd.NA',
+          "非空整数值与原始样本逐行相等",
+        ],
+      };
+      const agentMsg: ChatTurn = {
+        id: `a-${Date.now() + 1}`,
+        role: "agent",
+        content:
+          "目标卡片已冻结为 v2（不可变快照）。我已调用只读检索工具整理出候选方案与独立验证判据（Verification Oracle），并填入右侧方案包。确认安全边界（离线沙箱、仅写工作区）后，我将正式移交给 Execution Agent 执行复现与验证：",
+        toolCalls: [
+          {
+            id: "tc-3",
+            tool: "orchestrator.freeze_goal",
+            status: "done",
+            durationMs: 31,
+            summary: "固化 GoalCardVersion v2",
+            argsPreview: JSON.stringify(
+              {
+                task_id: draft.id,
+                version: 2,
+                confirmation: "chat_explicit_confirm",
+                content_hash: "sha256:9f3c...a81e",
+              },
+              null,
+              2,
+            ),
+          },
+          {
+            id: "tc-4",
+            tool: "research_mcp.search_docs",
+            status: "done",
+            durationMs: 318,
+            summary: "命中 2 条 pandas 官方文档证据",
+            argsPreview: JSON.stringify(
+              { query: "pandas read_csv nullable Int64 NA", top_k: 2 },
+              null,
+              2,
+            ),
+          },
+          {
+            id: "tc-5",
+            tool: "orchestrator.build_package",
+            status: "gated",
+            durationMs: 54,
+            summary: "生成候选方案包 Pkg v1 与 Oracle",
+            argsPreview: JSON.stringify(
+              {
+                task_id: draft.id,
+                network_policy: "offline",
+                write_scope: "/workspace",
+                oracle_assertions: 3,
+              },
+              null,
+              2,
+            ),
+          },
+        ],
+        quickReplies: ["确认方案包，移交给 Execution Agent 开始沙箱实验"],
+      };
+      setMessages((prev) => [...prev, userMsg, agentMsg]);
+      setDraft(nextDraft);
+      return;
+    }
+
+    // Stage 2 -> Stage 3: Dispatch to Execution Agent!
+    if (draft.stage === "goal_frozen") {
+      const nextDraft: LiveTaskDraft = {
+        ...draft,
+        stage: "dispatched",
+      };
+      const agentMsg: ChatTurn = {
+        id: `a-${Date.now() + 1}`,
+        role: "agent",
+        content:
+          "已通过 Tool Gateway 完成方案包冻结并派发给 Execution Agent（隔离沙箱任务已入队）。你可以直接点击下方入口进入实时执行监控台，查看流式日志、代码 Diff 与独立验证报告。",
+        toolCalls: [
+          {
+            id: "tc-6",
+            tool: "orchestrator.dispatch_execution",
+            status: "done",
+            durationMs: 85,
+            summary: "移交 Execution Agent · Run R-024",
+            argsPreview: JSON.stringify(
+              {
+                task_id: draft.id,
+                package_version: 1,
+                sandbox_profile: "python3.11-cpu-offline",
+                worker_queue: "local-default",
+              },
+              null,
+              2,
+            ),
+          },
+        ],
+        handoffTaskId: draft.id,
+      };
+      setMessages((prev) => [...prev, userMsg, agentMsg]);
+      setDraft(nextDraft);
+      return;
+    }
+
+    // Follow-up after dispatch
+    const followUp: ChatTurn = {
+      id: `a-${Date.now() + 1}`,
+      role: "agent",
+      content:
+        "当前任务已交给 Execution Agent 运行。你可以在执行监控台实时观察进度，或在出现阻塞时触发我的补充研究能力；也可以点击左侧「+ 新对话」开启新的排错会话。",
+      handoffTaskId: draft.id,
+    };
+    setMessages((prev) => [...prev, userMsg, followUp]);
+  };
+
+  const hasConversation = messages.length > 0;
+
+  const composerBox = (
+    <div className="relative">
+      {/* Tool Gateway Popover */}
+      {toolsOpen && (
+        <div className="mb-2.5 overflow-hidden rounded-xl border border-[#2A3348] bg-[#11151E] shadow-[0_12px_32px_rgba(0,0,0,0.55)]">
+          <div className="flex items-center justify-between border-b border-[#1D2434] bg-[#0D1018] px-3.5 py-2.5">
+            <div className="flex items-center gap-2">
+              <Wrench className="h-3.5 w-3.5 text-indigo-400" aria-hidden="true" />
+              <span className="text-xs font-semibold text-[#F3F4F6]">
+                Tool Gateway 已注册平台工具
+              </span>
+              <span className="rounded bg-indigo-500/15 px-1.5 py-0.5 font-mono text-[10px] text-indigo-300">
+                PolicyGuard 受控
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setToolsOpen(false)}
+              aria-label="关闭工具列表"
+              className="rounded p-1 text-[#7C859B] hover:bg-[#1A2030] hover:text-[#F3F4F6]"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          <div className="grid grid-cols-1 gap-1.5 p-2.5 lg:grid-cols-2">
+            {registeredGatewayTools.map((tool) => (
+              <div
+                key={tool.name}
+                className="rounded-lg border border-[#1E2535] bg-[#151A26] px-3 py-2"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono text-[11px] font-medium text-indigo-200">
+                    {tool.name}
+                  </span>
+                  <span
+                    className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                      tool.policy === "人工门禁"
+                        ? "bg-amber-500/12 text-amber-300"
+                        : tool.policy === "只读"
+                          ? "bg-emerald-500/12 text-emerald-300"
+                          : "bg-slate-400/12 text-slate-300"
+                    }`}
+                  >
+                    {tool.policy}
+                  </span>
+                </div>
+                <p className="mt-1 text-[11px] leading-snug text-[#8B94A8]">
+                  {tool.summary}
+                </p>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      <div className="rounded-2xl border border-[#283146] bg-[#121622] p-3 shadow-[0_8px_28px_rgba(0,0,0,0.35)] transition-colors focus-within:border-indigo-400/60">
+        {attachedSample && (
+          <div className="mb-2 flex items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-400/30 bg-indigo-500/12 px-2.5 py-1 text-xs text-indigo-200">
+              <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-400" />
+              <span className="font-mono text-[11px]">{attachedSample}</span>
+              <button
+                type="button"
+                aria-label="移除附件"
+                onClick={() => setAttachedSample(null)}
+                className="ml-1 text-indigo-300 hover:text-white"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            </span>
+          </div>
+        )}
+
+        <textarea
+          rows={hasConversation ? 2 : 3}
+          value={input}
+          onChange={(e) => setInput(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey) {
+              e.preventDefault();
+              sendPrompt(input);
+            }
+          }}
+          placeholder={
+            hasConversation
+              ? "继续和 Research Agent 对话、确认目标或补充条件（Enter 发送，Shift+Enter 换行）…"
+              : "描述遇到的报错、粘贴 Traceback 或 GitHub Issue 链接，Research Agent 将自动创建并推进任务…"
+          }
+          className="w-full resize-none bg-transparent px-1 text-[14px] leading-relaxed text-[#F3F4F6] placeholder:text-[#6E778D] focus:outline-none"
+        />
+
+        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-[#1D2434] pt-2.5">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() =>
+                setAttachedSample((cur) => (cur ? null : "sample.csv"))
+              }
+              disabled={!isMock}
+              title={isMock ? "附加示例文件（Mock 演示）" : "文件上传将在 M1 接入"}
+              className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-[#252D40] bg-[#171C29] px-2.5 text-[11px] font-medium text-[#A1A9BC] transition-colors hover:border-[#34405B] hover:text-[#F3F4F6] disabled:opacity-50"
+            >
+              <Paperclip className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>附加样本</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setToolsOpen((v) => !v)}
+              className={`inline-flex h-7 items-center gap-1.5 rounded-lg border px-2.5 text-[11px] font-medium transition-colors ${
+                toolsOpen
+                  ? "border-indigo-400/50 bg-indigo-500/18 text-indigo-200"
+                  : "border-[#252D40] bg-[#171C29] text-[#A1A9BC] hover:border-indigo-400/35 hover:text-[#F3F4F6]"
+              }`}
+            >
+              <Wrench className="h-3 w-3 text-indigo-400" aria-hidden="true" />
+              <span>Tool Gateway · {registeredGatewayTools.length}</span>
+            </button>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <span className="hidden text-[11px] text-[#6E778D] sm:inline">
+              Research Agent
+            </span>
+            <button
+              type="button"
+              disabled={!input.trim()}
+              onClick={() => sendPrompt(input)}
+              aria-label="发送消息"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-[#4F46E5] text-white shadow-[0_1px_2px_rgba(0,0,0,0.4)] transition-colors hover:bg-[#4338CA] disabled:bg-[#1E2334] disabled:text-[#5B6478]"
+            >
+              <ArrowUp className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+
+  // Empty State: Modern Agent-First Landing Chat (Claude / Devin / ChatGPT style)
+  if (!hasConversation) {
+    return (
+      <div className="mx-auto flex min-h-[calc(100vh-4rem)] max-w-3xl flex-col justify-center py-8">
+        <div className="mb-8 text-center">
+          <div className="mb-4 inline-flex items-center gap-2 rounded-full border border-indigo-400/25 bg-indigo-500/10 px-3 py-1 text-[11px] font-medium text-indigo-300">
+            <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Research Agent · 通过 Tool Gateway 自动编排复现与验证</span>
+          </div>
+          <h1 className="text-3xl font-semibold tracking-[-0.03em] text-[#F3F4F6] sm:text-4xl">
+            今天要排查什么故障？
+          </h1>
+          <p className="mx-auto mt-2.5 max-w-xl text-[13.5px] leading-relaxed text-[#8B94A8]">
+            直接告诉我报错现象、粘贴堆栈或 Issue 链接。我会通过平台工具自动整理目标卡片、检索方案并在确认后交给{" "}
+            <span className="font-mono text-xs text-indigo-300">
+              Execution Agent
+            </span>{" "}
+            隔离验证。
+          </p>
+        </div>
+
+        {composerBox}
+
+        {realModeNotice && (
+          <div
+            role="status"
+            className="mt-3 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200"
+          >
+            当前为真实 API 模式，对话建单与 Tool Gateway 接口将在 M1 接入。运行{" "}
+            <code className="rounded bg-black/30 px-1.5 py-0.5 font-mono text-[11px] text-amber-100">
+              npm run dev:mock
+            </code>{" "}
+            可体验完整的 Mock 对话编排流程。
+          </div>
+        )}
+
+        {/* Quick-Start Scenarios */}
+        <div className="mt-6">
+          <p className="mb-2.5 text-center text-[11px] font-medium tracking-wide text-[#6E778D]">
+            或者选择一个场景立即体验对话式建单与工具调用
+          </p>
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            {starterPrompts.map((item) => (
+              <button
+                key={item.label}
+                type="button"
+                onClick={() => sendPrompt(item.prompt, item.attachment)}
+                className="group flex items-start justify-between gap-3 rounded-xl border border-[#1E2433] bg-[#10141D]/90 p-3.5 text-left transition-all hover:border-indigo-400/40 hover:bg-[#151A27]"
+              >
+                <div className="min-w-0">
+                  <span className="inline-block rounded bg-[#1A2030] px-1.5 py-0.5 font-mono text-[10px] text-indigo-300">
+                    {item.tag}
+                  </span>
+                  <p className="mt-1.5 text-[13px] font-medium text-[#E5E7EB] group-hover:text-white">
+                    {item.label}
+                  </p>
+                </div>
+                <ArrowRight
+                  className="mt-1 h-4 w-4 shrink-0 text-[#5B6478] transition-transform group-hover:translate-x-0.5 group-hover:text-indigo-300"
+                  aria-hidden="true"
+                />
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Fallback Traditional Orchestrator Entry */}
+        <div className="mt-7 flex flex-wrap items-center justify-center gap-4 text-xs text-[#7C859B]">
+          <button
+            type="button"
+            onClick={onOpenManualCreate}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[#22293A] bg-[#11151E] px-3 py-1.5 text-xs text-[#A1A9BC] transition-colors hover:border-[#34405B] hover:text-[#F3F4F6]"
+          >
+            <FileCode2 className="h-3.5 w-3.5 text-[#7C859B]" aria-hidden="true" />
+            传统方式：通过 Task Orchestrator 表单新建
+          </button>
+          <Link
+            to="/tasks"
+            className="inline-flex items-center gap-1 text-indigo-400 transition-colors hover:text-indigo-300"
+          >
+            浏览全部任务总览
+            <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+          </Link>
+        </div>
+      </div>
+    );
+  }
+
+  // Active Conversation: Split Canvas (Left = Agent Chat + Tool Traces, Right = Live Structured Task Artifact)
+  return (
+    <div className="flex flex-col gap-4 lg:h-[calc(100vh-3rem)]">
+      {/* Compact Session Header */}
+      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[#1C2230] pb-3">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-indigo-400/30 bg-indigo-500/15 text-indigo-300">
+            <FlaskConical className="h-3.5 w-3.5" aria-hidden="true" />
+          </span>
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <h1 className="truncate text-[15px] font-semibold text-[#F3F4F6]">
+                {draft?.title ?? "新排错对话"}
+              </h1>
+              <span className="rounded border border-[#252D40] bg-[#141925] px-1.5 py-0.5 font-mono text-[10px] text-[#9CA3B4]">
+                {draft?.id}
+              </span>
+              <StatusBadge
+                status={
+                  draft?.stage === "dispatched"
+                    ? "EXECUTING"
+                    : draft?.stage === "goal_frozen"
+                      ? "WAITING_USER"
+                      : "CREATED"
+                }
+              />
+            </div>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <Button size="sm" variant="ghost" onClick={onOpenManualCreate}>
+            传统表单新建
+          </Button>
+          <Button size="sm" variant="secondary" onClick={onResetSession}>
+            <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+            开启新对话
+          </Button>
+        </div>
+      </header>
+
+      {/* Split Workspace */}
+      <div className="grid min-h-0 flex-1 grid-cols-1 gap-5 lg:grid-cols-[1.25fr_0.9fr]">
+        {/* Left: Scrollable Chat + Docked Composer */}
+        <div className="flex min-h-0 flex-col">
+          <div className="flex-1 space-y-5 overflow-y-auto pr-1 pb-4">
+            {messages.map((msg) =>
+              msg.role === "user" ? (
+                <div key={msg.id} className="flex justify-end">
+                  <div className="max-w-[85%] space-y-2 rounded-2xl rounded-tr-sm border border-indigo-400/25 bg-indigo-500/12 px-4 py-3">
+                    <div className="flex items-center gap-1.5 text-[11px] text-indigo-200/80">
+                      <User className="h-3 w-3" aria-hidden="true" />
+                      <span>你</span>
+                    </div>
+                    <p className="text-[13.5px] leading-relaxed text-[#F3F4F6]">
+                      {msg.content}
+                    </p>
+                    {msg.attachment && (
+                      <div className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-400/25 bg-[#0F131F] px-2.5 py-1 text-xs text-[#D1D5DB]">
+                        <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-400" />
+                        <span className="font-mono text-[11px]">
+                          {msg.attachment}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <div key={msg.id} className="flex items-start gap-3">
+                  <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-indigo-400/30 bg-indigo-500/15 text-indigo-300">
+                    <Bot className="h-4 w-4" aria-hidden="true" />
+                  </span>
+                  <div className="min-w-0 flex-1 space-y-2.5">
+                    <div className="flex items-center gap-2 text-[11px] text-[#8B94A8]">
+                      <span className="font-medium text-[#E5E7EB]">
+                        Research Agent
+                      </span>
+                      <span>·</span>
+                      <span className="font-mono text-[10px] text-indigo-300">
+                        Tool Gateway
+                      </span>
+                    </div>
+
+                    {msg.toolCalls && msg.toolCalls.length > 0 && (
+                      <div className="space-y-1.5">
+                        {msg.toolCalls.map((tc) => (
+                          <ToolCallCard key={tc.id} item={tc} />
+                        ))}
+                      </div>
+                    )}
+
+                    <div className="rounded-xl border border-[#1E2535] bg-[#121620] px-4 py-3 text-[13.5px] leading-relaxed text-[#D8E0EE]">
+                      {msg.content}
+                    </div>
+
+                    {msg.quickReplies && msg.quickReplies.length > 0 && (
+                      <div className="flex flex-wrap gap-2 pt-0.5">
+                        {msg.quickReplies.map((reply) => (
+                          <button
+                            key={reply}
+                            type="button"
+                            onClick={() => sendPrompt(reply)}
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-400/35 bg-indigo-500/12 px-3 py-1.5 text-xs font-medium text-indigo-200 transition-colors hover:bg-indigo-500/22 hover:text-white"
+                          >
+                            <Sparkles className="h-3 w-3 shrink-0" />
+                            <span>{reply}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    {msg.handoffTaskId && (
+                      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-500/30 bg-emerald-500/8 px-4 py-3">
+                        <div className="flex items-center gap-2.5 text-xs">
+                          <Terminal className="h-4 w-4 shrink-0 text-emerald-400" />
+                          <div>
+                            <p className="font-semibold text-emerald-200">
+                              已移交 Execution Agent 执行
+                            </p>
+                            <p className="text-[11px] text-emerald-200/75">
+                              可在执行监控台观察实时日志、Diff 与独立验证结果
+                            </p>
+                          </div>
+                        </div>
+                        <Link
+                          to={`/tasks/${msg.handoffTaskId}/execution`}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-[#4F46E5] px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-[#4338CA]"
+                        >
+                          打开执行监控台
+                          <ArrowRight className="h-3.5 w-3.5" />
+                        </Link>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              ),
+            )}
+            <div ref={bottomRef} />
+          </div>
+
+          <div className="pt-2">{composerBox}</div>
+        </div>
+
+        {/* Right: Live Auto-Populated Task Artifact Panel */}
+        {draft && (
+          <aside className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-[#1F2533] bg-[#11151E]">
+            <header className="flex items-center justify-between gap-2 border-b border-[#1C2230] px-4 py-3">
+              <div className="flex items-center gap-2">
+                <Target className="h-4 w-4 text-indigo-400" aria-hidden="true" />
+                <div>
+                  <h2 className="text-sm font-semibold text-[#F3F4F6]">
+                    Agent 实时任务画布
+                  </h2>
+                  <p className="text-[11px] text-[#7C859B]">
+                    由 Research Agent 自动填充，替代传统表单
+                  </p>
+                </div>
+              </div>
+              <VersionTag version={draft.goalVersion} frozen={draft.goalFrozen} />
+            </header>
+
+            <div className="flex-1 space-y-3.5 overflow-y-auto p-4">
+              {/* Step 1: Goal Card */}
+              <div className="rounded-xl border border-[#202737] bg-[#151A26] p-3.5">
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-[#E5E7EB]">
+                    问题现象
+                  </span>
+                  <FactLevelTag level="confirmed" />
+                </div>
+                <p className="text-xs leading-relaxed text-[#CBD5E1]">
+                  {draft.symptom}
+                </p>
+              </div>
+
+              <div className="rounded-xl border border-[#202737] bg-[#151A26] p-3.5">
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-[#E5E7EB]">
+                    验收标准
+                  </span>
+                  <FactLevelTag level="confirmed" />
+                </div>
+                <ul className="space-y-1.5 text-xs text-[#CBD5E1]">
+                  {draft.expected.map((line) => (
+                    <li key={line} className="flex items-start gap-2">
+                      <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                      <span>{line}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+
+              <div className="rounded-xl border border-[#202737] bg-[#151A26] p-3.5">
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-[#E5E7EB]">
+                    运行环境
+                  </span>
+                  <FactLevelTag
+                    level={draft.envConfirmed ? "confirmed" : "inferred"}
+                  />
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {draft.envTags.map((tag) => (
+                    <span
+                      key={tag}
+                      className="rounded border border-[#2A3348] bg-[#0E121B] px-2 py-0.5 font-mono text-[11px] text-[#D4DCEB]"
+                    >
+                      {tag}
+                    </span>
+                  ))}
+                </div>
+              </div>
+
+              {/* Step 2+: Candidate Plan & Verification Oracle */}
+              {draft.planTitle && (
+                <div className="rounded-xl border border-indigo-400/35 bg-indigo-500/8 p-3.5">
+                  <div className="mb-2 flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-indigo-200">
+                      <ShieldCheck className="h-3.5 w-3.5 text-indigo-400" />
+                      候选方案包 &amp; 冻结判据
+                    </span>
+                    <VersionTag
+                      version={1}
+                      frozen={draft.stage === "dispatched"}
+                      prefix="Pkg v"
+                    />
+                  </div>
+                  <p className="text-xs font-medium text-[#F3F4F6]">
+                    {draft.planTitle}
+                  </p>
+                  {draft.planSnippet && (
+                    <pre className="mt-2 overflow-x-auto rounded-lg border border-[#1E2536] bg-[#0A0D14] px-2.5 py-2 font-mono text-[11px] text-indigo-200">
+                      {draft.planSnippet}
+                    </pre>
+                  )}
+                  {draft.oracleChecks && (
+                    <ul className="mt-2.5 space-y-1 border-t border-indigo-400/20 pt-2.5 text-[11px] text-[#CBD5E1]">
+                      {draft.oracleChecks.map((check) => (
+                        <li key={check} className="flex items-center gap-1.5">
+                          <CheckCircle2 className="h-3 w-3 shrink-0 text-emerald-400" />
+                          <span className="font-mono">{check}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Sticky Contextual Action Footer */}
+            <footer className="border-t border-[#1C2230] bg-[#0D1018] px-4 py-3">
+              {draft.stage === "drafting" && (
+                <Button
+                  variant="primary"
+                  className="w-full"
+                  onClick={() =>
+                    sendPrompt(
+                      "确认目标卡片内容，请冻结目标并检索候选方案。",
+                    )
+                  }
+                >
+                  确认目标并开始研究
+                  <ArrowRight className="h-4 w-4" />
+                </Button>
+              )}
+              {draft.stage === "goal_frozen" && (
+                <Button
+                  variant="primary"
+                  className="w-full"
+                  onClick={() =>
+                    sendPrompt(
+                      "确认方案包与沙箱安全边界，立即移交给 Execution Agent 执行。",
+                    )
+                  }
+                >
+                  <Cpu className="h-4 w-4" />
+                  确认并交给 Execution Agent
+                </Button>
+              )}
+              {draft.stage === "dispatched" && (
+                <div className="flex items-center gap-2">
+                  <Link
+                    to={`/tasks/${draft.id}/execution`}
+                    className="inline-flex h-9 flex-1 items-center justify-center gap-2 rounded-lg bg-[#4F46E5] px-3 text-[13px] font-medium text-white transition-colors hover:bg-[#4338CA]"
+                  >
+                    <Terminal className="h-4 w-4" />
+                    进入执行监控台
+                  </Link>
+                  <Link
+                    to={`/tasks/${draft.id}/research`}
+                    className="inline-flex h-9 items-center justify-center gap-1 rounded-lg border border-[#2C3448] bg-[#171C28] px-3 text-xs font-medium text-[#D1D5DB] hover:bg-[#1F2636]"
+                  >
+                    <Link2 className="h-3.5 w-3.5" />
+                    方案详情
+                  </Link>
+                </div>
+              )}
+            </footer>
+          </aside>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function ManualOrchestratorModal({
+  open,
+  onClose,
+}: {
+  open: boolean;
+  onClose: () => void;
+}) {
+  const [title, setTitle] = useState("");
+  const [symptom, setSymptom] = useState("");
+  const [runtime, setRuntime] = useState("Python 3.11 / pandas 2.2.3");
+  const [submitted, setSubmitted] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, onClose]);
+
+  if (!open) return null;
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="manual-create-title"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-lg overflow-hidden rounded-2xl border border-[#283146] bg-[#11151E] shadow-[0_24px_60px_rgba(0,0,0,0.65)]"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <header className="flex items-center justify-between border-b border-[#1C2230] px-5 py-4">
+          <div>
+            <h2
+              id="manual-create-title"
+              className="text-base font-semibold text-[#F3F4F6]"
+            >
+              通过 Task Orchestrator 新建任务
+            </h2>
+            <p className="mt-0.5 text-xs text-[#8B94A8]">
+              传统结构化建单入口；你也可以直接回到首页与 Research Agent 对话自动生成。
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="关闭弹窗"
+            className="rounded-lg p-1.5 text-[#7C859B] hover:bg-[#1A2030] hover:text-[#F3F4F6]"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </header>
+
+        <div className="space-y-4 p-5">
+          {submitted && (
+            <div className="rounded-xl border border-indigo-400/35 bg-indigo-500/12 px-3.5 py-2.5 text-xs text-indigo-200">
+              {isMock ? (
+                <>
+                  Mock 演示：表单字段已校验（真实任务创建接口将在 M1 接入）。你可以前往{" "}
+                  <Link
+                    to="/tasks/demo-flow/chat"
+                    onClick={onClose}
+                    className="font-semibold text-white underline underline-offset-2"
+                  >
+                    demo-flow 任务流转演示
+                  </Link>{" "}
+                  体验完整阶段。
+                </>
+              ) : (
+                <>
+                  当前为真实 API 模式，任务创建接口将在 M1 接入。运行{" "}
+                  <code className="rounded bg-black/30 px-1 py-0.5 font-mono text-[11px]">
+                    npm run dev:mock
+                  </code>{" "}
+                  可浏览 Mock 演示流程。
+                </>
+              )}
+            </div>
+          )}
+
+          <label className="block space-y-1.5 text-xs">
+            <span className="font-medium text-[#CBD5E1]">任务标题</span>
+            <input
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              placeholder="例如：pandas CSV 含空值列转 Int64 失败"
+              className="h-9 w-full rounded-lg border border-[#252D40] bg-[#151A26] px-3 text-xs text-[#F3F4F6] placeholder:text-[#687187] focus:border-indigo-400/60 focus:outline-none"
+            />
+          </label>
+
+          <label className="block space-y-1.5 text-xs">
+            <span className="font-medium text-[#CBD5E1]">问题现象 / 堆栈</span>
+            <textarea
+              rows={3}
+              value={symptom}
+              onChange={(e) => setSymptom(e.target.value)}
+              placeholder="粘贴报错信息、期望行为或公开 Issue 链接…"
+              className="w-full rounded-lg border border-[#252D40] bg-[#151A26] p-3 text-xs text-[#F3F4F6] placeholder:text-[#687187] focus:border-indigo-400/60 focus:outline-none"
+            />
+          </label>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <label className="block space-y-1.5 text-xs">
+              <span className="font-medium text-[#CBD5E1]">运行环境</span>
+              <input
+                value={runtime}
+                onChange={(e) => setRuntime(e.target.value)}
+                className="h-9 w-full rounded-lg border border-[#252D40] bg-[#151A26] px-3 font-mono text-xs text-[#E5E7EB] focus:border-indigo-400/60 focus:outline-none"
+              />
+            </label>
+            <label className="block space-y-1.5 text-xs">
+              <span className="font-medium text-[#CBD5E1]">研究模式</span>
+              <select
+                defaultValue="auto"
+                className="h-9 w-full rounded-lg border border-[#252D40] bg-[#151A26] px-2.5 text-xs text-[#E5E7EB] focus:border-indigo-400/60 focus:outline-none"
+              >
+                <option value="auto">多方案自动探索</option>
+                <option value="specified">指定方案验证</option>
+              </select>
+            </label>
+          </div>
+        </div>
+
+        <footer className="flex items-center justify-end gap-2 border-t border-[#1C2230] bg-[#0E121A] px-5 py-3.5">
+          <Button size="sm" variant="ghost" onClick={onClose}>
+            取消
+          </Button>
+          <Button
+            size="sm"
+            variant="primary"
+            onClick={() => setSubmitted(true)}
+          >
+            {isMock ? "提交草稿（Mock）" : "提交草稿 · M1 接入"}
+          </Button>
+        </footer>
+      </div>
+    </div>
+  );
+}
