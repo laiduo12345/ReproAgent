@@ -16,10 +16,13 @@
     "api:generate:live": "openapi-typescript http://127.0.0.1:8010/openapi.json -o src/api/generated.ts"
   },
   "dependencies": {
+    "@tailwindcss/vite": "^4.3.5",
     "@tanstack/react-query": "^5.108.7",
+    "lucide-react": "^1.89.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
     "react-router-dom": "^7.18.7",
+    "tailwindcss": "^4.3.5",
     "zustand": "^5.1.0"
   },
   "devDependencies": {

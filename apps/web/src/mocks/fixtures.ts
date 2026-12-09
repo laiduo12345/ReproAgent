@@ -14,11 +14,11 @@ type MockTask = {
   messages: Schema["TaskMessage"][];
   events: TaskEvent[];
   progress: Schema["RunProgress"] | null;
-  sampleStep: number;
+  sampleLogs: number;
 };
 
 function makeTask(detail: Schema["TaskDetail"]): MockTask {
-  return { detail, messages: [], events: [], progress: null, sampleStep: 0 };
+  return { detail, messages: [], events: [], progress: null, sampleLogs: 0 };
 }
 
 function appendEvent(task: MockTask, input: EventInput) {
@@ -75,7 +75,7 @@ seedMessages(tasks.get(demoFlowId)!);
 
 const liveSample = tasks.get("demo-4")!;
 liveSample.detail.latest_run_id = "demo-4-run-1";
-liveSample.progress = { run_id: "demo-4-run-1", status: "RUNNING", stage: "baseline_reproduction" };
+liveSample.progress = { run_id: "demo-4-run-1", status: "RUNNING", stage: "solution_execution" };
 for (const message of [
   "准备隔离环境（示例）",
   "Python 3.11 / pandas 2.2.3",
@@ -120,7 +120,8 @@ export function dashboardSummary(): Schema["DashboardSummary"] {
 let taskCount = 0;
 export function createTask(body: Schema["TaskCreateRequest"]) {
   const id = `demo-new-${++taskCount}`;
-  const task = newTask(id, body.prompt ?? "pandas CSV Int64 演示任务", new Date().toISOString());
+  const title = body.prompt?.trim().split(/\r?\n/, 1)[0] ?? "pandas CSV Int64 演示任务";
+  const task = newTask(id, title, new Date().toISOString());
   if (body.prompt) addMessage(task, "user", body.prompt);
   tasks.set(id, task);
   return task.detail;
@@ -255,19 +256,26 @@ export function confirm(
   };
 }
 
+const nextStage: Partial<Record<Schema["ExecutionStage"], Schema["ExecutionStage"]>> = {
+  environment_setup: "baseline_reproduction",
+  baseline_reproduction: "solution_execution",
+  solution_execution: "independent_verification",
+};
+
 export function nextLiveEvent(task: MockTask, after: number) {
   const published = task.events.find((event) => event.seq > after);
   if (published) return published;
   const progress = task.progress;
-  if (task.detail.status !== "EXECUTING" || progress?.status !== "RUNNING" || task.sampleStep >= 3) return;
+  if (task.detail.status !== "EXECUTING" || progress?.status !== "RUNNING") return;
   if (after > (task.events.at(-1)?.seq ?? 0)) return;
-  const step = task.sampleStep++;
-  if (step === 0) return setStage(task, "independent_verification", "RUNNING");
+  const stage = progress.stage && nextStage[progress.stage];
+  if (stage) return setStage(task, stage, "RUNNING");
+  if (task.sampleLogs === 2) return;
   return appendEvent(task, {
     type: "log",
     run_id: progress.run_id,
     payload: {
-      message: step === 1
+      message: task.sampleLogs++ === 0
         ? "实时样例：核对 id.dtype 和缺失值位置"
         : "实时样例：检查完成，id.dtype 为 Int64",
     },

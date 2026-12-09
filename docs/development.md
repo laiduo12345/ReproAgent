@@ -26,27 +26,27 @@ npm run dev
 
 在 `apps/web/` 执行 `npm run dev:mock` 可独立启动 MSW 演示，无需后端。普通 `npm run dev` 使用真实 API，当前只检查健康状态，业务页面显示待接入。生产构建默认使用真实模式。演示模式不得用于业务验收。
 
-演示包含 `/tasks`、`/tasks/:id/chat`、`/tasks/:id/research`、`/tasks/:id/execution`、`/tasks/:id/report`、`/settings`。打开 `/tasks/demo-flow/chat`，生成并确认目标，再生成并确认方案。执行页可暂停、恢复和完成实验，报告页可下载样例验证报告和复现 ZIP。也可从任务列表创建新的演示任务。Mock 状态保存在当前页面的内存中，刷新可重新开始。
+在 `/` 通过 Research Agent 对话或传统表单创建演示任务，两种入口创建的任务都会出现在侧栏与 `/tasks`。首页的 Tool Gateway 轨迹使用 pandas 样例。可以在首页确认目标与方案并进入实际对应的 Mock 执行页，也可以打开 `/tasks/demo-flow/chat`，使用任务页的目标、方案确认按钮完成同一流程。执行页可暂停、恢复和完成演示实验，报告页可下载验证报告和复现 ZIP。Mock 任务记录保存在当前页面内存，刷新后重新初始化。
 
 打开 `/tasks/demo-4/execution` 检查历史日志分页、关键字筛选和 Diff。初始显示 3 条历史日志，点击“加载下一页历史”后显示 6 条。点击“播放实时日志演示”后分两次收到新增事件。演示结束后，可再次加载历史，确认重叠事件只显示一次。打开 `/tasks/missing/chat` 可检查错误重试，搜索不存在的标题可检查空态。
 
-TanStack Query 管理请求和缓存，Zustand 保存任务列表的搜索和筛选条件。MSW 按 [API 契约草案](api.md#m0-任务生命周期契约草案) 提供任务、目标与方案确认、进度、报告、下载及事件端点，并覆盖全部任务状态和五种等待原因。生成目标、生成方案及执行控制使用演示专用端点 `/api/mock/tasks/:id/advance`。页面样式遵循 [DESIGN.md](../apps/web/DESIGN.md)。
+TanStack Query 管理请求和缓存，Zustand 保存任务列表的搜索和筛选条件。MSW 按 [API 契约草案](api.md#m0-任务生命周期契约草案) 提供任务、两阶段确认、进度、报告、下载和事件端点，覆盖全部任务状态与五种等待原因。演示版草稿生成和执行控制使用 `/api/mock/tasks/:id/advance`。页面布局和组件见 [DESIGN.md](../apps/web/DESIGN.md)。
 
-从 `apps/web/` 执行以下命令，经后端离线导出任务生命周期与健康检查契约，再从快照生成 TypeScript。提交时一起更新 `openapi.json` 和 `src/api/generated.ts`。
+从 `apps/web/` 运行以下命令，经后端离线导出任务生命周期与健康检查契约，再从快照生成 TypeScript。提交时一起更新 `openapi.json` 和 `src/api/generated.ts`。
 
 ```sh
 npm run api:snapshot
 npm run api:generate
 ```
 
-离线导出需要 `backend/` 已安装锁定依赖（`uv sync --locked`）。联调时也可用 `npm run api:generate:live` 从本地 API 的 `/openapi.json` 读取类型，提交前再运行上述命令同步快照和类型。
+离线导出需要在 `backend/` 运行过 `uv sync --locked`。联调时也可用 `npm run api:generate:live` 从本地 API 的 `/openapi.json` 生成类型，提交前再运行上述命令同步快照和类型。
 
 `npm test` 验证任务流转、确认冲突、历史分页、SSE 游标、事件去重和下载内容。历史分页和 SSE 使用同一 `TaskEvent` 类型，按 `event_id` 合并。演示流用 `demo-end` 通知客户端主动关闭连接，完整断线恢复属于 M2。
 
 ## 验证
 
 - 前端在 `apps/web/` 运行 `npm run build`，执行 TypeScript 检查和生产构建。
-- 前端 Mock 契约验证在 `apps/web/` 运行 `npm test`。浏览器检查六个页面、搜索/筛选、日志分页与过滤、未知任务错误态，以及桌面和窄屏布局。
+- 前端 Mock 契约验证在 `apps/web/` 运行 `npm test`。浏览器检查首页对话、表单建单、任务确认、日志分页与过滤、报告下载，以及桌面和窄屏布局。
 - 后端启动后调用健康检查，并按 API 契约核对响应。[健康检查](http://127.0.0.1:8010/api/health) · [API 契约](api.md)
 - 在 `backend/` 运行 `uv run --locked python -m unittest discover -s tests`，验证领域模型序列化和哈希校验。
 

@@ -14,7 +14,7 @@
 
 ### 实施清单
 - [ ] **设计系统文档（`design`）**：编写 `apps/web/DESIGN.md`（参考 `awesome-design-md` 与 `ui-ux-pro-max-skill`），对齐 `UI-01~UI-09` 视觉基调，固化色彩/字体/间距/语义徽章 Token（任务状态、事实等级 `confirmed/inferred/unknown`、5 种验证结论）及对比度 ≥ 4.5:1、键盘导航等 Do's & Don'ts 规范。
-- [x] **基础工程与路由（`web`）**：在 `apps/web/` 接入样式体系、路由（`/tasks`、`/tasks/:id/chat`、`/tasks/:id/research`、`/tasks/:id/execution`、`/tasks/:id/report`、`/settings`）、侧边栏壳层与状态管理（TanStack Query + Zustand）。
+- [x] **基础工程与路由（`web`）**：在 `apps/web/` 接入样式体系、Research Agent 对话首页（`/`）、任务总览、四个任务阶段页、设置页、侧边栏壳层与状态管理（TanStack Query + Zustand）。
 - [x] **通用基础组件（`web`）**：封装 `StatusBadge`、`FactLevelTag`、`VersionTag`、`TerminalLogViewer`、`CodeDiffViewer` 及骨架屏/错误提示组件。
 - [x] **契约生成与 Mock 桩（`web`）**：通过 `openapi-typescript` 生成任务生命周期类型，由 MSW 驱动两阶段确认、历史分页、SSE 及报告下载样例。
 
@@ -27,7 +27,7 @@
 - `apps/web/DESIGN.md` 经团队评审冻结；
 - `apps/web` 可通过路由浏览空态/Mock 壳层，`npm run build` 通过。
 
-设计规范初版已纳入工作台，团队评审待完成。MSW 演示和契约生成的验证方法见[开发指南](../development.md#前端-m0-演示与契约生成)。
+深色工作台的设计见 [DESIGN.md](../../apps/web/DESIGN.md)，MSW 演示和契约生成的验证方法见[开发指南](../development.md#前端-m0-演示与契约生成)。
 
 ---
 

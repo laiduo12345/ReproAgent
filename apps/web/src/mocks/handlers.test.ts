@@ -47,14 +47,15 @@ describe("M0 OpenAPI mock contract", () => {
   });
 
   it("creates a task, sends text, and keeps the message reference in history", async () => {
-    const task = await read<Schema["TaskDetail"]>(post("/tasks", { prompt: "保留空值" }), 201);
+    const prompt = "保留空值\n运行环境：pandas 2.2.3";
+    const task = await read<Schema["TaskDetail"]>(post("/tasks", { prompt }), 201);
     const path = `/tasks/${task.id}`;
     expect(task).toMatchObject({ status: "CREATED", title: "保留空值", revision: 0 });
     expect(await get(`${path}/progress`)).toBeNull();
     expect((await fetch(`${base}${path}/goal`)).status).toBe(404);
     expect((await post(`${path}/messages`, { text: "" })).status).toBe(422);
     const message = await read<Schema["TaskMessage"]>(post(`${path}/messages`, { text: "新增样本" }), 201);
-    expect(await get(`${path}/messages`)).toMatchObject([{ text: "保留空值" }, message]);
+    expect(await get(`${path}/messages`)).toMatchObject([{ text: prompt }, message]);
     expect((await get<Schema["EventPage"]>(`${path}/events`)).items.at(-1)).toMatchObject({
       type: "message.added", payload: { message_id: message.message_id },
     });

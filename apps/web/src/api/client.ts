@@ -46,11 +46,12 @@ async function download(path: string, fallbackName: string) {
 export const api = {
   health: () => request<Schema["HealthResponse"]>("/api/health"),
   dashboard: () => request<Schema["DashboardSummary"]>("/api/dashboard/summary"),
-  tasks: (search: string, status: TaskStatus | "") => {
+  tasks: (search = "", status: TaskStatus | "" = "") => {
     const params = new URLSearchParams();
     if (search.trim()) params.set("search", search.trim());
     if (status) params.set("status", status);
-    return request<Schema["TaskSummary"][]>(`/api/tasks?${params}`);
+    const query = params.toString();
+    return request<Schema["TaskSummary"][]>(query ? `/api/tasks?${query}` : "/api/tasks");
   },
   createTask: (body: Schema["TaskCreateRequest"]) =>
     request<Schema["TaskDetail"]>("/api/tasks", post(body)),

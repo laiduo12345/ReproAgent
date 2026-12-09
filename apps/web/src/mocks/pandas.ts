@@ -69,14 +69,30 @@ export function samplePlan(id: string): Schema["PlanDraft"] {
         locator: "dtype",
         retrieved_at: createdAt,
       },
+      {
+        evidence_id: "nullable-int64",
+        source_url: "https://pandas.pydata.org/docs/user_guide/integer_na.html",
+        excerpt: "样例引用：Int64Dtype 使用 pandas.NA 表达缺失的整数值。",
+        locator: "Nullable integer",
+        retrieved_at: createdAt,
+      },
     ],
-    candidates: [{
-      candidate_id: "read-int64",
-      title: "在读取 CSV 时指定 nullable Int64",
-      evidence_ids: ["pandas-read-csv"],
-      steps: ["设置 dtype={id: Int64}，复查整数与缺失值。"],
-      prerequisites: ["样本中的非空 ID 是有效整数。"],
-    }],
+    candidates: [
+      {
+        candidate_id: "read-int64",
+        title: "读取 CSV 时指定 nullable Int64",
+        evidence_ids: ["pandas-read-csv", "nullable-int64"],
+        steps: ['df = pd.read_csv(path, dtype={"id": "Int64"})'],
+        prerequisites: ["样本中的非空 ID 是有效整数。"],
+      },
+      {
+        candidate_id: "read-int64-dtype",
+        title: "使用 Int64Dtype 对象声明列类型",
+        evidence_ids: ["pandas-read-csv", "nullable-int64"],
+        steps: ['df = pd.read_csv(path, dtype={"id": pd.Int64Dtype()})'],
+        prerequisites: ["适用于用代码构造 dtype 映射的读取入口。"],
+      },
+    ],
     verification_oracle: {
       files: [],
       failure_assertions: ["默认读取后 id.dtype 为 float64。"],
@@ -127,12 +143,15 @@ export function sampleReport(runId: string): Schema["ReportResponse"] {
       environment_setup: { status: "PASSED", assertions: [], artifacts: [] },
       baseline_reproduction: {
         status: "PASSED",
-        assertions: [{ assertion_id: "baseline-dtype", expected: "float64", observed: "float64", passed: true }],
+        assertions: [{ assertion_id: "id-dtype", expected: "float64", observed: "float64", passed: true }],
         artifacts: [],
       },
       fix_verification: {
         status: "PASSED",
-        assertions: [{ assertion_id: "int64-and-missing", expected: "Int64；保留缺失值", observed: "Int64；缺失位置相同", passed: true }],
+        assertions: [
+          { assertion_id: "id-dtype", expected: "Int64", observed: "Int64", passed: true },
+          { assertion_id: "missing-ids", expected: "保留缺失值", observed: "缺失位置相同", passed: true },
+        ],
         artifacts: [],
       },
     },
