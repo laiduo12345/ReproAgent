@@ -8,6 +8,8 @@ Web 使用 React Router、TanStack Query、Zustand 和 Tailwind CSS v4，提供�
 
 `backend/src/reproagent/infrastructure/sandbox/` 提供独立的 Docker 沙箱 PoC，通过本地 Docker CLI 验证隔离执行、文件补丁导出和容器回收。正式的 `DockerSandboxProvider` 仍在规划中。
 
+控制平面在两次确认事务中分别入队研究和执行作业。独立 Worker 进程通过 SQLite 租约领取作业，后台线程续租，完成时在同一事务更新任务、作业、运行结果与相关事件。Worker 通过领域端口调用 Agent、沙箱、验证器、报告生成器及复现包打包器。当前命令行入口装配离线 Stub。启动与验证方式见[开发指南](development.md#启动离线-worker)。
+
 ## 规划中的模块
 
 课程设计以单机部署为目标。用户确认复现目标后，后台任务整理技术讨论中的候选修复、在隔离容器中复现和测试，并输出验证报告和复现包。
@@ -20,7 +22,6 @@ Web 使用 React Router、TanStack Query、Zustand 和 Tailwind CSS v4，提供�
 | `backend/src/reproagent/domain/` | 定义任务状态、实验模型和验收标准 |
 | `backend/src/reproagent/application/` | 编排研究、实验、验证和报告 |
 | `backend/src/reproagent/infrastructure/` | 适配 SQLite、本地工件、Docker、Codex App Server 和 MCP |
-| `backend/src/reproagent/worker/` | 作为独立进程消费任务并执行实验 |
 | `backend/src/reproagent/supervisor/` | 作为独立进程监控资源并回收超时实验 |
 
 四部分详细职责边界与跨模块接口契约见[架构分工与模块契约](work-division-and-contracts.md)；完整设计依据见[Assignment 2 系统设计](reference/assignment2/assignment2.md)与[ReproAgent SRS](reference/srs/ReproAgent_SRS.pdf)。

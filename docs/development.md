@@ -64,6 +64,19 @@ uv run --locked python -m reproagent.infrastructure.storage migrate
 
 SQLite 离线验收使用临时目录。可在 `backend/` 运行 `uv run --locked python -m unittest discover -s tests -p test_sqlite_storage.py`，验证初始化、从 v1 升级及保留已有数据。运行 `uv run --locked python -m unittest discover -s tests -p test_task_orchestration.py`，验证两阶段确认、并发修订冲突和入队失败回滚。
 
+## 启动离线 Worker
+
+在独立终端从仓库根目录启动 Worker。
+
+```sh
+cd backend
+uv run --locked python -m reproagent.worker --mode stub
+```
+
+Worker 启动时会应用 SQLite 迁移，默认与控制平面使用仓库的 `var/reproagent.sqlite3`。使用 `--db-path` 可指定隔离数据库，工件写入同目录的 `artifacts/`。加 `--once` 可消费至多一个作业后退出，否则 Worker 持续轮询队列。使用 Ctrl+C 停止。
+
+目标确认后，Worker 消费研究作业并发布待确认方案。方案确认后，Worker 依次运行模拟基线、候选执行、验证与报告打包。Stub 模式无需模型、网络或 Docker，报告裁决为 `INCONCLUSIVE`。在 `backend/` 运行 `uv run --locked python -m unittest discover -s tests -p test_worker.py -v` 可验证两阶段确认、SQLite 租约与独立 Worker 进程的完整流程。测试通过任务仓储和编排器提交两次确认。
+
 ## Agent 接入原型
 
 在 `backend/` 安装锁定依赖后，可以运行以下离线单测。

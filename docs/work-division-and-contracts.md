@@ -118,6 +118,8 @@ flowchart LR
 - [TaskOrchestrator](../backend/src/reproagent/application/orchestrator.py) 的按钮和对话确认共用版本校验。#14 和 #17 接入后，对话消息可附带前端显示的审阅上下文（`reviewed_goal` 含 `reviewed` 与 `expected_revision`）。Part 3 的 `ClarificationResult.confirms_goal` 只标记明确确认原目标的用户消息，版本和修订号取自发送消息时捕获的审阅上下文。版本、摘要或修订号变化返回 `stale_confirmation`，阶段或候选选择冲突返回 `confirmation_conflict`，缺少资源返回 `not_found`。
 - 方案确认一次提交已审阅草稿的版本号、摘要及选择。后端按已确认的目标校验草稿，冻结已审阅的 Oracle 引用及正式方案包。`Confirmation` 绑定正式版本的任务、类型、对象 ID、版本号与摘要。
 - [TaskRepository.commit_transition](../backend/src/reproagent/infrastructure/storage/task_repository.py) 在同一 SQLite 事务写入已确认版本、`Confirmation`、递增的任务修订号和首条 `QUEUED` 作业。Worker 按 `jobs.kind` 分派。`research` 从载荷 `goal_version` 读取准确的 `VersionRef`。`execute` 从载荷 `package_version` 读取准确的 `VersionRef`，并使用同事务创建的 `run_id`。两类作业的 `operation_id` 均为作业类型、冒号与正式版本摘要的拼接。发布审阅草稿也递增修订号，确认只读取当前持久化的草稿。
+- Worker 持有有效租约时才能写入作业结果。方案草稿或任务终态、运行结果与对应的 `plan.updated`、`report.ready`、`task.status_changed` 事件和作业终态在同一 SQLite 事务提交，实验工件通过 ArtifactStore 提前发布。研究作业没有 `run_id`，调用 `ResearchRunner` 时以 `job_id` 作为上下文关联标识。
+- Worker 仅领取 `QUEUED` 作业。进程异常退出留下的过期租约由后续 Supervisor 和恢复流程处理。
 - 破坏性字段变更须独立提交 PR，并由至少 1 名下游模块成员 Review 后合并。
 
 ---

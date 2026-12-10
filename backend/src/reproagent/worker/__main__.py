@@ -1,0 +1,57 @@
+
+"""Start a standalone SQLite worker with the offline adapters."""
+
+import argparse
+import asyncio
+import logging
+from pathlib import Path
+
+from reproagent.infrastructure.storage import EventRepository, LocalArtifactStore, migrate
+from reproagent.infrastructure.storage.database import resolve_database_path
+from reproagent.infrastructure.storage.jobs import JobRepository
+from reproagent.infrastructure.storage.task_repository import TaskRepository
+
+from .service import Worker
+from .stubs import FakeAgentRunner, FakeReportPublisher, FakeSandbox, FakeVerifier
+from .workflow import Workflow
+
+
+async def _run(worker: Worker, *, once: bool) -> None:
+    if once:
+        await worker.run_once()
+        return
+    while True:
+        if not await worker.run_once():
+            await asyncio.sleep(0.5)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(prog="python -m reproagent.worker")
+    parser.add_argument("--db-path", type=Path, help="override the SQLite database file")
+    parser.add_argument("--mode", choices=("stub",), default="stub", help="adapter mode (default: stub)")
+    parser.add_argument("--once", action="store_true", help="process at most one job and exit")
+    args = parser.parse_args()
+
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    database = resolve_database_path(args.db_path)
+    migrate(database)
+    artifacts = LocalArtifactStore(database)
+    sandbox = FakeSandbox()
+    agent = FakeAgentRunner(artifacts, sandbox)
+    reports = FakeReportPublisher(artifacts)
+    worker = Worker(
+        JobRepository(database), TaskRepository(database), EventRepository(database),
+        Workflow(
+            research=agent, execution=agent, sandbox=sandbox, verification=FakeVerifier(sandbox),
+            reports=reports, packager=reports,
+        ),
+    )
+    logging.info("Worker started in %s mode using %s", args.mode, database)
+    try:
+        asyncio.run(_run(worker, once=args.once))
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()
