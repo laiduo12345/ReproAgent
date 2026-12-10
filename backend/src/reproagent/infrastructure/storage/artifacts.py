@@ -1,0 +1,158 @@
+"""Publish complete local artifact files and index them in SQLite."""
+
+import asyncio
+import os
+import sqlite3
+from collections.abc import AsyncIterable, AsyncIterator, Iterator
+from contextlib import closing
+from hashlib import sha256
+from itertools import islice
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+from time import time_ns
+from typing import BinaryIO, Literal
+from uuid import uuid4
+
+from reproagent.domain.models import ArtifactRef
+from reproagent.domain.ports import ArtifactIntegrityError, ArtifactNotFound
+
+from .database import connect, resolve_database_path
+
+_CHUNK_SIZE = 64 * 1024
+
+
+def _chunks(source: BinaryIO) -> Iterator[bytes]:
+    return iter(lambda: source.read(_CHUNK_SIZE), b"")
+
+
+class LocalArtifactStore:
+    def __init__(self, database: str | Path | None = None) -> None:
+        self._database = resolve_database_path(database)
+        self._root = self._database.parent
+        self._temporary_dir = self._root / "tmp"
+        self._artifact_dir = self._root / "artifacts"
+
+    async def publish(self, data: AsyncIterable[bytes], *, media_type: str) -> ArtifactRef:
+        """Index an artifact only after the file has been fully written and renamed."""
+
+        self._temporary_dir.mkdir(parents=True, exist_ok=True)
+        self._artifact_dir.mkdir(parents=True, exist_ok=True)
+        artifact_id = uuid4().hex
+        digest = sha256()
+        size = 0
+
+        temporary = NamedTemporaryFile(dir=self._temporary_dir, suffix=".part", delete=False)
+        temporary_path = Path(temporary.name)
+        try:
+            with temporary:
+                async for chunk in data:
+                    temporary.write(chunk)
+                    digest.update(chunk)
+                    size += len(chunk)
+                temporary.flush()
+                os.fsync(temporary.fileno())
+
+            ref = ArtifactRef(artifact_id=artifact_id, sha256=digest.hexdigest(), size_bytes=size)
+            final_path = self._artifact_dir / artifact_id
+            os.replace(temporary_path, final_path)
+            self._commit_index(ref, final_path, media_type)
+            return ref
+        finally:
+            temporary_path.unlink(missing_ok=True)
+
+    def _commit_index(self, ref: ArtifactRef, path: Path, media_type: str) -> None:
+        commit_attempted = False
+        try:
+            with closing(connect(self._database)) as db:
+                db.execute("BEGIN")
+                db.execute("""
+                    INSERT INTO artifacts
+                        (artifact_id, sha256, size_bytes, media_type, relative_path, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                """, (
+                    ref.artifact_id, ref.sha256, ref.size_bytes, media_type,
+                    path.relative_to(self._root).as_posix(), time_ns() // 1_000_000,
+                ))
+                commit_attempted = True
+                db.execute("COMMIT")
+        except BaseException:
+            if not commit_attempted or self._index_is_absent(ref.artifact_id):
+                path.unlink(missing_ok=True)
+            raise
+
+    def _index_is_absent(self, artifact_id: str) -> bool:
+        # A failed or interrupted commit can have become visible. Preserve the file if unsure.
+        try:
+            with closing(connect(self._database)) as db:
+                return db.execute(
+                    "SELECT 1 FROM artifacts WHERE artifact_id = ?", (artifact_id,)
+                ).fetchone() is None
+        except sqlite3.Error:
+            return False
+
+    async def stat(self, artifact_id: str) -> ArtifactRef:
+        ref, _ = await asyncio.to_thread(self._lookup, artifact_id)
+        return ref
+
+    async def verify_integrity(self, artifact_id: str) -> ArtifactRef:
+        return await asyncio.to_thread(self._verify_integrity, artifact_id)
+
+    def _verify_integrity(self, artifact_id: str) -> ArtifactRef:
+        ref, relative_path = self._lookup(artifact_id)
+        digest = sha256()
+        size = 0
+        with self._open(artifact_id, relative_path) as source:
+            for chunk in _chunks(source):
+                digest.update(chunk)
+                size += len(chunk)
+        if size != ref.size_bytes or digest.hexdigest() != ref.sha256:
+            raise ArtifactIntegrityError(f"Artifact {artifact_id!r} does not match its index.")
+        return ref
+
+    async def iter_bytes(self, artifact_id: str) -> AsyncIterator[bytes]:
+        _, relative_path = await asyncio.to_thread(self._lookup, artifact_id)
+        with self._open(artifact_id, relative_path) as source:
+            for chunk in _chunks(source):
+                yield chunk
+
+    async def read_slice(
+        self, artifact_id: str, *, start: int, stop: int, unit: Literal["byte", "line"]
+    ) -> bytes:
+        if start < 0 or stop < start:
+            raise ValueError("Expected 0 <= start <= stop.")
+        if unit not in ("byte", "line"):
+            raise ValueError("Slice unit must be 'byte' or 'line'.")
+        return await asyncio.to_thread(self._read_slice, artifact_id, start, stop, unit)
+
+    def _read_slice(
+        self, artifact_id: str, start: int, stop: int, unit: Literal["byte", "line"]
+    ) -> bytes:
+        _, relative_path = self._lookup(artifact_id)
+        with self._open(artifact_id, relative_path) as source:
+            # A file cannot contain more lines than bytes.
+            stop = min(stop, os.fstat(source.fileno()).st_size)
+            if start >= stop:
+                return b""
+            if unit == "byte":
+                source.seek(start)
+                return source.read(stop - start)
+            return b"".join(islice(source, start, stop))
+
+    def _lookup(self, artifact_id: str) -> tuple[ArtifactRef, str]:
+        with closing(connect(self._database)) as db:
+            row = db.execute("""
+                SELECT sha256, size_bytes, relative_path FROM artifacts WHERE artifact_id = ?
+            """, (artifact_id,)).fetchone()
+        if row is None:
+            raise ArtifactNotFound(f"No artifact matches {artifact_id!r}.")
+        digest, size, relative_path = row
+        return ArtifactRef(artifact_id=artifact_id, sha256=digest, size_bytes=size), relative_path
+
+    def _open(self, artifact_id: str, relative_path: str) -> BinaryIO:
+        path = (self._root / relative_path).resolve()
+        if not path.is_relative_to(self._artifact_dir.resolve()):
+            raise ArtifactIntegrityError(f"Artifact {artifact_id!r} has an invalid indexed path.")
+        try:
+            return path.open("rb")
+        except (FileNotFoundError, NotADirectoryError, IsADirectoryError) as error:
+            raise ArtifactIntegrityError(f"Artifact {artifact_id!r} has no readable file.") from error
