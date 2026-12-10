@@ -1,0 +1,598 @@
+"""Non-root Docker implementation of the shared asynchronous SandboxProvider port."""
+
+import asyncio
+from collections.abc import Awaitable, Callable
+from contextlib import closing
+import csv
+from dataclasses import dataclass, field
+import hashlib
+import io
+import json
+import logging
+from pathlib import Path
+import re
+import shutil
+import sqlite3
+import tempfile
+from time import monotonic, time_ns
+from uuid import uuid4
+
+from packaging.requirements import InvalidRequirement, Requirement
+from pydantic import TypeAdapter, ValidationError
+
+from reproagent.domain.enums import SandboxStatus
+from reproagent.domain.models import ArtifactRef, EnvironmentSpec, ExecutionScope, WorkspacePath
+from reproagent.domain.ports import (
+    ArtifactIntegrityError, ArtifactStore, CommandOutput, CommandResult, SandboxError, SandboxTimeout, SandboxUsage,
+)
+from reproagent.infrastructure.storage.database import connect
+
+from .docker_client import DockerClient
+from .git_workspace import diff, patch_edits
+from .preflight import EnvironmentUnsupported, HostPreflightChecker
+
+
+LABEL = "io.reproagent.sandbox"
+WORKSPACE = "/workspace"
+ORACLE = "/oracle"
+PYTHON = "/usr/local/bin/python"
+WORKSPACE_LIMIT = 16 * 1024**2
+ARCHIVE_LIMIT = 24 * 1024**2
+HELPER = Path(__file__).with_name("_workspace.py").read_text(encoding="utf-8")
+PATH_TYPE = TypeAdapter(WorkspacePath)
+TERMINAL = {SandboxStatus.STOPPED, SandboxStatus.EXPIRED, SandboxStatus.DESTROYED}
+LOG = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class SandboxOwner:
+    """Bind optional SQLite lifecycle recording to a Worker task/run/job."""
+
+    database: Path
+    task_id: str
+    run_id: str | None = None
+    job_id: str | None = None
+
+
+@dataclass
+class Sandbox:
+    id: str
+    spec: EnvironmentSpec
+    scope: ExecutionScope
+    image: str
+    expires_at: int
+    oracle_dir: Path
+    wheels: Path | None
+    baseline: bytes = b""
+    status: SandboxStatus = SandboxStatus.CREATING
+    provider_ref: str | None = None
+    expiration: asyncio.Task | None = None
+    lifecycle: asyncio.Lock = field(default_factory=asyncio.Lock)
+    operations: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+    @property
+    def name(self) -> str:
+        return f"reproagent-sandbox-{self.id}"
+
+
+@dataclass(frozen=True)
+class Snapshot:
+    spec: EnvironmentSpec
+    image: str
+    archive: bytes
+
+
+def now_ms() -> int:
+    return time_ns() // 1_000_000
+
+
+def workspace_path(path: str, *, allow_root: bool = False) -> str:
+    try:
+        PATH_TYPE.validate_python(path)
+    except ValidationError as error:
+        raise SandboxError("Expected a normalized workspace-relative path.") from error
+    if (path == "." and not allow_root) or any(
+        part.lower() in {".git", "__pycache__"} for part in path.split("/")
+    ):
+        raise SandboxError("Reserved workspace path.")
+    return path
+
+
+def registry(image: str) -> str:
+    if image.startswith("-") or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9./:_@-]*", image):
+        raise EnvironmentUnsupported("Invalid Docker image reference.")
+    first, separator, _ = image.partition("/")
+    return first if separator and ("." in first or ":" in first or first == "localhost") else "docker.io"
+
+
+def readonly_mount(source: Path, target: str) -> str:
+    output = io.StringIO()
+    csv.writer(output, lineterminator="\n").writerow(
+        ("type=bind", f"source={source}", f"target={target}", "readonly", "bind-recursive=disabled")
+    )
+    return output.getvalue().removesuffix("\n")
+
+
+def wheel_requirements(dependencies: tuple[str, ...]) -> tuple[str, ...]:
+    requirements = []
+    for dependency in dependencies:
+        try:
+            requirement = Requirement(dependency)
+        except InvalidRequirement as error:
+            raise EnvironmentUnsupported("Expected a package requirement for offline installation.") from error
+        if requirement.url or requirement.marker:
+            raise EnvironmentUnsupported("Offline packages must use requirements without URLs or markers.")
+        requirements.append(str(requirement))
+    return tuple(requirements)
+
+
+class DockerSandboxProvider:
+    def __init__(
+        self, *, artifacts: ArtifactStore | None = None, owner: SandboxOwner | None = None,
+        wheelhouse: Path | None = None, state_dir: Path | None = None,
+        docker_executable: str | None = None, output_limit: int = 64 * 1024,
+    ) -> None:
+        if output_limit <= 0:
+            raise ValueError("output_limit must be positive.")
+        self._temporary = tempfile.TemporaryDirectory(prefix="reproagent-sandbox-", dir=state_dir)
+        self._root = Path(self._temporary.name).resolve()
+        self._docker = DockerClient(self._root, docker_executable)
+        self.preflight = HostPreflightChecker(self._docker, self._root)
+        self._artifacts = artifacts
+        self._owner = owner
+        self._wheelhouse = wheelhouse.resolve() if wheelhouse else None
+        self._frozen_wheels: Path | None = None
+        self._wheel_lock = asyncio.Lock()
+        self._output_limit = output_limit
+        self._sandboxes: dict[str, Sandbox] = {}
+        self._snapshots: dict[str, Snapshot] = {}
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        await self.aclose()
+
+    async def aclose(self) -> None:
+        errors = []
+        for sandbox_id in list(self._sandboxes):
+            try:
+                await self.destroy(sandbox_id)
+            except (SandboxError, TimeoutError) as error:
+                errors.append(error)
+        if errors:
+            raise ExceptionGroup("Could not clean up Docker sandboxes.", errors)
+        self._snapshots.clear()
+        self._temporary.cleanup()
+
+    def release_snapshot(self, snapshot_id: str) -> None:
+        self._snapshots.pop(snapshot_id, None)
+
+    def _sandbox(self, sandbox_id: str) -> Sandbox:
+        try:
+            return self._sandboxes[sandbox_id]
+        except KeyError:
+            raise SandboxError("Unknown or destroyed sandbox.") from None
+
+    def _persist(self, sandbox: Sandbox, creating: bool) -> None:
+        owner = self._owner
+        if owner is None:
+            return
+        with closing(connect(owner.database)) as database:
+            timestamp = now_ms()
+            if creating:
+                quota = json.dumps({
+                    "cpu_millicores": sandbox.spec.cpu_millicores,
+                    "memory_bytes": sandbox.spec.memory_bytes, "pids": 32,
+                })
+                database.execute(
+                    """INSERT INTO sandboxes (
+                        sandbox_id, task_id, run_id, job_id, status, quota, ttl_expires_at, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (sandbox.id, owner.task_id, owner.run_id, owner.job_id, sandbox.status,
+                     quota, sandbox.expires_at, timestamp, timestamp),
+                )
+            else:
+                database.execute(
+                    "UPDATE sandboxes SET status = ?, provider_ref = ?, updated_at = ? WHERE sandbox_id = ?",
+                    (sandbox.status, sandbox.provider_ref, timestamp, sandbox.id),
+                )
+
+    async def _transition(self, sandbox: Sandbox, status: SandboxStatus, *, creating: bool = False) -> None:
+        sandbox.status = status
+        if self._owner is not None:
+            try:
+                await asyncio.to_thread(self._persist, sandbox, creating)
+            except sqlite3.Error as error:
+                raise SandboxError(f"Cannot record sandbox lifecycle status {status} in SQLite.") from error
+
+    async def _image(self, environment: EnvironmentSpec, scope: ExecutionScope) -> str:
+        image = environment.base_image
+        host = registry(image)
+        inspect_args = ("image", "inspect", "--format", "{{json .}}", image)
+        inspect = await self._docker.run(*inspect_args, check=False)
+        if inspect.code:
+            if host not in scope.setup_network_hosts:
+                raise EnvironmentUnsupported(
+                    f"The image is not cached and pulling from {host} is not authorized."
+                )
+            try:
+                await self._docker.run("pull", image, timeout=300)
+                inspect = await self._docker.run(*inspect_args)
+            except (SandboxError, TimeoutError) as error:
+                raise EnvironmentUnsupported(f"Cannot prepare the Docker image: {error}") from error
+        metadata = json.loads(inspect.stdout)
+        if metadata["Os"] != "linux" or metadata["Config"].get("Volumes"):
+            raise EnvironmentUnsupported("Use a Linux Python image without predeclared writable volumes.")
+        image_id = metadata["Id"]
+        if not re.fullmatch(r"sha256:[a-f0-9]{64}", image_id):
+            raise EnvironmentUnsupported("Docker did not resolve the base image to a local digest.")
+        return image_id
+
+    async def create(self, environment: EnvironmentSpec, scope: ExecutionScope, *, ttl_ms: int) -> str:
+        await self.preflight.check(environment)
+        image = await self._image(environment, scope)
+        return await self._create(environment, scope, ttl_ms, image, b"")
+
+    def _copy_wheels(self) -> Path:
+        source = self._wheelhouse
+        files = list(source.iterdir()) if source is not None and source.is_dir() else []
+        if not files or any(
+            entry.is_symlink() or not entry.is_file() or entry.suffix != ".whl" for entry in files
+        ):
+            raise EnvironmentUnsupported("Offline dependencies require a dedicated directory of wheel files.")
+        if sum(entry.stat().st_size for entry in files) > 256 * 1024**2:
+            raise EnvironmentUnsupported("The dedicated wheel directory exceeds 256 MiB.")
+        target = self._root / "wheels"
+        target.mkdir(mode=0o755)
+        try:
+            for entry in files:
+                copied = target / entry.name
+                shutil.copyfile(entry, copied)
+                copied.chmod(0o444)
+        except OSError as error:
+            shutil.rmtree(target)
+            raise EnvironmentUnsupported("Cannot copy the offline wheel files.") from error
+        return target
+
+    async def _create(
+        self, environment: EnvironmentSpec, scope: ExecutionScope, ttl_ms: int, image: str, baseline: bytes,
+    ) -> str:
+        if ttl_ms < 1:
+            raise SandboxError("Sandbox TTL must be positive.")
+        requirements = wheel_requirements(environment.dependencies)
+        wheels = None
+        if requirements:
+            async with self._wheel_lock:
+                if self._frozen_wheels is None:
+                    self._frozen_wheels = await asyncio.to_thread(self._copy_wheels)
+                wheels = self._frozen_wheels
+        sandbox_id = uuid4().hex
+        oracle_dir = self._root / sandbox_id
+        oracle_dir.mkdir(mode=0o755)
+        sandbox = Sandbox(
+            sandbox_id, environment, scope, image, now_ms() + ttl_ms,
+            oracle_dir, wheels, baseline,
+        )
+        self._sandboxes[sandbox_id] = sandbox
+        recorded = False
+        try:
+            await self._transition(sandbox, SandboxStatus.CREATING, creating=True)
+            recorded = True
+            args = [
+                "create", "--name", sandbox.name, "--label", f"{LABEL}={sandbox_id}",
+                "--label", f"{LABEL}.expires-at={sandbox.expires_at}", "--pull=never",
+                "--user=10001:10001", "--cap-drop=ALL", "--security-opt=no-new-privileges",
+                "--network=none", "--ipc=private", "--shm-size=8m", "--cgroupns=private", "--read-only",
+                "--pids-limit=32", "--memory", str(environment.memory_bytes),
+                "--memory-swap", str(environment.memory_bytes),
+                "--cpus", f"{environment.cpu_millicores / 1000:.3f}",
+                "--tmpfs", "/workspace:rw,noexec,nosuid,nodev,size=16m,uid=10001,gid=10001,mode=0700",
+                "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777",
+                "--mount", readonly_mount(oracle_dir, ORACLE),
+                "--workdir", WORKSPACE, "--restart=no", "--entrypoint", PYTHON,
+            ]
+            if sandbox.wheels:
+                args.extend([
+                    "--mount", readonly_mount(sandbox.wheels, "/wheels"),
+                    "--tmpfs", "/deps:rw,exec,nosuid,nodev,size=192m,uid=10001,gid=10001,mode=0700",
+                ])
+            result = await self._docker.run(*args, image, "-I", "-c", "import time; time.sleep(2147483647)")
+            sandbox.provider_ref = result.stdout.decode().strip()
+            await self._transition(sandbox, SandboxStatus.READY)
+            sandbox.expiration = asyncio.create_task(self._expire_at_deadline(sandbox))
+            return sandbox_id
+        except BaseException as error:
+            try:
+                if recorded:
+                    await self.destroy(sandbox_id)
+                else:
+                    self._sandboxes.pop(sandbox_id)
+                    oracle_dir.rmdir()
+            except Exception as cleanup:
+                error.add_note(f"Cleanup of {sandbox.name} failed: {cleanup}")
+            raise
+
+    async def _inspect_state(self, sandbox: Sandbox) -> str | None:
+        result = await self._docker.run(
+            "container", "inspect", "--format", "{{.State.Status}}", sandbox.name, check=False,
+        )
+        if result.code:
+            detail = result.stderr.decode(errors="replace").strip()
+            if "No such container" in detail or "No such object" in detail:
+                return None
+            raise SandboxError(f"Cannot inspect sandbox: {detail}")
+        return result.stdout.decode().strip()
+
+    async def _stop(self, sandbox: Sandbox, status: SandboxStatus) -> None:
+        actual = await self._inspect_state(sandbox)
+        if actual in {"running", "restarting", "paused"}:
+            await self._docker.run("stop", "--timeout=0", sandbox.name)
+        await self._transition(sandbox, status)
+
+    async def _expire(self, sandbox: Sandbox) -> None:
+        if sandbox.status in {SandboxStatus.READY, SandboxStatus.ACTIVE} and now_ms() >= sandbox.expires_at:
+            await self._stop(sandbox, SandboxStatus.EXPIRED)
+
+    async def _expire_at_deadline(self, sandbox: Sandbox) -> None:
+        try:
+            while now_ms() < sandbox.expires_at:
+                await asyncio.sleep((sandbox.expires_at - now_ms()) / 1000)
+            async with sandbox.lifecycle:
+                await self._expire(sandbox)
+        except Exception:
+            LOG.exception("Failed to expire Docker sandbox %s", sandbox.id)
+
+    async def status(self, sandbox_id: str) -> SandboxStatus:
+        sandbox = self._sandboxes.get(sandbox_id)
+        if sandbox is None:
+            return SandboxStatus.DESTROYED
+        async with sandbox.lifecycle:
+            await self._expire(sandbox)
+            if sandbox.status is SandboxStatus.ACTIVE and await self._inspect_state(sandbox) != "running":
+                await self._transition(sandbox, SandboxStatus.STOPPED)
+            return sandbox.status
+
+    async def disable_network(self, sandbox_id: str) -> None:
+        sandbox = self._sandbox(sandbox_id)
+        async with sandbox.lifecycle:
+            await self._expire(sandbox)
+            if sandbox.status in TERMINAL:
+                raise SandboxError("Sandbox is no longer available.")
+            # Only the control plane may pull an approved image. Workload networking is always none.
+            mode = await self._docker.run(
+                "inspect", "--format", "{{.HostConfig.NetworkMode}}", sandbox.name,
+            )
+            if mode.stdout.strip() != b"none":
+                raise SandboxError("Docker sandbox is not isolated from the network.")
+
+    async def _activate(self, sandbox: Sandbox) -> None:
+        async with sandbox.lifecycle:
+            await self._expire(sandbox)
+            if sandbox.status is SandboxStatus.ACTIVE:
+                return
+            if sandbox.status is not SandboxStatus.READY:
+                raise SandboxError(f"Sandbox is {sandbox.status}.")
+            try:
+                async with asyncio.timeout(max(0, sandbox.expires_at - now_ms()) / 1000):
+                    await self._prepare(sandbox)
+                await self._transition(sandbox, SandboxStatus.ACTIVE)
+                await self._expire(sandbox)
+                if sandbox.status is SandboxStatus.EXPIRED:
+                    raise SandboxError("Sandbox expired during preparation.")
+            except BaseException as error:
+                if sandbox.status not in TERMINAL:
+                    try:
+                        target = SandboxStatus.EXPIRED if now_ms() >= sandbox.expires_at else SandboxStatus.STOPPED
+                        await self._stop(sandbox, target)
+                    except Exception as cleanup:
+                        error.add_note(f"Cleanup of {sandbox.name} failed: {cleanup}")
+                if isinstance(error, TimeoutError):
+                    raise SandboxTimeout("Sandbox setup exceeded its deadline.") from error
+                raise
+
+    async def _prepare(self, sandbox: Sandbox) -> None:
+        await self._docker.run("start", sandbox.name)
+        if sandbox.spec.python_version:
+            actual = await self._docker.run("exec", sandbox.name, PYTHON, "--version")
+            declared = sandbox.spec.python_version
+            version = actual.stdout.decode().strip().removeprefix("Python ")
+            if version != declared and not version.startswith(declared + "."):
+                raise EnvironmentUnsupported(f"Image Python {version} does not match {declared}.")
+        if sandbox.wheels:
+            try:
+                await self._docker.run(
+                    "exec", sandbox.name, PYTHON, "-I", "-m", "venv", "--without-pip", "/deps",
+                )
+                await self._docker.run(
+                    "exec", sandbox.name, PYTHON, "-I", "-m", "pip", "--isolated",
+                    "--disable-pip-version-check", "--python", "/deps/bin/python", "install",
+                    "--no-index", "--no-cache-dir", "--only-binary=:all:", "--find-links=/wheels",
+                    *wheel_requirements(sandbox.spec.dependencies), timeout=120,
+                )
+            except SandboxError as error:
+                raise EnvironmentUnsupported(f"Cannot prepare the offline Python dependencies: {error}") from error
+        if sandbox.baseline:
+            await self._helper(sandbox, "restore", data=sandbox.baseline)
+
+    async def _helper(self, sandbox: Sandbox, *args: str, data: bytes | None = None, **kwargs):
+        interactive = ("-i",) if data is not None else ()
+        return await self._docker.run(
+            "exec", *interactive, sandbox.name, PYTHON, "-I", "-B", "-c", HELPER, *args,
+            data=data, **kwargs,
+        )
+
+    async def exec_cmd(
+        self, sandbox_id: str, argv: tuple[str, ...], *, timeout_ms: int,
+        cwd: str = ".", on_output: Callable[[CommandOutput], Awaitable[None]] | None = None,
+    ) -> CommandResult:
+        path = workspace_path(cwd, allow_root=True)
+        if not argv or timeout_ms <= 0:
+            raise SandboxError("A command and a positive timeout are required.")
+        sandbox = self._sandbox(sandbox_id)
+        async with sandbox.operations:
+            await self._activate(sandbox)
+            started = monotonic()
+            remaining = max(0, sandbox.expires_at - now_ms())
+            path_env = ("/deps/bin:" if sandbox.wheels else "") + "/usr/local/bin:/usr/bin:/bin"
+            try:
+                result = await self._docker.run(
+                    "exec", "--env", f"PATH={path_env}", sandbox.name, PYTHON,
+                    "-I", "-B", "-c", HELPER, "exec", path, *argv,
+                    timeout=min(timeout_ms, remaining) / 1000,
+                    on_output=on_output, limit=self._output_limit, check=False,
+                )
+            except BaseException as error:
+                async with sandbox.lifecycle:
+                    target = SandboxStatus.EXPIRED if now_ms() >= sandbox.expires_at else SandboxStatus.STOPPED
+                    if sandbox.status not in TERMINAL:
+                        try:
+                            await self._stop(sandbox, target)
+                        except (SandboxError, TimeoutError) as cleanup:
+                            raise SandboxError("Failed to stop the interrupted sandbox command.") from cleanup
+                if isinstance(error, TimeoutError):
+                    raise SandboxTimeout("Sandbox command exceeded its deadline and the container was stopped.") from error
+                raise
+            if sandbox.status is SandboxStatus.EXPIRED:
+                raise SandboxTimeout("Sandbox expired while the command was running.")
+            return CommandResult(
+                exit_code=result.code, elapsed_ms=round((monotonic() - started) * 1000),
+                stdout=result.stdout, stderr=result.stderr, truncated=result.truncated,
+            )
+
+    def _writable(self, sandbox: Sandbox, path: str) -> None:
+        workspace_path(path)
+        if not any(
+            root == "." or path == root or path.startswith(root + "/") for root in sandbox.scope.writable_paths
+        ):
+            raise SandboxError("Path is outside the authorized writable scope.")
+
+    async def read_file(self, sandbox_id: str, path: str, *, start: int, stop: int) -> bytes:
+        path = workspace_path(path)
+        if not 0 <= start <= stop <= start + WORKSPACE_LIMIT:
+            raise SandboxError("Invalid byte range.")
+        sandbox = self._sandbox(sandbox_id)
+        async with sandbox.operations:
+            await self._activate(sandbox)
+            return (await self._helper(sandbox, "read", path, str(start), str(stop), limit=WORKSPACE_LIMIT)).stdout
+
+    async def write_file(self, sandbox_id: str, path: str, content: bytes) -> None:
+        sandbox = self._sandbox(sandbox_id)
+        self._writable(sandbox, path)
+        if len(content) > WORKSPACE_LIMIT:
+            raise SandboxError("File exceeds the workspace limit.")
+        async with sandbox.operations:
+            await self._activate(sandbox)
+            await self._helper(sandbox, "write", path, data=content)
+
+    async def list_files(self, sandbox_id: str, path: str = ".") -> tuple[str, ...]:
+        path = workspace_path(path, allow_root=True)
+        sandbox = self._sandbox(sandbox_id)
+        async with sandbox.operations:
+            await self._activate(sandbox)
+            result = await self._helper(sandbox, "list", path, limit=ARCHIVE_LIMIT)
+            return tuple(json.loads(result.stdout))
+
+    async def _archive(self, sandbox: Sandbox) -> bytes:
+        await self._activate(sandbox)
+        return (await self._helper(sandbox, "snapshot", limit=ARCHIVE_LIMIT)).stdout
+
+    async def snapshot(self, sandbox_id: str) -> str:
+        sandbox = self._sandbox(sandbox_id)
+        async with sandbox.operations:
+            archive = await self._archive(sandbox)
+            snapshot_id = uuid4().hex
+            self._snapshots[snapshot_id] = Snapshot(sandbox.spec, sandbox.image, archive)
+            return snapshot_id
+
+    async def clone(self, snapshot_id: str, scope: ExecutionScope, *, ttl_ms: int) -> str:
+        snapshot = self._snapshots.get(snapshot_id)
+        if snapshot is None:
+            raise SandboxError("Unknown or released sandbox snapshot.")
+        await self.preflight.check(snapshot.spec)
+        return await self._create(snapshot.spec, scope, ttl_ms, snapshot.image, snapshot.archive)
+
+    async def export_diff(self, sandbox_id: str) -> bytes:
+        sandbox = self._sandbox(sandbox_id)
+        async with sandbox.operations:
+            archive = await self._archive(sandbox)
+            return await asyncio.to_thread(diff, self._root, sandbox.baseline, archive)
+
+    async def apply_patch(self, sandbox_id: str, patch: bytes) -> None:
+        sandbox = self._sandbox(sandbox_id)
+        if len(patch) > WORKSPACE_LIMIT:
+            raise SandboxError("Patch exceeds the workspace limit.")
+        async with sandbox.operations:
+            current = await self._archive(sandbox)
+            edits = await asyncio.to_thread(patch_edits, self._root, current, patch)
+            for path in json.loads(edits):
+                self._writable(sandbox, path)
+            try:
+                await self._helper(sandbox, "apply", data=edits)
+            except (SandboxError, TimeoutError, asyncio.CancelledError):
+                # An interrupted write can leave the scratch workspace partly updated.
+                await self.stop(sandbox_id)
+                raise
+
+    async def mount_readonly(self, sandbox_id: str, path: str, artifact: ArtifactRef) -> None:
+        path = workspace_path(path)
+        sandbox = self._sandbox(sandbox_id)
+        async with sandbox.lifecycle:
+            await self._expire(sandbox)
+            if sandbox.status is not SandboxStatus.READY or self._artifacts is None:
+                raise SandboxError("Mount a verified artifact before the sandbox starts.")
+            target = sandbox.oracle_dir / path
+            if target.exists() or artifact.size_bytes > WORKSPACE_LIMIT:
+                raise SandboxError("Duplicate or oversized Oracle mount.")
+            if await self._artifacts.verify_integrity(artifact.artifact_id) != artifact:
+                raise ArtifactIntegrityError("Mounted artifact does not match the expected reference.")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                digest = hashlib.sha256()
+                size = 0
+                with target.open("xb") as output:
+                    async for chunk in self._artifacts.iter_bytes(artifact.artifact_id):
+                        size += len(chunk)
+                        if size > artifact.size_bytes:
+                            raise ArtifactIntegrityError("Mounted artifact exceeded its expected size.")
+                        digest.update(chunk)
+                        output.write(chunk)
+                if size != artifact.size_bytes or digest.hexdigest() != artifact.sha256:
+                    raise ArtifactIntegrityError("Mounted artifact bytes did not match the verified reference.")
+                target.chmod(0o444)
+            except BaseException:
+                target.unlink(missing_ok=True)
+                raise
+
+    async def sample_resources(self, sandbox_id: str) -> SandboxUsage:
+        sandbox = self._sandbox(sandbox_id)
+        if await self.status(sandbox_id) is not SandboxStatus.ACTIVE:
+            return SandboxUsage(cpu_millicores=0, memory_bytes=0)
+        result = await self._helper(sandbox, "sample")
+        cpu, memory = json.loads(result.stdout)
+        return SandboxUsage(cpu_millicores=cpu, memory_bytes=memory)
+
+    async def stop(self, sandbox_id: str) -> None:
+        sandbox = self._sandboxes.get(sandbox_id)
+        if sandbox is None:
+            return
+        async with sandbox.lifecycle:
+            if sandbox.status not in TERMINAL:
+                await self._stop(sandbox, SandboxStatus.STOPPED)
+
+    async def destroy(self, sandbox_id: str) -> None:
+        sandbox = self._sandboxes.get(sandbox_id)
+        if sandbox is None:
+            return
+        async with sandbox.lifecycle:
+            if sandbox_id not in self._sandboxes:
+                return
+            if await self._inspect_state(sandbox) is not None:
+                await self._docker.run("rm", "--force", "--volumes", sandbox.name)
+            if sandbox.expiration is not None:
+                sandbox.expiration.cancel()
+                await asyncio.gather(sandbox.expiration, return_exceptions=True)
+            await self._transition(sandbox, SandboxStatus.DESTROYED)
+            # No experiment can write to the host's Oracle directory.
+            shutil.rmtree(sandbox.oracle_dir)
+            self._sandboxes.pop(sandbox_id, None)

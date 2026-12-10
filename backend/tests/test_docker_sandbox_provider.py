@@ -1,0 +1,257 @@
+"""Contract coverage for the real, local Docker Engine."""
+
+import asyncio
+from contextlib import closing
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+from zipfile import ZipFile
+
+from reproagent.domain.enums import SandboxStatus, VerificationVerdict
+from reproagent.domain.models import EnvironmentSpec, ExecutionScope
+from reproagent.domain.ports import SandboxError, SandboxTimeout
+from reproagent.infrastructure.sandbox.preflight import EnvironmentUnsupported
+from reproagent.infrastructure.sandbox.provider import DockerSandboxProvider, SandboxOwner
+from reproagent.infrastructure.storage.artifacts import LocalArtifactStore
+from reproagent.infrastructure.storage.database import connect, migrate
+
+
+ENVIRONMENT = EnvironmentSpec(
+    base_image="docker.io/library/python:3.12-slim-bookworm",
+    python_version="3.12", cpu_millicores=500, memory_bytes=256 * 1024**2,
+)
+SCOPE = ExecutionScope(writable_paths=(".",))
+
+
+class PreflightTests(unittest.IsolatedAsyncioTestCase):
+    async def test_missing_docker_maps_to_unsupported(self):
+        async with DockerSandboxProvider(docker_executable="/missing/reproagent-docker") as provider:
+            with patch("reproagent.infrastructure.sandbox.preflight.sys.platform", "linux"):
+                with self.assertRaisesRegex(EnvironmentUnsupported, "Docker Engine") as failure:
+                    await provider.create(ENVIRONMENT, SCOPE, ttl_ms=60_000)
+            self.assertEqual(failure.exception.verdict, VerificationVerdict.ENVIRONMENT_UNSUPPORTED)
+
+
+@unittest.skipUnless(
+    sys.platform == "linux" and os.environ.get("REPROAGENT_DOCKER_TESTS") == "1",
+    "Set REPROAGENT_DOCKER_TESTS=1 with the documented Linux Docker environment.",
+)
+class DockerSandboxTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        asyncio.get_running_loop().slow_callback_duration = 1.0
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.database = self.root / "runtime.sqlite3"
+        migrate(self.database)
+        with closing(connect(self.database)) as connection:
+            connection.execute("INSERT INTO tasks (task_id, created_at, updated_at) VALUES ('t1', 0, 0)")
+        self.artifacts = LocalArtifactStore(self.database)
+        self.provider = DockerSandboxProvider(
+            artifacts=self.artifacts, owner=SandboxOwner(self.database, "t1"), output_limit=1024,
+        )
+        self.addAsyncCleanup(self.provider.aclose)
+
+    def stored_state(self, sandbox_id):
+        with closing(connect(self.database)) as connection:
+            return connection.execute(
+                "SELECT status, provider_ref FROM sandboxes WHERE sandbox_id = ?", (sandbox_id,)
+            ).fetchone()
+
+    async def run_python(self, sandbox, code, **kwargs):
+        return await self.provider.exec_cmd(sandbox, ("python", "-I", "-c", code), **kwargs)
+
+    async def test_preflight_rejects_unavailable_resources_and_unapproved_image(self):
+        for environment, message in (
+            (ENVIRONMENT.model_copy(update={"cpu_millicores": 10**9}), "CPU"),
+            (ENVIRONMENT.model_copy(update={"memory_bytes": 10**15}), "memory"),
+        ):
+            with self.assertRaisesRegex(EnvironmentUnsupported, message):
+                await self.provider.create(environment, SCOPE, ttl_ms=60_000)
+        self.provider.preflight.min_disk_bytes = 10**16
+        with self.assertRaisesRegex(EnvironmentUnsupported, "disk"):
+            await self.provider.create(ENVIRONMENT, SCOPE, ttl_ms=60_000)
+        self.provider.preflight.min_disk_bytes = 0
+        unavailable = ENVIRONMENT.model_copy(update={"base_image": "fixtures.invalid/python:absent"})
+        with self.assertRaisesRegex(EnvironmentUnsupported, "not authorized"):
+            await self.provider.create(unavailable, SCOPE, ttl_ms=60_000)
+
+    async def test_lifecycle_isolation_streaming_and_resources(self):
+        real_run = self.provider._docker.run
+
+        async def inspect_creating(*arguments, **kwargs):
+            if arguments[0] == "create":
+                name = arguments[arguments.index("--name") + 1]
+                self.assertEqual(self.stored_state(name.removeprefix("reproagent-sandbox-")), ("CREATING", None))
+            return await real_run(*arguments, **kwargs)
+
+        with patch.object(self.provider._docker, "run", inspect_creating):
+            sandbox = await self.provider.create(ENVIRONMENT, SCOPE, ttl_ms=60_000)
+        self.assertEqual(await self.provider.status(sandbox), SandboxStatus.READY)
+        self.assertEqual(self.stored_state(sandbox)[0], "READY")
+        container_id = self.stored_state(sandbox)[1]
+        self.assertTrue(container_id)
+        await self.provider.disable_network(sandbox)
+
+        with patch.dict(os.environ, {"OPENAI_API_KEY": "local-test-marker", "HTTPS_PROXY": "local-proxy-marker"}):
+            evidence = await self.run_python(sandbox, """
+import json, os, socket
+from pathlib import Path
+s = dict(line.split(":", 1) for line in Path("/proc/self/status").read_text().splitlines())
+cgroup = Path("/sys/fs/cgroup")
+print(json.dumps({
+    "uid": os.getuid(), "gid": os.getgid(), "caps": int(s["CapEff"], 16),
+    "nnp": int(s["NoNewPrivs"]), "seccomp": int(s["Seccomp"]),
+    "cpu": (cgroup / "cpu.max").read_text().split(), "memory": int((cgroup / "memory.max").read_text()),
+    "pids": int((cgroup / "pids.max").read_text()), "swap": int((cgroup / "memory.swap.max").read_text()),
+    "interfaces": [name for _, name in socket.if_nameindex()],
+    "credentials": "OPENAI_API_KEY" in os.environ or "HTTPS_PROXY" in os.environ,
+    "socket": Path("/var/run/docker.sock").exists(),
+}))
+""", timeout_ms=5_000)
+        self.assertEqual(evidence.exit_code, 0, evidence.stderr)
+        report = json.loads(evidence.stdout)
+        self.assertEqual(
+            report,
+            {"uid": 10001, "gid": 10001, "caps": 0, "nnp": 1, "seccomp": 2,
+             "cpu": ["50000", "100000"], "memory": ENVIRONMENT.memory_bytes, "pids": 32, "swap": 0,
+             "interfaces": ["lo"], "credentials": False, "socket": False},
+        )
+        received = []
+        entered = asyncio.Event()
+
+        async def output(event):
+            received.append(event)
+            entered.set()
+
+        command = asyncio.create_task(self.run_python(
+            sandbox, "import sys,time; print('x'*4096, flush=True); time.sleep(0.8); print('err',file=sys.stderr); sys.exit(7)",
+            timeout_ms=5_000, on_output=output,
+        ))
+        await asyncio.wait_for(entered.wait(), timeout=5)
+        self.assertFalse(command.done())
+        self.assertEqual(await self.provider.status(sandbox), SandboxStatus.ACTIVE)
+        self.assertEqual(self.stored_state(sandbox)[0], "ACTIVE")
+        usage = await self.provider.sample_resources(sandbox)
+        self.assertGreater(usage.memory_bytes, 0)
+        self.assertGreaterEqual(usage.cpu_millicores, 0)
+        result = await command
+        self.assertEqual(result.exit_code, 7)
+        self.assertEqual(result.stderr, b"err\n")
+        self.assertTrue(result.truncated)
+        self.assertEqual(len(result.stdout), 1024)
+        self.assertEqual(sum(len(item.data) for item in received if item.stream == "stdout"), 4097)
+        await self.provider.stop(sandbox)
+        await self.provider.stop(sandbox)
+        self.assertEqual(await self.provider.status(sandbox), SandboxStatus.STOPPED)
+        await asyncio.gather(self.provider.destroy(sandbox), self.provider.destroy(sandbox))
+        self.assertEqual(await self.provider.status(sandbox), SandboxStatus.DESTROYED)
+        self.assertEqual(self.stored_state(sandbox)[0], "DESTROYED")
+        result = await self.provider._docker.run("inspect", container_id, check=False)
+        self.assertNotEqual(result.code, 0)
+
+    async def test_ttl_and_deadline_stop_real_containers(self):
+        expired = await self.provider.create(ENVIRONMENT, SCOPE, ttl_ms=4_000)
+        result = await self.run_python(expired, "print('ready')", timeout_ms=2_000)
+        self.assertEqual(result.stdout, b"ready\n")
+        end = asyncio.get_running_loop().time() + 8
+        while self.stored_state(expired)[0] != "EXPIRED":
+            self.assertLess(asyncio.get_running_loop().time(), end)
+            await asyncio.sleep(0.1)
+        state, reference = self.stored_state(expired)
+        self.assertEqual(state, "EXPIRED")
+        self.assertEqual(
+            (await self.provider._docker.run("inspect", "--format", "{{.State.Running}}", reference)).stdout.strip(),
+            b"false",
+        )
+        timed_out = await self.provider.create(ENVIRONMENT, SCOPE, ttl_ms=60_000)
+        with self.assertRaises(SandboxTimeout):
+            await self.run_python(timed_out, "import time; time.sleep(60)", timeout_ms=400)
+        self.assertEqual(await self.provider.status(timed_out), SandboxStatus.STOPPED)
+        reference = self.stored_state(timed_out)[1]
+        self.assertEqual(
+            (await self.provider._docker.run("inspect", "--format", "{{.State.Running}}", reference)).stdout.strip(),
+            b"false",
+        )
+
+    async def test_snapshot_clones_readonly_artifacts_and_replayable_binary_patch(self):
+        baseline = await self.provider.create(ENVIRONMENT, SCOPE, ttl_ms=60_000)
+        originals = {"app.py": b"print(1)\n", "removed.txt": b"gone\n", "binary.dat": b"\x00\xbb"}
+        for path, data in originals.items():
+            await self.provider.write_file(baseline, path, data)
+        snapshot = await self.provider.snapshot(baseline)
+        await self.provider.destroy(baseline)
+        first = await self.provider.clone(snapshot, SCOPE, ttl_ms=60_000)
+        second = await self.provider.clone(snapshot, SCOPE, ttl_ms=60_000)
+
+        async def oracle_bytes():
+            yield b"frozen\n"
+
+        artifact = await self.artifacts.publish(oracle_bytes(), media_type="text/plain")
+        await self.provider.mount_readonly(second, "tests/oracle.txt", artifact)
+        result = await self.run_python(
+            second, "from pathlib import Path; p=Path('/oracle/tests/oracle.txt'); print(p.read_text(),end=''); p.write_text('change')",
+            timeout_ms=5_000,
+        )
+        self.assertEqual(result.stdout, b"frozen\n")
+        self.assertNotEqual(result.exit_code, 0)
+        self.assertIn(b"Read-only file system", result.stderr)
+        self.assertEqual(await self.provider.read_file(second, "app.py", start=0, stop=5), b"print")
+        self.assertEqual(set(await self.provider.list_files(second)), set(originals))
+        self.assertEqual(await self.provider.export_diff(second), b"")
+
+        result = await self.run_python(first, """
+from pathlib import Path
+Path("app.py").write_text("print(42)\\n")
+Path("removed.txt").unlink()
+Path("new.txt").write_text("new\\n")
+Path("binary.dat").write_bytes(bytes([0, 255, 18]))
+""", timeout_ms=5_000)
+        self.assertEqual(result.exit_code, 0, result.stderr)
+        expected = {"app.py": b"print(42)\n", "new.txt": b"new\n", "binary.dat": b"\x00\xff\x12"}
+        self.assertEqual(await self.provider.read_file(second, "app.py", start=0, stop=99), originals["app.py"])
+        changes = await self.provider.export_diff(first)
+        self.assertIn(b"GIT binary patch", changes)
+        replay = self.root / "replay"
+        replay.mkdir()
+        for path, data in originals.items():
+            (replay / path).write_bytes(data)
+        subprocess.run(["git", "apply", "--check"], cwd=replay, input=changes, check=True)
+        subprocess.run(["git", "apply"], cwd=replay, input=changes, check=True)
+        self.assertEqual({path.name: path.read_bytes() for path in replay.iterdir()}, expected)
+        narrow = await self.provider.clone(snapshot, ExecutionScope(writable_paths=("app.py",)), ttl_ms=60_000)
+        with self.assertRaisesRegex(SandboxError, "authorized"):
+            await self.provider.apply_patch(narrow, changes)
+        self.assertEqual(await self.provider.export_diff(narrow), b"")
+        await self.provider.apply_patch(second, changes)
+        self.assertEqual(await self.provider.export_diff(second), changes)
+
+    async def test_offline_install_from_wheelhouse(self):
+        wheels = self.root / "wheels"
+        wheels.mkdir(mode=0o755)
+        wheel = wheels / "reproagent_fixture-1.0-py3-none-any.whl"
+        with ZipFile(wheel, "w") as archive:
+            archive.writestr("reproagent_fixture.py", "answer = 42\n")
+            archive.writestr(
+                "reproagent_fixture-1.0.dist-info/METADATA",
+                "Metadata-Version: 2.1\nName: reproagent-fixture\nVersion: 1.0\n",
+            )
+            archive.writestr(
+                "reproagent_fixture-1.0.dist-info/WHEEL",
+                "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
+            )
+            archive.writestr("reproagent_fixture-1.0.dist-info/RECORD", "")
+        requirements = ENVIRONMENT.model_copy(update={"dependencies": ("reproagent-fixture==1.0",)})
+        async with DockerSandboxProvider(wheelhouse=wheels) as provider:
+            sandbox = await provider.create(requirements, SCOPE, ttl_ms=60_000)
+            result = await provider.exec_cmd(
+                sandbox, ("python", "-I", "-c", "import reproagent_fixture; print(reproagent_fixture.answer)"),
+                timeout_ms=5_000,
+            )
+            self.assertEqual(result.exit_code, 0, result.stderr)
+            self.assertEqual(result.stdout, b"42\n")

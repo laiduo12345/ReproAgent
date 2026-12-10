@@ -1,0 +1,101 @@
+"""Compute and validate patches against a private Git index, outside the experiment."""
+
+import base64
+from dataclasses import dataclass
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import tarfile
+import tempfile
+
+from reproagent.domain.ports import SandboxError
+
+
+@dataclass(frozen=True)
+class Entry:
+    mode: str
+    data: bytes
+
+
+def files_in(archive: bytes) -> dict[str, Entry]:
+    if not archive:
+        return {}
+    with tarfile.open(fileobj=io.BytesIO(archive), mode="r:") as stream:
+        return {
+            member.name: Entry(
+                "100755" if member.mode & 0o111 else "100644",
+                stream.extractfile(member).read(),
+            )
+            for member in stream if member.isfile()
+        }
+
+
+class GitIndex:
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self.env = {
+            "PATH": os.defpath, "HOME": str(root), "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": os.devnull, "LC_ALL": "C",
+        }
+        self.run("init", "--quiet", "--template=")
+
+    def run(self, *args: str, data: bytes | None = None) -> bytes:
+        try:
+            result = subprocess.run(
+                ("git", *args), cwd=self.root, env=self.env, input=data,
+                capture_output=True, timeout=15, check=True,
+            )
+        except subprocess.CalledProcessError as error:
+            message = error.stderr.decode("utf-8", errors="replace").strip()
+            raise SandboxError(f"Git {args[0]} failed: {message}") from error
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise SandboxError(f"Git {args[0]} could not complete: {error}") from error
+        return result.stdout
+
+    def tree(self, entries: dict[str, Entry]) -> bytes:
+        self.run("read-tree", "--empty")
+        index = bytearray()
+        for path, entry in entries.items():
+            oid = self.run("hash-object", "-w", "--stdin", data=entry.data).strip()
+            index.extend(entry.mode.encode() + b" " + oid + b"\t" + path.encode() + b"\0")
+        self.run("update-index", "-z", "--index-info", data=bytes(index))
+        return self.run("write-tree").strip()
+
+
+def diff(state_dir: Path, before: bytes, after: bytes) -> bytes:
+    with tempfile.TemporaryDirectory(dir=state_dir, prefix="git-") as temporary:
+        git = GitIndex(Path(temporary))
+        a = git.tree(files_in(before))
+        b = git.tree(files_in(after))
+        return git.run(
+            "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--binary",
+            a.decode(), b.decode(),
+        )
+
+
+def patch_edits(state_dir: Path, before: bytes, patch: bytes) -> bytes:
+    with tempfile.TemporaryDirectory(dir=state_dir, prefix="git-") as temporary:
+        git = GitIndex(Path(temporary))
+        old_tree = git.tree(files_in(before)).decode()
+        git.run("apply", "--cached", "--whitespace=nowarn", data=patch)
+        changed = git.run(
+            "diff", "--cached", "--name-only", "--no-renames", "-z", old_tree,
+        ).decode().split("\0")[:-1]
+        staged = {}
+        for item in git.run("ls-files", "--stage", "-z").split(b"\0")[:-1]:
+            metadata, path = item.split(b"\t", 1)
+            mode, oid, _ = metadata.decode().split(" ")
+            staged[path.decode()] = (mode, oid)
+        edits = {}
+        for path in changed:
+            if path not in staged:
+                edits[path] = None
+                continue
+            mode, oid = staged[path]
+            if mode not in {"100644", "100755"}:
+                raise SandboxError("Patches can only create regular files.")
+            data = git.run("cat-file", "blob", oid)
+            edits[path] = [mode == "100755", base64.b64encode(data).decode()]
+        return json.dumps(edits).encode()
