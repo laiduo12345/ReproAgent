@@ -1,0 +1,341 @@
+import asyncio
+import io
+import json
+import socket
+import subprocess
+import sys
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Barrier, Event, Thread
+from time import monotonic, sleep
+from unittest.mock import patch
+from zipfile import ZipFile
+
+import httpx
+import uvicorn
+from fastapi.testclient import TestClient
+
+from reproagent.api.main import create_app
+from reproagent.application.clarification import clarify_offline
+from reproagent.domain.ports import RunnerError
+from reproagent.infrastructure.search.importer import PublicDiscussionImporter
+from reproagent.infrastructure.storage.database import connect
+
+
+_PROMPT = "目标：复现 pandas CSV 类型推断\n实际：id 列读成 float64\n预期：id 列读成 Int64"
+
+
+def _goal_review(goal, task):
+    return {
+        "reviewed": {"object_id": goal["goal_id"], "version": goal["version"], "content_hash": goal["content_hash"]},
+        "expected_revision": task["revision"],
+    }
+
+
+def _run_worker(database):
+    return subprocess.run(
+        [sys.executable, "-m", "reproagent.worker", "--db-path", str(database), "--once"],
+        capture_output=True, encoding="utf-8", errors="replace", timeout=20, check=True,
+    )
+
+
+class TaskApiTests(unittest.TestCase):
+    def setUp(self):
+        self.database = Path(self.enterContext(TemporaryDirectory())) / "tasks.sqlite3"
+
+    def _app_client(self, **kwargs):
+        return self.enterContext(TestClient(create_app(self.database, **kwargs)))
+
+    def _create(self, client, prompt=None):
+        response = client.post("/api/tasks", json={"prompt": prompt} if prompt else {})
+        self.assertEqual(response.status_code, 201, response.text)
+        task = response.json()
+        return task, f"/api/tasks/{task['id']}"
+
+    def test_openapi_does_not_initialize_storage(self):
+        schema = create_app(self.database).openapi()
+        self.assertFalse(self.database.exists())
+        self.assertIn("/api/tasks/{id}/attachments", schema["paths"])
+        self.assertIn("/api/tasks/{id}/imports", schema["paths"])
+
+    def test_blank_task_to_report_via_independent_workers(self):
+        client = self._app_client()
+        task, path = self._create(client)
+        self.assertEqual(task["status"], "CREATED")
+        self.assertIsNone(client.get(path + "/progress").json())
+        self.assertEqual(client.get(path + "/goal").status_code, 404)
+
+        upload = client.post(path + "/attachments", files={"file": ("sample.csv", b"id\n1\n", "text/csv")})
+        self.assertEqual(upload.status_code, 201, upload.text)
+        attachment = upload.json()["attachments"][0]
+        artifact_path = "/artifacts/" + attachment["artifact_id"]
+        response = client.get(path + artifact_path)
+        self.assertEqual(response.content, b"id\n1\n")
+        self.assertTrue(response.headers["Content-Disposition"].startswith('attachment; filename="sample.csv"'))
+
+        reply = client.post(path + "/messages", json={"text": _PROMPT})
+        self.assertEqual(reply.status_code, 201, reply.text)
+        goal = client.get(path + "/goal").json()
+        self.assertEqual(goal["observed_behavior"]["value"], "id 列读成 float64")
+        self.assertEqual(goal["expected_behavior"]["source_refs"], [reply.json()["message_id"]])
+        self.assertEqual(client.get("/api/tasks", params={"search": "PANDAS"}).json()[0]["id"], task["id"])
+        self.assertEqual(client.get("/api/dashboard/summary").json()["waiting_confirmation"], 1)
+
+        review = _goal_review(goal, client.get(path).json())
+        bad_hash = {**review, "reviewed": {**review["reviewed"], "content_hash": "f" * 64}}
+        stale = client.post(path + "/goal/confirm", json=bad_hash)
+        self.assertEqual(stale.json()["detail"]["code"], "stale_confirmation")
+        self.assertEqual(client.get("/api/dashboard/summary").json()["queued"], 0)
+        confirmed = client.post(path + "/goal/confirm", json=review)
+        self.assertEqual(confirmed.status_code, 200, confirmed.text)
+        self.assertEqual(confirmed.json()["confirmation"]["channel"], "button")
+        self.assertEqual(client.delete(path).status_code, 409)
+        self.assertEqual(client.post(path + "/goal/confirm", json=review).status_code, 409)
+        self.assertEqual(client.get("/api/dashboard/summary").json()["queued"], 1)
+
+        _run_worker(self.database)
+        waiting = client.get(path).json()
+        self.assertEqual(waiting["waiting_reason"], "confirm_package")
+        plan_response = client.get(path + "/plan")
+        self.assertEqual(plan_response.status_code, 200, plan_response.text)
+        plan = plan_response.json()
+        plan_review = {"reviewed": plan["reference"], "expected_revision": waiting["revision"]}
+        bad = client.post(path + "/plan/confirm", json={**plan_review, "selected_candidate_ids": ["missing"]})
+        self.assertEqual(bad.json()["detail"]["code"], "confirmation_conflict")
+        confirmed = client.post(path + "/plan/confirm", json={
+            **plan_review, "selected_candidate_ids": [plan["candidates"][0]["candidate_id"]],
+        })
+        self.assertEqual(confirmed.status_code, 200, confirmed.text)
+        task = confirmed.json()["task"]
+        run_id = task["latest_run_id"]
+        run = f"/runs/{run_id}"
+        self.assertEqual(client.get(path + run + "/report").status_code, 404)
+        self.assertEqual(client.get(path + "/progress").json()["status"], "QUEUED")
+        _run_worker(self.database)
+
+        restarted = self._app_client()
+        self.assertEqual(restarted.get(path).json()["status"], "COMPLETED")
+        self.assertEqual(restarted.get(path + "/progress").json()["stage"], "independent_verification")
+        report = restarted.get(path + run + "/report").json()
+        self.assertEqual(report["verification"]["verdict"], "INCONCLUSIVE")
+        report_file = restarted.get(path + "/artifacts/" + report["report"]["artifact_id"])
+        self.assertEqual(report_file.status_code, 200)
+        self.assertIn('filename="report.json"', report_file.headers["Content-Disposition"])
+        archive = restarted.get(path + run + "/reproduction-package")
+        self.assertEqual(archive.status_code, 200)
+        self.assertEqual(archive.headers["Content-Type"], "application/zip")
+        with ZipFile(io.BytesIO(archive.content)) as files:
+            self.assertIn("manifest.json", files.namelist())
+            self.assertIsNone(files.testzip())
+        _, other = self._create(restarted)
+        self.assertEqual(restarted.get(other + artifact_path).status_code, 404)
+        self.assertEqual(restarted.get(other + run + "/report").status_code, 404)
+        self.assertEqual(restarted.get(other + run + "/reproduction-package").status_code, 404)
+
+    def test_goal_edit_and_explicit_conversation_confirmation(self):
+        client = self._app_client()
+        task, path = self._create(client, "CSV 中 id 列读成 float64")
+        goal = client.get(path + "/goal").json()
+        review = _goal_review(goal, task)
+        self.assertEqual(client.post(path + "/goal/confirm", json=review).status_code, 409)
+        without_review = client.post(path + "/messages", json={"text": "确认目标"})
+        self.assertEqual(without_review.status_code, 201)
+        self.assertIsNone(client.get(path).json()["goal_version"])
+        edited = client.patch(path + "/goal", json={
+            "expected_revision": client.get(path).json()["revision"], "expected_behavior": "id 列应为 Int64",
+        })
+        self.assertEqual(edited.status_code, 200, edited.text)
+        self.assertGreater(edited.json()["version"], goal["version"])
+        stale = client.post(path + "/messages", json={"text": "确认目标", "reviewed_goal": review})
+        self.assertEqual(stale.json()["detail"]["code"], "stale_confirmation")
+        review = _goal_review(edited.json(), client.get(path).json())
+        response = client.post(path + "/messages", json={"text": "确认目标", "reviewed_goal": review})
+        self.assertEqual(response.status_code, 201, response.text)
+        self.assertEqual(client.get(path).json()["status"], "RESEARCHING")
+        with closing(connect(self.database)) as db:
+            self.assertEqual(db.execute("SELECT channel FROM confirmations").fetchall(), [("conversation",)])
+        self.assertEqual(client.patch(path + "/goal", json={
+            "expected_revision": client.get(path).json()["revision"], "expected_behavior": "new",
+        }).status_code, 409)
+
+    def test_later_input_preserves_earlier_facts_when_clarification_overlaps(self):
+        started = Event()
+        finish = Event()
+
+        async def clarify(context, messages, *, goal):
+            if messages[-1].text == "实际：id 列变成 float64":
+                started.set()
+                if not await asyncio.to_thread(finish.wait, 5):
+                    raise TimeoutError("The test did not release the first clarification.")
+            return await clarify_offline(context, messages, goal=goal)
+
+        client = self._app_client(clarify=clarify)
+        _, path = self._create(client, "目标：复现 CSV 类型推断")
+        self.assertEqual(client.get(path).json()["status"], "CREATED")
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(client.post, path + "/messages", json={"text": "实际：id 列变成 float64"})
+            try:
+                self.assertTrue(started.wait(5))
+                second = client.post(path + "/messages", json={"text": "预期：id 列保持 Int64"})
+                self.assertEqual(second.status_code, 201, second.text)
+            finally:
+                finish.set()
+            self.assertEqual(pending.result(timeout=5).status_code, 201)
+        goal = client.get(path + "/goal").json()
+        self.assertEqual(goal["observed_behavior"]["value"], "id 列变成 float64")
+        self.assertEqual(goal["expected_behavior"]["value"], "id 列保持 Int64")
+        self.assertEqual(client.get(path).json()["waiting_reason"], "confirm_goal")
+
+    def test_delete_and_confirm_are_serialized(self):
+        client = self._app_client()
+        task, path = self._create(client, _PROMPT)
+        review = _goal_review(client.get(path + "/goal").json(), task)
+        barrier = Barrier(2)
+
+        def send(method, url, **kwargs):
+            barrier.wait(timeout=5)
+            return client.request(method, url, **kwargs).status_code
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            deletion = pool.submit(send, "DELETE", path)
+            confirm = pool.submit(send, "POST", path + "/goal/confirm", json=review)
+            self.assertIn((deletion.result(), confirm.result()), {(204, 404), (409, 200)})
+
+        _, draft = self._create(client)
+        response = client.post(draft + "/attachments", files={"file": ("draft.txt", b"draft")})
+        ref = response.json()["attachments"][0]
+        self.assertEqual(client.delete(draft).status_code, 204)
+        for suffix in ("", "/messages", "/goal", "/events", "/artifacts/" + ref["artifact_id"]):
+            self.assertEqual(client.get(draft + suffix).status_code, 404)
+
+    def test_public_imports_keep_body_and_origin(self):
+        fixtures = {
+            "https://api.github.com/repos/pandas-dev/pandas/issues/123":
+                {"body": "Issue body", "title": "Test Issue", "user": {"login": "reporter"}},
+            "https://api.github.com/repos/pandas-dev/pandas/issues/comments/456":
+                {"body": "Comment body", "issue_url": "https://api.github.com/repos/pandas-dev/pandas/issues/123"},
+            "https://api.stackexchange.com/2.3/questions/123?site=stackoverflow&filter=withbody":
+                {"items": [{"question_id": 123, "title": "A &amp; B", "body": "<p>Question body</p>"}]},
+            "https://api.stackexchange.com/2.3/answers/456?site=stackoverflow&filter=withbody":
+                {"items": [{"question_id": 123, "answer_id": 456, "body": "<p>Answer body</p>"}]},
+        }
+
+        def fetch(url):
+            if url not in fixtures:
+                raise RunnerError("Public source unavailable")
+            return json.dumps(fixtures[url])
+
+        client = self._app_client(importer=PublicDiscussionImporter(fetch))
+        _, path = self._create(client)
+        for url, kind, body in (
+            ("https://github.com/pandas-dev/pandas/issues/123", "issue", "Issue body"),
+            ("https://github.com/pandas-dev/pandas/issues/123#issuecomment-456", "comment", "Comment body"),
+            ("https://stackoverflow.com/questions/123/example", "question", "<p>Question body</p>"),
+            ("https://stackoverflow.com/questions/123/example/456#456", "answer", "<p>Answer body</p>"),
+                        ("https://stackoverflow.com/a/456", "answer", "<p>Answer body</p>"),
+            ("https://stackoverflow.com/q/123", "question", "<p>Question body</p>"),
+        ):
+            with self.subTest(url=url):
+                response = client.post(path + "/imports", json={"url": url})
+                self.assertEqual(response.status_code, 201, response.text)
+                message = response.json()
+                self.assertEqual(message["text"], body)
+                self.assertEqual(message["source"]["kind"], kind)
+                self.assertEqual(message["source"]["url"], url)
+                self.assertIn(message, client.get(path + "/messages").json())
+
+        before = client.get(path + "/messages").json()
+        failed = client.post(path + "/imports", json={"url": "https://stackoverflow.com/a/999"})
+        self.assertEqual(failed.json()["detail"]["code"], "import_failed")
+        mismatch = client.post(path + "/imports", json={"url": "https://stackoverflow.com/questions/789/test/456"})
+        self.assertEqual(mismatch.json()["detail"]["code"], "unsupported_url")
+        self.assertEqual(client.get(path + "/messages").json(), before)
+
+    def test_history_uses_task_scoped_cursors_with_sequence_gaps(self):
+        client = self._app_client()
+        _, path = self._create(client)
+        _, other = self._create(client)
+        client.post(path + "/messages", json={"text": _PROMPT})
+        first = client.get(path + "/events", params={"limit": 1}).json()
+        second = client.get(path + "/events", params={"cursor": first["next_cursor"]}).json()
+        self.assertGreater(second["items"][0]["seq"], first["items"][0]["seq"] + 1)
+        self.assertIsNone(second["next_cursor"])
+        self.assertEqual(client.get(other + "/events", params={"cursor": first["next_cursor"]}).status_code, 400)
+        self.assertEqual(client.get(
+            other + "/events/stream", headers={"Last-Event-ID": first["next_cursor"]},
+        ).status_code, 400)
+        self.assertEqual(client.get(path + "/events/stream", params={"after_seq": 2**63}).status_code, 422)
+
+    def test_http_stream_delivers_live_worker_events_and_resumes(self):
+        with patch("reproagent.api.tasks._HEARTBEAT_SECONDS", 0.05):
+            client = self._live_client()
+            task, path = self._create(client, _PROMPT)
+            events = client.get(path + "/events").json()["items"]
+            tail = events[-1]["seq"]
+            with client.stream("GET", path + "/events/stream", params={"after_seq": tail}) as stream:
+                lines = stream.iter_lines()
+                self.assertEqual(next(lines), ": connected")
+                self.assertEqual(next(line for line in lines if line), ": heartbeat")
+                review = _goal_review(client.get(path + "/goal").json(), task)
+                self.assertEqual(client.post(path + "/goal/confirm", json=review).status_code, 200)
+                running = _next_event(lines)
+                self.assertEqual(running["payload"]["status"], "RESEARCHING")
+                _run_worker(self.database)
+                staged = _next_event(lines)
+                self.assertEqual(staged["type"], "plan.updated")
+
+            while_offline = client.get(path + "/events", params={"cursor": staged["event_id"]}).json()["items"]
+            self.assertEqual(while_offline[-1]["payload"]["waiting_reason"], "confirm_package")
+            with client.stream(
+                "GET", path + "/events/stream", params={"after_seq": 2**63 - 1},
+                headers={"Last-Event-ID": staged["event_id"]},
+            ) as restarted:
+                self.assertEqual(_next_event(restarted.iter_lines()), while_offline[0])
+
+            plan = client.get(path + "/plan").json()
+            review = {
+                "reviewed": plan["reference"], "expected_revision": client.get(path).json()["revision"],
+                "selected_candidate_ids": [plan["candidates"][0]["candidate_id"]],
+            }
+            self.assertEqual(client.post(path + "/plan/confirm", json=review).status_code, 200)
+            _run_worker(self.database)
+            events = client.get(path + "/events").json()["items"]
+            self.assertEqual(
+                [event["payload"]["stage"] for event in events if event["type"] == "execution.stage_changed"],
+                ["environment_setup", "baseline_reproduction", "solution_execution", "independent_verification"],
+            )
+            self.assertEqual(events[-2]["type"], "report.ready")
+
+    def _live_client(self):
+        sock = self.enterContext(socket.socket())
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+        server = uvicorn.Server(uvicorn.Config(
+            create_app(self.database), log_level="error", timeout_graceful_shutdown=2,
+        ))
+        thread = Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
+        thread.start()
+
+        def stop():
+            server.should_exit = True
+            thread.join(timeout=5)
+            self.assertFalse(thread.is_alive())
+
+        self.addCleanup(stop)
+        deadline = monotonic() + 5
+        while thread.is_alive() and not server.started and monotonic() < deadline:
+            sleep(0.02)
+        self.assertTrue(server.started, "Uvicorn did not start")
+        return self.enterContext(httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=5))
+
+
+def _next_event(lines):
+    event_id = next(line[4:] for line in lines if line.startswith("id: "))
+    data = next(line[6:] for line in lines if line.startswith("data: "))
+    event = json.loads(data)
+    if event["event_id"] != event_id:
+        raise AssertionError("SSE id differs from event_id")
+    return event

@@ -6,9 +6,9 @@
 
 API 启动后可在 FastAPI 的交互式文档中查看接口结构并发起请求。[开发指南](development.md) · [FastAPI 接口文档](http://127.0.0.1:8010/docs)
 
-## M0 任务生命周期契约草案
+## 任务生命周期
 
-以下路由供 Web 生成类型和编写 MSW 桩。FastAPI 草案对通过参数与请求体验证的请求返回 HTTP 501。表中的成功响应是联调目标，真实 REST、下载和基础 SSE 由 [#14](https://github.com/laiduo12345/ReproAgent/issues/14) 接入，历史分页和游标补拉按 [M2 工作项](todos/part2-orchestration.md) 落地。
+任务、对话、进度、报告和事件均可通过真实 API 查询。启动 API 与离线 Worker 后，可从创建任务走通两阶段确认、报告与复现包下载。[启动方式](development.md#启动离线-worker) · [Web 联调 #20](https://github.com/laiduo12345/ReproAgent/issues/20)
 
 | 方法与路径 | 成功响应 | 用途 |
 | --- | --- | --- |
@@ -16,9 +16,13 @@ API 启动后可在 FastAPI 的交互式文档中查看接口结构并发起请�
 | `GET /api/tasks` | `200 TaskSummary[]` | 按可选的 `search` 和 `status` 查询列表。`search` 匹配任务编号或展示名。 |
 | `POST /api/tasks` | `201 TaskDetail` | 创建任务。JSON 请求体可带首次描述 `prompt`，也可提交 `{}` 创建空白任务。 |
 | `GET /api/tasks/{id}` | `200 TaskDetail` | 获取任务状态、修订号、已确认版本和最新运行编号。 |
+| `DELETE /api/tasks/{id}` | `204` | 删除尚未确认目标的任务草稿。 |
 | `GET /api/tasks/{id}/messages` | `200 TaskMessage[]` | 读取当前对话消息。 |
-| `POST /api/tasks/{id}/messages` | `201 TaskMessage` | 提交纯文本消息，JSON 请求体包含 `text`。 |
+| `POST /api/tasks/{id}/messages` | `201 TaskMessage` | 提交文本消息，JSON 请求体包含 `text`，对话确认另带审阅上下文。 |
+| `POST /api/tasks/{id}/attachments` | `201 TaskMessage` | 上传一份文件并保存为任务消息，采用 multipart 的 `file` 和可选的 `text`。 |
+| `POST /api/tasks/{id}/imports` | `201 TaskMessage` | 导入公开讨论正文，JSON 请求体包含 `url`。 |
 | `GET /api/tasks/{id}/goal` | `200 GoalCardVersion` | 读取最新的目标卡片快照。 |
+| `PATCH /api/tasks/{id}/goal` | `200 GoalCardVersion` | 更新目标草稿并生成新版本。 |
 | `POST /api/tasks/{id}/goal/confirm` | `200 ConfirmationResponse` | 提交已审阅的目标版本。 |
 | `GET /api/tasks/{id}/plan` | `200 PlanDraft` | 读取最新方案草案、候选方案、判据和执行边界。 |
 | `POST /api/tasks/{id}/plan/confirm` | `200 ConfirmationResponse` | 提交已审阅的草案版本和已选候选项。 |
@@ -29,15 +33,29 @@ API 启动后可在 FastAPI 的交互式文档中查看接口结构并发起请�
 | `GET /api/tasks/{id}/events` | `200 EventPage` | 分页读取历史事件。 |
 | `GET /api/tasks/{id}/events/stream` | `200 text/event-stream` | 订阅实时事件或按游标续传。 |
 
-`TaskSummary.id` 对应领域的 `task_id`。草案以目标摘要提供 `title`，缺少摘要时使用任务编号。`WAITING_USER` 需要 `waiting_reason`，其它任务状态可省略该字段或返回 `null`。Dashboard 按任务去重，`waiting_confirmation` 统计等待确认目标或方案的任务，`executing` 统计有 `PROVISIONING` 或 `RUNNING` 运行的任务，`queued` 统计有排队作业的任务。`sandbox_usage` 以 `used` 和 `capacity` 表示正在占用的名额和总容量。
+`TaskSummary.id` 对应领域的 `task_id`。接口以目标摘要提供 `title`，缺少摘要时使用任务编号。`WAITING_USER` 需要 `waiting_reason`，其它任务状态可省略该字段或返回 `null`。Dashboard 按任务去重，`waiting_confirmation` 统计等待确认目标或方案的任务，`executing` 统计有 `PROVISIONING` 或 `RUNNING` 运行的任务，`queued` 统计有排队作业的任务。`sandbox_usage` 以 `used` 和 `capacity` 表示实际占用数和本地默认容量（1）。
+
+### 任务输入
+
+`POST /api/tasks` 可以带首次描述，也可以先创建空白任务，再向其发送消息。Stub 澄清支持 `目标：`、`实际：`、`预期：` 三种字段，也识别英文 `Goal:`、`Observed:`、`Expected:`。例如，首次描述可用下面的 JSON。
+
+```json
+{"prompt":"目标：复现 pandas CSV 类型推断\n实际：id 列读成 float64\n预期：id 列读成 Int64"}
+```
+
+目标卡片缺少实际现象或预期时，API 保存当前草稿，任务处于 `CREATED`，并通过助手消息提示补充。目标信息齐全时任务进入 `WAITING_USER(confirm_goal)`。客户端可用带 `expected_revision` 的 PATCH 更新 `goal`、`observed_behavior`、`expected_behavior` 中的一个或多个字段。删除仅适用于目标未确认的草稿，目标一经确认，删除请求返回 `409 confirmation_conflict`。草稿删除移除任务及其消息、版本草稿和事件，附件随之失去任务下载入口。
+
+每次上传最多 20 MiB，超限返回 `413 attachment_too_large`。每个 `TaskMessage` 包含 `attachments` 数组，上传时每条消息返回一份附件的工件引用和原始文件名。附件下载使用任务及工件编号。
+
+URL 导入接受公开的 GitHub Issue（含 `#issuecomment-...`）和 Stack Overflow 问题或指定回答（支持 `/a/<id>` 与问题页上的回答链接）。`TaskMessage.text` 保存平台返回的正文，Stack Overflow 返回 HTML，客户端渲染时按不可信内容处理。`source` 包含原始链接、平台和资源类型，以及平台提供的作者、标题。链接格式或所属讨论不匹配时返回 `400 unsupported_url`，平台内容无法读取时返回 `502 import_failed`。
 
 ### 确认和错误响应
 
-两阶段确认均提交 `reviewed`（含 `object_id`、`version`、`content_hash`）和读取任务时取得的 `expected_revision`。目标确认的 `object_id` 来自目标卡片的 `goal_id`，方案确认的 `reviewed` 对应 `PlanDraft.reference`，还需提交非空的 `selected_candidate_ids`。后端根据已审阅内容校验并固化正式方案包，返回任务详情和绑定正式版本的 `Confirmation`。按钮与明确的对话确认遵守同一版本校验，确认渠道由服务端记录。
+两阶段确认均提交 `reviewed`（含 `object_id`、`version`、`content_hash`）和读取任务时取得的 `expected_revision`。目标确认的 `object_id` 来自目标卡片的 `goal_id`，方案确认的 `reviewed` 对应 `PlanDraft.reference`，还需提交非空的 `selected_candidate_ids`。后端根据已审阅内容校验并固化正式方案包，返回任务详情和绑定正式版本的 `Confirmation`。按钮与明确的对话确认遵守同一版本校验，确认渠道由服务端记录。对话确认将 `reviewed` 和 `expected_revision` 放在消息端点的 `reviewed_goal` 中，并提交明确的 `text`，例如「确认目标」。消息端点仍返回 `TaskMessage`，客户端读任务详情或监听 `task.status_changed` 获取确认结果。缺少审阅上下文的确认文字会作为普通消息保存，并提示审阅当前版本。
 
 任务或所需资源不存在时，返回 HTTP 404 和 `detail.code = "not_found"`。例如，在报告发布前读取报告。确认的版本、摘要或修订号已变化时返回 HTTP 409 和 `stale_confirmation`，前端重新读取详情并请用户审阅。当前状态或选择无法完成确认时返回 HTTP 409 和 `confirmation_conflict`。业务错误采用 `{"detail":{"code":"…","message":"…"}}`。字段验证失败保留 FastAPI HTTP 422 的 `detail` 数组。
 
-下载响应通过 `Content-Disposition` 提供文件名。下载路径使用 API 返回的资源编号，报告响应和 SSE 信封中的引用均可用于定位相应资源。
+下载响应通过 `Content-Disposition` 提供文件名。使用 API 返回的资源编号下载。单工件必须属于请求中的任务，复现包必须属于请求中的任务及运行。Worker 发布报告后可通过 `report.ready` 中的运行编号读取报告，再发现工件与复现包。
 
 ### 历史分页和 SSE
 
@@ -61,7 +79,7 @@ data: {"event_id":"evt-101","seq":101,"task_id":"task-1","type":"plan.updated","
 
 ```
 
-SSE 的 `id` 等于 `event_id`，客户端可通过标准 `message` 事件接收 JSON。自动重连时优先采用 `Last-Event-ID`，也可用 `after_seq` 请求同一任务内 `seq` 严格大于给定值的事件。游标无法在该任务下解析时返回 HTTP 400 和 `invalid_cursor`。历史分页与 SSE 可覆盖同一事件，客户端合并后按 `seq` 排序，按 `event_id` 去重。`seq` 在单个任务内可能跳号。
+SSE 的 `id` 等于 `event_id`，客户端可通过标准 `message` 事件接收 JSON。自动重连时优先采用 `Last-Event-ID`，也可用 `after_seq` 请求同一任务内 `seq` 严格大于给定值的事件。游标无法在该任务下解析时返回 HTTP 400 和 `invalid_cursor`。无游标时从该任务最早的事件开始。服务端空闲约 15 秒发送 SSE 注释心跳。历史分页与 SSE 可覆盖同一事件，客户端合并后按 `seq` 排序，按 `event_id` 去重。`seq` 在单个任务内可能跳号。
 
 ## 导出 OpenAPI 和生成类型
 

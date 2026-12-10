@@ -24,13 +24,13 @@ npm run dev
 
 ## 前端 M0 演示与契约生成
 
-在 `apps/web/` 执行 `npm run dev:mock` 可独立启动 MSW 演示，无需后端。普通 `npm run dev` 使用真实 API，当前只检查健康状态，业务页面显示待接入。生产构建默认使用真实模式。演示模式不得用于业务验收。
+在 `apps/web/` 执行 `npm run dev:mock` 可独立启动 MSW 演示，无需后端。普通 `npm run dev` 使用真实 API。任务 API 已可用，UI-01 至 UI-05 的全流程联调见 [#20](https://github.com/laiduo12345/ReproAgent/issues/20)。生产构建默认使用真实模式。演示模式不得用于业务验收。
 
 在 `/` 通过 Research Agent 对话或传统表单创建演示任务，两种入口创建的任务都会出现在侧栏与 `/tasks`。首页的 Tool Gateway 轨迹使用 pandas 样例。可以在首页确认目标与方案并进入实际对应的 Mock 执行页，也可以打开 `/tasks/demo-flow/chat`，使用任务页的目标、方案确认按钮完成同一流程。执行页可暂停、恢复和完成演示实验，报告页可下载验证报告和复现 ZIP。Mock 任务记录保存在当前页面内存，刷新后重新初始化。
 
 打开 `/tasks/demo-4/execution` 检查历史日志分页、关键字筛选和 Diff。初始显示 3 条历史日志，点击“加载下一页历史”后显示 6 条。点击“播放实时日志演示”后分两次收到新增事件。演示结束后，可再次加载历史，确认重叠事件只显示一次。打开 `/tasks/missing/chat` 可检查错误重试，搜索不存在的标题可检查空态。
 
-TanStack Query 管理请求和缓存，Zustand 保存任务列表的搜索和筛选条件。MSW 按 [API 契约草案](api.md#m0-任务生命周期契约草案) 提供任务、两阶段确认、进度、报告、下载和事件端点，覆盖全部任务状态与五种等待原因。演示版草稿生成和执行控制使用 `/api/mock/tasks/:id/advance`。页面布局和组件见 [DESIGN.md](../apps/web/DESIGN.md)。
+TanStack Query 管理请求和缓存，Zustand 保存任务列表的搜索和筛选条件。MSW 按 [API 契约](api.md#任务生命周期) 提供任务、两阶段确认、进度、报告、下载和事件端点，覆盖全部任务状态与五种等待原因。演示版草稿生成和执行控制使用 `/api/mock/tasks/:id/advance`。页面布局和组件见 [DESIGN.md](../apps/web/DESIGN.md)。
 
 从 `apps/web/` 运行以下命令，经后端离线导出任务生命周期与健康检查契约，再从快照生成 TypeScript。提交时一起更新 `openapi.json` 和 `src/api/generated.ts`。
 
@@ -41,7 +41,7 @@ npm run api:generate
 
 离线导出需要在 `backend/` 运行过 `uv sync --locked`。联调时也可用 `npm run api:generate:live` 从本地 API 的 `/openapi.json` 生成类型，提交前再运行上述命令同步快照和类型。
 
-`npm test` 验证任务流转、确认冲突、历史分页、SSE 游标、事件去重和下载内容。历史分页和 SSE 使用同一 `TaskEvent` 类型，按 `event_id` 合并。演示流用 `demo-end` 通知客户端主动关闭连接，完整断线恢复属于 M2。
+`npm test` 验证任务流转、确认冲突、历史分页、SSE 游标、事件去重和下载内容。历史分页和 SSE 使用同一 `TaskEvent` 类型，按 `event_id` 合并。演示流用 `demo-end` 通知客户端主动关闭连接。真实流由 API 保持连接，支持 `Last-Event-ID` 或 `after_seq` 补拉。
 
 ## 验证
 
@@ -54,7 +54,7 @@ npm run api:generate
 
 ## 初始化或升级 SQLite
 
-在 `backend/` 执行迁移命令。首次执行会创建仓库根目录下的 `var/reproagent.sqlite3`，重复执行会应用尚未安装的迁移并保留已有数据。API 启动仍可独立检查健康状态。
+在 `backend/` 执行迁移命令。首次执行会创建仓库根目录下的 `var/reproagent.sqlite3`，重复执行会应用尚未安装的迁移并保留已有数据。API 和 Worker 启动时也会自动应用迁移。导出 OpenAPI 不打开数据库。
 
 ```sh
 uv run --locked python -m reproagent.infrastructure.storage migrate
@@ -73,9 +73,9 @@ cd backend
 uv run --locked python -m reproagent.worker --mode stub
 ```
 
-Worker 启动时会应用 SQLite 迁移，默认与控制平面使用仓库的 `var/reproagent.sqlite3`。使用 `--db-path` 可指定隔离数据库，工件写入同目录的 `artifacts/`。加 `--once` 可消费至多一个作业后退出，否则 Worker 持续轮询队列。使用 Ctrl+C 停止。
+Worker 启动时会应用 SQLite 迁移，默认与控制平面使用仓库的 `var/reproagent.sqlite3`。在 API 和 Worker 的终端中设置相同的 `REPROAGENT_DB_PATH` 可使用隔离数据库。Worker 的 `--db-path` 参数优先于环境变量。工件写入数据库同目录的 `artifacts/`。加 `--once` 可消费至多一个作业后退出，否则 Worker 持续轮询队列。使用 Ctrl+C 停止。
 
-目标确认后，Worker 消费研究作业并发布待确认方案。方案确认后，Worker 依次运行模拟基线、候选执行、验证与报告打包。Stub 模式无需模型、网络或 Docker，报告裁决为 `INCONCLUSIVE`。在 `backend/` 运行 `uv run --locked python -m unittest discover -s tests -p test_worker.py -v` 可验证两阶段确认、SQLite 租约与独立 Worker 进程的完整流程。测试通过任务仓储和编排器提交两次确认。
+目标确认后，Worker 消费研究作业并发布待确认方案。方案确认后，Worker 依次运行模拟基线、候选执行、验证与报告打包。Stub 模式无需模型、网络或 Docker，报告裁决为 `INCONCLUSIVE`。在 `backend/` 运行 `uv run --locked python -m unittest discover -s tests -p test_worker.py -v` 可验证两阶段确认、SQLite 租约与独立 Worker 进程的完整流程。验证真实 API 与 SSE 时，在 `backend/` 运行 `uv run --locked python -m unittest discover -s tests -p test_task_api.py -v`。测试用临时数据库新建任务，发起两次确认，启动独立 Worker，读取报告与下载，并以本地 HTTP 流验证心跳和续传。手动联调可在 [FastAPI 接口文档](http://127.0.0.1:8010/docs) 按 [任务生命周期](api.md#任务生命周期) 提交目标和方案。
 
 ## Agent 接入原型
 

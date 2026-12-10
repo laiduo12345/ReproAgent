@@ -132,6 +132,7 @@ export function addMessage(task: MockTask, role: Schema["TaskMessage"]["role"], 
     message_id: `${task.detail.id}-message-${task.messages.length + 1}`,
     role,
     text,
+    attachments: [],
     created_at: new Date().toISOString(),
   };
   task.messages.push(message);

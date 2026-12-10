@@ -5,7 +5,8 @@ from io import BytesIO
 from uuid import uuid4
 from zipfile import ZIP_DEFLATED, ZipFile
 
-from reproagent.domain.enums import RunStatus, SandboxStatus, VerificationStageStatus, VerificationVerdict
+from reproagent.application.clarification import clarify_offline
+from reproagent.domain.enums import ExecutionStage, RunStatus, SandboxStatus, VerificationStageStatus, VerificationVerdict
 from reproagent.domain.models import (
     BaselineExperiment,
     CandidateSolution,
@@ -21,7 +22,6 @@ from reproagent.domain.models import (
 from reproagent.domain.ports import (
     ArtifactStore,
     BaselineOutcome,
-    ClarificationResult,
     CommandOutput,
     CommandResult,
     ExecutionOutcome,
@@ -122,7 +122,7 @@ class FakeAgentRunner:
         self._sandbox = sandbox
 
     async def clarify(self, context, messages, *, goal=None):
-        return ClarificationResult()
+        return await clarify_offline(context, messages, goal=goal)
 
     async def research_blocker(self, context, package, blocker):
         return ResearchResult(evidence=(), candidates=(), questions=("Stub does not revise plans.",))
@@ -167,12 +167,17 @@ class FakeVerifier:
         self._sandbox = sandbox
 
     async def run_baseline(self, context, package):
-        await context.emit_event(RunnerEvent(type="stub", message="Simulating baseline reproduction."))
+        await context.emit_event(RunnerEvent(
+            type=ExecutionStage.ENVIRONMENT_SETUP, message="Preparing the stub environment.",
+        ))
         sandbox_id = await self._sandbox.create(
             package.environment_spec, package.execution_scope, ttl_ms=package.budget.sandbox_ttl_ms,
         )
         try:
             await self._sandbox.disable_network(sandbox_id)
+            await context.emit_event(RunnerEvent(
+                type=ExecutionStage.BASELINE_REPRODUCTION, message="Simulating baseline reproduction.",
+            ))
             await self._sandbox.exec_cmd(
                 sandbox_id, ("stub-baseline",), timeout_ms=package.budget.max_execution_ms,
             )

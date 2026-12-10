@@ -1,5 +1,6 @@
 """SQLite task state, versioned reviews, and atomic transition commits."""
 
+import json
 import sqlite3
 from contextlib import closing, nullcontext
 from datetime import UTC, datetime, timedelta
@@ -11,6 +12,7 @@ from reproagent.domain.models import (
     IssuePackageVersion,
     PlanDraft,
     Task,
+    TaskMessage,
     VersionRef,
     canonical_json_bytes,
 )
@@ -36,24 +38,54 @@ class TaskRepository:
     def __init__(self, path: str | Path | None = None) -> None:
         self.path = path
 
-    def create_task(self, task_id: str, *, at: datetime) -> Task:
+    def create_task(
+        self, task_id: str, *, at: datetime, connection: sqlite3.Connection | None = None,
+    ) -> Task:
         now = _at_to_millis(at)
         timestamp = _from_millis(now)
         task = Task(task_id=task_id, created_at=timestamp, updated_at=timestamp)
-        with closing(connect(self.path)) as db:
+        database = nullcontext(connection) if connection is not None else closing(connect(self.path))
+        with database as db:
             db.execute(
                 "INSERT INTO tasks (task_id, created_at, updated_at) VALUES (?, ?, ?)",
                 (task_id, now, now),
             )
         return task
 
-    def get_task(self, task_id: str) -> Task:
-        with closing(connect(self.path)) as db:
+    def get_task(self, task_id: str, *, connection: sqlite3.Connection | None = None) -> Task:
+        database = nullcontext(connection) if connection is not None else closing(connect(self.path))
+        with database as db:
             return _read_task(db, task_id)
 
-    def get_goal_draft(self, task_id: str) -> GoalCardVersion | None:
-        with closing(connect(self.path)) as db:
+    def get_goal_draft(
+        self, task_id: str, *, connection: sqlite3.Connection | None = None,
+    ) -> GoalCardVersion | None:
+        database = nullcontext(connection) if connection is not None else closing(connect(self.path))
+        with database as db:
             return _read_draft(db, task_id, "goal", GoalCardVersion)
+
+    def add_message(self, task_id: str, message: TaskMessage, *, connection: sqlite3.Connection) -> None:
+        connection.execute(
+            """INSERT INTO messages (message_id, task_id, role, text, attachments_json, source_json, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            (message.message_id, task_id, message.role, message.text,
+             json.dumps([item.model_dump() for item in message.attachments], ensure_ascii=False),
+             message.source.model_dump_json() if message.source else None, _at_to_millis(message.created_at)),
+        )
+
+    def list_messages(self, task_id: str) -> list[TaskMessage]:
+        with closing(connect(self.path)) as db:
+            rows = db.execute(
+                """SELECT message_id, role, text, created_at, attachments_json, source_json
+                   FROM messages WHERE task_id = ? ORDER BY seq""", (task_id,),
+            ).fetchall()
+        return [
+            TaskMessage(
+                message_id=message_id, role=role, text=text, created_at=_from_millis(created),
+                attachments=json.loads(attachments), source=json.loads(source) if source else None,
+            )
+            for message_id, role, text, created, attachments, source in rows
+        ]
 
     def get_plan_draft(self, task_id: str) -> PlanDraft | None:
         with closing(connect(self.path)) as db:
@@ -145,6 +177,10 @@ def _read_task(db: sqlite3.Connection, task_id: str) -> Task:
     if row is None:
         raise NotFound("The task does not exist.")
 
+    return _task_from_row(task_id, row)
+
+
+def _task_from_row(task_id: str, row: tuple) -> Task:
     status, reason, revision, created, updated, *references = row
     return Task(
         task_id=task_id, status=status, waiting_reason=reason, revision=revision,

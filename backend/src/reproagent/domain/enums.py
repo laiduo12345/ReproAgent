@@ -32,6 +32,13 @@ class RunStatus(StrEnum):
     CANCELLED = "CANCELLED"
 
 
+class ExecutionStage(StrEnum):
+    ENVIRONMENT_SETUP = "environment_setup"
+    BASELINE_REPRODUCTION = "baseline_reproduction"
+    SOLUTION_EXECUTION = "solution_execution"
+    INDEPENDENT_VERIFICATION = "independent_verification"
+
+
 class SandboxStatus(StrEnum):
     CREATING = "CREATING"
     READY = "READY"

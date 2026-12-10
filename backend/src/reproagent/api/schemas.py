@@ -1,11 +1,10 @@
-"""Public REST models for the task lifecycle draft."""
+"""Public REST models for the task lifecycle."""
 
-from enum import StrEnum
-from typing import Literal, Self
+from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
-from reproagent.domain.enums import RunStatus, TaskStatus, WaitingReason
+from reproagent.domain.enums import ExecutionStage, RunStatus, TaskStatus, WaitingReason
 from reproagent.domain.models import (
     ArtifactRef,
     BudgetLimits,
@@ -60,19 +59,44 @@ class DashboardSummary(BaseModel):
     sandbox_usage: SandboxUsage
 
 
+UserText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=50_000)]
+
+
 class TaskCreateRequest(BaseModel):
-    prompt: NonEmptyStr | None = None
+    prompt: UserText | None = None
+
+
+class ConfirmationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reviewed: VersionRef
+    expected_revision: NonNegativeInt
 
 
 class MessageCreateRequest(BaseModel):
-    text: NonEmptyStr
+    model_config = ConfigDict(extra="forbid")
+
+    text: UserText
+    reviewed_goal: ConfirmationRequest | None = None
 
 
-class TaskMessage(BaseModel):
-    message_id: NonEmptyStr
-    role: Literal["user", "assistant"]
-    text: NonEmptyStr
-    created_at: UtcDatetime
+class GoalUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expected_revision: NonNegativeInt
+    goal: UserText | None = None
+    observed_behavior: UserText | None = None
+    expected_behavior: UserText | None = None
+
+    @model_validator(mode="after")
+    def require_goal_change(self) -> Self:
+        if all(value is None for value in (self.goal, self.observed_behavior, self.expected_behavior)):
+            raise ValueError("at least one goal field must be supplied")
+        return self
+
+
+class UrlImportRequest(BaseModel):
+    url: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2_048)]
 
 
 class PlanDraft(BaseModel):
@@ -89,12 +113,6 @@ class PlanDraft(BaseModel):
     budget: BudgetLimits
 
 
-class ConfirmationRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    reviewed: VersionRef
-    expected_revision: NonNegativeInt
-
 
 class PlanConfirmationRequest(ConfirmationRequest):
     selected_candidate_ids: list[NonEmptyStr] = Field(min_length=1)
@@ -104,12 +122,6 @@ class ConfirmationResponse(BaseModel):
     task: TaskDetail
     confirmation: Confirmation
 
-
-class ExecutionStage(StrEnum):
-    ENVIRONMENT_SETUP = "environment_setup"
-    BASELINE_REPRODUCTION = "baseline_reproduction"
-    SOLUTION_EXECUTION = "solution_execution"
-    INDEPENDENT_VERIFICATION = "independent_verification"
 
 
 class RunProgress(BaseModel):
@@ -128,7 +140,8 @@ class ReportResponse(BaseModel):
 
 class ApiErrorDetail(BaseModel):
     code: Literal[
-        "not_found", "stale_confirmation", "confirmation_conflict", "invalid_cursor", "not_implemented"
+        "not_found", "stale_confirmation", "confirmation_conflict", "invalid_cursor",
+        "attachment_too_large", "unsupported_url", "import_failed",
     ]
     message: NonEmptyStr
 

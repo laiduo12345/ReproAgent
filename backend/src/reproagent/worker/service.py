@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 from threading import Event, Thread
 from uuid import uuid4
 
-from reproagent.domain.enums import TaskStatus
+from reproagent.domain.enums import ExecutionStage, RunStatus, TaskStatus
 from reproagent.domain.models import PlanDraft, Task, VersionRef
 from reproagent.domain.ports import RunContext, RunnerError, RunnerEvent
 from reproagent.domain.state_machine import FinishTask, TransitionError
@@ -108,6 +108,10 @@ class Worker:
                 logger.info("Research job %s: %s", job.job_id, event.message)
                 return
             with self.jobs.active_lease(job) as (db, now):
+                if event.type in ExecutionStage:
+                    self._append(job, "execution.stage_changed", {
+                        "stage": event.type, "status": RunStatus.RUNNING,
+                    }, db, now)
                 self._append(
                     job, "log", {"message": event.message, "channel": "system"}, db, now,
                 )
