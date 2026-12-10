@@ -101,6 +101,7 @@ flowchart LR
 ### 契约 D：执行调度、验证与带外守护（Part 2 ↔ Part 4）
 
 - `VerificationRunner.run_baseline` 在无法进入修复阶段时返回终止裁决，此时可以没有 `SolutionAttempt`。`verify_attempt` 产出环境准备、基线复现、修复验证三个阶段的结果及适用边界。
+- M1 的 Python Oracle 入口、批准的错误特征、断言结果格式和黄金案例验收方式见[基线复现与独立验证](independent-verification.md)。
 - `ReportBuilder.build_report` 与 `ReproductionPackager.build_package` 分别返回已发布的结构化报告和复现压缩包引用。打包输入包含 `RunManifest` 及对应报告的工件引用。
 - SQLite 共享表承载 `jobs` 租约、心跳，`sandboxes` 生命周期、TTL 和取消标记。`Resource Supervisor` 通过 SQLite 状态和沙箱端口带外协调。
 
