@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useOutletContext } from "react-router-dom";
-import { api, isMock } from "../api/client";
+import { api, isMock, ApiRequestError } from "../api/client";
 import { goalReference, type Schema } from "../api/contracts";
 import { preview, type GoalEdit } from "../api/preview";
 import {
@@ -56,7 +56,15 @@ function GoalEditor({
     );
   };
   const save = useMutation({
-    mutationFn: () => preview.saveGoal(task.id, edit, task.revision),
+    mutationFn: () =>
+      isMock
+        ? preview.saveGoal(task.id, edit, task.revision)
+        : api.updateGoal(task.id, {
+            expected_revision: task.revision,
+            goal: edit.goal.value,
+            observed_behavior: edit.observed_behavior.value,
+            expected_behavior: edit.expected_behavior.value,
+          }),
     onSuccess: async () => {
       sessionStorage.removeItem(key);
       await refresh(undefined, false);
@@ -72,7 +80,9 @@ function GoalEditor({
     onSuccess: (result) => refresh(result.task),
     onError: () => refresh(undefined, false),
   });
-  const canEdit = !frozen && task.waiting_reason === "confirm_goal";
+  const canEdit =
+    !frozen &&
+    (task.status === "CREATED" || task.waiting_reason === "confirm_goal");
   return (
     <Panel
       title="目标卡片"
@@ -93,7 +103,8 @@ function GoalEditor({
                   className={fieldClass}
                   required
                   rows={3}
-                  disabled={!canEdit || !isMock}
+                  maxLength={50000}
+                  disabled={!canEdit}
                   value={edit[name].value ?? ""}
                   onChange={(event) =>
                     change({
@@ -130,8 +141,35 @@ function GoalEditor({
             }
           />
         </Field>
-        {edit.acceptance_criteria.map((fact,index)=><p key={index} className="text-xs text-ink-secondary"><FactLevelTag level={fact.level}/> 出处：{fact.source_refs.join('、')||'待补充'}</p>)}
-        {([['复现步骤',goal.reproduction_steps],['约束',goal.constraints]] as const).map(([label,facts])=><section key={label} className="space-y-2 text-xs"><h3 className="font-semibold">{label}</h3>{facts.length?facts.map((fact,index)=><div key={index}><p>{fact.value??'待补充'}</p><FactLevelTag level={fact.level}/><p className="break-all text-ink-muted">出处：{fact.source_refs.join('、')||'待补充'}</p></div>):<p className="text-ink-muted">尚无额外说明</p>}</section>)}
+        {edit.acceptance_criteria.map((fact, index) => (
+          <p key={index} className="text-xs text-ink-secondary">
+            <FactLevelTag level={fact.level} /> 出处：
+            {fact.source_refs.join("、") || "待补充"}
+          </p>
+        ))}
+        {(
+          [
+            ["复现步骤", goal.reproduction_steps],
+            ["约束", goal.constraints],
+          ] as const
+        ).map(([label, facts]) => (
+          <section key={label} className="space-y-2 text-xs">
+            <h3 className="font-semibold">{label}</h3>
+            {facts.length ? (
+              facts.map((fact, index) => (
+                <div key={index}>
+                  <p>{fact.value ?? "待补充"}</p>
+                  <FactLevelTag level={fact.level} />
+                  <p className="break-all text-ink-muted">
+                    出处：{fact.source_refs.join("、") || "待补充"}
+                  </p>
+                </div>
+              ))
+            ) : (
+              <p className="text-ink-muted">尚无额外说明</p>
+            )}
+          </section>
+        ))}
         {edit.environment.map((fact, index) => (
           <Field
             key={fact.name}
@@ -205,19 +243,22 @@ function GoalEditor({
         )}
         {!isMock && (
           <Notice>
-            目标读取与确认已按 OpenAPI 接入；目标编辑保存接口待 Part 2 定义。
+            目标、实际现象与预期可保存到服务端；环境、验收标准、预算和研究模式的更新契约尚待补齐。
           </Notice>
         )}
         <div className="flex flex-wrap gap-2">
-          <Button
-            type="submit"
-            disabled={!canEdit || !isMock || !dirty || save.isPending}
-          >
+          <Button type="submit" disabled={!canEdit || !dirty || save.isPending}>
             {save.isPending ? "保存中…" : "保存草稿"}
           </Button>
           <Button
             variant="primary"
-            disabled={!canEdit || dirty || save.isPending || confirm.isPending}
+            disabled={
+              !canEdit ||
+              task.waiting_reason !== "confirm_goal" ||
+              dirty ||
+              save.isPending ||
+              confirm.isPending
+            }
             onClick={() => confirm.mutate()}
           >
             确认目标并开始研究
@@ -237,35 +278,65 @@ export function M1Chat() {
     [url, setUrl] = useState(""),
     [fileError, setFileError] = useState("");
   const fileInput = useRef<HTMLInputElement>(null);
+  const attachmentDownload = useMutation({
+    mutationFn: (artifactId: string) =>
+      api.downloadArtifact(task.id, artifactId),
+  });
   const messages = useQuery({
     queryKey: ["messages", task.id],
     queryFn: () => api.messages(task.id),
   });
   const goal = useQuery({
     queryKey: ["goal", task.id],
-    queryFn: () => api.goal(task.id),
-    enabled: task.status !== "CREATED",
+    queryFn: async () => {
+      try {
+        return await api.goal(task.id);
+      } catch (error) {
+        if (error instanceof ApiRequestError && error.status === 404)
+          return null;
+        throw error;
+      }
+    },
     retry: false,
   });
   const send = useMutation({
     mutationFn: () => {
-      if (
-        /^确认目标\s+v\d+$/.test(text.trim()) &&
-        goal.data &&
-        sessionStorage.getItem(`m1-goal:${task.id}:${goal.data.content_hash}`)
-      )
-        throw new Error("请先保存右侧目标修改，再审阅新版本并确认。");
+      const explicit = /^确认目标(?:\s+v(\d+))?$/.exec(text.trim());
+      if (explicit && goal.data && task.waiting_reason === "confirm_goal") {
+        if (
+          sessionStorage.getItem(`m1-goal:${task.id}:${goal.data.content_hash}`)
+        )
+          throw new Error("请先保存右侧目标修改，再审阅新版本并确认。");
+        if (explicit[1] && Number(explicit[1]) !== goal.data.version)
+          throw new Error("目标版本已变化，请审阅当前版本后确认。");
+        return api.addMessage(task.id, {
+          text: "确认目标",
+          reviewed_goal: {
+            reviewed: goalReference(goal.data),
+            expected_revision: task.revision,
+          },
+        });
+      }
       return api.addMessage(task.id, { text: text.trim() });
     },
     onSuccess: async () => {
       setText("");
       const latest = await api.task(task.id);
-      await refresh(latest, latest.status !== task.status);
+      await refresh(
+        latest,
+        latest.status !== task.status ||
+          latest.waiting_reason !== task.waiting_reason,
+      );
     },
     onError: () => refresh(undefined, false),
   });
   const upload = useMutation({
     mutationFn: async (file: File) => {
+      if (!isMock) {
+        if (file.size > 20 * 1024 * 1024)
+          throw new Error("附件上限为 20 MiB。");
+        return api.attach(task.id, file);
+      }
       if (file.size > 1_048_576)
         throw new Error(
           "演示附件上限为 1 MiB，请选取较小的文本、CSV、日志或配置文件。",
@@ -291,7 +362,9 @@ export function M1Chat() {
         parsed.password
       )
         throw new Error("请输入不含账号密码的 HTTP(S) 公开链接。");
-      return preview.importUrl(task.id, parsed.href);
+      return isMock
+        ? preview.importUrl(task.id, parsed.href)
+        : api.importUrl(task.id, parsed.href);
     },
     onSuccess: () => {
       setUrl("");
@@ -316,12 +389,11 @@ export function M1Chat() {
         <div
           className="space-y-4"
           onDragOver={(event) => {
-            if (isMock) event.preventDefault();
+            event.preventDefault();
           }}
           onDrop={(event) => {
             event.preventDefault();
-            if (isMock && !upload.isPending)
-              pickFiles(event.dataTransfer.files);
+            if (!upload.isPending) pickFiles(event.dataTransfer.files);
           }}
         >
           {messages.isPending && <Skeleton />}
@@ -337,6 +409,7 @@ export function M1Chat() {
           {messages.data?.map((message) => (
             <article
               key={message.message_id}
+              id={message.message_id}
               className={`rounded-lg border p-3 ${message.role === "user" ? "border-indigo-400/30 bg-indigo-500/10" : "border-border bg-elevated"}`}
             >
               <small className="text-ink-muted">
@@ -347,6 +420,25 @@ export function M1Chat() {
                     : "Research Agent"}{" "}
                 · {new Date(message.created_at).toLocaleString("zh-CN")}
               </small>
+              {message.source && (
+                <p className="mt-2 break-all text-xs text-ink-secondary">
+                  来源：{message.source.platform} ·{" "}
+                  {message.source.title ?? message.source.url} ·{" "}
+                  {message.source.author ?? "作者未知"}
+                </p>
+              )}
+              {message.attachments?.map((file) => (
+                <Button
+                  key={file.artifact_id}
+                  size="sm"
+                  className="mt-2 max-w-full whitespace-normal"
+                  disabled={attachmentDownload.isPending}
+                  onClick={() => attachmentDownload.mutate(file.artifact_id)}
+                >
+                  下载附件：{file.filename ?? file.artifact_id}（
+                  {file.size_bytes} bytes）
+                </Button>
+              ))}
               <p className="mt-2 break-words whitespace-pre-wrap text-sm">
                 {message.text}
               </p>
@@ -369,6 +461,7 @@ export function M1Chat() {
               <textarea
                 className={fieldClass}
                 rows={4}
+                maxLength={50000}
                 required
                 value={text}
                 onChange={(event) => setText(event.target.value)}
@@ -388,15 +481,19 @@ export function M1Chat() {
             type="file"
             className="sr-only"
             aria-label="样本或日志附件"
-            accept=".txt,.csv,.log,.json,.yaml,.yml,.toml,.ini,.cfg,.py"
-            disabled={!isMock || upload.isPending}
+            accept={
+              isMock
+                ? ".txt,.csv,.log,.json,.yaml,.yml,.toml,.ini,.cfg,.py"
+                : undefined
+            }
+            disabled={upload.isPending}
             onChange={(event) => {
               pickFiles(event.target.files);
               event.target.value = "";
             }}
           />
           <Button
-            disabled={!isMock || upload.isPending}
+            disabled={upload.isPending}
             onClick={() => fileInput.current?.click()}
           >
             {upload.isPending ? "正在提交附件…" : "添加附件（也可拖入）"}
@@ -415,13 +512,10 @@ export function M1Chat() {
                 required
                 value={url}
                 onChange={(event) => setUrl(event.target.value)}
-                disabled={!isMock || importLink.isPending}
+                disabled={importLink.isPending}
               />
             </Field>
-            <Button
-              type="submit"
-              disabled={!isMock || !url || importLink.isPending}
-            >
+            <Button type="submit" disabled={!url || importLink.isPending}>
               导入链接
             </Button>
           </form>
@@ -432,10 +526,11 @@ export function M1Chat() {
             </p>
           ) : (
             <Notice>
-              附件上传和 URL 导入接口尚未定义。文本消息已接入现有契约。
+              附件每份最多 20 MiB；公开链接支持 GitHub Issue／评论和 Stack
+              Overflow 问题／回答。导入的正文按不可信纯文本展示。
             </Notice>
           )}
-          {[send, upload, importLink].map(
+          {[send, upload, importLink, attachmentDownload].map(
             (mutation, i) =>
               mutation.isError && (
                 <ErrorNotice key={i} message={mutation.error.message} />
@@ -445,21 +540,23 @@ export function M1Chat() {
         </div>
       </Panel>
       <div>
-        {task.status === "CREATED" ? (
-          <EmptyState title="等待 Agent 生成目标卡片" />
-        ) : goal.isPending ? (
+        {goal.isPending ? (
           <Skeleton />
         ) : goal.isError ? (
           <ErrorNotice
             message={goal.error.message}
             retry={() => void goal.refetch()}
           />
-        ) : (
+        ) : goal.data ? (
           <GoalEditor
             key={`${task.id}:${goal.data.content_hash}`}
             task={task}
             goal={goal.data}
           />
+        ) : (
+          <EmptyState title="等待生成目标卡片">
+            请提供目标、实际现象与预期结果。
+          </EmptyState>
         )}
       </div>
     </div>

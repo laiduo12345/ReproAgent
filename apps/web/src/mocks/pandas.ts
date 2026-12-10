@@ -27,7 +27,7 @@ export function sampleVersion(
 
 export function sampleGoal(
   id: string,
-  source = 'sample:csv-input',
+  source = "sample:csv-input",
 ): Schema["GoalCardVersion"] {
   const version = sampleVersion(id, "goal");
   const fact = (value: string): Schema["GoalFact"] => ({

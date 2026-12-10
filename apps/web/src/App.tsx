@@ -261,7 +261,7 @@ function Shell({
         </nav>
 
         {/* Quick Task Switcher (Desktop) */}
-        {isMock && quickTasks.length > 0 && (
+        {quickTasks.length > 0 && (
           <div className="hidden flex-1 flex-col overflow-hidden border-t border-[#1A202D] px-3 pt-4 md:flex">
             <div className="mb-2 flex items-center justify-between px-2">
               <span className="text-[11px] font-medium tracking-wide text-[#6E778D]">
@@ -712,6 +712,10 @@ function TaskLayout() {
     retry: false,
   });
 
+  const client = useQueryClient();
+  useEffect(() => {
+    if (query.data) for (const key of ['goal','plan','messages','progress']) void client.invalidateQueries({queryKey:[key,id]});
+  }, [query.data?.revision,client,id]);
   if (query.isPending) return <Skeleton />;
   if (query.isError) {
     return (

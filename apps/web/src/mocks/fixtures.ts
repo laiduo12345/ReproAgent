@@ -222,7 +222,7 @@ export function addMessage(
 export function goalFor(task: MockTask) {
   const { id, status } = task.detail;
   if (status !== "CREATED")
-    return task.goal ??= sampleGoal(id, task.messages[0]?.message_id);
+    return (task.goal ??= sampleGoal(id, task.messages[0]?.message_id));
 }
 
 export function planFor(task: MockTask) {
@@ -423,16 +423,25 @@ export async function saveGoal(
   const fact = (entry: Schema["GoalFact"], before?: Schema["GoalFact"]) =>
     before && entry.value === before.value && entry.level === before.level
       ? structuredClone(before)
-      : { ...entry, level: entry.value ? ("confirmed" as const) : ("unknown" as const), source_refs: entry.value ? [sourceId] : [] };
+      : {
+          ...entry,
+          level: entry.value ? ("confirmed" as const) : ("unknown" as const),
+          source_refs: entry.value ? [sourceId] : [],
+        };
   const next = {
     ...previous,
     ...structuredClone(edit),
     goal: fact(edit.goal, previous.goal),
     observed_behavior: fact(edit.observed_behavior, previous.observed_behavior),
     expected_behavior: fact(edit.expected_behavior, previous.expected_behavior),
-    acceptance_criteria: edit.acceptance_criteria.map((entry,index)=>fact(entry,previous.acceptance_criteria[index])),
+    acceptance_criteria: edit.acceptance_criteria.map((entry, index) =>
+      fact(entry, previous.acceptance_criteria[index]),
+    ),
     environment: edit.environment.map((entry) => ({
-      ...fact(entry,previous.environment.find(before=>before.name===entry.name)),
+      ...fact(
+        entry,
+        previous.environment.find((before) => before.name === entry.name),
+      ),
       name: entry.name,
     })),
     version: previous.version + 1,

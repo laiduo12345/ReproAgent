@@ -74,7 +74,13 @@ export function M1Report() {
         ...result.environment_setup.artifacts,
         ...result.baseline_reproduction.artifacts,
         ...result.fix_verification.artifacts,
-        ...[...result.environment_setup.assertions,...result.baseline_reproduction.assertions,...result.fix_verification.assertions].flatMap(assertion=>assertion.evidence?[assertion.evidence]:[]),
+        ...[
+          ...result.environment_setup.assertions,
+          ...result.baseline_reproduction.assertions,
+          ...result.fix_verification.assertions,
+        ].flatMap((assertion) =>
+          assertion.evidence ? [assertion.evidence] : [],
+        ),
       ].map((ref) => [ref.artifact_id, ref]),
     ).values(),
   ];
@@ -172,12 +178,12 @@ export function M1Report() {
                   <td className="p-2">{id}</td>
                   <td className="p-2">
                     {baseline.get(id)
-                      ? `${baseline.get(id)!.expected??"未提供"} / ${baseline.get(id)!.observed??"未提供"}`
+                      ? `${baseline.get(id)!.expected ?? "未提供"} / ${baseline.get(id)!.observed ?? "未提供"}`
                       : "未评测"}
                   </td>
                   <td className="p-2">
                     {fixed.get(id)
-                      ? `${fixed.get(id)!.expected??"未提供"} / ${fixed.get(id)!.observed??"未提供"}`
+                      ? `${fixed.get(id)!.expected ?? "未提供"} / ${fixed.get(id)!.observed ?? "未提供"}`
                       : "未评测"}
                   </td>
                   <td className="p-2">

@@ -82,11 +82,26 @@ it("binds explicit text confirmation to the same saved version and freezes edits
   ).toBe(201);
   expect((await get<Schema["TaskDetail"]>(path)).status).toBe("WAITING_USER");
   expect(
-    (await post(`${path}/messages`, { text: "确认目标 v99" })).status,
+    (
+      await post(`${path}/messages`, {
+        text: "确认目标",
+        reviewed_goal: {
+          reviewed: { ...goalReference(goal), version: 99 },
+          expected_revision: task.revision,
+        },
+      })
+    ).status,
   ).toBe(409);
   expect(
-    (await post(`${path}/messages`, { text: `确认目标 v${goal.version}` }))
-      .status,
+    (
+      await post(`${path}/messages`, {
+        text: "确认目标",
+        reviewed_goal: {
+          reviewed: goalReference(goal),
+          expected_revision: task.revision,
+        },
+      })
+    ).status,
   ).toBe(201);
   const latest = await get<Schema["TaskDetail"]>(path);
   expect(latest.goal_version).toEqual(goalReference(goal));
@@ -155,7 +170,7 @@ it("supports multiple candidates and validates cancellation against current revi
 it("stores attachment contents and URLs with visible provenance and rejects unsupported inputs", async () => {
   const task = await prepared(),
     basePath = `/mock/tasks/${task.id}`;
-  const before = await get<Schema['GoalCardVersion']>(`/tasks/${task.id}/goal`);
+  const before = await get<Schema["GoalCardVersion"]>(`/tasks/${task.id}/goal`);
   expect(
     (
       await post(`${basePath}/attachments`, {
@@ -195,5 +210,7 @@ it("stores attachment contents and URLs with visible provenance and rejects unsu
     ),
   ).toBe(true);
   expect(messages.at(-1)?.text).toContain("未检索");
-  expect(await get<Schema['GoalCardVersion']>(`/tasks/${task.id}/goal`)).toEqual(before);
+  expect(
+    await get<Schema["GoalCardVersion"]>(`/tasks/${task.id}/goal`),
+  ).toEqual(before);
 });

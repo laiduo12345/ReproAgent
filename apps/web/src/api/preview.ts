@@ -1,7 +1,7 @@
 import { isMock } from "./client";
 import type { Schema } from "./contracts";
 
-// Frontend-only adapters for capabilities not yet defined by Part 2 OpenAPI.
+// Mock-only adapters, including richer draft editing and telemetry beyond the formal API.
 export interface Telemetry {
   diff: string;
   cpu_percent: number;

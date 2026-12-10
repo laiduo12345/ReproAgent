@@ -170,30 +170,19 @@ export const handlers = [
     const input = await readBody<Schema["MessageCreateRequest"]>(request);
     if (!isText(input?.text)) return invalid("body", "text", "消息不能为空");
     const message = addMessage(current, "user", input.text);
-    const explicit = /^确认目标\s+v(\d+)$/.exec(input.text.trim());
+    const explicit = input.text.trim() === "确认目标" && input.reviewed_goal;
     if (explicit) {
       const goal = goalFor(current);
-      if (!goal || goal.version !== Number(explicit[1]))
-        return error(
-          409,
-          "stale_confirmation",
-          "所确认的目标版本已变化，请重新审阅。",
-        );
+      if (!goal)
+        return error(409, "confirmation_conflict", "请先生成并审阅目标。");
       const result = confirm(
         current,
         "goal",
-        {
-          reviewed: {
-            object_id: goal.goal_id,
-            version: goal.version,
-            content_hash: goal.content_hash,
-          },
-          expected_revision: current.detail.revision,
-        },
+        input.reviewed_goal!,
         "conversation",
       );
       if (typeof result === "string")
-        return error(409, result, "当前目标无法确认，请重新审阅。");
+        return error(409, result, "目标版本或任务状态已变化，请重新审阅。");
       addMessage(
         current,
         "assistant",

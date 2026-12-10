@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Outlet, Route, Routes } from "react-router-dom";
 import { setupServer } from "msw/node";
+import { http, HttpResponse } from "msw";
 import { handlers } from "../mocks/handlers";
 import { sampleGoal, samplePlan, sampleReport } from "../mocks/pandas";
 import type { Schema } from "../api/contracts";
@@ -30,6 +31,7 @@ afterEach(() => {
   cleanup();
   sessionStorage.clear();
   vi.restoreAllMocks();
+  server.resetHandlers();
 });
 afterAll(() => {
   server.close();
@@ -45,6 +47,46 @@ const task: Schema["TaskDetail"] = {
   created_at: "2026-12-08T00:00:00Z",
   updated_at: "2026-12-08T00:00:00Z",
 };
+
+it("previews an opaque artifact id as bounded UTF-8 text and rejects binary data", async () => {
+  const user = userEvent.setup(),
+    current = {
+      ...task,
+      status: "COMPLETED" as const,
+      waiting_reason: null,
+      latest_run_id: "opaque-run",
+    };
+  const report = sampleReport("opaque-run");
+  report.report.artifact_id = "opaque-artifact";
+  server.use(
+    http.get(
+      "*/api/tasks/:id/artifacts/opaque-artifact",
+      () =>
+        new HttpResponse('{"verdict":"INCONCLUSIVE"}', {
+          headers: { "Content-Type": "application/octet-stream" },
+        }),
+    ),
+  );
+  mount(<M1Report />, current, (client) =>
+    client.setQueryData(["report", current.id, "opaque-run"], report),
+  );
+  await user.click(screen.getByRole("button", { name: "预览" }));
+  expect(
+    await screen.findByText('{"verdict":"INCONCLUSIVE"}', { exact: true }),
+  ).toBeTruthy();
+  server.use(
+    http.get(
+      "*/api/tasks/:id/artifacts/binary",
+      () =>
+        new HttpResponse(new Uint8Array([0, 1, 2]), {
+          headers: { "Content-Type": "application/octet-stream" },
+        }),
+    ),
+  );
+  await expect(api.previewArtifact(current.id, "binary")).rejects.toThrow(
+    "二进制",
+  );
+});
 function mount(
   element: React.ReactNode,
   current = task,
@@ -64,6 +106,7 @@ function mount(
           <Route element={<Outlet context={current} />}>
             <Route index element={element} />
             <Route path="tasks/:id/execution" element={<p>执行页</p>} />
+            <Route path="tasks/:id/research" element={<p>研究页</p>} />
           </Route>
         </Routes>
       </MemoryRouter>
@@ -74,19 +117,17 @@ function mount(
 it("requires explicit candidate selection and submits the reviewed version and all selected ids", async () => {
   const user = userEvent.setup(),
     plan = samplePlan(task.id);
-  const confirm = vi
-    .spyOn(api, "confirmPlan")
-    .mockResolvedValue({
-      task: { ...task, status: "EXECUTING", waiting_reason: null },
-      confirmation: {
-        confirmation_id: "c1",
-        target_kind: "package",
-        task_id: task.id,
-        target: plan.reference,
-        channel: "button",
-        confirmed_at: task.updated_at,
-      },
-    });
+  const confirm = vi.spyOn(api, "confirmPlan").mockResolvedValue({
+    task: { ...task, status: "EXECUTING", waiting_reason: null },
+    confirmation: {
+      confirmation_id: "c1",
+      target_kind: "package",
+      task_id: task.id,
+      target: plan.reference,
+      channel: "button",
+      confirmed_at: task.updated_at,
+    },
+  });
   mount(<M1Research />, task, (client) => {
     client.setQueryData(["plan", task.id], plan);
     client.setQueryData(["goal", task.id], sampleGoal(task.id));
@@ -167,3 +208,86 @@ it.each([
     ).toBe(verdict !== "VERIFIED_CONDITIONAL");
   },
 );
+
+it("sends explicit text confirmation with the reviewed hash and revision", async () => {
+  const user = userEvent.setup(),
+    current = {
+      ...task,
+      id: "demo-2",
+      waiting_reason: "confirm_goal" as const,
+    };
+  const goal = sampleGoal(current.id);
+  const sent = vi
+    .spyOn(api, "addMessage")
+    .mockResolvedValue({
+      message_id: "m",
+      role: "user",
+      text: "确认目标",
+      attachments: [],
+      created_at: current.updated_at,
+    });
+  vi.spyOn(api, "task").mockResolvedValue({
+    ...current,
+    status: "RESEARCHING",
+    waiting_reason: null,
+  });
+  mount(<M1Chat />, current, (client) => {
+    client.setQueryData(["goal", current.id], goal);
+    client.setQueryData(["messages", current.id], []);
+  });
+  await user.type(
+    screen.getByRole("textbox", { name: "补充问题" }),
+    "确认目标 v1",
+  );
+  await user.click(screen.getByRole("button", { name: /^发送$/ }));
+  await waitFor(() =>
+    expect(sent).toHaveBeenCalledWith(current.id, {
+      text: "确认目标",
+      reviewed_goal: {
+        reviewed: {
+          object_id: goal.goal_id,
+          version: goal.version,
+          content_hash: goal.content_hash,
+        },
+        expected_revision: current.revision,
+      },
+    }),
+  );
+  expect(await screen.findByText("研究页")).toBeTruthy();
+});
+
+it("renders imported markup as text and exposes source metadata and attachment names", () => {
+  const current = { ...task, status: "CREATED" as const, waiting_reason: null };
+  const markup = '<img src=x onerror="alert(1)"><script>alert(2)</script>';
+  const message: Schema["TaskMessage"] = {
+    message_id: "import-1",
+    role: "user",
+    text: markup,
+    created_at: task.updated_at,
+    attachments: [
+      {
+        artifact_id: "csv-1",
+        filename: "样本.csv",
+        size_bytes: 78,
+        sha256: "a".repeat(64),
+      },
+    ],
+    source: {
+      platform: "stackoverflow",
+      kind: "answer",
+      url: "https://stackoverflow.com/a/1",
+      title: "导入回答",
+      author: "测试作者",
+    },
+  };
+  mount(<M1Chat />, current, (client) => {
+    client.setQueryData(["goal", current.id], null);
+    client.setQueryData(["messages", current.id], [message]);
+  });
+  expect(screen.getByText(markup, { exact: true })).toBeTruthy();
+  expect(document.querySelector("img")).toBeNull();
+  expect(screen.getByText(/导入回答.*测试作者/)).toBeTruthy();
+  expect(
+    screen.getByRole("button", { name: /下载附件：样本.csv/ }),
+  ).toBeTruthy();
+});

@@ -24,19 +24,19 @@ npm run dev
 
 ## 前端 M1 演示与契约生成
 
-在 `apps/web/` 执行 `npm run dev:mock` 可独立启动 MSW 演示，无需后端。普通 `npm run dev` 与默认生产构建使用真实 API，五个任务页面直接调用现有 OpenAPI 契约；当前后端业务路由仍返回 501，页面显示请求错误及重试入口，不回退到 Mock。Mock 验收不等于真实业务端到端验收。
+在 `apps/web/` 执行 `npm run dev:mock` 可独立启动 MSW 演示，无需后端。普通 `npm run dev` 与默认生产构建使用真实 API，五个任务页面直接调用现有 OpenAPI 契约，读取 SQLite 持久化的任务与版本，接口错误显示重试入口，不回退到 Mock。启动离线 Worker 可验证 API 闭环，其 `INCONCLUSIVE` 报告不代表真实 Docker/Agent 验证通过。
 
 在 `/` 通过 Research Agent 对话或传统表单创建演示任务，两种入口创建的任务都会出现在侧栏与 `/tasks`。首页的 Tool Gateway 轨迹使用 pandas 样例。任务页可生成目标草稿、编辑目标/环境/预算、保存新版本，并通过按钮或精确文字 `确认目标 vN` 确认该版本。未保存修改会阻止确认；保存后必须重新审阅。确认版本冲突会显示错误并刷新待审阅数据。研究页支持指定方案验证、自动探索下的单方案/多方案选择，未选择时禁止提交。
 
 Mock 任务、消息、已保存目标与确认/运行状态存于当前浏览器来源的 `localStorage`（键 `reproagent:m1-mock:v1`），刷新可恢复；未发送消息和未保存目标编辑存于 `sessionStorage`，刷新仍可恢复。不要将演示存档作为服务端事实来源。需要重新初始化时，在浏览器开发者工具删除该来源的上述演示键后刷新；存储写入失败会显式报错。
 
-任务对话页支持逐个选择或拖入文本/CSV/日志/配置附件（每个不超过 1 MiB）以及 HTTP(S) 公开链接导入。Mock 仅保存文件文本与链接，不访问远端网页。正式附件、URL 导入和目标编辑接口尚未定义，真实模式下相应入口禁用并说明原因。
+任务对话页支持逐个选择或拖入文本/CSV/日志/配置附件（每个不超过 1 MiB）以及 HTTP(S) 公开链接导入。Mock 仅保存文件文本与链接，不访问远端网页。真实模式使用 multipart 上传（每份最多 20 MiB），公开链接导入支持 GitHub Issue/评论和 Stack Overflow 问题/回答，返回的正文按不可信纯文本显示，来源与附件可追溯。上游读取失败会显示错误并保留链接。目标、实际现象和预期支持真实 PATCH 保存新版本，预算、环境和研究模式更新尚缺正式契约，对应编辑控件在真实模式禁用。
 
-打开 `/tasks/demo-4/execution` 检查历史分页、关键字筛选、暂停自动滚动与 Diff。执行页自动订阅 SSE，将历史与实时重叠事件按 ID 去重，按 Run 隔离日志。Mock 流播放后主动结束，可手动重连；暂停/恢复/取消即时更新任务，刷新保留状态。CPU、内存、时限、Token 与心跳是明确标注的固定样例，Diff 随演示阶段更新，均非真实采样。完成可交互演示任务后，报告页展示三段式结论、条件/未验证边界、断言逐项对比，支持纯文本工件预览（最多 1 MiB）、单工件与复现 ZIP 下载。打开 `/tasks/missing/chat` 可检查错误重试，搜索不存在的标题可检查空态。
+打开 `/tasks/demo-4/execution` 检查历史分页、关键字筛选、暂停自动滚动与 Diff。执行页自动订阅 SSE，将历史与实时重叠事件按 ID 去重，按 Run 隔离日志。Mock 流播放后主动结束，可手动重连；暂停/恢复/取消即时更新任务，刷新保留状态。CPU、内存、时限、Token 与心跳是明确标注的固定样例，Diff 随演示阶段更新，均非真实采样。完成可交互演示任务后，报告页展示三段式结论、条件/未验证边界、断言逐项对比，支持 UTF-8 文本工件预览（最多 1 MiB，支持不带扩展名的工件编号；二进制提示下载）、单工件与复现 ZIP 下载。打开 `/tasks/missing/chat` 可检查错误重试，搜索不存在的标题可检查空态。
 
-TanStack Query 管理请求和缓存，Zustand 保存任务列表的搜索和筛选条件。MSW 按 [API 契约](api.md#任务生命周期) 提供任务、两阶段确认、进度、报告、下载和事件端点，覆盖全部任务状态与五种等待原因。演示版草稿生成和执行控制使用 `/api/mock/tasks/:id/advance`。页面布局和组件见 [DESIGN.md](../apps/web/DESIGN.md)。
+TanStack Query 管理请求和缓存，Zustand 保存任务列表的搜索和筛选条件。MSW 按 [API 契约](api.md#任务生命周期) 提供任务、两阶段确认、进度、报告、下载和事件端点，覆盖全部任务状态与五种等待原因。演示版草稿生成与完成使用 `/api/mock/tasks/:id/advance`，暂停/恢复/取消使用 `/api/mock/tasks/:id/control`。页面布局和组件见 [DESIGN.md](../apps/web/DESIGN.md)。
 
-`src/m1/` 实现任务目标、方案、执行与报告页面。现有正式类型来自 `src/api/generated.ts`；未定义能力集中在 `src/api/preview.ts`，仅调用 `/api/mock/tasks/:id/{goal,attachments,import-url,control,telemetry}`，不会假设正式后端支持这些路径。后续需 Part 2 补齐目标更新、文件上传、URL 导入、暂停/恢复/取消、Diff 与资源遥测契约；对话确认的真实版本绑定与 `conversation` 渠道记录也需联合验证。
+`src/m1/` 实现目标、方案、执行与报告页面，`src/api/client.ts` 使用 `src/api/generated.ts` 的正式类型。文字确认会将当前版本引用与任务修订号放在 `reviewed_goal` 中，提交后读取任务状态。Mock 的完整目标编辑、输入和控制通过 `src/api/preview.ts` 的 `/api/mock/tasks/:id/{goal,attachments,import-url,control,telemetry}` 演示；这组路径不是正式后端接口。待 Part 2 补齐预算/环境/研究模式更新、暂停/恢复/取消、Diff 和资源遥测后，再替换对应 Mock 能力。
 
 从 `apps/web/` 运行以下命令，经后端离线导出任务生命周期与健康检查契约，再从快照生成 TypeScript。提交时一起更新 `openapi.json` 和 `src/api/generated.ts`。
 
@@ -48,6 +48,12 @@ npm run api:generate
 离线导出需要在 `backend/` 运行过 `uv sync --locked`。联调时也可用 `npm run api:generate:live` 从本地 API 的 `/openapi.json` 生成类型，提交前再运行上述命令同步快照和类型。
 
 `npm test` 验证 Mock 状态/版本流转、并发保存、按钮/文字确认、暂停取消、附件边界、事件去重与下载内容，并通过 Testing Library 验证必须主动选择候选、脏目标不能确认和五态报告。历史与 SSE 使用同一 `TaskEvent` 类型。完整断线恢复和长日志虚拟化属于 M2。
+
+### M1 联调验收
+
+可在独立的 `REPROAGENT_DB_PATH` 数据库下启动 API 与 `--mode stub` Worker，再运行普通 `npm run dev`。通过表单提供 `目标：`、`实际：`、`预期：`，上传 `tests/e2e_cases/case_pandas_csv_dtype/sample.csv`，修改并保存目标新版本，在对话中确认该版本，然后选定研究方案进入执行。刷新后任务/版本保持，SSE 展示 Stub 阶段和日志；报告返回 `INCONCLUSIVE`，可预览报告与下载复现包。这条流程验证真实 API、SQLite、Worker 和 Web 的连接，未验证真实沙箱修复能力。
+
+本次公开链接成功抓取未完成外网验收：上游请求返回 `import_failed`，已验证错误提示和链接保留。成功导入的消息来源展示与不可信纯文本渲染由组件测试覆盖。
 
 ## 验证
 
