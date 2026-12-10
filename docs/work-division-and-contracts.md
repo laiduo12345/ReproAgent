@@ -101,7 +101,9 @@ flowchart LR
 ### 契约 D：执行调度、验证与带外守护（Part 2 ↔ Part 4）
 
 - `VerificationRunner.run_baseline` 在无法进入修复阶段时返回终止裁决，此时可以没有 `SolutionAttempt`。`verify_attempt` 产出环境准备、基线复现、修复验证三个阶段的结果及适用边界。
-- M1 的 Python Oracle 入口、批准的错误特征、断言结果格式和黄金案例验收方式见[基线复现与独立验证](independent-verification.md)。
+- 供 M1 验证器执行的方案包须在 `reproduction_steps` 中逐项提供命令。验证器按 POSIX 引号规则拆分参数并直接执行，在首个非零退出命令的标准输出或标准错误中逐字匹配 `observed_behavior`，再运行已确认的故障断言。
+- 冻结包仅含一个 Python 文件时，该文件即为 Oracle 入口。多文件包须在根目录提供 `verification.json`，例如 `{"schema_version":1,"script":"checks.py","inputs":["sample.csv"]}`。路径相对包根目录，`inputs` 中的冻结文件在复现前复制到基线工作区。验证器以只读方式挂载 Oracle，并在每次执行入口前后复核文件摘要。
+- Oracle 入口接收 `baseline` 或 `fix`，向标准输出写入形如 `{"assertions":[{"id":"id_dtype","passed":true}]}` 的 JSON 对象。基线阶段逐项报告 `failure_assertions`，通过表示原始故障存在。修复阶段逐项报告 `acceptance_assertions` 和 `regression_assertions`。每个批准的 ID 在对应阶段恰好出现一次，可附字符串 `expected` 和 `observed`。全部通过退出 0，有断言失败退出 1。报告与批准的断言或退出码不符时，裁决为 `INCONCLUSIVE`。
 - `ReportBuilder.build_report` 与 `ReproductionPackager.build_package` 分别返回已发布的结构化报告和复现压缩包引用。打包输入包含 `RunManifest` 及对应报告的工件引用。
 - SQLite 共享表承载 `jobs` 租约、心跳，`sandboxes` 生命周期、TTL 和取消标记。`Resource Supervisor` 通过 SQLite 状态和沙箱端口带外协调。
 

@@ -36,7 +36,8 @@
 ### 实施清单
 - [x] **主机体检与 DockerSandboxProvider（`sandbox`）**：实现主机体检、正式沙箱端口、非特权断网容器、流式命令、快照克隆、只读工件和资源采样。见 [Docker 沙箱验收](../development.md#docker-沙箱运行时)。
 - [x] **BaselineRunner 故障基线冻结（`verifier`）**：在干净沙箱执行已确认的触发步骤，核对错误特征和冻结的故障断言，保存基线快照与原始证据。未复现时返回 `NOT_REPRODUCED`（FR-16）。
-- [x] **OracleFreezer 与 IndependentVerifier（`verifier`）**：复核已确认的 `bundle_hash`，从候选快照创建全新断网验证容器，以只读方式挂载冻结 Oracle。挂载内容与断言证据通过校验后，给出五态裁决与三阶段结果（FR-17、FR-19）。见[验证运行说明](../independent-verification.md)。
+- [ ] 单独记录基线环境下载耗时。当前 `BaselineRunner` 只记录环境准备总耗时。
+- [x] **OracleFreezer 与 IndependentVerifier（`verifier`）**：复核已确认的 `bundle_hash`，从候选快照创建全新断网验证容器，以只读方式挂载冻结 Oracle。挂载内容与断言证据通过校验后，给出五态裁决与三阶段结果（FR-17、FR-19）。见[独立验证器验收](../development.md#独立验证器验收)。
 - [ ] **ReportBuilder 与 ReproductionPackager（`report`）**：汇总基线日志、`changes.patch`、逐项断言对比表与验证结论生成结构化报告；生成脱敏 `run-manifest.json`（环境镜像、依赖、补丁、Oracle 哈希、重演命令），打包为自包含本地复现包 `.zip`（FR-20/30）并通过 Part 2 `ArtifactStore` 原子发布。
 
 ### 跨部分配合
