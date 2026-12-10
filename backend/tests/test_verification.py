@@ -2,17 +2,20 @@
 
 import json
 from datetime import UTC, datetime
+from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from zipfile import ZipFile
 
-from reproagent.application.verification import IndependentVerifier
+from reproagent.application.verification import IndependentVerifier, ReportBuilder, ReproductionPackager
+from reproagent.application.verification.report import chunks
 from reproagent.domain.enums import RunStatus, VerificationStageStatus, VerificationVerdict
 from reproagent.domain.models import (
     BudgetLimits, CandidateSolution, EnvironmentSpec, ExecutionScope, IssuePackageVersion,
-    OracleFile, SolutionAttempt, VerificationOracle, VersionRef,
+    OracleFile, RunManifest, SolutionAttempt, VerificationOracle, VersionRef,
 )
-from reproagent.domain.ports import CommandResult, RunContext, SandboxError, SandboxTimeout
+from reproagent.domain.ports import ArtifactIntegrityError, CommandResult, RunContext, SandboxError, SandboxTimeout
 from reproagent.infrastructure.storage.artifacts import LocalArtifactStore
 from reproagent.infrastructure.storage.database import migrate
 
@@ -139,6 +142,69 @@ class VerificationTests(unittest.IsolatedAsyncioTestCase):
                 run_id="run", sandbox_id="candidate", status=RunStatus.FINISHED, snapshot_id="untrusted-snapshot-id",
             ),
         )
+
+    def manifest(self, baseline, verification, **updates):
+        return RunManifest(
+            task_id=self.context.task_id, run_id=self.context.run_id,
+            package_version=self.package.reference(), baseline_id=baseline.experiment.baseline_id,
+            attempt_id=verification.attempt_id, environment_spec=self.package.environment_spec,
+            oracle_id=self.package.verification_oracle.oracle_id,
+            oracle_bundle_hash=self.package.verification_oracle.bundle_hash, **updates,
+        )
+
+    async def test_replay_archive_preserves_published_evidence_and_projects_a_safe_manifest(self):
+        baseline = await self.verifier.run_baseline(self.context, self.package)
+        verification = await self.verify(baseline)
+        patch = await self.artifacts.publish(chunks(b"approved diff"), media_type="text/x-diff")
+        attempt = SolutionAttempt(
+            attempt_id=verification.attempt_id, baseline_id=baseline.experiment.baseline_id,
+            candidate_id="fix", run_id="run", sandbox_id="candidate", status=RunStatus.FINISHED, patch=patch,
+        )
+        report = await ReportBuilder(self.artifacts).build_report(
+            self.context, self.package, baseline, (attempt,), (verification,),
+        )
+        manifest = self.manifest(
+            baseline, verification, patch=patch,
+            replay_commands=(("/home/runtime-user/fix.py", "--token", "private-test-token"),),
+            conditions=("C:\\Users\\runtime-user\\secrets",),
+            unverified_boundaries=("Authorization: Bearer private-test-token",),
+        )
+        export = await ReproductionPackager(self.artifacts).build_package(manifest, report)
+        self.assertEqual(await self.artifacts.verify_integrity(export.artifact_id), export)
+        data = b"".join([item async for item in self.artifacts.iter_bytes(export.artifact_id)])
+        with ZipFile(BytesIO(data)) as archive:
+            self.assertIsNone(archive.testzip())
+            public_bytes = archive.read("run-manifest.json")
+            for marker in (b"runtime-user", b"private-test-token", b"/home/"):
+                self.assertNotIn(marker, public_bytes)
+            public = json.loads(public_bytes)
+            self.assertEqual(public["patch"]["sha256"], patch.sha256)
+            self.assertEqual(public["oracle_bundle_hash"], self.package.verification_oracle.bundle_hash)
+            self.assertEqual(public["replay_commands"], [["python3", "replay.py"]])
+            self.assertEqual(archive.read("changes.patch"), b"approved diff")
+            exported_report = json.loads(archive.read("report.json"))
+            self.assertEqual(exported_report["verifications"], [verification.model_dump(mode="json")])
+            for ref in (*baseline.experiment.artifacts, *verification.fix_verification.artifacts, self.oracle_script):
+                self.assertIn(f"artifacts/{ref.sha256}", archive.namelist())
+
+    async def test_corrupted_evidence_cannot_publish_an_archive(self):
+        self.sandbox.trigger = result(code=1, stderr=b"unrelated failure")
+        baseline = await self.verifier.run_baseline(self.context, self.package)
+        verification = baseline.terminal_result
+        report = await ReportBuilder(self.artifacts).build_report(self.context, self.package, baseline, (), (verification,))
+        manifest = self.manifest(baseline, verification)
+        export = await ReproductionPackager(self.artifacts).build_package(manifest, report)
+        data = b"".join([part async for part in self.artifacts.iter_bytes(export.artifact_id)])
+        with ZipFile(BytesIO(data)) as archive:
+            self.assertNotIn("changes.patch", archive.namelist())
+            self.assertEqual(json.loads(archive.read("run-manifest.json"))["verdict"], "NOT_REPRODUCED")
+        evidence = baseline.experiment.artifacts[0]
+        artifact_dir = self.root / "artifacts"
+        (artifact_dir / evidence.artifact_id).write_bytes(b"damaged evidence")
+        before = set(artifact_dir.iterdir())
+        with self.assertRaises(ArtifactIntegrityError):
+            await ReproductionPackager(self.artifacts).build_package(manifest, report)
+        self.assertEqual(set(artifact_dir.iterdir()), before)
 
     async def test_missing_failure_terminates_without_a_snapshot(self):
         self.sandbox.trigger = result(code=1, stderr=b"different failure")

@@ -159,3 +159,17 @@ uv run --locked --project backend python tests/e2e_cases/case_pandas_csv_dtype/v
 ```
 
 脚本直接调用验证器。已修复输入应返回 `NOT_REPRODUCED` 并跳过修复。原始输入复现故障后，脚本应用参考补丁，在全新断网容器中验证，预期输出 `VERIFIED_CONDITIONAL: 3/3`。两次裁决和原始证据默认保存在 `var/issue25-verification/<run_id>/`。
+
+### 报告和复现包验收
+
+在仓库根目录使用同一 wheel 目录生成报告和复现包。导出选项会将实际运行的 Docker 镜像、匹配的离线 wheels、冻结 Oracle、`changes.patch` 和原始证据收入 ZIP。
+
+```sh
+uv run --locked --project backend python tests/e2e_cases/case_pandas_csv_dtype/verify_with_docker.py \
+  --wheelhouse /absolute/path/to/wheels --export-reproduction --output var/pandas-export
+replay_dir=$(mktemp -d)
+python3 -m zipfile -e var/pandas-export/reproduction.zip "$replay_dir"
+(cd "$replay_dir" && python3 replay.py)
+```
+
+重演只需要 Linux 或 WSL 2 上的 Python 3.10+、本地 Docker Engine 和 Git。若本地缺少指定镜像，会从归档加载。脚本在断网容器重跑原始故障，应用补丁后在另一个容器检查只读 Oracle，并逐项对照原始裁决、三阶段状态与断言结果。有差异时以非零状态退出。复现包保留原始获准输入和日志，分享前按原始工件的数据权限处理。

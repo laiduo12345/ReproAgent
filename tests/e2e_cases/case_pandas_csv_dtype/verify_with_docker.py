@@ -5,14 +5,17 @@ import asyncio
 from datetime import UTC, datetime
 import json
 from pathlib import Path
+from tempfile import TemporaryDirectory
+import subprocess
 import tomllib
 from uuid import uuid4
 
-from reproagent.application.verification import IndependentVerifier
+from reproagent.application.verification import IndependentVerifier, ReportBuilder, ReproductionPackager
+from reproagent.application.verification.report import chunks
 from reproagent.domain.enums import RunStatus, VerificationVerdict
 from reproagent.domain.models import (
     BudgetLimits, CandidateSolution, EnvironmentSpec, ExecutionScope, IssuePackageVersion,
-    OracleFile, SolutionAttempt, VerificationOracle, VersionRef,
+    OracleFile, RunManifest, SolutionAttempt, VerificationOracle, VersionRef,
 )
 from reproagent.domain.ports import RunContext
 from reproagent.infrastructure.storage.artifacts import LocalArtifactStore
@@ -103,7 +106,33 @@ async def approved_package(store: LocalArtifactStore, *, repaired_input: bool = 
     )
 
 
-async def run(wheelhouse: Path, output: Path) -> None:
+async def export_run(store, wheelhouse, output, context, package, baseline, attempt, result, image_digest):
+    report = await ReportBuilder(store).build_report(context, package, baseline, (attempt,), (result,))
+    manifest = RunManifest(
+        task_id=context.task_id, run_id=context.run_id, package_version=package.reference(),
+        baseline_id=baseline.experiment.baseline_id, attempt_id=attempt.attempt_id,
+        environment_spec=package.environment_spec, image_digest=image_digest,
+        oracle_id=package.verification_oracle.oracle_id, oracle_bundle_hash=package.verification_oracle.bundle_hash,
+        patch=attempt.patch, conditions=result.conditions, unverified_boundaries=result.unverified_boundaries,
+    )
+    with TemporaryDirectory(prefix="reproagent-export-") as directory:
+        image = Path(directory) / "image.tar"
+        await asyncio.to_thread(
+            subprocess.run, ("docker", "--host", "unix:///var/run/docker.sock", "image", "save",
+                             "--output", str(image), f"sha256:{image_digest}"),
+            check=True, timeout=300,
+        )
+        archive = await ReproductionPackager(store, wheelhouse=wheelhouse, image_archive=image).build_package(
+            manifest, report,
+        )
+    for filename, artifact in (("report.json", report), ("reproduction.zip", archive)):
+        with (output / filename).open("wb") as target:
+            async for chunk in store.iter_bytes(artifact.artifact_id):
+                target.write(chunk)
+    print(f"Published report and reproduction archive: {output}", flush=True)
+
+
+async def run(wheelhouse: Path, output: Path, *, export: bool = False) -> None:
     from reproagent.infrastructure.sandbox.provider import DockerSandboxProvider
 
     output.mkdir(parents=True, exist_ok=False)
@@ -134,9 +163,15 @@ async def run(wheelhouse: Path, output: Path) -> None:
         sandbox_id = await sandbox.clone(snapshot_id, package.execution_scope, ttl_ms=package.budget.sandbox_ttl_ms)
         try:
             await sandbox.apply_patch(sandbox_id, (CASE / "reference.patch").read_bytes())
+            patch = None
+            if export:
+                patch = await store.publish(
+                    chunks(await sandbox.export_diff(sandbox_id)), media_type="text/x-diff",
+                )
             attempt = SolutionAttempt(
                 attempt_id="golden-reference", baseline_id=baseline.experiment.baseline_id,
                 candidate_id="reference", run_id=context.run_id, sandbox_id=sandbox_id, status=RunStatus.FINISHED,
+                patch=patch,
             )
             result = await verifier.verify_attempt(context, package, baseline, attempt)
         finally:
@@ -145,11 +180,17 @@ async def run(wheelhouse: Path, output: Path) -> None:
         if result.verdict is not VerificationVerdict.VERIFIED_CONDITIONAL:
             raise RuntimeError(f"Expected conditional verification: {result}")
         print(f"{result.verdict}: {len(result.fix_verification.assertions)}/3. Evidence: {output}", flush=True)
+        if export:
+            await export_run(
+                store, wheelhouse, output, context, package, baseline, attempt, result,
+                sandbox.snapshot_image_digest(snapshot_id),
+            )
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--wheelhouse", required=True, type=Path)
     parser.add_argument("--output", type=Path, default=CASE.parents[2] / "var" / "issue25-verification" / uuid4().hex)
+    parser.add_argument("--export-reproduction", action="store_true")
     args = parser.parse_args()
-    asyncio.run(run(args.wheelhouse, args.output))
+    asyncio.run(run(args.wheelhouse, args.output, export=args.export_reproduction))

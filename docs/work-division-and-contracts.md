@@ -105,6 +105,7 @@ flowchart LR
 - 冻结包仅含一个 Python 文件时，该文件即为 Oracle 入口。多文件包须在根目录提供 `verification.json`，例如 `{"schema_version":1,"script":"checks.py","inputs":["sample.csv"]}`。路径相对包根目录，`inputs` 中的冻结文件在复现前复制到基线工作区。验证器以只读方式挂载 Oracle，并在每次执行入口前后复核文件摘要。
 - Oracle 入口接收 `baseline` 或 `fix`，向标准输出写入形如 `{"assertions":[{"id":"id_dtype","passed":true}]}` 的 JSON 对象。基线阶段逐项报告 `failure_assertions`，通过表示原始故障存在。修复阶段逐项报告 `acceptance_assertions` 和 `regression_assertions`。每个批准的 ID 在对应阶段恰好出现一次，可附字符串 `expected` 和 `observed`。全部通过退出 0，有断言失败退出 1。报告与批准的断言或退出码不符时，裁决为 `INCONCLUSIVE`。
 - `ReportBuilder.build_report` 与 `ReproductionPackager.build_package` 分别返回已发布的结构化报告和复现压缩包引用。打包输入包含 `RunManifest` 及对应报告的工件引用。
+- `report.json` 保留所有候选的补丁引用、三阶段结果、逐项断言与原始日志引用。ZIP 按摘要收录这些工件，`changes.patch` 对应主裁决的候选。脱敏的 `run-manifest.json` 只投影镜像和依赖描述、补丁及 Oracle 摘要、固定重演命令与适用边界。精确重演可随 ZIP 提供对应镜像和离线 wheel。无可重演裁决的运行可以导出证据包。见[报告和复现包验收](development.md#报告和复现包验收)。
 - SQLite 共享表承载 `jobs` 租约、心跳，`sandboxes` 生命周期、TTL 和取消标记。`Resource Supervisor` 通过 SQLite 状态和沙箱端口带外协调。
 
 首版迁移的共享字段见 [SQLite Schema](../backend/src/reproagent/infrastructure/storage/migrations/0001_initial.sql)。SQLite 中的时间字段统一使用 UTC Unix 毫秒。
