@@ -67,7 +67,8 @@ export interface paths {
         get: operations["get_task_api_tasks__id__get"];
         put?: never;
         post?: never;
-        delete?: never;
+        /** Delete Task */
+        delete: operations["delete_task_api_tasks__id__delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -84,6 +85,23 @@ export interface paths {
         get: operations["download_artifact_api_tasks__id__artifacts__artifact_id__get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tasks/{id}/attachments": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Upload Attachment */
+        post: operations["upload_attachment_api_tasks__id__attachments_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -138,7 +156,8 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        patch?: never;
+        /** Edit Goal */
+        patch: operations["edit_goal_api_tasks__id__goal_patch"];
         trace?: never;
     };
     "/api/tasks/{id}/goal/confirm": {
@@ -152,6 +171,23 @@ export interface paths {
         put?: never;
         /** Confirm Goal */
         post: operations["confirm_goal_api_tasks__id__goal_confirm_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tasks/{id}/imports": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Import Url */
+        post: operations["import_url_api_tasks__id__imports_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -275,7 +311,7 @@ export interface components {
              * Code
              * @enum {string}
              */
-            code: "not_found" | "stale_confirmation" | "confirmation_conflict" | "invalid_cursor" | "not_implemented";
+            code: "not_found" | "stale_confirmation" | "confirmation_conflict" | "invalid_cursor" | "attachment_too_large" | "unsupported_url" | "import_failed";
             /** Message */
             message: string;
         };
@@ -299,6 +335,16 @@ export interface components {
             observed?: string | null;
             /** Passed */
             passed: boolean;
+        };
+        /** Body_upload_attachment_api_tasks__id__attachments_post */
+        Body_upload_attachment_api_tasks__id__attachments_post: {
+            /**
+             * File
+             * Format: binary
+             */
+            file: string;
+            /** Text */
+            text?: string | null;
         };
         /** BudgetLimits */
         BudgetLimits: {
@@ -523,6 +569,17 @@ export interface components {
             /** Value */
             value: string | null;
         };
+        /** GoalUpdateRequest */
+        GoalUpdateRequest: {
+            /** Expected Behavior */
+            expected_behavior?: string | null;
+            /** Expected Revision */
+            expected_revision: number;
+            /** Goal */
+            goal?: string | null;
+            /** Observed Behavior */
+            observed_behavior?: string | null;
+        };
         /** GoalUpdated */
         GoalUpdated: {
             /** Event Id */
@@ -557,6 +614,25 @@ export interface components {
              * @constant
              */
             status: "ok";
+        };
+        /** ImportedSource */
+        ImportedSource: {
+            /** Author */
+            author?: string | null;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "issue" | "comment" | "question" | "answer";
+            /**
+             * Platform
+             * @enum {string}
+             */
+            platform: "github" | "stackoverflow";
+            /** Title */
+            title?: string | null;
+            /** Url */
+            url: string;
         };
         /** LogEvent */
         LogEvent: {
@@ -609,8 +685,20 @@ export interface components {
              */
             type: "message.added";
         };
+        /** MessageAttachment */
+        MessageAttachment: {
+            /** Artifact Id */
+            artifact_id: string;
+            /** Filename */
+            filename?: string | null;
+            /** Sha256 */
+            sha256: string;
+            /** Size Bytes */
+            size_bytes: number;
+        };
         /** MessageCreateRequest */
         MessageCreateRequest: {
+            reviewed_goal?: components["schemas"]["ConfirmationRequest"] | null;
             /** Text */
             text: string;
         };
@@ -803,6 +891,11 @@ export interface components {
         /** TaskMessage */
         TaskMessage: {
             /**
+             * Attachments
+             * @default []
+             */
+            attachments: components["schemas"]["MessageAttachment"][];
+            /**
              * Created At
              * Format: date-time
              */
@@ -814,6 +907,7 @@ export interface components {
              * @enum {string}
              */
             role: "user" | "assistant";
+            source?: components["schemas"]["ImportedSource"] | null;
             /** Text */
             text: string;
         };
@@ -864,6 +958,11 @@ export interface components {
              */
             updated_at: string;
             waiting_reason?: components["schemas"]["WaitingReason"] | null;
+        };
+        /** UrlImportRequest */
+        UrlImportRequest: {
+            /** Url */
+            url: string;
         };
         /** ValidationError */
         ValidationError: {
@@ -972,15 +1071,6 @@ export interface operations {
                     "application/json": components["schemas"]["DashboardSummary"];
                 };
             };
-            /** @description Draft route without a runtime implementation */
-            501: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ApiError"];
-                };
-            };
         };
     };
     health_api_health_get: {
@@ -1033,15 +1123,6 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
-            /** @description Draft route without a runtime implementation */
-            501: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ApiError"];
-                };
-            };
         };
     };
     create_task_api_tasks_post: {
@@ -1073,15 +1154,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-            /** @description Draft route without a runtime implementation */
-            501: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ApiError"];
                 };
             };
         };
@@ -1124,13 +1196,51 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
-            /** @description Draft route without a runtime implementation */
-            501: {
+        };
+    };
+    delete_task_api_tasks__id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Task or requested resource not found */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Reviewed revision or task state conflicts */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -1175,13 +1285,57 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
-            /** @description Draft route without a runtime implementation */
-            501: {
+        };
+    };
+    upload_attachment_api_tasks__id__attachments_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["Body_upload_attachment_api_tasks__id__attachments_post"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskMessage"];
+                };
+            };
+            /** @description Task or requested resource not found */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Upload exceeds the file size limit */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -1237,15 +1391,6 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
-            /** @description Draft route without a runtime implementation */
-            501: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ApiError"];
-                };
-            };
         };
     };
     stream_events_api_tasks__id__events_stream_get: {
@@ -1299,15 +1444,6 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
-            /** @description Draft route without a runtime implementation */
-            501: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ApiError"];
-                };
-            };
         };
     };
     get_goal_api_tasks__id__goal_get: {
@@ -1348,13 +1484,57 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
-            /** @description Draft route without a runtime implementation */
-            501: {
+        };
+    };
+    edit_goal_api_tasks__id__goal_patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GoalUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GoalCardVersion"];
+                };
+            };
+            /** @description Task or requested resource not found */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Reviewed revision or task state conflicts */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -1392,7 +1572,7 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
-            /** @description Reviewed revision or confirmation conflicts */
+            /** @description Reviewed revision or task state conflicts */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -1410,8 +1590,61 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
-            /** @description Draft route without a runtime implementation */
-            501: {
+        };
+    };
+    import_url_api_tasks__id__imports_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UrlImportRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskMessage"];
+                };
+            };
+            /** @description Unsupported discussion URL */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Task or requested resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Public discussion could not be retrieved */
+            502: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -1459,15 +1692,6 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
-            /** @description Draft route without a runtime implementation */
-            501: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ApiError"];
-                };
-            };
         };
     };
     add_message_api_tasks__id__messages_post: {
@@ -1503,6 +1727,15 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
+            /** @description Reviewed revision or task state conflicts */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -1510,15 +1743,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-            /** @description Draft route without a runtime implementation */
-            501: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ApiError"];
                 };
             };
         };
@@ -1561,15 +1785,6 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
-            /** @description Draft route without a runtime implementation */
-            501: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ApiError"];
-                };
-            };
         };
     };
     confirm_plan_api_tasks__id__plan_confirm_post: {
@@ -1605,7 +1820,7 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
-            /** @description Reviewed revision or confirmation conflicts */
+            /** @description Reviewed revision or task state conflicts */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -1621,15 +1836,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-            /** @description Draft route without a runtime implementation */
-            501: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ApiError"];
                 };
             };
         };
@@ -1670,15 +1876,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-            /** @description Draft route without a runtime implementation */
-            501: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ApiError"];
                 };
             };
         };
@@ -1722,15 +1919,6 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
-            /** @description Draft route without a runtime implementation */
-            501: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ApiError"];
-                };
-            };
         };
     };
     download_reproduction_package_api_tasks__id__runs__run_id__reproduction_package_get: {
@@ -1771,15 +1959,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-            /** @description Draft route without a runtime implementation */
-            501: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ApiError"];
                 };
             };
         };

@@ -21,7 +21,9 @@
               "stale_confirmation",
               "confirmation_conflict",
               "invalid_cursor",
-              "not_implemented"
+              "attachment_too_large",
+              "unsupported_url",
+              "import_failed"
             ],
             "title": "Code",
             "type": "string"
@@ -120,6 +122,32 @@
           "passed"
         ],
         "title": "AssertionResult",
+        "type": "object"
+      },
+      "Body_upload_attachment_api_tasks__id__attachments_post": {
+        "properties": {
+          "file": {
+            "contentMediaType": "application/octet-stream",
+            "format": "binary",
+            "title": "File",
+            "type": "string"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Text"
+          }
+        },
+        "required": [
+          "file"
+        ],
+        "title": "Body_upload_attachment_api_tasks__id__attachments_post",
         "type": "object"
       },
       "BudgetLimits": {
@@ -720,6 +748,60 @@
         "title": "GoalFact",
         "type": "object"
       },
+      "GoalUpdateRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "expected_behavior": {
+            "anyOf": [
+              {
+                "maxLength": 50000,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Behavior"
+          },
+          "expected_revision": {
+            "minimum": 0.0,
+            "title": "Expected Revision",
+            "type": "integer"
+          },
+          "goal": {
+            "anyOf": [
+              {
+                "maxLength": 50000,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Goal"
+          },
+          "observed_behavior": {
+            "anyOf": [
+              {
+                "maxLength": 50000,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Observed Behavior"
+          }
+        },
+        "required": [
+          "expected_revision"
+        ],
+        "title": "GoalUpdateRequest",
+        "type": "object"
+      },
       "GoalUpdated": {
         "properties": {
           "event_id": {
@@ -799,6 +881,65 @@
           "status"
         ],
         "title": "HealthResponse",
+        "type": "object"
+      },
+      "ImportedSource": {
+        "additionalProperties": false,
+        "properties": {
+          "author": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Author"
+          },
+          "kind": {
+            "enum": [
+              "issue",
+              "comment",
+              "question",
+              "answer"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "platform": {
+            "enum": [
+              "github",
+              "stackoverflow"
+            ],
+            "title": "Platform",
+            "type": "string"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "url": {
+            "minLength": 1,
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url",
+          "platform",
+          "kind"
+        ],
+        "title": "ImportedSource",
         "type": "object"
       },
       "LogEvent": {
@@ -933,9 +1074,62 @@
         "title": "MessageAdded",
         "type": "object"
       },
-      "MessageCreateRequest": {
+      "MessageAttachment": {
+        "additionalProperties": false,
         "properties": {
+          "artifact_id": {
+            "minLength": 1,
+            "title": "Artifact Id",
+            "type": "string"
+          },
+          "filename": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Filename"
+          },
+          "sha256": {
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]+$",
+            "title": "Sha256",
+            "type": "string"
+          },
+          "size_bytes": {
+            "minimum": 0.0,
+            "title": "Size Bytes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "artifact_id",
+          "sha256",
+          "size_bytes"
+        ],
+        "title": "MessageAttachment",
+        "type": "object"
+      },
+      "MessageCreateRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "reviewed_goal": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ConfirmationRequest"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "text": {
+            "maxLength": 50000,
             "minLength": 1,
             "title": "Text",
             "type": "string"
@@ -1408,6 +1602,7 @@
           "prompt": {
             "anyOf": [
               {
+                "maxLength": 50000,
                 "minLength": 1,
                 "type": "string"
               },
@@ -1545,7 +1740,16 @@
         "title": "TaskEvent"
       },
       "TaskMessage": {
+        "additionalProperties": false,
         "properties": {
+          "attachments": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/MessageAttachment"
+            },
+            "title": "Attachments",
+            "type": "array"
+          },
           "created_at": {
             "format": "date-time",
             "title": "Created At",
@@ -1563,6 +1767,16 @@
             ],
             "title": "Role",
             "type": "string"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ImportedSource"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "text": {
             "minLength": 1,
@@ -1714,6 +1928,21 @@
           "updated_at"
         ],
         "title": "TaskSummary",
+        "type": "object"
+      },
+      "UrlImportRequest": {
+        "properties": {
+          "url": {
+            "maxLength": 2048,
+            "minLength": 1,
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "title": "UrlImportRequest",
         "type": "object"
       },
       "ValidationError": {
@@ -1958,21 +2187,11 @@
               }
             },
             "description": "Successful Response"
-          },
-          "501": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            },
-            "description": "Draft route without a runtime implementation"
           }
         },
         "summary": "Get Dashboard Summary",
         "tags": [
-          "Task lifecycle (draft)"
+          "Task lifecycle"
         ]
       }
     },
@@ -2056,21 +2275,11 @@
               }
             },
             "description": "Validation Error"
-          },
-          "501": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            },
-            "description": "Draft route without a runtime implementation"
           }
         },
         "summary": "List Tasks",
         "tags": [
-          "Task lifecycle (draft)"
+          "Task lifecycle"
         ]
       },
       "post": {
@@ -2105,8 +2314,33 @@
               }
             },
             "description": "Validation Error"
+          }
+        },
+        "summary": "Create Task",
+        "tags": [
+          "Task lifecycle"
+        ]
+      }
+    },
+    "/api/tasks/{id}": {
+      "delete": {
+        "operationId": "delete_task_api_tasks__id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
           },
-          "501": {
+          "404": {
             "content": {
               "application/json": {
                 "schema": {
@@ -2114,16 +2348,34 @@
                 }
               }
             },
-            "description": "Draft route without a runtime implementation"
+            "description": "Task or requested resource not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Reviewed revision or task state conflicts"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
           }
         },
-        "summary": "Create Task",
+        "summary": "Delete Task",
         "tags": [
-          "Task lifecycle (draft)"
+          "Task lifecycle"
         ]
-      }
-    },
-    "/api/tasks/{id}": {
+      },
       "get": {
         "operationId": "get_task_api_tasks__id__get",
         "parameters": [
@@ -2167,21 +2419,11 @@
               }
             },
             "description": "Validation Error"
-          },
-          "501": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            },
-            "description": "Draft route without a runtime implementation"
           }
         },
         "summary": "Get Task",
         "tags": [
-          "Task lifecycle (draft)"
+          "Task lifecycle"
         ]
       }
     },
@@ -2246,8 +2488,50 @@
               }
             },
             "description": "Validation Error"
+          }
+        },
+        "summary": "Download Artifact",
+        "tags": [
+          "Task lifecycle"
+        ]
+      }
+    },
+    "/api/tasks/{id}/attachments": {
+      "post": {
+        "operationId": "upload_attachment_api_tasks__id__attachments_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_upload_attachment_api_tasks__id__attachments_post"
+              }
+            }
           },
-          "501": {
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskMessage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
             "content": {
               "application/json": {
                 "schema": {
@@ -2255,12 +2539,32 @@
                 }
               }
             },
-            "description": "Draft route without a runtime implementation"
+            "description": "Task or requested resource not found"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Upload exceeds the file size limit"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
           }
         },
-        "summary": "Download Artifact",
+        "summary": "Upload Attachment",
         "tags": [
-          "Task lifecycle (draft)"
+          "Task lifecycle"
         ]
       }
     },
@@ -2349,21 +2653,11 @@
               }
             },
             "description": "Validation Error"
-          },
-          "501": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            },
-            "description": "Draft route without a runtime implementation"
           }
         },
         "summary": "List Events",
         "tags": [
-          "Task lifecycle (draft)"
+          "Task lifecycle"
         ]
       }
     },
@@ -2387,6 +2681,7 @@
             "schema": {
               "anyOf": [
                 {
+                  "maximum": 9223372036854775807,
                   "minimum": 0,
                   "type": "integer"
                 },
@@ -2458,21 +2753,11 @@
               }
             },
             "description": "Validation Error"
-          },
-          "501": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            },
-            "description": "Draft route without a runtime implementation"
           }
         },
         "summary": "Stream Events",
         "tags": [
-          "Task lifecycle (draft)"
+          "Task lifecycle"
         ]
       }
     },
@@ -2520,8 +2805,48 @@
               }
             },
             "description": "Validation Error"
+          }
+        },
+        "summary": "Get Goal",
+        "tags": [
+          "Task lifecycle"
+        ]
+      },
+      "patch": {
+        "operationId": "edit_goal_api_tasks__id__goal_patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GoalUpdateRequest"
+              }
+            }
           },
-          "501": {
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GoalCardVersion"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
             "content": {
               "application/json": {
                 "schema": {
@@ -2529,12 +2854,32 @@
                 }
               }
             },
-            "description": "Draft route without a runtime implementation"
+            "description": "Task or requested resource not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Reviewed revision or task state conflicts"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
           }
         },
-        "summary": "Get Goal",
+        "summary": "Edit Goal",
         "tags": [
-          "Task lifecycle (draft)"
+          "Task lifecycle"
         ]
       }
     },
@@ -2591,7 +2936,79 @@
                 }
               }
             },
-            "description": "Reviewed revision or confirmation conflicts"
+            "description": "Reviewed revision or task state conflicts"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Confirm Goal",
+        "tags": [
+          "Task lifecycle"
+        ]
+      }
+    },
+    "/api/tasks/{id}/imports": {
+      "post": {
+        "operationId": "import_url_api_tasks__id__imports_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UrlImportRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskMessage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Unsupported discussion URL"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Task or requested resource not found"
           },
           "422": {
             "content": {
@@ -2603,7 +3020,7 @@
             },
             "description": "Validation Error"
           },
-          "501": {
+          "502": {
             "content": {
               "application/json": {
                 "schema": {
@@ -2611,12 +3028,12 @@
                 }
               }
             },
-            "description": "Draft route without a runtime implementation"
+            "description": "Public discussion could not be retrieved"
           }
         },
-        "summary": "Confirm Goal",
+        "summary": "Import Url",
         "tags": [
-          "Task lifecycle (draft)"
+          "Task lifecycle"
         ]
       }
     },
@@ -2668,21 +3085,11 @@
               }
             },
             "description": "Validation Error"
-          },
-          "501": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            },
-            "description": "Draft route without a runtime implementation"
           }
         },
         "summary": "List Messages",
         "tags": [
-          "Task lifecycle (draft)"
+          "Task lifecycle"
         ]
       },
       "post": {
@@ -2729,6 +3136,16 @@
             },
             "description": "Task or requested resource not found"
           },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Reviewed revision or task state conflicts"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -2738,21 +3155,11 @@
               }
             },
             "description": "Validation Error"
-          },
-          "501": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            },
-            "description": "Draft route without a runtime implementation"
           }
         },
         "summary": "Add Message",
         "tags": [
-          "Task lifecycle (draft)"
+          "Task lifecycle"
         ]
       }
     },
@@ -2800,21 +3207,11 @@
               }
             },
             "description": "Validation Error"
-          },
-          "501": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            },
-            "description": "Draft route without a runtime implementation"
           }
         },
         "summary": "Get Plan",
         "tags": [
-          "Task lifecycle (draft)"
+          "Task lifecycle"
         ]
       }
     },
@@ -2871,7 +3268,7 @@
                 }
               }
             },
-            "description": "Reviewed revision or confirmation conflicts"
+            "description": "Reviewed revision or task state conflicts"
           },
           "422": {
             "content": {
@@ -2882,21 +3279,11 @@
               }
             },
             "description": "Validation Error"
-          },
-          "501": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            },
-            "description": "Draft route without a runtime implementation"
           }
         },
         "summary": "Confirm Plan",
         "tags": [
-          "Task lifecycle (draft)"
+          "Task lifecycle"
         ]
       }
     },
@@ -2952,21 +3339,11 @@
               }
             },
             "description": "Validation Error"
-          },
-          "501": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            },
-            "description": "Draft route without a runtime implementation"
           }
         },
         "summary": "Get Progress",
         "tags": [
-          "Task lifecycle (draft)"
+          "Task lifecycle"
         ]
       }
     },
@@ -3023,21 +3400,11 @@
               }
             },
             "description": "Validation Error"
-          },
-          "501": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            },
-            "description": "Draft route without a runtime implementation"
           }
         },
         "summary": "Get Report",
         "tags": [
-          "Task lifecycle (draft)"
+          "Task lifecycle"
         ]
       }
     },
@@ -3102,21 +3469,11 @@
               }
             },
             "description": "Validation Error"
-          },
-          "501": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiError"
-                }
-              }
-            },
-            "description": "Draft route without a runtime implementation"
           }
         },
         "summary": "Download Reproduction Package",
         "tags": [
-          "Task lifecycle (draft)"
+          "Task lifecycle"
         ]
       }
     }

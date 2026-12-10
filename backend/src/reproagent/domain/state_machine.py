@@ -90,6 +90,8 @@ def transition(
         raise ConfirmationConflict(f"{type(change).__name__} is invalid in {state}.")
 
     status, waiting_reason = next_state
+    if isinstance(change, GoalCardVersion) and not _goal_complete(change):
+        status, waiting_reason = TaskStatus.CREATED, None
     next_task = task.model_copy(update={
         "status": status, "waiting_reason": waiting_reason,
         "revision": task.revision + 1, "updated_at": at,
@@ -138,6 +140,10 @@ def _check_plan_goal(task: Task, draft: PlanDraft) -> None:
         raise StaleConfirmation("The plan refers to a different confirmed goal.")
 
 
+def _goal_complete(goal: GoalCardVersion) -> bool:
+    return bool(goal.observed_behavior.value and goal.expected_behavior.value)
+
+
 def _approve(
     task: Task, change: ConfirmGoal | ConfirmPlan, draft: ReviewDraft | None, at: datetime
 ) -> ApprovedVersion:
@@ -147,6 +153,8 @@ def _approve(
         raise StaleConfirmation("The reviewed version is no longer current.")
 
     if isinstance(change, ConfirmGoal) and isinstance(draft, GoalCardVersion):
+        if not _goal_complete(draft):
+            raise ConfirmationConflict("The goal needs both observed and expected behavior.")
         snapshot = draft
         target_kind = "goal"
         channel = change.channel

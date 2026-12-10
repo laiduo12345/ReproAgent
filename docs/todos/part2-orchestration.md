@@ -38,7 +38,7 @@
 - [x] **纯函数状态机与乐观锁（`orchestrator`）**：实现 `domain/state_machine.py` 合法转移表与守卫校验；在 `TaskRepository` 实现 `commit_transition(task_id, expected_revision, ...)` 防止并发状态覆盖。
 - [x] **两阶段版本化门禁（`orchestrator`）**：实现目标确认（同时支持显式按钮确认接口与对话文本确认语义识别触发，SRS 7.1）与方案包确认，强校验版本号与 `content_hash`，固化不可变版本与 `Confirmation` 存根（FR-11/12）。
 - [ ] **事件流与原子工件库（`storage`）**：实现 Append-only `EventRepository`（单调 `seq` + `event_id`）与 `ArtifactStore`（`var/tmp/` 临时写 → SHA-256 → `os.replace` 原子发布 → 写库索引，支持切片读取）。
-- [ ] **核心 REST 与 SSE 接口（`api`）**：实现任务 CRUD、对话消息与附件上传、URL 导入、两阶段确认、任务进度查询、报告与工件/复现包下载、以及基础 SSE 实时推送流（FR-01/02/20/21/24）。
+- [x] **核心 REST 与 SSE 接口（`api`）**：实现任务 CRUD、对话消息与附件上传、URL 导入、两阶段确认、任务进度查询、报告与工件/复现包下载、以及使用统一信封的 SSE、心跳、历史分页和游标补拉（FR-01/02/20/21/24）。
 - [x] **SQLite 作业队列与 Worker 独立进程（`worker`）**：实现 `BEGIN IMMEDIATE` 原子领取 `jobs`、后台线程定期心跳续租（`lease_expires_at`）、按作业类型路由调用 Part 3（Research / Execution）与 Part 4（Baseline / Verification / Report）；提供 `FakeAgentRunner` 与 `FakeSandbox` 供无外部依赖测试。
 
 ### 跨部分配合
@@ -55,7 +55,7 @@
 ## M2｜预算熔断、崩溃恢复、分页同步与运行管理
 
 ### 阶段目标
-补齐四维预算账本、取消/暂停/保留策略、Worker 崩溃断点恢复、执行阻塞回流与历史事件分页/增量同步。
+补齐四维预算账本、取消/暂停/保留策略、Worker 崩溃断点恢复、执行阻塞回流与长历史事件同步。
 
 ### 实施清单
 - [ ] **四维预算预留与成本账单（`orchestrator`）**：实现 `BudgetLedger` 原子预留（`reserve`）与结算（`settle`），覆盖搜索轮次、迭代上限、执行时限与 Token/费用（FR-27）；超额立即熔断并挂起 `WAITING_USER(budget_exhausted)`；按任务聚合模型/检索/计算成本（标明实际值 vs 预估值及依据 FR-28），并分别记录环境准备下载耗时与本地调度耗时（SRS 7.2）。
@@ -63,7 +63,7 @@
 - [ ] **断点恢复与脏文件清理（`orchestrator` / `storage`）**：实现 `RecoveryCoordinator`：服务/Worker 重启时扫描孤儿临时工件并清理；按 `operation_id` 核对已提交工件哈希——已完成步骤自动续跑，中间态模糊或工件受损转为 `WAITING_USER(recovery_uncertain)` 并附带现场证据（ADR-06，FR-24）。
 - [ ] **执行阻塞回流与 HITL 审批桥接（`orchestrator`）**：实现执行失败/阻塞证据打包回流 `ResearchAgent` 触发有界补充研究（受迭代上限约束 FR-23）；实现 `ApprovalBridge` 将 Part 3 的越界/审批请求映射为 `WAITING_USER(plan_change)` 并在用户决议后唤醒。
 - [ ] **重跑、克隆、设置与沙箱管理接口（`api`）**：实现一键重跑（新建独立 `Run` 保留历次差异 FR-29）、任务克隆（FR-30）、双模型配置与默认配额持久化（FR-26，API Key 仅存宿主机且响应掩码）、沙箱查询与停止/释放指令写入。
-- [ ] **历史事件分页与 SSE 游标补拉（`api`）**：支持长历史事件分页接口（SRS 7.2）与 SSE `Last-Event-ID` / `after_seq` 增量补拉（FR-31）。
+- [ ] **长历史事件与增量同步联调（`api`）**：沿用 M1 的历史分页与 SSE 游标协议，验证长历史下的分页、断线重连和前端增量同步（SRS 7.2、FR-31）。
 
 ### 跨部分配合
 - **配合 Part 1**：联调历史分页、SSE 断线补拉、HITL 审批提交、设置读写、成本账单展示与重跑对比数据。

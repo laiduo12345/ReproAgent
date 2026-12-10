@@ -64,7 +64,7 @@ class CommunityResearch:
             or target.username is not None
         ):
             raise RunnerError("Documentation URL is outside the public documentation allowlist")
-        content = await asyncio.to_thread(self._get, url)
+        content = await asyncio.to_thread(fetch_public_text, url)
         page = _PageText()
         page.feed(content)
         return {"url": url, "excerpt": " ".join(page.parts)[:4_000]}
@@ -85,7 +85,7 @@ class CommunityResearch:
 
     def _search_api(self, url: str, link_field: str, body_field: str) -> list[dict[str, str]]:
         try:
-            items = json.loads(self._get(url))["items"]
+            items = json.loads(fetch_public_text(url))["items"]
             return [
                 {"url": item[link_field], "excerpt": (item.get(body_field) or item["title"])[:4_000]}
                 for item in items if item.get(link_field) and item.get("title")
@@ -93,17 +93,18 @@ class CommunityResearch:
         except (ValueError, KeyError, TypeError, AttributeError):
             raise RunnerError("Invalid community search response") from None
 
-    def _get(self, url: str) -> str:
-        request = Request(url, headers={"User-Agent": "ReproAgent/0.1"})
-        try:
-            with build_opener(_NoRedirect()).open(request, timeout=12) as response:
-                if response.headers.get("Content-Encoding") == "gzip":
-                    with gzip.GzipFile(fileobj=response) as decoded:
-                        data = decoded.read(_MAX_BODY + 1)
-                else:
-                    data = response.read(_MAX_BODY + 1)
-        except (URLError, OSError):
-            raise RunnerError("Could not retrieve the public source") from None
-        if len(data) > _MAX_BODY:
-            raise RunnerError("Public source exceeded the response size limit")
-        return data.decode("utf-8", errors="replace")
+
+def fetch_public_text(url: str) -> str:
+    request = Request(url, headers={"User-Agent": "ReproAgent/0.1"})
+    try:
+        with build_opener(_NoRedirect()).open(request, timeout=12) as response:
+            if response.headers.get("Content-Encoding") == "gzip":
+                with gzip.GzipFile(fileobj=response) as decoded:
+                    data = decoded.read(_MAX_BODY + 1)
+            else:
+                data = response.read(_MAX_BODY + 1)
+    except (URLError, OSError):
+        raise RunnerError("Could not retrieve the public source") from None
+    if len(data) > _MAX_BODY:
+        raise RunnerError("Public source exceeded the response size limit")
+    return data.decode("utf-8", errors="replace")

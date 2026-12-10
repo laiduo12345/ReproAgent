@@ -1,109 +1,278 @@
-"""Task lifecycle route declarations for the M0 contract draft."""
+"""REST routes for the persistent task lifecycle and its event stream."""
 
-from typing import Annotated, NoReturn
+import asyncio
+from collections.abc import AsyncIterator
+from datetime import UTC, datetime
+from time import monotonic
+from typing import Annotated
+from urllib.parse import quote
+from uuid import uuid4
 
-from fastapi import APIRouter, Header, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Request, Response, UploadFile
+from fastapi.responses import StreamingResponse
 
+from reproagent.application.orchestrator import ReviewContext
 from reproagent.domain.enums import TaskStatus
-from reproagent.domain.models import GoalCardVersion
+from reproagent.domain.models import GoalCardVersion, MessageAttachment, TaskMessage
+from reproagent.domain.ports import RunnerError
+from reproagent.domain.state_machine import NotFound
+from reproagent.infrastructure.search.importer import UnsupportedSource
+from reproagent.infrastructure.storage.task_queries import TaskOverview
 
-from .events import EventPage
+from .events import EventPage, TaskEvent
 from .schemas import (
     ApiError,
     ConfirmationRequest,
     ConfirmationResponse,
     DashboardSummary,
+    GoalUpdateRequest,
     MessageCreateRequest,
     PlanConfirmationRequest,
     PlanDraft,
     ReportResponse,
     RunProgress,
+    SandboxUsage,
     TaskCreateRequest,
     TaskDetail,
-    TaskMessage,
     TaskSummary,
+    UrlImportRequest,
 )
+from .services import ApiServices
 
 NOT_FOUND = {"model": ApiError, "description": "Task or requested resource not found"}
-CONFIRMATION_CONFLICT = {"model": ApiError, "description": "Reviewed revision or confirmation conflicts"}
+CONFIRMATION_CONFLICT = {"model": ApiError, "description": "Reviewed revision or task state conflicts"}
 INVALID_CURSOR = {"model": ApiError, "description": "Cursor cannot be resolved for this task"}
 DOWNLOAD_HEADERS = {"Content-Disposition": {"schema": {"type": "string"}}}
+_MAX_UPLOAD = 20 * 1024 * 1024
+_HEARTBEAT_SECONDS = 15
+_POLL_SECONDS = 0.2
 
-router = APIRouter(
-    prefix="/api",
-    tags=["Task lifecycle (draft)"],
-    responses={501: {"model": ApiError, "description": "Draft route without a runtime implementation"}},
-)
+router = APIRouter(prefix="/api", tags=["Task lifecycle"])
 
 
-def _draft() -> NoReturn:
-    raise HTTPException(
-        status_code=501,
-        detail={"code": "not_implemented", "message": "This route is an API contract draft."},
+def _services(request: Request) -> ApiServices:
+    return request.app.state.services
+
+
+Services = Annotated[ApiServices, Depends(_services)]
+
+
+def _detail(overview: TaskOverview) -> TaskDetail:
+    task = overview.task
+    return TaskDetail(
+        id=task.task_id, title=overview.title, status=task.status, waiting_reason=task.waiting_reason,
+        created_at=task.created_at, updated_at=task.updated_at, revision=task.revision,
+        goal_version=task.goal_version, package_version=task.package_version, latest_run_id=overview.latest_run_id,
     )
 
 
+def _error(status_code: int, code: str, message: str) -> HTTPException:
+    return HTTPException(status_code, detail={"code": code, "message": message})
+
+
 @router.get("/dashboard/summary")
-def get_dashboard_summary() -> DashboardSummary:
-    return _draft()
+def get_dashboard_summary(services: Services) -> DashboardSummary:
+    waiting, executing, queued, used = services.queries.dashboard()
+    return DashboardSummary(
+        waiting_confirmation=waiting, executing=executing, queued=queued,
+        sandbox_usage=SandboxUsage(used=used, capacity=services.sandbox_capacity),
+    )
 
 
 @router.get("/tasks")
 def list_tasks(
-    search: Annotated[str | None, Query(min_length=1)] = None,
+    services: Services, search: Annotated[str | None, Query(min_length=1)] = None,
     status: TaskStatus | None = None,
 ) -> list[TaskSummary]:
-    return _draft()
+    needle = search.casefold() if search else ""
+    return [
+        _detail(item) for item in services.queries.list_tasks(status)
+        if needle in item.title.casefold() or needle in item.task.task_id.casefold()
+    ]
 
 
 @router.post("/tasks", status_code=201)
-def create_task(body: TaskCreateRequest) -> TaskDetail:
-    return _draft()
+async def create_task(body: TaskCreateRequest, services: Services) -> TaskDetail:
+    task_id = await services.commands.create(body.prompt)
+    return _detail(services.queries.overview(task_id))
 
 
 @router.get("/tasks/{id}", responses={404: NOT_FOUND})
-def get_task(id: str) -> TaskDetail:
-    return _draft()
+def get_task(id: str, services: Services) -> TaskDetail:
+    return _detail(services.queries.overview(id))
+
+
+@router.delete("/tasks/{id}", status_code=204, responses={404: NOT_FOUND, 409: CONFIRMATION_CONFLICT})
+def delete_task(id: str, services: Services) -> Response:
+    services.commands.delete_draft(id)
+    return Response(status_code=204)
 
 
 @router.get("/tasks/{id}/messages", responses={404: NOT_FOUND})
-def list_messages(id: str) -> list[TaskMessage]:
-    return _draft()
+def list_messages(id: str, services: Services) -> list[TaskMessage]:
+    services.tasks.get_task(id)
+    return services.tasks.list_messages(id)
 
 
-@router.post("/tasks/{id}/messages", status_code=201, responses={404: NOT_FOUND})
-def add_message(id: str, body: MessageCreateRequest) -> TaskMessage:
-    return _draft()
+@router.post(
+    "/tasks/{id}/messages", status_code=201, responses={404: NOT_FOUND, 409: CONFIRMATION_CONFLICT},
+)
+async def add_message(id: str, body: MessageCreateRequest, services: Services) -> TaskMessage:
+    review = None
+    if body.reviewed_goal is not None:
+        review = ReviewContext(
+            reviewed=body.reviewed_goal.reviewed, expected_revision=body.reviewed_goal.expected_revision,
+        )
+    message = TaskMessage(message_id=uuid4().hex, role="user", text=body.text, created_at=datetime.now(UTC))
+    await services.commands.submit(id, message, review)
+    return message
+
+
+@router.post(
+    "/tasks/{id}/attachments", status_code=201,
+    responses={404: NOT_FOUND, 413: {"model": ApiError, "description": "Upload exceeds the file size limit"}},
+)
+async def upload_attachment(
+    id: str, services: Services, file: Annotated[UploadFile, File()],
+    text: Annotated[str | None, Form()] = None,
+) -> TaskMessage:
+    services.tasks.get_task(id)
+    filename = _filename(file.filename or "", fallback="attachment")
+    if file.size is not None and file.size > _MAX_UPLOAD:
+        raise _error(413, "attachment_too_large", "The attachment exceeds 20 MiB.")
+
+    async def chunks() -> AsyncIterator[bytes]:
+        size = 0
+        while chunk := await file.read(64 * 1024):
+            size += len(chunk)
+            if size > _MAX_UPLOAD:
+                raise _error(413, "attachment_too_large", "The attachment exceeds 20 MiB.")
+            yield chunk
+
+    artifact = await services.artifacts.publish(chunks(), media_type="application/octet-stream")
+    message = TaskMessage(
+        message_id=uuid4().hex, role="user", text=(text or "").strip() or filename,
+        created_at=datetime.now(UTC),
+        attachments=(MessageAttachment(**artifact.model_dump(), filename=filename),),
+    )
+    await services.commands.submit(id, message, None)
+    return message
+
+
+@router.post(
+    "/tasks/{id}/imports", status_code=201,
+    responses={
+        400: {"model": ApiError, "description": "Unsupported discussion URL"},
+        404: NOT_FOUND,
+        502: {"model": ApiError, "description": "Public discussion could not be retrieved"},
+    },
+)
+async def import_url(id: str, body: UrlImportRequest, services: Services) -> TaskMessage:
+    services.tasks.get_task(id)
+    try:
+        source, text = await services.importer.load(body.url)
+    except UnsupportedSource as error:
+        raise _error(400, "unsupported_url", str(error)) from error
+    except RunnerError as error:
+        raise _error(502, "import_failed", str(error)) from error
+    message = TaskMessage(
+        message_id=uuid4().hex, role="user", text=text, created_at=datetime.now(UTC), source=source,
+    )
+    await services.commands.submit(id, message, None)
+    return message
 
 
 @router.get("/tasks/{id}/goal", responses={404: NOT_FOUND})
-def get_goal(id: str) -> GoalCardVersion:
-    return _draft()
+def get_goal(id: str, services: Services) -> GoalCardVersion:
+    draft = services.tasks.get_goal_draft(id)
+    if draft is not None:
+        return draft
+    task = services.tasks.get_task(id)
+    if task.goal_version is None:
+        raise NotFound("The task has no goal card.")
+    return services.tasks.get_goal_version(id, task.goal_version)
+
+
+@router.patch("/tasks/{id}/goal", responses={404: NOT_FOUND, 409: CONFIRMATION_CONFLICT})
+def edit_goal(id: str, body: GoalUpdateRequest, services: Services) -> GoalCardVersion:
+    return services.commands.edit_goal(
+        id, body.expected_revision, body.model_dump(exclude={"expected_revision"}, exclude_none=True),
+    )
 
 
 @router.post("/tasks/{id}/goal/confirm", responses={404: NOT_FOUND, 409: CONFIRMATION_CONFLICT})
-def confirm_goal(id: str, body: ConfirmationRequest) -> ConfirmationResponse:
-    return _draft()
+def confirm_goal(id: str, body: ConfirmationRequest, services: Services) -> ConfirmationResponse:
+    result = services.commands.confirm_goal(
+        id, ReviewContext(reviewed=body.reviewed, expected_revision=body.expected_revision),
+    )
+    return ConfirmationResponse(
+        task=_detail(services.queries.overview(id)), confirmation=result.approved.confirmation,
+    )
 
 
 @router.get("/tasks/{id}/plan", responses={404: NOT_FOUND})
-def get_plan(id: str) -> PlanDraft:
-    return _draft()
+def get_plan(id: str, services: Services) -> PlanDraft:
+    draft = services.tasks.get_plan_draft(id)
+    if draft is None:
+        raise NotFound("The task has no reviewable plan.")
+    return PlanDraft(reference=draft.reference(), **draft.model_dump(exclude={"content_hash"}))
 
 
 @router.post("/tasks/{id}/plan/confirm", responses={404: NOT_FOUND, 409: CONFIRMATION_CONFLICT})
-def confirm_plan(id: str, body: PlanConfirmationRequest) -> ConfirmationResponse:
-    return _draft()
+def confirm_plan(id: str, body: PlanConfirmationRequest, services: Services) -> ConfirmationResponse:
+    result = services.commands.confirm_plan(
+        id, ReviewContext(reviewed=body.reviewed, expected_revision=body.expected_revision),
+        tuple(body.selected_candidate_ids),
+    )
+    return ConfirmationResponse(
+        task=_detail(services.queries.overview(id)), confirmation=result.approved.confirmation,
+    )
 
 
 @router.get("/tasks/{id}/progress", responses={404: NOT_FOUND})
-def get_progress(id: str) -> RunProgress | None:
-    return _draft()
+def get_progress(id: str, services: Services) -> RunProgress | None:
+    services.tasks.get_task(id)
+    row = services.queries.latest_progress(id)
+    if row is None:
+        return None
+    run_id, status, stage = row
+    return RunProgress(run_id=run_id, status=status, stage=stage)
 
 
 @router.get("/tasks/{id}/runs/{run_id}/report", responses={404: NOT_FOUND})
-def get_report(id: str, run_id: str) -> ReportResponse:
-    return _draft()
+def get_report(id: str, run_id: str, services: Services) -> ReportResponse:
+    return ReportResponse(run_id=run_id, **services.queries.report(id, run_id))
+
+
+def _filename(name: str, *, fallback: str) -> str:
+    leaf = name.replace("\\", "/").rsplit("/", 1)[-1]
+    clean = "".join(ch for ch in leaf if ch.isprintable()).strip()[:200]
+    return clean if clean and clean not in {".", ".."} else fallback
+
+
+async def _download(
+    services: ApiServices, artifact_id: str, filename: str, media_type: str,
+) -> StreamingResponse:
+    filename = _filename(filename, fallback="artifact")
+    ref = await services.artifacts.stat(artifact_id)
+    stream = services.artifacts.iter_bytes(artifact_id)
+    first = await anext(stream, b"")  # Open the artifact before sending the successful response.
+
+    async def body() -> AsyncIterator[bytes]:
+        try:
+            if first:
+                yield first
+            async for chunk in stream:
+                yield chunk
+        finally:
+            await stream.aclose()
+
+    fallback = "".join(ch if ch.isascii() and ch not in {'"', "\\"} else "_" for ch in filename)
+    return StreamingResponse(body(), media_type=media_type, headers={
+        "Content-Disposition": f"attachment; filename=\"{fallback}\"; filename*=UTF-8''{quote(filename, safe='')}",
+        "Content-Length": str(ref.size_bytes),
+        "X-Content-Type-Options": "nosniff",
+    })
 
 
 @router.get(
@@ -118,8 +287,9 @@ def get_report(id: str, run_id: str) -> ReportResponse:
         404: NOT_FOUND,
     },
 )
-def download_artifact(id: str, artifact_id: str) -> Response:
-    return _draft()
+async def download_artifact(id: str, artifact_id: str, services: Services) -> Response:
+    filename = services.queries.artifact_filename(id, artifact_id)
+    return await _download(services, artifact_id, filename, "application/octet-stream")
 
 
 @router.get(
@@ -134,17 +304,35 @@ def download_artifact(id: str, artifact_id: str) -> Response:
         404: NOT_FOUND,
     },
 )
-def download_reproduction_package(id: str, run_id: str) -> Response:
-    return _draft()
+async def download_reproduction_package(id: str, run_id: str, services: Services) -> Response:
+    report = get_report(id, run_id, services)
+    if report.reproduction_package is None:
+        raise NotFound("The run has no published reproduction package.")
+    return await _download(
+        services, report.reproduction_package.artifact_id, "reproduction.zip", "application/zip",
+    )
+
+
+def _cursor_seq(services: ApiServices, task_id: str, event_id: str) -> int:
+    event = services.events.get_by_event_id(task_id, event_id)
+    if event is None:
+        raise _error(400, "invalid_cursor", "The cursor does not belong to this task.")
+    return event.seq
 
 
 @router.get("/tasks/{id}/events", responses={400: INVALID_CURSOR, 404: NOT_FOUND})
 def list_events(
-    id: str,
+    id: str, services: Services,
     cursor: Annotated[str | None, Query(min_length=1, description="Opaque cursor from the previous page")] = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
 ) -> EventPage:
-    return _draft()
+    services.tasks.get_task(id)
+    after = _cursor_seq(services, id, cursor) if cursor is not None else 0
+    rows = services.events.list_after(id, after_seq=after, limit=limit + 1)
+    return EventPage(
+        items=[TaskEvent.from_stored(row) for row in rows[:limit]],
+        next_cursor=rows[limit - 1].event_id if len(rows) > limit else None,
+    )
 
 
 @router.get(
@@ -165,8 +353,31 @@ def list_events(
     },
 )
 def stream_events(
-    id: str,
+    id: str, services: Services,
     last_event_id: Annotated[str | None, Header(alias="Last-Event-ID", min_length=1)] = None,
-    after_seq: Annotated[int | None, Query(ge=0)] = None,
+    after_seq: Annotated[int | None, Query(ge=0, le=9223372036854775807)] = None,
 ) -> Response:
-    return _draft()
+    services.tasks.get_task(id)
+    start = _cursor_seq(services, id, last_event_id) if last_event_id is not None else (after_seq or 0)
+
+    async def frames() -> AsyncIterator[str]:
+        after = start
+        last_sent = monotonic()
+        yield ": connected\n\n"
+        while True:
+            rows = await asyncio.to_thread(services.events.list_after, id, after_seq=after)
+            for row in rows:
+                event = TaskEvent.from_stored(row)
+                yield f"id: {row.event_id}\ndata: {event.model_dump_json()}\n\n"
+                last_sent = monotonic()
+                after = row.seq
+            if not rows:
+                if monotonic() - last_sent >= _HEARTBEAT_SECONDS:
+                    yield ": heartbeat\n\n"
+                    last_sent = monotonic()
+                await asyncio.sleep(_POLL_SECONDS)
+
+    return StreamingResponse(
+        frames(), media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )

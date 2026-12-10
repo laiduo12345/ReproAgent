@@ -123,6 +123,32 @@ class ArtifactRef(_FrozenModel):
     size_bytes: NonNegativeInt
 
 
+class MessageAttachment(ArtifactRef):
+    filename: NonEmptyStr | None = None
+
+
+class ImportedSource(_FrozenModel):
+    url: NonEmptyStr
+    platform: Literal["github", "stackoverflow"]
+    kind: Literal["issue", "comment", "question", "answer"]
+    title: NonEmptyStr | None = None
+    author: NonEmptyStr | None = None
+
+
+class TaskMessage(_FrozenModel):
+    message_id: NonEmptyStr
+    role: Literal["user", "assistant"]
+    text: NonEmptyStr
+    created_at: UtcDatetime
+    attachments: tuple[MessageAttachment, ...] = ()
+    source: ImportedSource | None = None
+
+    @field_validator("created_at")
+    @classmethod
+    def to_milliseconds(cls, value: datetime) -> datetime:
+        return value.replace(microsecond=value.microsecond // 1000 * 1000)
+
+
 class VersionRef(_FrozenModel):
     object_id: NonEmptyStr
     version: PositiveInt

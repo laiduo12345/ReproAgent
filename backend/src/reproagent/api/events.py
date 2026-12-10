@@ -1,10 +1,11 @@
 """Event models shared by the history endpoint and SSE data frames."""
 
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, RootModel
 
-from reproagent.domain.enums import RunStatus
+from reproagent.domain.enums import ExecutionStage, RunStatus
 from reproagent.domain.models import (
     ArtifactRef,
     NonEmptyStr,
@@ -14,7 +15,9 @@ from reproagent.domain.models import (
     VersionRef,
 )
 
-from .schemas import ExecutionStage, TaskState
+from reproagent.infrastructure.storage.events import StoredEvent
+
+from .schemas import TaskState
 
 
 class _Envelope(BaseModel):
@@ -105,6 +108,14 @@ class TaskEvent(
     ]
 ):
     """An event whose type determines the payload schema."""
+
+    @classmethod
+    def from_stored(cls, event: StoredEvent) -> "TaskEvent":
+        return cls.model_validate({
+            "event_id": event.event_id, "seq": event.seq, "task_id": event.task_id, "run_id": event.run_id,
+            "timestamp": datetime(1970, 1, 1, tzinfo=UTC) + timedelta(milliseconds=event.timestamp),
+            "type": event.type, "payload": event.payload,
+        })
 
 
 class EventPage(BaseModel):

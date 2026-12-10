@@ -4,7 +4,7 @@
 from dataclasses import dataclass
 from uuid import uuid4
 
-from reproagent.domain.enums import RunStatus, VerificationStageStatus, VerificationVerdict
+from reproagent.domain.enums import ExecutionStage, RunStatus, VerificationStageStatus, VerificationVerdict
 from reproagent.domain.models import (
     ArtifactRef,
     GoalCardVersion,
@@ -22,6 +22,7 @@ from reproagent.domain.ports import (
     ResearchRunner,
     RunContext,
     RunnerError,
+    RunnerEvent,
     SandboxProvider,
     VerificationRunner,
 )
@@ -101,6 +102,9 @@ class Workflow:
             if not baseline.experiment.reproduced or snapshot is None:
                 raise RunnerError("The baseline did not provide a reproduced snapshot or a terminal result.")
             for candidate_id in package.selected_candidate_ids:
+                await context.emit_event(RunnerEvent(
+                    type=ExecutionStage.SOLUTION_EXECUTION, message=f"Executing candidate {candidate_id}.",
+                ))
                 sandbox_id = await self.sandbox.clone(
                     snapshot, package.execution_scope, ttl_ms=package.budget.sandbox_ttl_ms,
                 )
@@ -116,6 +120,10 @@ class Workflow:
                     outcome = await self.execution.run_attempt(context, package, attempt)
                     attempts.append(outcome.attempt)
                     if outcome.blocker is None:
+                        await context.emit_event(RunnerEvent(
+                            type=ExecutionStage.INDEPENDENT_VERIFICATION,
+                            message=f"Verifying candidate {candidate_id}.",
+                        ))
                         result = await self.verification.verify_attempt(
                             context, package, baseline, outcome.attempt,
                         )

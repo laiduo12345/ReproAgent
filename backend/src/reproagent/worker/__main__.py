@@ -4,6 +4,7 @@
 import argparse
 import asyncio
 import logging
+from os import getenv
 from pathlib import Path
 
 from reproagent.infrastructure.storage import EventRepository, LocalArtifactStore, migrate
@@ -33,7 +34,7 @@ def main() -> None:
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    database = resolve_database_path(args.db_path)
+    database = resolve_database_path(args.db_path if args.db_path is not None else getenv("REPROAGENT_DB_PATH"))
     migrate(database)
     artifacts = LocalArtifactStore(database)
     sandbox = FakeSandbox()
