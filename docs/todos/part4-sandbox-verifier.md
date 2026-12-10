@@ -34,7 +34,7 @@
 完整实现 Docker 沙箱管理、“先证有病、再验证治好”的独立验证闭环及复现包打包，接入 Part 2 Worker 与 Part 3 ToolGateway，跑通 M1 端到端闭环。
 
 ### 实施清单
-- [ ] **主机体检与 DockerSandboxProvider（`sandbox`）**：实现 `HostPreflightChecker`（检查 Docker Daemon 与可用 CPU/内存/磁盘，不满足返回明确原因或 `ENVIRONMENT_UNSUPPORTED`，FR-13）；完整实现 `SandboxProvider` 抽象（FR-15）与 `DockerSandboxProvider`（唯一 ID、生命周期 `CREATING→READY→ACTIVE→STOPPED/EXPIRED→DESTROYED`、命令流式执行、文件读写/补丁、快照克隆、`git diff` 导出、CPU/内存采样，FR-14），严禁透传宿主机 API 凭据。
+- [x] **主机体检与 DockerSandboxProvider（`sandbox`）**：实现主机体检、正式沙箱端口、非特权断网容器、流式命令、快照克隆、只读工件和资源采样。见 [Docker 沙箱验收](../development.md#docker-沙箱运行时)。
 - [ ] **BaselineRunner 故障基线冻结（`verifier`）**：在干净容器构建环境（记录环境下载耗时），执行原始触发步骤并核对 `observed_behavior`；稳定复现后冻结不可变 `BaselineExperiment`（快照 + 原始错误日志），未复现直接判 `NOT_REPRODUCED` 并终止修复流程（FR-16）。
 - [ ] **OracleFreezer 与 IndependentVerifier（`verifier`）**：执行前固化 `VerificationOracle` 测试套件并计算 `bundle_hash`；每个候选方案从同一 Baseline 克隆独立沙箱运行（FR-17）；方案修补完成后，拉起**全新验证容器**、注入修改后代码快照并以 **`:ro` 只读挂载**冻结 Oracle，复核哈希防篡改，执行断言与回归测试，独立产出 5 种 `VerificationVerdict` 及三段式判断（环境准备 / 故障复现 / 修复验证）与适用边界说明（FR-19，SRS 7.4）。
 - [ ] **ReportBuilder 与 ReproductionPackager（`report`）**：汇总基线日志、`changes.patch`、逐项断言对比表与验证结论生成结构化报告；生成脱敏 `run-manifest.json`（环境镜像、依赖、补丁、Oracle 哈希、重演命令），打包为自包含本地复现包 `.zip`（FR-20/30）并通过 Part 2 `ArtifactStore` 原子发布。
