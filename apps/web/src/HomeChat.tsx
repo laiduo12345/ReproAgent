@@ -1020,7 +1020,6 @@ export function ManualOrchestratorModal({
   const [symptom, setSymptom] = useState("");
   const [runtime, setRuntime] = useState("Python 3.11 / pandas 2.2.3");
   const [researchMode, setResearchMode] = useState("多方案自动探索");
-  const [submitted, setSubmitted] = useState(false);
   const client = useQueryClient();
   const navigate = useNavigate();
   const create = useMutation({
@@ -1086,15 +1085,6 @@ export function ManualOrchestratorModal({
         </header>
 
         <div className="space-y-4 p-5">
-          {!isMock && submitted && (
-            <div className="rounded-xl border border-indigo-400/35 bg-indigo-500/12 px-3.5 py-2.5 text-xs text-indigo-200">
-              当前为真实 API 模式，任务创建接口将在 M1 接入。运行{" "}
-              <code className="rounded bg-black/30 px-1 py-0.5 font-mono text-[11px]">
-                npm run dev:mock
-              </code>{" "}
-              可浏览 Mock 演示流程。
-            </div>
-          )}
           {create.isError && <ErrorNotice message={create.error.message} />}
 
           <label className="block space-y-1.5 text-xs">
@@ -1148,10 +1138,10 @@ export function ManualOrchestratorModal({
           <Button
             size="sm"
             variant="primary"
-            disabled={isMock && (!title.trim() || create.isPending)}
-            onClick={() => isMock ? create.mutate() : setSubmitted(true)}
+            disabled={!title.trim() || create.isPending}
+            onClick={() => create.mutate()}
           >
-            {isMock ? "提交草稿（Mock）" : "提交草稿 · M1 接入"}
+            {create.isPending ? "提交中…" : isMock ? "提交草稿（Mock）" : "提交草稿"}
           </Button>
         </footer>
       </div>

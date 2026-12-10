@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import {
   Activity,
   AlertTriangle,
@@ -38,6 +38,7 @@ export function Dashboard({
   const tasks = useQuery({
     queryKey: ["tasks", search.trim(), status],
     queryFn: () => api.tasks(search, status),
+    placeholderData: keepPreviousData,
     retry: false,
     refetchInterval: 15000,
   });
@@ -54,36 +55,45 @@ export function Dashboard({
     void tasks.refetch();
     void summary.refetch();
   };
+  const sandbox = totals?.sandbox_usage;
+  const sandboxPercent = sandbox?.capacity
+    ? Math.min(100, (sandbox.used / sandbox.capacity) * 100)
+    : 0;
   const cards = [
     {
       label: "待确认",
       value: totals?.waiting_confirmation,
+      unit: "项待审阅",
       note: "等待审阅目标或方案",
       Icon: AlertTriangle,
-      tone: "text-amber-300",
+      valueTone: "text-amber-300",
+      iconBox: "border-amber-500/25 bg-amber-500/10 text-amber-300",
     },
     {
       label: "执行中",
       value: totals?.executing,
+      unit: "项运行中",
       note: "准备环境或正在运行",
       Icon: Activity,
-      tone: "text-indigo-300",
+      valueTone: "text-ink",
+      iconBox: "border-indigo-400/25 bg-indigo-500/12 text-indigo-300",
     },
     {
       label: "排队中",
       value: totals?.queued,
       note: "等待分配运行资源",
       Icon: Clock,
-      tone: "text-ink-secondary",
+      valueTone: "text-ink-secondary",
+      iconBox: "border-[#283044] bg-elevated text-[#8B94A8]",
     },
     {
       label: "沙箱占用",
-      value: totals
-        ? `${totals.sandbox_usage.used} / ${totals.sandbox_usage.capacity}`
-        : undefined,
+      value: sandbox ? `${sandbox.used} / ${sandbox.capacity}` : undefined,
       note: "已占用 / 总容量",
       Icon: Box,
-      tone: "text-emerald-300",
+      valueTone: "text-ink-secondary",
+      iconBox: "border-emerald-500/25 bg-emerald-500/10 text-emerald-300",
+      progress: sandboxPercent,
     },
   ];
 
@@ -131,24 +141,40 @@ export function Dashboard({
           className="grid grid-cols-2 gap-3 lg:grid-cols-4"
           aria-busy={summary.isPending}
         >
-          {cards.map(({ label, value, note, Icon, tone }) => (
+          {cards.map(({ label, value, unit, note, Icon, valueTone, iconBox, progress }) => (
             <div
               key={label}
-              className="min-w-0 rounded-xl border border-border bg-surface p-4"
+              className="min-w-0 rounded-xl border border-border bg-surface p-4 transition-colors hover:border-[#2C354A]"
             >
               <div className="flex items-center justify-between gap-2">
                 <h2 className="text-xs font-medium text-ink-secondary">
                   {label}
                 </h2>
-                <Icon
-                  className={`h-4 w-4 shrink-0 ${tone}`}
-                  aria-hidden="true"
-                />
+                <span
+                  className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border ${iconBox}`}
+                >
+                  <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+                </span>
               </div>
-              <p className={`mt-3 text-3xl font-semibold tabular-nums ${tone}`}>
-                {value ?? "—"}
-              </p>
-              <p className="mt-2 text-[11px] text-ink-muted">{note}</p>
+              <div className="mt-3 flex items-baseline gap-2">
+                <strong
+                  className={`text-3xl font-semibold tracking-tight tabular-nums ${valueTone}`}
+                >
+                  {value ?? "—"}
+                </strong>
+                {unit && (
+                  <span className="text-[11px] text-ink-muted">{unit}</span>
+                )}
+              </div>
+              {progress !== undefined && (
+                <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-[#1A202E]">
+                  <div
+                    className="h-full rounded-full bg-indigo-500/40"
+                    style={{ width: `${progress}%` }}
+                  />
+                </div>
+              )}
+              <p className="mt-1.5 text-[11px] text-ink-muted">{note}</p>
             </div>
           ))}
         </div>
@@ -292,12 +318,19 @@ export function Dashboard({
                         className={`grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 border-t border-border p-4 transition-colors hover:bg-hover md:table-row md:p-0 ${review ? "bg-amber-500/5" : ""}`}
                       >
                         <td className="col-span-2 min-w-0 pb-3 md:max-w-80 md:px-4 md:py-4">
-                          <Link
-                            to={taskPath(task)}
-                            className="break-words font-medium text-ink hover:text-indigo-300"
-                          >
-                            {task.title}
-                          </Link>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <Link
+                              to={taskPath(task)}
+                              className="break-words font-medium text-ink hover:text-indigo-300"
+                            >
+                              {task.title}
+                            </Link>
+                            {isMock && task.id === "demo-flow" && (
+                              <span className="rounded border border-indigo-400/30 bg-indigo-500/12 px-1.5 py-0.5 font-mono text-[10px] text-indigo-300">
+                                可交互流转
+                              </span>
+                            )}
+                          </div>
                           <p className="mt-1 break-all font-mono text-[11px] text-ink-muted xl:hidden">
                             {task.id}
                           </p>
@@ -313,7 +346,7 @@ export function Dashboard({
                         <td className="md:px-4 md:py-4">
                           <StatusBadge status={task.status} />
                         </td>
-                        <td className="hidden whitespace-nowrap px-4 py-4 font-mono text-xs text-ink-muted lg:table-cell">
+                        <td className="hidden whitespace-nowrap px-4 py-4 font-mono text-xs text-ink-muted tabular-nums lg:table-cell">
                           <time dateTime={task.updated_at}>
                             {new Date(task.updated_at).toLocaleString("zh-CN", {
                               month: "2-digit",

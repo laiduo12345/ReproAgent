@@ -9,10 +9,11 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useParams } from "react-router-dom";
 import { http, HttpResponse } from "msw";
 import { setupServer } from "msw/node";
 import { Dashboard } from "./Dashboard";
+import { ManualOrchestratorModal } from "./HomeChat";
 import { taskPath } from "./api/task-navigation";
 import type { Schema } from "./api/contracts";
 import { useWorkspace } from "./store";
@@ -280,4 +281,55 @@ it("encodes task identifiers in review URLs", () => {
   expect(taskPath({ ...tasks[0], id: "task / 1" })).toBe(
     "/tasks/task%20%2F%201/chat",
   );
+});
+
+it("creates a task through ManualOrchestratorModal in real API mode and navigates to chat", async () => {
+  let received: Schema["TaskCreateRequest"] | undefined;
+  server.use(
+    http.post("*/api/tasks", async ({ request }) => {
+      received = (await request.json()) as Schema["TaskCreateRequest"];
+      return HttpResponse.json<Schema["TaskDetail"]>(
+        {
+          id: "real-task-1",
+          title: "pandas CSV Int64",
+          status: "CREATED",
+          revision: 0,
+          created_at: "2026-12-10T01:00:00Z",
+          updated_at: "2026-12-10T01:00:00Z",
+        },
+        { status: 201 },
+      );
+    }),
+  );
+  function ChatTarget() {
+    const { id } = useParams();
+    return <p>已跳转到任务：{id}</p>;
+  }
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+  });
+  const onClose = vi.fn();
+  const user = userEvent.setup();
+  render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={["/tasks"]}>
+        <Routes>
+          <Route
+            path="/tasks"
+            element={<ManualOrchestratorModal open onClose={onClose} />}
+          />
+          <Route path="/tasks/:id/chat" element={<ChatTarget />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  const submit = screen.getByRole("button", { name: "提交草稿" });
+  expect(submit.hasAttribute("disabled")).toBe(true);
+  await user.type(screen.getByRole("textbox", { name: "任务标题" }), "pandas CSV Int64");
+  await user.type(screen.getByRole("textbox", { name: "问题现象 / 堆栈" }), "id 列变成 float64");
+  await user.click(submit);
+  expect(await screen.findByText("已跳转到任务：real-task-1")).toBeTruthy();
+  expect(onClose).toHaveBeenCalledTimes(1);
+  expect(received?.prompt).toContain("pandas CSV Int64");
+  expect(received?.prompt).toContain("id 列变成 float64");
 });

@@ -1,87 +1,87 @@
+import { useEffect, useRef, useState } from "react";
 import {
-skipToken,
-useInfiniteQuery,
-useMutation,
-useQuery,
-useQueryClient
+  skipToken,
+  useInfiniteQuery,
+  useMutation,
+  useQuery,
+  useQueryClient,
 } from "@tanstack/react-query";
 import {
-ArrowLeft,
-ArrowRight,
-BookOpen,
-Bot,
-Box,
-CheckCircle2,
-Circle,
-Cpu,
-Download,
-FileCheck2,
-FileCode2,
-FileText,
-FlaskConical,
-HardDrive,
-HeartPulse,
-KeyRound,
-LayoutGrid,
-Lock,
-MessageSquare,
-MessageSquarePlus,
-Paperclip,
-Pause,
-Play,
-Radio,
-Send,
-ShieldAlert,
-ShieldCheck,
-SlidersHorizontal,
-Sparkles,
-Square,
-Target,
-Terminal,
-User,
-WifiOff
+  ArrowLeft,
+  ArrowRight,
+  BookOpen,
+  Bot,
+  Box,
+  CheckCircle2,
+  Circle,
+  Cpu,
+  Download,
+  FileCheck2,
+  FileCode2,
+  FileText,
+  FlaskConical,
+  HardDrive,
+  HeartPulse,
+  KeyRound,
+  LayoutGrid,
+  Lock,
+  MessageSquare,
+  MessageSquarePlus,
+  Paperclip,
+  Pause,
+  Play,
+  Radio,
+  Send,
+  ShieldAlert,
+  ShieldCheck,
+  SlidersHorizontal,
+  Sparkles,
+  Square,
+  Target,
+  Terminal,
+  User,
+  WifiOff,
 } from "lucide-react";
-import { useEffect,useRef,useState } from "react";
 import {
-Link,
-NavLink,
-Navigate,
-Outlet,
-Route,
-Routes,
-useLocation,
-useNavigate,
-useOutletContext,
-useParams,
+  Link,
+  NavLink,
+  Navigate,
+  Outlet,
+  Route,
+  Routes,
+  useLocation,
+  useNavigate,
+  useOutletContext,
+  useParams,
 } from "react-router-dom";
 import { Dashboard } from "./Dashboard";
-import { HomeChat,ManualOrchestratorModal } from "./HomeChat";
-import { api,isMock } from "./api/client";
+import { HomeChat, ManualOrchestratorModal } from "./HomeChat";
+import { api, isMock } from "./api/client";
 import {
-goalReference,
-mergeEvents,
-type Schema,
-type TaskEvent,
-type TaskStatus,
-type Verdict,
+  goalReference,
+  mergeEvents,
+  type Schema,
+  type TaskEvent,
+  type TaskStatus,
+  type Verdict,
 } from "./api/contracts";
-import { demoActions,isDemoFlow,type DemoAction } from "./api/demo";
+import { demoActions, isDemoFlow, type DemoAction } from "./api/demo";
 import { taskPath } from "./api/task-navigation";
 import {
-Button,
-CodeDiffViewer,
-EmptyState,
-ErrorNotice,
-FactLevelTag,
-Panel,
-Skeleton,
-StatusBadge,
-TerminalLogViewer,
-VersionTag,
-statusTone,
-verdictDescriptions,
-verdictLabels,
-waitingReasonLabels
+  Button,
+  CodeDiffViewer,
+  EmptyState,
+  ErrorNotice,
+  FactLevelTag,
+  Panel,
+  Skeleton,
+  StatusBadge,
+  TerminalLogViewer,
+  VersionTag,
+  statusTone,
+  verdictDescriptions,
+  verdictLabels,
+  waitingReasonLabels,
 } from "./components";
 
 function activeStageKey(task: Schema["TaskSummary"]): "chat" | "research" | "execution" | "report" {
@@ -131,7 +131,7 @@ function Shell({
   const tasksQuery = useQuery({
     queryKey: ["tasks"],
     queryFn: () => api.tasks(),
-    enabled: isMock,
+    retry: false,
   });
   const location = useLocation();
   const navigate = useNavigate();
@@ -249,7 +249,7 @@ function Shell({
         </nav>
 
         {/* Quick Task Switcher (Desktop) */}
-        {isMock && quickTasks.length > 0 && (
+        {quickTasks.length > 0 && (
           <div className="hidden flex-1 flex-col overflow-hidden border-t border-[#1A202D] px-3 pt-4 md:flex">
             <div className="mb-2 flex items-center justify-between px-2">
               <span className="text-[11px] font-medium tracking-wide text-[#6E778D]">
