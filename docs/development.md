@@ -45,6 +45,8 @@ npm run api:generate
 
 ## 验证
 
+任务总览（UI-01）在 Mock 和真实 API 模式下均读取 `/api/dashboard/summary` 与 `/api/tasks`。统计不受列表筛选影响；编号/名称搜索与状态筛选交由 API 处理，支持手动刷新及 15 秒轮询。统计和列表分别显示加载/失败状态，可独立重试。窄屏将任务行排为卡片，保留状态和审阅入口。该页面的回归测试位于 `apps/web/src/Dashboard.test.tsx`；任务详情与后续阶段按各自 Issue 继续实现。
+
 - 前端在 `apps/web/` 运行 `npm run build`，执行 TypeScript 检查和生产构建。
 - 前端 Mock 契约验证在 `apps/web/` 运行 `npm test`。浏览器检查首页对话、表单建单、任务确认、日志分页与过滤、报告下载，以及桌面和窄屏布局。
 - 后端启动后调用健康检查，并按 API 契约核对响应。[健康检查](http://127.0.0.1:8010/api/health) · [API 契约](api.md)
