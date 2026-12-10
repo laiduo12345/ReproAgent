@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  keepPreviousData,
   skipToken,
   useInfiniteQuery,
   useMutation,
@@ -8,8 +7,6 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import {
-  Activity,
-  AlertTriangle,
   ArrowLeft,
   ArrowRight,
   BookOpen,
@@ -17,7 +14,6 @@ import {
   Box,
   CheckCircle2,
   Circle,
-  Clock,
   Cpu,
   Download,
   FileCheck2,
@@ -34,9 +30,7 @@ import {
   Paperclip,
   Pause,
   Play,
-  Plus,
   Radio,
-  Search,
   Send,
   ShieldAlert,
   ShieldCheck,
@@ -60,6 +54,8 @@ import {
   useOutletContext,
   useParams,
 } from "react-router-dom";
+import { Dashboard } from "./Dashboard";
+import { HomeChat, ManualOrchestratorModal } from "./HomeChat";
 import { api, isMock } from "./api/client";
 import {
   goalReference,
@@ -70,6 +66,7 @@ import {
   type Verdict,
 } from "./api/contracts";
 import { demoActions, isDemoFlow, type DemoAction } from "./api/demo";
+import { taskPath } from "./api/task-navigation";
 import {
   Button,
   CodeDiffViewer,
@@ -81,47 +78,11 @@ import {
   StatusBadge,
   TerminalLogViewer,
   VersionTag,
-  statusLabels,
   statusTone,
   verdictDescriptions,
   verdictLabels,
   waitingReasonLabels,
 } from "./components";
-import { useWorkspace } from "./store";
-import { HomeChat, ManualOrchestratorModal } from "./HomeChat";
-
-export function taskPath(task: Schema["TaskSummary"]) {
-  const stage =
-    task.status === "COMPLETED"
-      ? "report"
-      : ["EXECUTING", "PAUSED", "CANCELLING", "CANCELLED", "FAILED"].includes(
-            task.status,
-          )
-        ? "execution"
-        : task.status === "RESEARCHING" ||
-            task.waiting_reason === "confirm_package"
-          ? "research"
-          : task.waiting_reason && task.waiting_reason !== "confirm_goal"
-            ? "execution"
-            : "chat";
-  return `/tasks/${encodeURIComponent(task.id)}/${stage}`;
-}
-
-function taskActionLabel(task: Schema["TaskSummary"]): string {
-  if (task.status === "COMPLETED") return "查看报告";
-  if (task.waiting_reason === "confirm_goal") return "审阅目标";
-  if (task.waiting_reason === "confirm_package") return "审阅方案";
-  if (task.status === "WAITING_USER") return "处理决策";
-  if (task.status === "RESEARCHING") return "查看研究";
-  if (
-    ["EXECUTING", "PAUSED", "CANCELLING", "CANCELLED", "FAILED"].includes(
-      task.status,
-    )
-  ) {
-    return "查看进度";
-  }
-  return "进入对话";
-}
 
 function activeStageKey(task: Schema["TaskSummary"]): "chat" | "research" | "execution" | "report" {
   const parts = taskPath(task).split("/");
@@ -170,7 +131,7 @@ function Shell({
   const tasksQuery = useQuery({
     queryKey: ["tasks"],
     queryFn: () => api.tasks(),
-    enabled: isMock,
+    retry: false,
   });
   const location = useLocation();
   const navigate = useNavigate();
@@ -288,7 +249,7 @@ function Shell({
         </nav>
 
         {/* Quick Task Switcher (Desktop) */}
-        {isMock && quickTasks.length > 0 && (
+        {quickTasks.length > 0 && (
           <div className="hidden flex-1 flex-col overflow-hidden border-t border-[#1A202D] px-3 pt-4 md:flex">
             <div className="mb-2 flex items-center justify-between px-2">
               <span className="text-[11px] font-medium tracking-wide text-[#6E778D]">
@@ -403,294 +364,6 @@ function ContractPending() {
       </code>{" "}
       可浏览完整深色工作台演示。
     </EmptyState>
-  );
-}
-
-function Dashboard({
-  onOpenManualCreate,
-  onStartNewChat,
-}: {
-  onOpenManualCreate: () => void;
-  onStartNewChat: () => void;
-}) {
-  const navigate = useNavigate();
-  const { search, status, setSearch, setStatus } = useWorkspace();
-  const query = useQuery({
-    queryKey: ["tasks", search.trim(), status],
-    queryFn: () => api.tasks(search, status),
-    enabled: isMock,
-    placeholderData: keepPreviousData,
-  });
-  const summary = useQuery({
-    queryKey: ["dashboard"],
-    queryFn: api.dashboard,
-    enabled: isMock,
-  });
-  const filtered = query.data ?? [];
-  const sandbox = summary.data?.sandbox_usage;
-
-  return (
-    <div className="space-y-6">
-      {/* Compact Page Header */}
-      <header className="flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <div className="mb-1 flex items-center gap-2">
-            <span className="font-mono text-[11px] uppercase tracking-wider text-indigo-400">
-              Overview
-            </span>
-            {isMock && (
-              <span className="rounded-full border border-indigo-400/25 bg-indigo-500/10 px-2 py-0.5 text-[10px] font-medium text-indigo-300">
-                Mock 演示模式
-              </span>
-            )}
-          </div>
-          <h1 className="text-2xl font-semibold tracking-[-0.025em] text-[#F3F4F6]">
-            任务总览
-          </h1>
-          <p className="mt-1 text-[13px] text-[#8B94A8]">
-            从故障澄清、证据研究到隔离复现与独立验证，集中掌控每一项实验。
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <Button variant="secondary" onClick={onOpenManualCreate}>
-            <Plus className="h-4 w-4" aria-hidden="true" />
-            传统表单新建
-          </Button>
-          <Button
-            variant="primary"
-            onClick={() => {
-              onStartNewChat();
-              navigate("/");
-            }}
-          >
-            <MessageSquarePlus className="h-4 w-4" aria-hidden="true" />
-            与 Agent 对话建单
-          </Button>
-        </div>
-      </header>
-
-      {!isMock ? (
-        <ContractPending />
-      ) : query.isPending ? (
-        <Skeleton />
-      ) : query.isError ? (
-        <ErrorNotice
-          message={query.error.message}
-          retry={() => void query.refetch()}
-        />
-      ) : (
-        <>
-          {summary.isError && (
-            <ErrorNotice message={summary.error.message} retry={() => void summary.refetch()} />
-          )}
-          {/* 4 Bento KPI Cards */}
-          <div className="grid grid-cols-2 gap-3.5 lg:grid-cols-4">
-            <div className="rounded-xl border border-[#1F2533] bg-[#11151E] p-4 transition-colors hover:border-[#2C354A]">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-medium text-[#9CA3B4]">待确认</span>
-                <span className="flex h-7 w-7 items-center justify-center rounded-lg border border-amber-500/25 bg-amber-500/10 text-amber-300">
-                  <AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />
-                </span>
-              </div>
-              <div className="mt-3 flex items-baseline gap-2">
-                <strong className="text-3xl font-semibold tracking-tight text-amber-300 tabular-nums">
-                  {summary.data?.waiting_confirmation ?? "—"}
-                </strong>
-                <span className="text-[11px] text-[#7C859B]">项待审阅</span>
-              </div>
-              <p className="mt-1.5 text-[11px] text-[#7C859B]">
-                目标或方案包等待你的确认
-              </p>
-            </div>
-
-            <div className="rounded-xl border border-[#1F2533] bg-[#11151E] p-4 transition-colors hover:border-[#2C354A]">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-medium text-[#9CA3B4]">执行中</span>
-                <span className="flex h-7 w-7 items-center justify-center rounded-lg border border-indigo-400/25 bg-indigo-500/12 text-indigo-300">
-                  <Activity className="h-3.5 w-3.5" aria-hidden="true" />
-                </span>
-              </div>
-              <div className="mt-3 flex items-baseline gap-2">
-                <strong className="text-3xl font-semibold tracking-tight text-[#F3F4F6] tabular-nums">
-                  {summary.data?.executing ?? "—"}
-                </strong>
-                <span className="text-[11px] text-[#7C859B]">项运行中</span>
-              </div>
-              <p className="mt-1.5 text-[11px] text-[#7C859B]">
-                隔离沙箱正在执行与验证
-              </p>
-            </div>
-
-            <div className="rounded-xl border border-[#1F2533] bg-[#11151E] p-4 transition-colors hover:border-[#2C354A]">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-medium text-[#9CA3B4]">排队中</span>
-                <span className="flex h-7 w-7 items-center justify-center rounded-lg border border-[#283044] bg-[#171C28] text-[#8B94A8]">
-                  <Clock className="h-3.5 w-3.5" aria-hidden="true" />
-                </span>
-              </div>
-              <div className="mt-3 flex items-baseline gap-2">
-                <strong className="text-3xl font-semibold tracking-tight text-[#9CA3B4] tabular-nums">
-                  {summary.data?.queued ?? "—"}
-                </strong>
-              </div>
-              <p className="mt-1.5 text-[11px] text-[#7C859B]">
-                等待分配运行资源
-              </p>
-            </div>
-
-            <div className="rounded-xl border border-[#1F2533] bg-[#11151E] p-4 transition-colors hover:border-[#2C354A]">
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-medium text-[#9CA3B4]">沙箱占用</span>
-                <span className="flex h-7 w-7 items-center justify-center rounded-lg border border-emerald-500/25 bg-emerald-500/10 text-emerald-300">
-                  <Box className="h-3.5 w-3.5" aria-hidden="true" />
-                </span>
-              </div>
-              <div className="mt-3 flex items-baseline gap-2">
-                <strong className="text-3xl font-semibold tracking-tight text-[#9CA3B4] tabular-nums">
-                  {sandbox ? `${sandbox.used} / ${sandbox.capacity}` : "—"}
-                </strong>
-              </div>
-              <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-[#1A202E]">
-                <div className="h-full rounded-full bg-indigo-500/40"
-                  style={{ width: sandbox?.capacity ? `${sandbox.used / sandbox.capacity * 100}%` : "0%" }} />
-              </div>
-              <p className="mt-1.5 text-[11px] text-[#7C859B]">
-                已占用 / 沙箱总量
-              </p>
-            </div>
-          </div>
-
-          {/* Tasks Table Panel */}
-          <Panel
-            title="近期任务"
-            subtitle={`共 ${filtered.length} 项匹配任务`}
-            accentBar
-            noPadding
-            headerRight={
-              <div className="flex flex-wrap items-center gap-2">
-                <div className="relative">
-                  <Search
-                    className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#7C859B]"
-                    aria-hidden="true"
-                  />
-                  <input
-                    aria-label="搜索任务"
-                    placeholder="搜索任务名或编号…"
-                    value={search}
-                    onChange={(e) => setSearch(e.target.value)}
-                    className="h-8 w-44 rounded-lg border border-[#252C3E] bg-[#161B26] pl-8 pr-3 text-xs text-[#F3F4F6] placeholder:text-[#6E778D] focus:border-indigo-400/60 focus:outline-none sm:w-56"
-                  />
-                </div>
-                <select
-                  aria-label="筛选任务状态"
-                  value={status}
-                  onChange={(e) => setStatus(e.target.value as TaskStatus | "")}
-                  className="h-8 rounded-lg border border-[#252C3E] bg-[#161B26] px-2.5 text-xs text-[#E5E7EB] focus:border-indigo-400/60 focus:outline-none"
-                >
-                  <option value="">全部状态</option>
-                  {(Object.keys(statusLabels) as TaskStatus[]).map((value) => (
-                    <option key={value} value={value}>
-                      {statusLabels[value]}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            }
-          >
-            {filtered.length ? (
-              <div className="overflow-x-auto">
-                <table className="w-full border-collapse text-left text-[13px]">
-                  <thead>
-                    <tr className="border-b border-[#1C2230] bg-[#0E121A] text-[11px] font-medium text-[#7C859B]">
-                      <th className="px-4 py-2.5">任务</th>
-                      <th className="hidden px-4 py-2.5 xl:table-cell">编号</th>
-                      <th className="px-4 py-2.5">状态</th>
-                      <th className="hidden px-4 py-2.5 lg:table-cell">最近更新</th>
-                      <th className="px-4 py-2.5 text-right">操作</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#1A202D]">
-                    {filtered.map((task) => {
-                      const destination = taskPath(task);
-                      const isFlowDemo = task.id === "demo-flow";
-                      return (
-                        <tr
-                          key={task.id}
-                          className="group transition-colors hover:bg-[#161B27]"
-                        >
-                          <td className="min-w-[180px] px-4 py-3">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <Link
-                                to={destination}
-                                className="font-medium text-[#F3F4F6] transition-colors group-hover:text-indigo-300"
-                              >
-                                {task.title}
-                              </Link>
-                              {isFlowDemo && (
-                                <span className="rounded border border-indigo-400/30 bg-indigo-500/12 px-1.5 py-0.5 font-mono text-[10px] text-indigo-300">
-                                  可交互流转
-                                </span>
-                              )}
-                            </div>
-                            <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px]">
-                              <span className="font-mono text-[#7C859B] xl:hidden">
-                                {task.id}
-                              </span>
-                              {task.waiting_reason && (
-                                <span className="text-amber-300/90">
-                                  {waitingReasonLabels[task.waiting_reason]}
-                                </span>
-                              )}
-                            </div>
-                          </td>
-                          <td className="hidden whitespace-nowrap px-4 py-3 xl:table-cell">
-                            <span className="rounded border border-[#242B3D] bg-[#151A26] px-2 py-0.5 font-mono text-[11px] text-[#9CA3B4]">
-                              {task.id}
-                            </span>
-                          </td>
-                          <td className="whitespace-nowrap px-4 py-3">
-                            <StatusBadge status={task.status} />
-                          </td>
-                          <td className="hidden whitespace-nowrap px-4 py-3 font-mono text-xs text-[#8B94A8] tabular-nums lg:table-cell">
-                            {formatTime(task.updated_at)}
-                          </td>
-                          <td className="whitespace-nowrap px-4 py-3 text-right">
-                            <Link
-                              to={destination}
-                              className="inline-flex items-center gap-1 rounded-lg border border-[#262E42] bg-[#151A26] px-2.5 py-1.5 text-xs font-medium text-[#D1D5DB] transition-colors hover:border-indigo-400/40 hover:bg-indigo-500/15 hover:text-indigo-200"
-                            >
-                              {taskActionLabel(task)}
-                              <ArrowRight className="h-3 w-3" aria-hidden="true" />
-                            </Link>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            ) : (
-              <div className="p-6">
-                <EmptyState title="没有匹配的任务">
-                  <div className="mt-3">
-                    <Button
-                      size="sm"
-                      onClick={() => {
-                        setSearch("");
-                        setStatus("");
-                      }}
-                    >
-                      清除筛选条件
-                    </Button>
-                  </div>
-                </EmptyState>
-              </div>
-            )}
-          </Panel>
-        </>
-      )}
-    </div>
   );
 }
 
