@@ -4,7 +4,9 @@
 
 React 工作台通过 `/api/health` 检查 FastAPI 进程是否可达。Web 入口位于 `apps/web/`，后端入口位于 `backend/src/reproagent/api/main.py`。
 
-Web 使用 React Router、TanStack Query、Zustand 和 Tailwind CSS v4，提供默认 Research Agent 对话首页（`/`）及六个工作台路由。Web 客户端与 MSW 共用 FastAPI OpenAPI 生成的类型。在 Mock 模式下，对话和表单创建的任务共用任务记录，后续页面读取同一任务的确认版本、进度、事件和报告。普通开发和默认生产构建使用真实 API，UI-01 至 UI-05 的全流程联调见 [#20](https://github.com/laiduo12345/ReproAgent/issues/20)。启动和生成命令见[开发指南](development.md)。
+Web 使用 React Router、TanStack Query、Zustand 和 Tailwind CSS v4，提供默认 Research Agent 对话首页（`/`）及六个工作台路由。Web 客户端与 MSW 共用 FastAPI OpenAPI 草案生成的类型。在 Mock 模式下，对话和表单创建的任务共用任务记录，后续页面读取同一任务的确认版本、进度、事件和报告。普通开发和默认生产构建使用真实 API，前端已接入现有业务契约，后端当前仍为返回 501 的草案。启动和生成命令见[开发指南](development.md)。
+
+Web 的 M1 任务页面位于 `apps/web/src/m1/`，通过现有 OpenAPI 类型读取任务、目标、方案、进度、报告及事件。Mock 实验数据持久化在浏览器本地以支持刷新演示，真实模式以服务端为准。尚无正式契约的编辑、导入、控制与资源遥测只通过前端 Mock 适配层演示，接入边界见[开发指南](development.md#前端-m1-演示与契约生成)。
 
 `backend/src/reproagent/infrastructure/sandbox/` 实现 `SandboxProvider` 的 Docker 适配器，负责环境体检、非特权断网容器、命令输出、资源采样、工作区快照克隆及只读工件。沙箱运行于本地 Linux Docker Engine。适配器可按任务写入共享的 SQLite 沙箱状态。验证命令见[开发指南](development.md#docker-沙箱运行时)。
 

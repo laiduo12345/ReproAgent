@@ -25,7 +25,10 @@ export function sampleVersion(
   };
 }
 
-export function sampleGoal(id: string, source?: string): Schema["GoalCardVersion"] {
+export function sampleGoal(
+  id: string,
+  source = 'sample:csv-input',
+): Schema["GoalCardVersion"] {
   const version = sampleVersion(id, "goal");
   const fact = (value: string): Schema["GoalFact"] => ({
     value,
@@ -43,11 +46,18 @@ export function sampleGoal(id: string, source?: string): Schema["GoalCardVersion
     observed_behavior: fact(observed),
     expected_behavior: fact(expected),
     acceptance_criteria: [fact(expected)],
-    reproduction_steps: [fact("用 pandas.read_csv 读取 sample.csv 并检查 id.dtype。")],
+    reproduction_steps: [
+      fact("用 pandas.read_csv 读取 sample.csv 并检查 id.dtype。"),
+    ],
     research_mode: "auto_discover",
     constraints: [],
     environment: [
-      { name: "运行环境", value: "Python 3.11 / pandas 2.2.3", level: "inferred", source_refs: [] },
+      {
+        name: "运行环境",
+        value: "Python 3.11 / pandas 2.2.3",
+        level: "inferred",
+        source_refs: ["agent:sample-environment"],
+      },
       { name: "用户安装环境", value: null, level: "unknown", source_refs: [] },
     ],
     budget,
@@ -64,7 +74,8 @@ export function samplePlan(id: string): Schema["PlanDraft"] {
     source_evidence: [
       {
         evidence_id: "pandas-read-csv",
-        source_url: "https://pandas.pydata.org/docs/reference/api/pandas.read_csv.html",
+        source_url:
+          "https://pandas.pydata.org/docs/reference/api/pandas.read_csv.html",
         excerpt: "样例引用：读取 CSV 时可以通过 dtype 指定列类型。",
         locator: "dtype",
         retrieved_at: createdAt,
@@ -92,6 +103,18 @@ export function samplePlan(id: string): Schema["PlanDraft"] {
         steps: ['df = pd.read_csv(path, dtype={"id": pd.Int64Dtype()})'],
         prerequisites: ["适用于用代码构造 dtype 映射的读取入口。"],
       },
+      {
+        candidate_id: "convert-nullable",
+        title: "读取后显式转换可空整数列",
+        evidence_ids: [],
+        derivation:
+          "Agent 根据可空整数类型机制推导；需要进一步验证输入范围和转换语义。",
+        steps: [
+          "df = pd.read_csv(path)",
+          'df["id"] = df["id"].astype("Int64")',
+        ],
+        prerequisites: ["仅处理整数和缺失值，未覆盖超出精度范围的值。"],
+      },
     ],
     verification_oracle: {
       files: [],
@@ -99,7 +122,10 @@ export function samplePlan(id: string): Schema["PlanDraft"] {
       acceptance_assertions: ["id.dtype == Int64，且缺失值位置保持不变。"],
       regression_assertions: ["所有非空整数与原输入相等。"],
     },
-    execution_scope: { writable_paths: ["reproduce.py"], setup_network_hosts: [] },
+    execution_scope: {
+      writable_paths: ["reproduce.py"],
+      setup_network_hosts: [],
+    },
     environment_spec: {
       base_image: "python:3.11-slim",
       python_version: "3.11",
@@ -131,7 +157,8 @@ export function sampleReport(runId: string): Schema["ReportResponse"] {
     reproduction_package: {
       artifact_id: "pandas-reproduction.zip",
       size_bytes: 372,
-      sha256: "eba3a4ff8f70e6a1bdf8213eba1d52b3610e71cbd18c7b454eef8d9fe0c5c3d9",
+      sha256:
+        "eba3a4ff8f70e6a1bdf8213eba1d52b3610e71cbd18c7b454eef8d9fe0c5c3d9",
     },
     verification: {
       verification_id: `${runId}-verification`,
@@ -143,14 +170,31 @@ export function sampleReport(runId: string): Schema["ReportResponse"] {
       environment_setup: { status: "PASSED", assertions: [], artifacts: [] },
       baseline_reproduction: {
         status: "PASSED",
-        assertions: [{ assertion_id: "id-dtype", expected: "float64", observed: "float64", passed: true }],
+        assertions: [
+          {
+            assertion_id: "id-dtype",
+            expected: "float64",
+            observed: "float64",
+            passed: true,
+          },
+        ],
         artifacts: [],
       },
       fix_verification: {
         status: "PASSED",
         assertions: [
-          { assertion_id: "id-dtype", expected: "Int64", observed: "Int64", passed: true },
-          { assertion_id: "missing-ids", expected: "保留缺失值", observed: "缺失位置相同", passed: true },
+          {
+            assertion_id: "id-dtype",
+            expected: "Int64",
+            observed: "Int64",
+            passed: true,
+          },
+          {
+            assertion_id: "missing-ids",
+            expected: "保留缺失值",
+            observed: "缺失位置相同",
+            passed: true,
+          },
         ],
         artifacts: [],
       },

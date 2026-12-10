@@ -22,15 +22,21 @@ npm run dev
 
 打开工作台查看 API 连接状态。Vite 开发服务器将 `/api` 请求代理到 `127.0.0.1:8010`。[Web 工作台](http://127.0.0.1:5173) · [FastAPI 接口文档](http://127.0.0.1:8010/docs)
 
-## 前端 M0 演示与契约生成
+## 前端 M1 演示与契约生成
 
-在 `apps/web/` 执行 `npm run dev:mock` 可独立启动 MSW 演示，无需后端。普通 `npm run dev` 使用真实 API。任务 API 已可用，UI-01 至 UI-05 的全流程联调见 [#20](https://github.com/laiduo12345/ReproAgent/issues/20)。生产构建默认使用真实模式。演示模式不得用于业务验收。
+在 `apps/web/` 执行 `npm run dev:mock` 可独立启动 MSW 演示，无需后端。普通 `npm run dev` 与默认生产构建使用真实 API，五个任务页面直接调用现有 OpenAPI 契约；当前后端业务路由仍返回 501，页面显示请求错误及重试入口，不回退到 Mock。Mock 验收不等于真实业务端到端验收。
 
-在 `/` 通过 Research Agent 对话或传统表单创建演示任务，两种入口创建的任务都会出现在侧栏与 `/tasks`。首页的 Tool Gateway 轨迹使用 pandas 样例。可以在首页确认目标与方案并进入实际对应的 Mock 执行页，也可以打开 `/tasks/demo-flow/chat`，使用任务页的目标、方案确认按钮完成同一流程。执行页可暂停、恢复和完成演示实验，报告页可下载验证报告和复现 ZIP。Mock 任务记录保存在当前页面内存，刷新后重新初始化。
+在 `/` 通过 Research Agent 对话或传统表单创建演示任务，两种入口创建的任务都会出现在侧栏与 `/tasks`。首页的 Tool Gateway 轨迹使用 pandas 样例。任务页可生成目标草稿、编辑目标/环境/预算、保存新版本，并通过按钮或精确文字 `确认目标 vN` 确认该版本。未保存修改会阻止确认；保存后必须重新审阅。确认版本冲突会显示错误并刷新待审阅数据。研究页支持指定方案验证、自动探索下的单方案/多方案选择，未选择时禁止提交。
 
-打开 `/tasks/demo-4/execution` 检查历史日志分页、关键字筛选和 Diff。初始显示 3 条历史日志，点击“加载下一页历史”后显示 6 条。点击“播放实时日志演示”后分两次收到新增事件。演示结束后，可再次加载历史，确认重叠事件只显示一次。打开 `/tasks/missing/chat` 可检查错误重试，搜索不存在的标题可检查空态。
+Mock 任务、消息、已保存目标与确认/运行状态存于当前浏览器来源的 `localStorage`（键 `reproagent:m1-mock:v1`），刷新可恢复；未发送消息和未保存目标编辑存于 `sessionStorage`，刷新仍可恢复。不要将演示存档作为服务端事实来源。需要重新初始化时，在浏览器开发者工具删除该来源的上述演示键后刷新；存储写入失败会显式报错。
+
+任务对话页支持逐个选择或拖入文本/CSV/日志/配置附件（每个不超过 1 MiB）以及 HTTP(S) 公开链接导入。Mock 仅保存文件文本与链接，不访问远端网页。正式附件、URL 导入和目标编辑接口尚未定义，真实模式下相应入口禁用并说明原因。
+
+打开 `/tasks/demo-4/execution` 检查历史分页、关键字筛选、暂停自动滚动与 Diff。执行页自动订阅 SSE，将历史与实时重叠事件按 ID 去重，按 Run 隔离日志。Mock 流播放后主动结束，可手动重连；暂停/恢复/取消即时更新任务，刷新保留状态。CPU、内存、时限、Token 与心跳是明确标注的固定样例，Diff 随演示阶段更新，均非真实采样。完成可交互演示任务后，报告页展示三段式结论、条件/未验证边界、断言逐项对比，支持纯文本工件预览（最多 1 MiB）、单工件与复现 ZIP 下载。打开 `/tasks/missing/chat` 可检查错误重试，搜索不存在的标题可检查空态。
 
 TanStack Query 管理请求和缓存，Zustand 保存任务列表的搜索和筛选条件。MSW 按 [API 契约](api.md#任务生命周期) 提供任务、两阶段确认、进度、报告、下载和事件端点，覆盖全部任务状态与五种等待原因。演示版草稿生成和执行控制使用 `/api/mock/tasks/:id/advance`。页面布局和组件见 [DESIGN.md](../apps/web/DESIGN.md)。
+
+`src/m1/` 实现任务目标、方案、执行与报告页面。现有正式类型来自 `src/api/generated.ts`；未定义能力集中在 `src/api/preview.ts`，仅调用 `/api/mock/tasks/:id/{goal,attachments,import-url,control,telemetry}`，不会假设正式后端支持这些路径。后续需 Part 2 补齐目标更新、文件上传、URL 导入、暂停/恢复/取消、Diff 与资源遥测契约；对话确认的真实版本绑定与 `conversation` 渠道记录也需联合验证。
 
 从 `apps/web/` 运行以下命令，经后端离线导出任务生命周期与健康检查契约，再从快照生成 TypeScript。提交时一起更新 `openapi.json` 和 `src/api/generated.ts`。
 
@@ -41,7 +47,7 @@ npm run api:generate
 
 离线导出需要在 `backend/` 运行过 `uv sync --locked`。联调时也可用 `npm run api:generate:live` 从本地 API 的 `/openapi.json` 生成类型，提交前再运行上述命令同步快照和类型。
 
-`npm test` 验证任务流转、确认冲突、历史分页、SSE 游标、事件去重和下载内容。历史分页和 SSE 使用同一 `TaskEvent` 类型，按 `event_id` 合并。演示流用 `demo-end` 通知客户端主动关闭连接。真实流由 API 保持连接，支持 `Last-Event-ID` 或 `after_seq` 补拉。
+`npm test` 验证 Mock 状态/版本流转、并发保存、按钮/文字确认、暂停取消、附件边界、事件去重与下载内容，并通过 Testing Library 验证必须主动选择候选、脏目标不能确认和五态报告。历史与 SSE 使用同一 `TaskEvent` 类型。完整断线恢复和长日志虚拟化属于 M2。
 
 ## 验证
 
