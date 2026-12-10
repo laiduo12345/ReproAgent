@@ -168,6 +168,12 @@ class DockerSandboxProvider:
     def release_snapshot(self, snapshot_id: str) -> None:
         self._snapshots.pop(snapshot_id, None)
 
+    def snapshot_image_digest(self, snapshot_id: str) -> str:
+        snapshot = self._snapshots.get(snapshot_id)
+        if snapshot is None:
+            raise SandboxError("Unknown or released sandbox snapshot.")
+        return snapshot.image.removeprefix("sha256:")
+
     def _sandbox(self, sandbox_id: str) -> Sandbox:
         try:
             return self._sandboxes[sandbox_id]
