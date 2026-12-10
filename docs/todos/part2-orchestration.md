@@ -35,8 +35,8 @@
 基于 Stub 先行跑通完整状态机与控制平面 API，再接入 Part 3 与 Part 4 真实实现，完成 `pandas CSV Int64` 单案全链路闭环。
 
 ### 实施清单
-- [ ] **纯函数状态机与乐观锁（`orchestrator`）**：实现 `domain/state_machine.py` 合法转移表与守卫校验；在 `TaskRepository` 实现 `commit_transition(task_id, expected_revision, ...)` 防止并发状态覆盖。
-- [ ] **两阶段版本化门禁（`orchestrator`）**：实现目标确认（同时支持显式按钮确认接口与对话文本确认语义识别触发，SRS 7.1）与方案包确认，强校验版本号与 `content_hash`，固化不可变版本与 `Confirmation` 存根（FR-11/12）。
+- [x] **纯函数状态机与乐观锁（`orchestrator`）**：实现 `domain/state_machine.py` 合法转移表与守卫校验；在 `TaskRepository` 实现 `commit_transition(task_id, expected_revision, ...)` 防止并发状态覆盖。
+- [x] **两阶段版本化门禁（`orchestrator`）**：实现目标确认（同时支持显式按钮确认接口与对话文本确认语义识别触发，SRS 7.1）与方案包确认，强校验版本号与 `content_hash`，固化不可变版本与 `Confirmation` 存根（FR-11/12）。
 - [ ] **事件流与原子工件库（`storage`）**：实现 Append-only `EventRepository`（单调 `seq` + `event_id`）与 `ArtifactStore`（`var/tmp/` 临时写 → SHA-256 → `os.replace` 原子发布 → 写库索引，支持切片读取）。
 - [ ] **核心 REST 与 SSE 接口（`api`）**：实现任务 CRUD、对话消息与附件上传、URL 导入、两阶段确认、任务进度查询、报告与工件/复现包下载、以及基础 SSE 实时推送流（FR-01/02/20/21/24）。
 - [ ] **SQLite 作业队列与 Worker 独立进程（`worker`）**：实现 `BEGIN IMMEDIATE` 原子领取 `jobs`、后台线程定期心跳续租（`lease_expires_at`）、按作业类型路由调用 Part 3（Research / Execution）与 Part 4（Baseline / Verification / Report）；提供 `FakeAgentRunner` 与 `FakeSandbox` 供无外部依赖测试。

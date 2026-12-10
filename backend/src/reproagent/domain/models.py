@@ -272,14 +272,8 @@ class VerificationOracle(OracleSpec, _HashedModel):
     bundle_hash: Sha256
 
 
-class IssuePackageVersion(_HashedModel):
-    _digest_field = "content_hash"
-    _digest_exclude = frozenset({"created_at"})
-
-    package_id: NonEmptyStr
+class _PlanContent(_FrozenModel):
     task_id: NonEmptyStr
-    version: PositiveInt
-    created_at: UtcDatetime
     goal_version: VersionRef
     observed_behavior: NonEmptyStr
     expected_behavior: NonEmptyStr
@@ -287,23 +281,66 @@ class IssuePackageVersion(_HashedModel):
     environment_spec: EnvironmentSpec
     source_evidence: tuple[SourceEvidence, ...] = ()
     candidates: tuple[CandidateSolution, ...] = Field(min_length=1)
-    selected_candidate_ids: tuple[NonEmptyStr, ...] = Field(min_length=1)
-    verification_oracle: VerificationOracle
     execution_scope: ExecutionScope
     budget: BudgetLimits
-    content_hash: Sha256
 
     @model_validator(mode="after")
     def _check_references(self) -> Self:
         evidence_ids = {evidence.evidence_id for evidence in self.source_evidence}
         candidate_ids = {candidate.candidate_id for candidate in self.candidates}
-        selected_ids = set(self.selected_candidate_ids)
         if len(evidence_ids) != len(self.source_evidence) or len(candidate_ids) != len(self.candidates):
             raise ValueError("evidence and candidate IDs must be unique within the package")
-        if not selected_ids <= candidate_ids or len(selected_ids) != len(self.selected_candidate_ids):
-            raise ValueError("selected candidate IDs must be unique and present in the package")
         if any(not evidence_ids.issuperset(candidate.evidence_ids) for candidate in self.candidates):
             raise ValueError("candidate evidence must be present in the package")
+        return self
+
+
+class PlanDraft(_PlanContent, _HashedModel):
+    """The exact plan under review, before choosing candidates and freezing the Oracle."""
+
+    _digest_field = "content_hash"
+
+    draft_id: NonEmptyStr
+    version: PositiveInt
+    verification_oracle: OracleSpec
+    content_hash: Sha256
+
+    def reference(self) -> VersionRef:
+        return VersionRef(object_id=self.draft_id, version=self.version, content_hash=self.content_hash)
+
+    def freeze_package(
+        self, *, selected_candidate_ids: tuple[str, ...], oracle_id: str, created_at: datetime
+    ) -> "IssuePackageVersion":
+        content = self.model_dump(include=set(_PlanContent.model_fields))
+        return IssuePackageVersion.freeze(
+            **content,
+            package_id=self.draft_id,
+            version=self.version,
+            created_at=created_at,
+            selected_candidate_ids=selected_candidate_ids,
+            verification_oracle=VerificationOracle.freeze(
+                oracle_id=oracle_id, **self.verification_oracle.model_dump()
+            ),
+        )
+
+
+class IssuePackageVersion(_PlanContent, _HashedModel):
+    _digest_field = "content_hash"
+    _digest_exclude = frozenset({"created_at"})
+
+    package_id: NonEmptyStr
+    version: PositiveInt
+    created_at: UtcDatetime
+    selected_candidate_ids: tuple[NonEmptyStr, ...] = Field(min_length=1)
+    verification_oracle: VerificationOracle
+    content_hash: Sha256
+
+    @model_validator(mode="after")
+    def _check_selection(self) -> Self:
+        candidate_ids = {candidate.candidate_id for candidate in self.candidates}
+        selected_ids = set(self.selected_candidate_ids)
+        if not selected_ids <= candidate_ids or len(selected_ids) != len(self.selected_candidate_ids):
+            raise ValueError("selected candidate IDs must be unique and present in the package")
         return self
 
     def reference(self) -> VersionRef:

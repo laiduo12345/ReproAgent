@@ -4,6 +4,7 @@ import sys
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from importlib.resources import files
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Barrier
@@ -13,7 +14,7 @@ from reproagent.infrastructure.storage import connect, migrate
 
 TABLES = {
     "tasks", "messages", "goal_versions", "package_versions", "confirmations", "runs",
-    "jobs", "sandboxes", "events", "artifacts", "budget_ledger", "settings",
+    "jobs", "sandboxes", "events", "artifacts", "budget_ledger", "settings", "review_drafts",
 }
 
 
@@ -39,7 +40,7 @@ class SQLiteStorageTests(unittest.TestCase):
         ]
         first = subprocess.run(command, capture_output=True, text=True, timeout=15)
         self.assertEqual(first.returncode, 0, first.stderr)
-        self.assertIn("schema version 1", first.stdout)
+        self.assertIn("schema version 2", first.stdout)
 
         with closing(connect(self.database)) as db:
             self.assertEqual(table_names(db), TABLES)
@@ -49,8 +50,23 @@ class SQLiteStorageTests(unittest.TestCase):
         second = subprocess.run(command, capture_output=True, text=True, timeout=15)
         self.assertEqual(second.returncode, 0, second.stderr)
         with closing(connect(self.database)) as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (1,))
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (2,))
             self.assertEqual(db.execute("SELECT value_json FROM settings").fetchall(), [("true",)])
+
+    def test_v1_upgrade_preserves_tasks_and_adds_review_drafts(self) -> None:
+        self.database.parent.mkdir()
+        initial = files("reproagent.infrastructure.storage").joinpath("migrations/0001_initial.sql")
+        with closing(sqlite3.connect(self.database, autocommit=True)) as db:
+            db.executescript(initial.read_text(encoding="utf-8"))
+            db.execute("INSERT INTO tasks (task_id, revision, created_at, updated_at) VALUES ('old', 4, 10, 30)")
+            db.execute("PRAGMA user_version = 1")
+
+        self.assertEqual(migrate(self.database), 2)
+        with closing(connect(self.database)) as db:
+            self.assertEqual(db.execute("SELECT task_id, revision FROM tasks").fetchall(), [("old", 4)])
+            self.assertEqual(db.execute("SELECT count(*) FROM review_drafts").fetchone(), (0,))
+            self.assertEqual(db.execute("PRAGMA foreign_key_check").fetchall(), [])
+
 
     def test_connections_share_data_and_apply_pragmas(self) -> None:
         migrate(self.database)
@@ -165,7 +181,7 @@ class SQLiteStorageTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT original FROM events").fetchall(), [("preserve",)])
             self.assertEqual(db.execute("SELECT name FROM sqlite_schema WHERE type = 'index'").fetchall(), [])
             db.execute("DROP TABLE events")
-        self.assertEqual(migrate(self.database), 1)
+        self.assertEqual(migrate(self.database), 2)
 
     def test_newer_schema_is_rejected(self) -> None:
         migrate(self.database)
@@ -186,6 +202,6 @@ class SQLiteStorageTests(unittest.TestCase):
                 database = self.temp / str(trial) / "var" / "reproagent.sqlite3"
                 barrier = Barrier(2)
                 attempts = [pool.submit(initialize, database, barrier) for _ in range(2)]
-                self.assertEqual([attempt.result(timeout=15) for attempt in attempts], [1, 1])
+                self.assertEqual([attempt.result(timeout=15) for attempt in attempts], [2, 2])
                 with closing(connect(database)) as db:
                     self.assertEqual(table_names(db), TABLES)

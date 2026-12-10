@@ -62,7 +62,7 @@ uv run --locked python -m reproagent.infrastructure.storage migrate
 
 可加 `--db-path <文件路径>` 初始化独立数据库。相对的自定义路径从当前目录解析。SQLite 需支持严格类型表和 JSON 函数，本地验收使用 uv 管理的 CPython 3.12。API、Worker 和 Resource Supervisor 接入存储时，从 `reproagent.infrastructure.storage` 导入 `connect` 打开已初始化的数据库，操作完成后关闭连接。多语句写入使用显式 SQL 事务。
 
-SQLite 离线验收使用临时目录，可在 `backend/` 运行 `uv run --locked python -m unittest discover -s tests -p test_sqlite_storage.py`。
+SQLite 离线验收使用临时目录。可在 `backend/` 运行 `uv run --locked python -m unittest discover -s tests -p test_sqlite_storage.py`，验证初始化、从 v1 升级及保留已有数据。运行 `uv run --locked python -m unittest discover -s tests -p test_task_orchestration.py`，验证两阶段确认、并发修订冲突和入队失败回滚。
 
 ## Agent 接入原型
 
