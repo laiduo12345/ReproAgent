@@ -1,7 +1,7 @@
 """SQLite task state, versioned reviews, and atomic transition commits."""
 
 import sqlite3
-from contextlib import closing
+from contextlib import closing, nullcontext
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -78,13 +78,23 @@ class TaskRepository:
         return _load_version(row, task_id, reference, IssuePackageVersion)
 
     def commit_transition(
-        self, task_id: str, expected_revision: int, change: TaskChange, *, at: datetime
+        self,
+        task_id: str,
+        expected_revision: int,
+        change: TaskChange,
+        *,
+        at: datetime,
+        connection: sqlite3.Connection | None = None,
     ) -> Transition:
-        """Compare and advance one revision, persisting all effects before returning."""
+        """Compare and advance one revision, joining a caller's write transaction when supplied."""
 
+        if connection is not None and not connection.in_transaction:
+            raise ValueError("The supplied connection must have an open transaction.")
         now = _at_to_millis(at)
-        with closing(connect(self.path)) as db:
-            db.execute("BEGIN IMMEDIATE")
+        database = nullcontext(connection) if connection is not None else closing(connect(self.path))
+        with database as db:
+            if connection is None:
+                db.execute("BEGIN IMMEDIATE")
             task = _read_task(db, task_id)
             if task.revision != expected_revision:
                 raise StaleConfirmation("The task revision has changed.")
@@ -105,8 +115,8 @@ class TaskRepository:
             if result.approved is not None:
                 _enqueue(db, result.approved.confirmation, now)
 
-            db.execute("COMMIT")
-            # Closing the connection rolls back any uncommitted work on failure.
+            if connection is None:
+                db.execute("COMMIT")
             return result
 
 

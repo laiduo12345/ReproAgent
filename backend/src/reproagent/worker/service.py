@@ -1,0 +1,170 @@
+
+"""Consume SQLite jobs using the confirmed task snapshots and a background heartbeat."""
+
+import asyncio
+import json
+import logging
+import sqlite3
+from datetime import UTC, datetime, timedelta
+from threading import Event, Thread
+from uuid import uuid4
+
+from reproagent.domain.enums import TaskStatus
+from reproagent.domain.models import PlanDraft, Task, VersionRef
+from reproagent.domain.ports import RunContext, RunnerError, RunnerEvent
+from reproagent.domain.state_machine import FinishTask, TransitionError
+from reproagent.infrastructure.storage.events import EventRepository
+from reproagent.infrastructure.storage.jobs import ClaimedJob, JobRepository, LeaseLost
+from reproagent.infrastructure.storage.task_repository import TaskRepository
+
+from .workflow import RunOutput, Workflow
+
+logger = logging.getLogger(__name__)
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+_JOB_STAGES = {"research": TaskStatus.RESEARCHING, "execute": TaskStatus.EXECUTING}
+
+
+class Worker:
+    def __init__(
+        self, jobs: JobRepository, tasks: TaskRepository, events: EventRepository, workflow: Workflow,
+        *, lease_ms: int = 30_000, heartbeat_ms: int = 5_000,
+    ) -> None:
+        if not 0 < heartbeat_ms < lease_ms:
+            raise ValueError("Expected 0 < heartbeat_ms < lease_ms.")
+        self.jobs = jobs
+        self.tasks = tasks
+        self.events = events
+        self.workflow = workflow
+        self.lease_ms = lease_ms
+        self.heartbeat_ms = heartbeat_ms
+        self._worker_id = uuid4().hex
+
+    async def run_once(self) -> bool:
+        """Consume one job if available, returning whether a job was claimed."""
+
+        lease_owner = f"{self._worker_id}/{uuid4().hex}"
+        job = self.jobs.claim(lease_owner, lease_ms=self.lease_ms)
+        if job is None:
+            return False
+
+        stop = Event()
+        lost = Event()
+        loop = asyncio.get_running_loop()
+        execution = asyncio.create_task(self._process(job))
+
+        def heartbeat() -> None:
+            while not stop.wait(self.heartbeat_ms / 1000):
+                try:
+                    self.jobs.renew(job, lease_ms=self.lease_ms)
+                except LeaseLost:
+                    lost.set()
+                    loop.call_soon_threadsafe(execution.cancel)
+                    return
+                except sqlite3.OperationalError:
+                    logger.exception("Could not renew the lease for job %s", job.job_id)
+
+        thread = Thread(target=heartbeat, name="job-heartbeat", daemon=True)
+        thread.start()
+        try:
+            await execution
+        except LeaseLost:
+            logger.warning("Job %s lost its lease", job.job_id)
+        except asyncio.CancelledError:
+            if not lost.is_set():
+                raise
+            logger.warning("Job %s lost its lease", job.job_id)
+        finally:
+            stop.set()
+            thread.join()
+        return True
+
+    async def _process(self, job: ClaimedJob) -> None:
+        task = self.tasks.get_task(job.task_id)
+        if task.status is not _JOB_STAGES.get(job.kind):
+            logger.warning("Job %s (%s) cannot run in task state %s", job.job_id, job.kind, task.status)
+            self.jobs.finish(job, "FAILED")
+            return
+
+        try:
+            result = await self._dispatch(job, task)
+        except LeaseLost:
+            raise
+        except asyncio.CancelledError:
+            # A lost lease must also reject the shutdown path.
+            self._finish(job, task, FinishTask.FAIL, error="Interrupted")
+            raise
+        except Exception as error:
+            logger.exception("Job %s (%s) failed", job.job_id, job.kind)
+            self._finish(job, task, FinishTask.FAIL, error=type(error).__name__)
+        else:
+            if isinstance(result, PlanDraft):
+                self._finish(job, task, result)
+            else:
+                self._finish(job, task, FinishTask.COMPLETE, run_output=result)
+
+    async def _dispatch(self, job: ClaimedJob, task: Task) -> PlanDraft | RunOutput:
+        async def emit(event: RunnerEvent) -> None:
+            if job.run_id is None:
+                logger.info("Research job %s: %s", job.job_id, event.message)
+                return
+            with self.jobs.active_lease(job) as (db, now):
+                self._append(
+                    job, "log", {"message": event.message, "channel": "system"}, db, now,
+                )
+
+        context = RunContext(task_id=job.task_id, run_id=job.run_id or job.job_id, emit_event=emit)
+        payload = json.loads(job.payload_json)
+        if job.kind == "research":
+            reference = VersionRef.model_validate(payload["goal_version"])
+            if reference != task.goal_version:
+                raise RunnerError("The research job does not refer to the task's confirmed goal.")
+            goal = self.tasks.get_goal_version(job.task_id, reference)
+            return await self.workflow.draft_plan(context, goal)
+
+        reference = VersionRef.model_validate(payload["package_version"])
+        if reference != task.package_version or job.run_id is None:
+            raise RunnerError("The execution job does not refer to a run and the confirmed package.")
+        package = self.tasks.get_package_version(job.task_id, reference)
+        return await self.workflow.execute(context, package)
+
+    def _finish(
+        self, job: ClaimedJob, task: Task, change: PlanDraft | FinishTask,
+        *, run_output: RunOutput | None = None, error: str | None = None,
+    ) -> None:
+        def effects(db: sqlite3.Connection, now: int) -> None:
+            result = self.tasks.commit_transition(
+                job.task_id, task.revision, change,
+                at=_EPOCH + timedelta(milliseconds=now), connection=db,
+            )
+            next_task = result.task
+            if isinstance(result.draft, PlanDraft):
+                self._append(
+                    job, "plan.updated", {"version": result.draft.reference().model_dump()}, db, now,
+                )
+            if run_output is not None:
+                self._append(job, "report.ready", {"report": run_output.report.model_dump()}, db, now)
+            self._append(job, "task.status_changed", {
+                "status": next_task.status,
+                "waiting_reason": next_task.waiting_reason,
+                "revision": next_task.revision,
+            }, db, now)
+
+        run_result = {"error": error} if error else None
+        if run_output is not None:
+            run_result = run_output.payload()
+        try:
+            self.jobs.finish(
+                job, "FAILED" if error else "SUCCEEDED", effects=effects,
+                run_result=run_result,
+                verdict=run_output.verification.verdict if run_output else None,
+            )
+        except TransitionError:
+            # A newer revision owns the task. Retire this job without publishing its effects.
+            logger.exception("Job %s could not commit its task transition", job.job_id)
+            self.jobs.finish(job, "FAILED", run_result={"error": "TaskConflict"})
+
+    def _append(self, job: ClaimedJob, kind: str, payload: dict, db: sqlite3.Connection, now: int) -> None:
+        self.events.append(
+            event_id=uuid4().hex, task_id=job.task_id, run_id=job.run_id,
+            type=kind, timestamp=now, payload=payload, connection=db,
+        )

@@ -39,7 +39,7 @@
 - [x] **两阶段版本化门禁（`orchestrator`）**：实现目标确认（同时支持显式按钮确认接口与对话文本确认语义识别触发，SRS 7.1）与方案包确认，强校验版本号与 `content_hash`，固化不可变版本与 `Confirmation` 存根（FR-11/12）。
 - [ ] **事件流与原子工件库（`storage`）**：实现 Append-only `EventRepository`（单调 `seq` + `event_id`）与 `ArtifactStore`（`var/tmp/` 临时写 → SHA-256 → `os.replace` 原子发布 → 写库索引，支持切片读取）。
 - [ ] **核心 REST 与 SSE 接口（`api`）**：实现任务 CRUD、对话消息与附件上传、URL 导入、两阶段确认、任务进度查询、报告与工件/复现包下载、以及基础 SSE 实时推送流（FR-01/02/20/21/24）。
-- [ ] **SQLite 作业队列与 Worker 独立进程（`worker`）**：实现 `BEGIN IMMEDIATE` 原子领取 `jobs`、后台线程定期心跳续租（`lease_expires_at`）、按作业类型路由调用 Part 3（Research / Execution）与 Part 4（Baseline / Verification / Report）；提供 `FakeAgentRunner` 与 `FakeSandbox` 供无外部依赖测试。
+- [x] **SQLite 作业队列与 Worker 独立进程（`worker`）**：实现 `BEGIN IMMEDIATE` 原子领取 `jobs`、后台线程定期心跳续租（`lease_expires_at`）、按作业类型路由调用 Part 3（Research / Execution）与 Part 4（Baseline / Verification / Report）；提供 `FakeAgentRunner` 与 `FakeSandbox` 供无外部依赖测试。
 
 ### 跨部分配合
 - **向 Part 1 交付**：M1 中期起提供可启动的真实 API + SSE（先配合 Stub 跑通前端全流程，随后无缝切换真实 Agent/Docker）。
