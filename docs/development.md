@@ -143,3 +143,19 @@ uv run --locked --project tests/e2e_cases/case_pandas_csv_dtype python -m unitte
 ```
 
 重演器连续三次确认原始脚本因 `id` 列被推断为 `float64` 而触发业务断言，再在临时副本应用参考补丁。冻结 Oracle 验证 `id` 列为 `Int64`、缺失值保留为 `<NA>`、非空整数值和顺序保持一致。成功时输出 `PASS`，日志和逐项断言结果保存在 `var/golden-pandas-case/<run_id>/`。
+
+### 独立验证器验收
+
+从仓库根目录运行验证器的离线单元测试。
+
+```sh
+uv run --locked --project backend python -m unittest discover -s backend/tests -p test_verification.py -v
+```
+
+真实容器验收需要满足 [Docker 沙箱运行时](#docker-沙箱运行时)的要求。按黄金案例的 [uv.lock](../tests/e2e_cases/case_pandas_csv_dtype/uv.lock) 准备与容器 CPU 架构和 CPython 3.11 匹配的 Linux wheel，核对 SHA-256 后放入专用目录。从仓库根目录执行，将 `--wheelhouse` 指向该目录。
+
+```sh
+uv run --locked --project backend python tests/e2e_cases/case_pandas_csv_dtype/verify_with_docker.py --wheelhouse /absolute/path/to/wheels
+```
+
+脚本直接调用验证器。已修复输入应返回 `NOT_REPRODUCED` 并跳过修复。原始输入复现故障后，脚本应用参考补丁，在全新断网容器中验证，预期输出 `VERIFIED_CONDITIONAL: 3/3`。两次裁决和原始证据默认保存在 `var/issue25-verification/<run_id>/`。

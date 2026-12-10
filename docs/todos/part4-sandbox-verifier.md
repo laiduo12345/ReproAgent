@@ -35,8 +35,9 @@
 
 ### 实施清单
 - [x] **主机体检与 DockerSandboxProvider（`sandbox`）**：实现主机体检、正式沙箱端口、非特权断网容器、流式命令、快照克隆、只读工件和资源采样。见 [Docker 沙箱验收](../development.md#docker-沙箱运行时)。
-- [ ] **BaselineRunner 故障基线冻结（`verifier`）**：在干净容器构建环境（记录环境下载耗时），执行原始触发步骤并核对 `observed_behavior`；稳定复现后冻结不可变 `BaselineExperiment`（快照 + 原始错误日志），未复现直接判 `NOT_REPRODUCED` 并终止修复流程（FR-16）。
-- [ ] **OracleFreezer 与 IndependentVerifier（`verifier`）**：执行前固化 `VerificationOracle` 测试套件并计算 `bundle_hash`；每个候选方案从同一 Baseline 克隆独立沙箱运行（FR-17）；方案修补完成后，拉起**全新验证容器**、注入修改后代码快照并以 **`:ro` 只读挂载**冻结 Oracle，复核哈希防篡改，执行断言与回归测试，独立产出 5 种 `VerificationVerdict` 及三段式判断（环境准备 / 故障复现 / 修复验证）与适用边界说明（FR-19，SRS 7.4）。
+- [x] **BaselineRunner 故障基线冻结（`verifier`）**：在干净沙箱执行已确认的触发步骤，核对错误特征和冻结的故障断言，保存基线快照与原始证据。未复现时返回 `NOT_REPRODUCED`（FR-16）。
+- [ ] 单独记录基线环境下载耗时。当前 `BaselineRunner` 只记录环境准备总耗时。
+- [x] **OracleFreezer 与 IndependentVerifier（`verifier`）**：复核已确认的 `bundle_hash`，从候选快照创建全新断网验证容器，以只读方式挂载冻结 Oracle。挂载内容与断言证据通过校验后，给出五态裁决与三阶段结果（FR-17、FR-19）。见[独立验证器验收](../development.md#独立验证器验收)。
 - [ ] **ReportBuilder 与 ReproductionPackager（`report`）**：汇总基线日志、`changes.patch`、逐项断言对比表与验证结论生成结构化报告；生成脱敏 `run-manifest.json`（环境镜像、依赖、补丁、Oracle 哈希、重演命令），打包为自包含本地复现包 `.zip`（FR-20/30）并通过 Part 2 `ArtifactStore` 原子发布。
 
 ### 跨部分配合
