@@ -26,6 +26,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { api, isMock } from "./api/client";
 import { goalReference, type Schema } from "./api/contracts";
 import { Button, ErrorNotice, FactLevelTag, StatusBadge, VersionTag } from "./components";
+import { RealHomeChat } from "./GoalConversation";
 
 export interface RegisteredTool {
   name: string;
@@ -207,7 +208,14 @@ function deriveTitle(text: string): string {
   return "pandas CSV 含空值列 Int64 类型转换修复";
 }
 
-export function HomeChat({
+export function HomeChat(props: {
+  onResetSession: () => void;
+  onOpenManualCreate: () => void;
+}) {
+  return isMock ? <MockHomeChat {...props} /> : <RealHomeChat {...props} />;
+}
+
+function MockHomeChat({
   onResetSession,
   onOpenManualCreate,
 }: {

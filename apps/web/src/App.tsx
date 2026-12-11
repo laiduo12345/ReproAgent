@@ -56,6 +56,7 @@ import {
 } from "react-router-dom";
 import { Dashboard } from "./Dashboard";
 import { HomeChat, ManualOrchestratorModal } from "./HomeChat";
+import { GoalConversation } from "./GoalConversation";
 import { api, isMock } from "./api/client";
 import {
   goalReference,
@@ -150,7 +151,7 @@ function Shell({
 
   const handleNewChat = () => {
     onStartNewChat();
-    if (location.pathname !== "/") navigate("/");
+    if (location.pathname !== "/" || location.search) navigate("/");
   };
 
   return (
@@ -358,7 +359,7 @@ function ContractPending() {
       title="业务接口待接入"
       icon={<WifiOff className="h-5 w-5 text-amber-400" />}
     >
-      当前真实 API 仅提供健康检查。运行{" "}
+      此阶段的真实前端流程将在后续独立 Issue 中接入。运行{" "}
       <code className="rounded bg-[#171C28] px-1.5 py-0.5 font-mono text-[11px] text-indigo-300">
         npm run dev:mock
       </code>{" "}
@@ -424,14 +425,13 @@ function DemoFlowAdvanceButton({ task }: { task: Schema["TaskDetail"] }) {
 
 function TaskLayout() {
   const { id = "" } = useParams();
+  const location = useLocation();
   const query = useQuery({
     queryKey: ["task", id],
     queryFn: () => api.task(id),
-    enabled: isMock,
     retry: false,
   });
 
-  if (!isMock) return <ContractPending />;
   if (query.isPending) return <Skeleton />;
   if (query.isError) {
     return (
@@ -493,7 +493,7 @@ function TaskLayout() {
                   {waitingReasonLabels[task.waiting_reason]}
                 </strong>
                 <span className="ml-2 text-amber-200/80">
-                  当前任务已暂停在人工决策门禁，请核对下方信息后确认继续（Mock 演示态）。
+                  请核对下方信息后确认继续。{isMock && "（Mock 演示态）"}
                 </span>
               </span>
             </div>
@@ -536,13 +536,19 @@ function TaskLayout() {
         </nav>
       </header>
 
-      <Outlet key={`stage:${id}`} context={task} />
+      {!isMock && !location.pathname.endsWith("/chat")
+        ? <ContractPending />
+        : <Outlet key={`stage:${id}`} context={task} />}
     </div>
   );
 }
 
 function Chat() {
   const task = useOutletContext<Schema["TaskDetail"]>();
+  return isMock ? <MockChat task={task} /> : <GoalConversation taskId={task.id} />;
+}
+
+function MockChat({ task }: { task: Schema["TaskDetail"] }) {
   const { id } = task;
   const [text, setText] = useState("");
   const client = useQueryClient();
@@ -630,7 +636,7 @@ function Chat() {
                 }`}>
                   <div className="flex items-center gap-2 text-[11px] text-[#A1A9BC]">
                     <Icon className="h-3.5 w-3.5 text-indigo-300" aria-hidden="true" />
-                    <span>{fromUser ? "你" : "Research Agent · 样例回复"}</span>
+                    <span>{fromUser ? "你" : "Research Agent"}</span>
                     <time dateTime={message.created_at} className="font-mono">{formatTime(message.created_at)}</time>
                   </div>
                   <p className="mt-2 whitespace-pre-wrap text-[13px] text-[#D4DCEB]">{message.text}</p>
@@ -650,13 +656,13 @@ function Chat() {
         headerRight={goalCard && <VersionTag version={goalCard.version} frozen={isConfirmed} />}
         footer={
           <div className="flex items-center justify-between gap-2.5">
-            <Button size="sm" disabled title="M1 接入草稿保存">
+            <Button size="sm" disabled title="M2 接入手工编辑与草稿保存">
               保存草稿
             </Button>
             <Button
               variant="primary"
               size="sm"
-              disabled={!goalCard || !isDemoFlow(id) || task.waiting_reason !== "confirm_goal" || confirm.isPending}
+              disabled={!goalCard || task.waiting_reason !== "confirm_goal" || confirm.isPending}
               onClick={() => goalCard && confirm.mutate(goalReference(goalCard))}
               className="flex-1 sm:flex-initial"
             >
