@@ -112,19 +112,11 @@ export function samplePlan(id: string): Schema["PlanDraft"] {
   };
 }
 
-export const reportText =
-  "ReproAgent mock: pandas CSV Int64\nBaseline: read_csv infers float64.\nFix: dtype={'id': 'Int64'} preserves missing IDs.\n";
-
 // ZIP containing reproduce.py (read_csv with Int64 and two assertions) and sample.csv.
 export const reproductionZip =
   "UEsDBBQAAAAIAAAAIQB0789YgQAAAKgAAAAMAAAAcmVwcm9kdWNlLnB5TcwxC8IwEAXgPb/iuCmBkkkchKyCu1spcpgbAmkacmdBxP9uWigIb3jwPl6a69IUKpVIAj01GhNJCUKvvjHFx1NWi0Jzzex7xwGiviuHD6aIF8Bb0fMJv86QCPcz0Wa3i3HbJ79jByEc8nB/Jkkh67wuOYnaHY9XysID3NuLJ/MDUEsDBBQAAAAIAAAAIQAgC7YZGQAAABcAAAAKAAAAc2FtcGxlLmNzdstM0clLzE3lMjQw1HFMSeTScS9KTE7lAgBQSwECFAAUAAAACAAAACEAdO/PWIEAAACoAAAADAAAAAAAAAAAAAAAgAEAAAAAcmVwcm9kdWNlLnB5UEsBAhQAFAAAAAgAAAAhACALthkZAAAAFwAAAAoAAAAAAAAAAAAAAIABqwAAAHNhbXBsZS5jc3ZQSwUGAAAAAAIAAgByAAAA7AAAAAAA";
 
-export function sampleReport(runId: string): Schema["ReportResponse"] {
-  const report = {
-    artifact_id: "verification.txt",
-    size_bytes: 119,
-    sha256: "2665af002a4409d6d5b87651c8e6bbff593ce9e2b7fe03a0cbb4657f1dd18c01",
-  };
+export function sampleReport(runId: string, report: Schema["ArtifactRef"]): Schema["ReportResponse"] {
   return {
     run_id: runId,
     report,
