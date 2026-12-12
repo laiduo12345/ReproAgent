@@ -20,6 +20,7 @@ from fastmcp import Client
 from fastmcp.exceptions import ToolError
 
 from reproagent.api.events import TaskEvent
+from reproagent.application.agents.research import ResearchAgent
 from reproagent.application.orchestrator import TaskOrchestrator
 from reproagent.domain.enums import TaskStatus, WaitingReason
 from reproagent.domain.ports import RunnerError
@@ -153,13 +154,36 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(RunnerError, "Probe finished"):
             await self.make_worker()._dispatch(job, task)
         source.search.assert_awaited_once_with("initial lookup", limit=5)
-        audit = [record.payload["message"] for record in self.events.list_after(task.task_id) if record.type == "log"]
-        self.assertEqual(audit, [
-            "research search_public completed",
-            "research search_public denied",
-            "research search_public denied",
-            "research search_public denied",
-        ])
+        audits = [TaskEvent.from_stored(record).root for record in self.events.list_after(task.task_id)]
+        self.assertEqual([event.payload.outcome for event in audits], ["completed", "denied", "denied", "denied"])
+        for event in audits:
+            self.assertEqual(event.type, "research.progress")
+            self.assertIsNone(event.run_id)
+            self.assertEqual(event.payload.job_id, job.job_id)
+            self.assertEqual(event.payload.tool, "search_public")
+
+    async def test_call_completed_after_lease_expiry_keeps_only_its_audit(self):
+        task = self.enqueue_research()
+        job = self.jobs.claim("worker-1", lease_ms=30_000)
+        source = AsyncMock(spec=PublicResearch)
+
+        async def expire_during_search(query, *, limit):
+            with closing(connect(self.database)) as db:
+                db.execute("UPDATE jobs SET lease_expires_at = 0 WHERE job_id = ?", (job.job_id,))
+            return []
+
+        source.search.side_effect = expire_during_search
+        self.workflow.research = ResearchAgent(AsyncMock(), source, self.artifacts)
+        with self.assertRaises(LeaseLost):
+            await self.make_worker()._dispatch(job, task)
+        source.search.assert_awaited_once()
+        # The ordinary research_empty notice cannot be committed with the expired lease.
+        (audit,) = self.events.list_after(task.task_id)
+        self.assertEqual(audit.type, "research.progress")
+        self.assertIsNone(audit.run_id)
+        self.assertEqual(audit.payload["job_id"], job.job_id)
+        self.assertEqual(audit.payload["tool"], "search_public")
+        self.assertEqual(audit.payload["outcome"], "completed")
 
     async def test_heartbeat_renews_even_while_async_runner_is_blocked(self):
         self.enqueue_research()

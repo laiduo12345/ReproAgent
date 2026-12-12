@@ -1,14 +1,55 @@
 import { useEffect, useRef, useState } from "react";
 import { useIsFetching, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
-import { api, ApiRequestError } from "./api/client";
-import { goalReference, type Schema } from "./api/contracts";
+import { api, ApiRequestError, isMock } from "./api/client";
+import { goalReference, mergeEvents, type Schema } from "./api/contracts";
 import { taskPath } from "./api/task-navigation";
 
 function sameVersion(a: Schema["VersionRef"], b?: Schema["VersionRef"] | null) {
   return (
     a.object_id === b?.object_id && a.version === b.version && a.content_hash === b.content_hash
   );
+}
+
+export function useResearchProgress(id: string, researching: boolean) {
+  const client = useQueryClient();
+  const [events, setEvents] = useState<Schema["ResearchProgress"][]>([]);
+  useEffect(() => {
+    if (!researching || isMock || typeof EventSource === "undefined") return;
+    const stream = new EventSource(api.eventStreamUrl(id, 0));
+    const taskKey = ["task", id];
+    let timer: number | undefined;
+    function refresh() {
+      timer = undefined;
+      void client.invalidateQueries({ queryKey: ["plan", id] });
+      void client.invalidateQueries({ queryKey: taskKey });
+    }
+    stream.onmessage = ({ data }) => {
+      const event: Schema["TaskEvent"] = JSON.parse(data);
+      if (event.task_id !== id) return;
+      if (event.type === "research.progress") {
+        setEvents((previous) =>
+          mergeEvents(previous, [event])
+            .filter((item): item is Schema["ResearchProgress"] => item.type === "research.progress")
+            .slice(-8),
+        );
+      }
+      if (event.type === "task.status_changed") {
+        // Replay restores activity, but the task query already includes earlier revisions.
+        const current = client.getQueryData<Schema["TaskDetail"]>(taskKey);
+        if (current && event.payload.revision <= current.revision) return;
+      } else if (event.type !== "plan.updated") {
+        return;
+      }
+      // The worker publishes the plan and its new task state together.
+      if (timer === undefined) timer = window.setTimeout(refresh, 80);
+    };
+    return () => {
+      stream.close();
+      window.clearTimeout(timer);
+    };
+  }, [client, id, researching]);
+  return events;
 }
 
 async function optionalResource<T>(request: Promise<T>) {

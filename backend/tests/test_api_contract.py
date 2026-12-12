@@ -5,6 +5,7 @@ from pydantic import ValidationError
 from reproagent.api.events import EventPage, LogEvent, PlanUpdated, TaskEvent
 from reproagent.api.main import app, health
 from reproagent.api.schemas import PlanConfirmationRequest
+from reproagent.infrastructure.storage.events import StoredEvent
 
 
 EVENT = {
@@ -39,7 +40,7 @@ class ApiContractTests(unittest.TestCase):
         self.assertEqual(discriminator["propertyName"], "type")
         self.assertEqual(
             set(discriminator["mapping"]),
-            {"task.status_changed", "message.added", "goal.updated", "plan.updated",
+            {"task.status_changed", "message.added", "goal.updated", "research.progress", "plan.updated",
              "execution.stage_changed", "log", "report.ready"},
         )
 
@@ -56,6 +57,20 @@ class ApiContractTests(unittest.TestCase):
             TaskEvent.model_validate({**plan, "payload": log["payload"]})
         with self.assertRaises(ValidationError):
             TaskEvent.model_validate({**log, "run_id": None})
+
+    def test_runless_logs_must_match_the_legacy_research_audit(self):
+        for channel, message in (
+            ("system", "execution read_file completed"),
+            ("system", "research search_public completed with private data"),
+            ("system", "research unknown_tool denied"),
+            ("stdout", "research search_public completed"),
+        ):
+            event = StoredEvent(
+                seq=1, event_id="old", task_id="task", run_id=None, timestamp=1, type="log",
+                payload={"channel": channel, "message": message},
+            )
+            with self.subTest(message=message, channel=channel), self.assertRaises(ValidationError):
+                TaskEvent.from_stored(event)
 
     def test_plan_confirmation_requires_reviewed_revision_and_candidate_selection(self):
         body = {

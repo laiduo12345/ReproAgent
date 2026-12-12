@@ -73,6 +73,13 @@ jobs:
           version: '0.11.8'
           python-version: '3.12'
 
+      - name: Check task API, event contracts and Worker integration
+        working-directory: backend
+        run: |
+          uv run --locked python -m unittest discover -s tests -p test_task_api.py
+          uv run --locked python -m unittest discover -s tests -p test_api_contract.py
+          uv run --locked python -m unittest discover -s tests -p test_worker.py
+
       - name: Check backend health contract
         working-directory: backend
         run: |
