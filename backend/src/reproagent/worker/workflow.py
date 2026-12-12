@@ -162,6 +162,7 @@ class Workflow:
             baseline_id=baseline.experiment.baseline_id,
             attempt_id=primary.attempt_id,
             environment_spec=package.environment_spec,
+            image_digest=baseline.image_digest,
             oracle_id=oracle.oracle_id,
             oracle_bundle_hash=oracle.bundle_hash,
             patch=chosen.patch if chosen else None,

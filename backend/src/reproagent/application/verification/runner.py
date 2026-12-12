@@ -62,6 +62,7 @@ class BaselineRunner:
     async def run_baseline(self, context: RunContext, package: IssuePackageVersion) -> BaselineOutcome:
         baseline_id = uuid4().hex
         sandbox_id = None
+        image_digest = None
         setup = VerificationStage(status=Stage.NOT_RUN)
         reproduction = VerificationStage(status=Stage.NOT_RUN)
         setup_is_ready = False
@@ -85,6 +86,7 @@ class BaselineRunner:
             sandbox_id = await self._sandbox.create(
                 package.environment_spec, scope, ttl_ms=package.budget.sandbox_ttl_ms,
             )
+            image_digest = self._sandbox.image_digest(sandbox_id)
             await self._sandbox.disable_network(sandbox_id)
             await self._oracle.mount(sandbox_id, frozen)
             deadline = Deadline(package.budget.max_execution_ms)
@@ -165,7 +167,7 @@ class BaselineRunner:
         ))
         return BaselineOutcome(
             experiment=experiment, environment_setup=setup, baseline_reproduction=reproduction,
-            terminal_result=terminal,
+            terminal_result=terminal, image_digest=image_digest,
         )
 
 
