@@ -69,9 +69,12 @@ URL 导入接受公开的 GitHub Issue（含 `#issuecomment-...`）和 Stack Ove
 | `message.added` | `message_id` | 读取当前对话消息。 |
 | `goal.updated` | `version`（`VersionRef`） | 刷新目标卡片详情。 |
 | `plan.updated` | `version`（`VersionRef`） | 刷新方案草案详情。 |
+| `research.progress` | `job_id`、`stage`（`research`）、`kind`、`summary`，工具审计另有 `tool` 和 `outcome` | 研究工具审计、来源、降级、无来源及检索失败。任务级事件，`run_id` 为 null。 |
 | `execution.stage_changed` | `stage`、`status`（`RunStatus`） | 更新该运行的执行阶段。 |
 | `log` | `message`、`channel`（可选） | 追加该运行的日志片段。 |
 | `report.ready` | `report`（`ArtifactRef`） | 使用信封的 `run_id` 读取报告。 |
+
+研究进度只公开固定摘要和允许的工具名、结果枚举。旧版的无运行编号系统审计读为 `research.progress`，保留原事件编号、顺序和时间，无法回填的 `job_id` 为 null。执行日志仍要求有效运行编号。
 
 ```text
 id: evt-101

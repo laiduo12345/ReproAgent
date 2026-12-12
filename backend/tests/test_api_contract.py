@@ -40,7 +40,7 @@ class ApiContractTests(unittest.TestCase):
         self.assertEqual(
             set(discriminator["mapping"]),
             {"task.status_changed", "message.added", "goal.updated", "plan.updated",
-             "execution.stage_changed", "log", "report.ready"},
+             "execution.stage_changed", "log", "report.ready", "research.progress"},
         )
 
     def test_event_variants_validate_payload_and_run_scope(self):

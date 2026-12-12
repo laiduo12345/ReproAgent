@@ -204,6 +204,9 @@ export function advanceDemo(task: MockTask, action: DemoAction) {
       break;
     case "prepare_plan":
       if (status !== "RESEARCHING") return;
+      appendEvent(task, { type: "research.progress", payload: {
+        job_id: `${id}-research`, stage: "research", kind: "source", summary: "已记录一条公开来源。",
+      } });
       transition(task, "WAITING_USER", "confirm_package");
       appendEvent(task, { type: "plan.updated", payload: { version: sampleVersion(id, "plan") } });
       break;

@@ -111,7 +111,7 @@ describe("M0 OpenAPI mock contract", () => {
     const history = await get<Schema["EventPage"]>(`${path}/events`);
     expect(new Set(history.items.map(({ type }) => type))).toEqual(new Set([
       "message.added", "task.status_changed", "goal.updated", "plan.updated",
-      "execution.stage_changed", "log", "report.ready",
+      "execution.stage_changed", "log", "report.ready", "research.progress",
     ]));
   });
 
