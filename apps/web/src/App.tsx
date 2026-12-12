@@ -55,6 +55,7 @@ import {
   useParams,
 } from "react-router-dom";
 import { Dashboard } from "./Dashboard";
+import { ResearchReview } from "./ResearchReview";
 import { HomeChat, ManualOrchestratorModal } from "./HomeChat";
 import { api, isMock } from "./api/client";
 import {
@@ -358,7 +359,7 @@ function ContractPending() {
       title="业务接口待接入"
       icon={<WifiOff className="h-5 w-5 text-amber-400" />}
     >
-      当前真实 API 仅提供健康检查。运行{" "}
+      此阶段的真实前端流程将在后续独立 Issue 中接入。运行{" "}
       <code className="rounded bg-[#171C28] px-1.5 py-0.5 font-mono text-[11px] text-indigo-300">
         npm run dev:mock
       </code>{" "}
@@ -424,14 +425,16 @@ function DemoFlowAdvanceButton({ task }: { task: Schema["TaskDetail"] }) {
 
 function TaskLayout() {
   const { id = "" } = useParams();
+  const location = useLocation();
+  const realResearch = location.pathname.endsWith("/research");
   const query = useQuery({
     queryKey: ["task", id],
     queryFn: () => api.task(id),
-    enabled: isMock,
+    enabled: isMock || realResearch,
     retry: false,
   });
 
-  if (!isMock) return <ContractPending />;
+  if (!isMock && !realResearch) return <ContractPending />;
   if (query.isPending) return <Skeleton />;
   if (query.isError) {
     return (
@@ -493,7 +496,7 @@ function TaskLayout() {
                   {waitingReasonLabels[task.waiting_reason]}
                 </strong>
                 <span className="ml-2 text-amber-200/80">
-                  当前任务已暂停在人工决策门禁，请核对下方信息后确认继续（Mock 演示态）。
+                  请核对下方信息后确认继续。{isMock && "（Mock 演示态）"}
                 </span>
               </span>
             </div>
@@ -708,259 +711,7 @@ function Chat() {
 
 function Research() {
   const task = useOutletContext<Schema["TaskDetail"]>();
-  const { id } = task;
-  const [selectedPlanId, setSelectedPlanId] = useState<string | null>(null);
-  const [highlightedSourceId, setHighlightedSourceId] = useState<string | null>(null);
-  const hasPlan = task.waiting_reason === "confirm_package" || Boolean(task.latest_run_id);
-  const query = useQuery({
-    queryKey: ["plan", id],
-    queryFn: () => api.plan(id),
-    enabled: hasPlan,
-  });
-  const update = useTaskUpdate(id);
-  const confirm = useMutation({
-    mutationFn: (body: Schema["PlanConfirmationRequest"]) => api.confirmPlan(id, body),
-    onSuccess: (result) => update.onSuccess(result.task),
-    onError: update.onError,
-  });
-  if (!hasPlan) return <EmptyState title="等待生成候选方案" />;
-  if (query.isPending) return <Skeleton />;
-  if (query.isError) {
-    return <ErrorNotice message={query.error.message} retry={() => void query.refetch()} />;
-  }
-  const draft = query.data;
-  const sources = draft.source_evidence;
-  const selectedPlan = draft.candidates.find((candidate) => candidate.candidate_id === selectedPlanId)
-    ?? draft.candidates[0];
-
-  return (
-    <div className="space-y-3">
-      <div className="flex items-center justify-between gap-2 rounded-lg border border-[#22293A] bg-[#11151E] px-3.5 py-2 text-xs text-[#9CA3B4]">
-        <span className="inline-flex items-center gap-2">
-          <Sparkles className="h-3.5 w-3.5 text-indigo-400" aria-hidden="true" />
-          点击候选方案可以切换审阅内容，点击来源标签可以定位证据。
-        </span>
-      </div>
-
-      <div className="grid grid-cols-1 gap-5 xl:grid-cols-[0.85fr_1.15fr_0.95fr]">
-        {/* Left: Evidence Sources */}
-        <Panel
-          title="证据来源"
-          subtitle="Mock 证据摘录"
-          icon={<BookOpen className="h-4 w-4" />}
-          headerRight={
-            <span className="rounded bg-[#171C28] px-2 py-0.5 font-mono text-[11px] text-[#9CA3B4] tabular-nums">
-              {sources.length}
-            </span>
-          }
-        >
-          <div className="space-y-3">
-            {sources.map((src) => {
-              const highlighted = highlightedSourceId === src.evidence_id;
-              return (
-                <button
-                  key={src.evidence_id}
-                  type="button"
-                  onClick={() =>
-                    setHighlightedSourceId(highlighted ? null : src.evidence_id)
-                  }
-                  className={`w-full rounded-xl border p-3 text-left transition-all ${
-                    highlighted
-                      ? "border-indigo-400/60 bg-indigo-500/12 shadow-[0_0_0_1px_rgba(129,140,248,0.25)]"
-                      : "border-[#202737] bg-[#151A25] hover:border-[#2F3950]"
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-mono text-[10px] font-medium text-indigo-300">
-                      {src.locator ?? src.evidence_id}
-                    </span>
-                    <span className="rounded bg-[#0E121A] px-1.5 py-0.5 text-[10px] text-[#7C859B]">
-                      演示样例
-                    </span>
-                  </div>
-                  <h3 className="mt-1.5 text-[13px] font-semibold text-[#F3F4F6]">
-                    {src.source_url.split("/")[2] ?? src.evidence_id}
-                  </h3>
-                  <p className="mt-1 text-xs leading-relaxed text-[#9CA3B4]">
-                    {src.excerpt}
-                  </p>
-                </button>
-              );
-            })}
-          </div>
-        </Panel>
-
-        {/* Middle: Candidate Plans */}
-        <Panel
-          title="候选方案"
-          subtitle="区分外部出处与 Agent 推导"
-          accentBar
-          headerRight={<VersionTag version={draft.reference.version} />}
-        >
-          <div className="space-y-3">
-            {draft.candidates.map((plan) => {
-              const selected = plan.candidate_id === selectedPlan?.candidate_id;
-              return (
-                <div
-                  key={plan.candidate_id}
-                  onClick={() => setSelectedPlanId(plan.candidate_id)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" || e.key === " ") {
-                      e.preventDefault();
-                      setSelectedPlanId(plan.candidate_id);
-                    }
-                  }}
-                  role="radio"
-                  aria-checked={selected}
-                  tabIndex={0}
-                  className={`cursor-pointer rounded-xl border p-4 transition-all ${
-                    selected
-                      ? "border-indigo-400/60 bg-indigo-500/10"
-                      : "border-[#202737] bg-[#151A25] hover:border-[#313B52]"
-                  }`}
-                >
-                  <div className="flex items-start justify-between gap-3">
-                    <div className="flex items-center gap-2.5">
-                      <span
-                        className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${
-                          selected
-                            ? "border-indigo-400 bg-indigo-500"
-                            : "border-[#4B556B]"
-                        }`}
-                      >
-                        {selected && (
-                          <span className="h-1.5 w-1.5 rounded-full bg-white" />
-                        )}
-                      </span>
-                      <h3 className="text-sm font-semibold text-[#F3F4F6]">
-                        {plan.title}
-                      </h3>
-                    </div>
-                    <span className="shrink-0 rounded-md border border-indigo-400/25 bg-indigo-500/12 px-2 py-0.5 text-[10px] font-medium text-indigo-300">
-                      候选方案
-                    </span>
-                  </div>
-
-                  <p className="mt-2 pl-6.5 text-xs leading-relaxed text-[#A1A9BC]">
-                    {plan.prerequisites.join(" ")}
-                  </p>
-
-                  <pre className="mt-3 overflow-x-auto rounded-lg border border-[#1E2536] bg-[#0B0E15] px-3 py-2 font-mono text-[12px] text-indigo-200">
-                    {plan.steps.join("\n")}
-                  </pre>
-
-                  <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5">
-                      {plan.evidence_ids.map((srcId) => {
-                        const src = sources.find((source) => source.evidence_id === srcId);
-                        if (!src) return null;
-                        return (
-                          <button
-                            key={srcId}
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setHighlightedSourceId(srcId);
-                            }}
-                            className="rounded border border-[#283249] bg-[#11151E] px-2 py-0.5 font-mono text-[10px] text-indigo-300 transition-colors hover:border-indigo-400/50 hover:bg-indigo-500/15"
-                          >
-                            {src.locator ?? src.evidence_id}
-                          </button>
-                        );
-                      })}
-                    </div>
-                    <span className="text-[11px] text-[#7C859B]">
-                      并非已验证结论
-                    </span>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </Panel>
-
-        {/* Right: Pre-Execution Approval Sheet */}
-        <Panel
-          title="执行前审阅"
-          subtitle="确认冻结判据与安全边界"
-          accentBar
-          icon={<ShieldCheck className="h-4 w-4" />}
-          headerRight={<VersionTag version={task.package_version?.version ?? draft.reference.version} frozen={Boolean(task.package_version)} prefix="Pkg v" />}
-          footer={
-            <Button
-              variant="primary"
-              disabled={!selectedPlan || !isDemoFlow(id) || task.waiting_reason !== "confirm_package" || confirm.isPending}
-              onClick={() => selectedPlan && confirm.mutate({
-                reviewed: draft.reference,
-                expected_revision: task.revision,
-                selected_candidate_ids: [selectedPlan.candidate_id],
-              })}
-              className="w-full"
-            >
-              确认资料包并开始实验
-              <ArrowRight className="h-4 w-4" aria-hidden="true" />
-            </Button>
-          }
-        >
-          <div className="space-y-4">
-            <div className="rounded-lg border border-[#202737] bg-[#151A25] p-3">
-              <div className="flex items-center justify-between gap-2 text-xs">
-                <span className="text-[#8B94A8]">当前选定方案</span>
-                <span className="truncate font-medium text-[#F3F4F6]">
-                  {selectedPlan?.title ?? "请选择候选方案"}
-                </span>
-              </div>
-            </div>
-
-            <div>
-              <div className="mb-2 flex items-center justify-between">
-                <h3 className="text-xs font-semibold text-[#E5E7EB]">
-                  冻结验证判据 (Oracle)
-                </h3>
-                <span className="rounded border border-[#262F42] bg-[#151A26] px-1.5 py-0.5 font-mono text-[10px] text-[#9CA3B4]">
-                  {task.package_version ? "已冻结" : "待冻结"}
-                </span>
-              </div>
-              <ul className="space-y-1.5 rounded-lg border border-[#202737] bg-[#0F131C] p-3 text-xs text-[#D4DCEB]">
-                {draft.verification_oracle.acceptance_assertions.map((assertion) => (
-                  <li key={assertion} className="flex items-center gap-2">
-                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" aria-hidden="true" />
-                    {assertion}
-                  </li>
-                ))}
-              </ul>
-            </div>
-
-            <div>
-              <h3 className="mb-2 text-xs font-semibold text-[#E5E7EB]">
-                环境与安全边界（示例）
-              </h3>
-              <dl className="divide-y divide-[#1C2230] rounded-lg border border-[#202737] bg-[#151A25] text-xs">
-                {[
-                  ["运行镜像", draft.environment_spec.base_image],
-                  ["网络权限", draft.execution_scope.setup_network_hosts.join("、") || "离线"],
-                  ["写入边界", draft.execution_scope.writable_paths.join("、") || "只读"],
-                  ["执行时限", `${draft.budget.max_execution_ms / 1000} 秒`],
-                  ["Token 上限", draft.budget.max_tokens],
-                ].map(([label, val]) => (
-                  <div
-                    key={label}
-                    className="flex items-center justify-between gap-2 px-3 py-2"
-                  >
-                    <dt className="text-[#8B94A8]">{label}</dt>
-                    <dd className="font-mono text-[11px] text-[#E5E7EB]">
-                      {val}
-                    </dd>
-                  </div>
-                ))}
-              </dl>
-            </div>
-            {confirm.isError && <ErrorNotice message={confirm.error.message} />}
-          </div>
-        </Panel>
-      </div>
-    </div>
-  );
+  return <ResearchReview taskId={task.id} />;
 }
 
 function Execution() {

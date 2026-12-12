@@ -45,6 +45,8 @@ npm run api:generate
 
 ## 验证
 
+研究与方案审阅页（UI-03）在 `/tasks/:id/research` 读取真实目标和方案，研究中每 3 秒检查结果。多选勾选后提交完整草稿版本、任务 revision 与全部选定候选编号；发生版本冲突时重新读取并清空选择，须再次审阅。页面区分外部出处和 Agent 推导，展示研究模式、Oracle 文件/断言与实际环境和预算；无可用方案显示 Not found，不能确认。手动验收可通过 API 确认目标、运行一次离线 Worker 产生方案，再在页面确认并核对任务进入 `EXECUTING`。回归测试见 `apps/web/src/ResearchReview.test.tsx`，执行页按 #19 独立接入。
+
 任务总览（UI-01）在 Mock 和真实 API 模式下均读取 `/api/dashboard/summary` 与 `/api/tasks`。统计不受列表筛选影响；编号/名称搜索与状态筛选交由 API 处理，支持手动刷新及 15 秒轮询。统计和列表分别显示加载/失败状态，可独立重试。窄屏将任务行排为卡片，保留状态和审阅入口。该页面的回归测试位于 `apps/web/src/Dashboard.test.tsx`；任务详情与后续阶段按各自 Issue 继续实现。
 
 - 前端在 `apps/web/` 运行 `npm run build`，执行 TypeScript 检查和生产构建。

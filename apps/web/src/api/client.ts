@@ -3,6 +3,12 @@ import type { DemoAction } from "./demo";
 
 export const isMock = import.meta.env.VITE_API_MODE === "mock";
 
+export class ApiRequestError extends Error {
+  constructor(message: string, public readonly status: number) {
+    super(message);
+  }
+}
+
 async function fetchOk(path: string, init?: RequestInit) {
   const response = await fetch(path, init);
   if (!response.ok) {
@@ -11,7 +17,7 @@ async function fetchOk(path: string, init?: RequestInit) {
     const detail = error?.detail;
     const message = detail && typeof detail === "object" && "message" in detail
       ? detail.message : undefined;
-    throw new Error(message || `请求失败（HTTP ${response.status}）`);
+    throw new ApiRequestError(message || `请求失败（HTTP ${response.status}）`, response.status);
   }
   return response;
 }
