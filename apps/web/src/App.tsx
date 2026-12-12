@@ -7,7 +7,6 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import {
-  ArrowRight,
   BookOpen,
   Bot,
   Box,
@@ -33,9 +32,7 @@ import {
   Play,
   Radio,
   ShieldAlert,
-  ShieldCheck,
   SlidersHorizontal,
-  Sparkles,
   Square,
   Terminal,
   Trash2,
@@ -55,7 +52,7 @@ import {
   useParams,
 } from "react-router-dom";
 import { Dashboard } from "./Dashboard";
-import { ResearchReview } from "./ResearchReview";
+import { ResearchWorkspace } from "./ResearchWorkspace";
 import { HomeChat, ManualOrchestratorModal } from "./HomeChat";
 import { GoalConversation } from "./GoalConversation";
 import { api, isMock } from "./api/client";
@@ -77,7 +74,6 @@ import {
   Skeleton,
   StatusBadge,
   TerminalLogViewer,
-  VersionTag,
   statusTone,
   verdictDescriptions,
   verdictLabels,
@@ -602,12 +598,16 @@ function DemoFlowAdvanceButton({ task }: { task: Schema["TaskDetail"] }) {
 function TaskLayout() {
   const { id = "" } = useParams();
   const location = useLocation();
-  const { sidebarOpen, toggleSidebar, goalPanelOpen, toggleGoalPanel } =
-    useWorkspace();
+  const isResearchRoute = /\/research\/?$/.test(location.pathname);
+  const {
+    sidebarOpen, toggleSidebar, goalPanelOpen, toggleGoalPanel, planPanelOpen, setPlanPanelOpen,
+  } = useWorkspace();
   const query = useQuery({
     queryKey: ["task", id],
     queryFn: () => api.task(id),
     retry: false,
+    refetchInterval: (q) =>
+      isResearchRoute && q.state.data?.status === "RESEARCHING" ? 3000 : false,
   });
 
   if (query.isPending) {
@@ -641,10 +641,12 @@ function TaskLayout() {
 
   const showTopWaitingBanner =
     Boolean(task.waiting_reason) &&
+    !(isResearchRoute &&
+      (task.waiting_reason === "confirm_package" || task.waiting_reason === "confirm_goal")) &&
     !(isChatRoute && task.waiting_reason === "confirm_goal");
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+    <div className="@container/task group/task flex min-h-0 flex-1 flex-col overflow-hidden">
       {/* Compact Unified Single-Bar Task Header with 4-Stage Segmented Control */}
       <header className="shrink-0 border-b border-[#1A202D] bg-[#0B0E15]/95 px-3 py-2 backdrop-blur sm:px-4">
         <div className="flex flex-wrap items-center justify-between gap-2.5">
@@ -707,9 +709,21 @@ function TaskLayout() {
             </div>
           </nav>
 
-          {/* Right: Demo Advance + Goal Artifact Drawer Toggle */}
+          {/* Stage actions */}
           <div className="flex shrink-0 items-center gap-2">
             <DemoFlowAdvanceButton key={`demo:${id}`} task={task} />
+            {isResearchRoute && (
+              <button
+                id="plan-panel-toggle"
+                type="button"
+                aria-expanded={planPanelOpen}
+                onClick={() => setPlanPanelOpen(!planPanelOpen)}
+                className="hidden h-8 items-center gap-1.5 rounded-lg border border-border-strong bg-surface px-2.5 text-xs text-ink-secondary hover:bg-hover aria-expanded:border-indigo-400/35 aria-expanded:bg-indigo-500/12 aria-expanded:text-indigo-200 @min-[810px]/task:group-has-[.research-layout]/task:inline-flex"
+              >
+                <PanelRight className="size-3.5" aria-hidden="true" />
+                资料包
+              </button>
+            )}
             {isChatRoute && (
               <button
                 type="button"
@@ -752,7 +766,7 @@ function TaskLayout() {
       )}
 
       {/* Stage Workspace Container */}
-      {isChatRoute ? (
+      {isChatRoute || isResearchRoute ? (
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
           <Outlet key={`stage:${id}`} context={task} />
         </div>
@@ -774,7 +788,7 @@ function Chat() {
 
 function Research() {
   const task = useOutletContext<Schema["TaskDetail"]>();
-  return <ResearchReview taskId={task.id} />;
+  return <ResearchWorkspace key={task.id} task={task} />;
 }
 
 function Execution() {
