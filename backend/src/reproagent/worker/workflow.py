@@ -20,12 +20,14 @@ from reproagent.domain.ports import (
     ReportBuilder,
     ReproductionPackager,
     ResearchRunner,
+    ResearchResult,
     RunContext,
     RunnerError,
     RunnerEvent,
     SandboxProvider,
     VerificationRunner,
 )
+from reproagent.domain.research_outcome import ResearchStatus
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,6 +51,13 @@ class RunOutput:
         }
 
 
+@dataclass(frozen=True, slots=True)
+class ResearchWork:
+    status: ResearchStatus
+    result: ResearchResult
+    draft: PlanDraft | None = None
+
+
 class Workflow:
     def __init__(
         self,
@@ -67,15 +76,24 @@ class Workflow:
         self.reports = reports
         self.packager = packager
 
-    async def draft_plan(self, context: RunContext, goal: GoalCardVersion) -> PlanDraft:
+    async def draft_plan(self, context: RunContext, goal: GoalCardVersion) -> ResearchWork:
+        budget = goal.budget
+        if (not budget.max_iterations or not budget.max_tokens or budget.max_cost_usd_micros == 0
+                or (not goal.specified_solution and not budget.max_search_rounds)):
+            return ResearchWork("budget_exhausted", ResearchResult(evidence=(), candidates=()))
         result = await self.research.research(context, goal)
+        if not result.candidates:
+            status = "needs_input" if result.questions and not result.no_solution else "not_found"
+            return ResearchWork(status, result)
         if (
             not goal.observed_behavior.value or not goal.expected_behavior.value
             or not result.environment_spec or not result.proposed_scope or not result.oracle_draft
             or not result.reproduction_steps or not result.candidates
         ):
+            if result.questions:
+                return ResearchWork("needs_input", result)
             raise RunnerError("Research did not provide the fields required for a reviewable plan.")
-        return PlanDraft.freeze(
+        draft = PlanDraft.freeze(
             draft_id=f"plan-{goal.goal_id}",
             task_id=goal.task_id,
             version=goal.version,
@@ -90,6 +108,7 @@ class Workflow:
             budget=goal.budget,
             verification_oracle=result.oracle_draft,
         )
+        return ResearchWork("reviewable", result, draft)
 
     async def execute(self, context: RunContext, package: IssuePackageVersion) -> RunOutput:
         baseline = await self.verification.run_baseline(context, package)

@@ -7,6 +7,7 @@ from pathlib import Path
 
 from reproagent.domain.enums import TaskStatus
 from reproagent.domain.models import Task
+from reproagent.domain.research_outcome import ResearchOutcome, ResearchStatus
 from reproagent.domain.state_machine import NotFound
 
 from .database import connect
@@ -18,6 +19,7 @@ class TaskOverview:
     task: Task
     title: str
     latest_run_id: str | None
+    research_status: ResearchStatus | None
 
 
 class TaskQueries:
@@ -60,6 +62,17 @@ class TaskQueries:
                 FROM runs r WHERE r.task_id = ?
                 ORDER BY r.created_at DESC, r.rowid DESC LIMIT 1
             """, (task_id,)).fetchone()
+
+    def research_outcome(self, task_id: str) -> ResearchOutcome | None:
+        with closing(connect(self.path)) as db:
+            row = db.execute("""
+                SELECT (SELECT outcome_json FROM research_outcomes
+                         WHERE task_id = t.task_id ORDER BY task_revision DESC LIMIT 1)
+                  FROM tasks t WHERE t.task_id = ?
+            """, (task_id,)).fetchone()
+        if row is None:
+            raise NotFound("The task does not exist.")
+        return ResearchOutcome.model_validate_json(row[0]) if row[0] is not None else None
 
     def report(self, task_id: str, run_id: str) -> dict:
         with closing(connect(self.path)) as db:
@@ -124,7 +137,9 @@ _OVERVIEWS = """
            coalesce(json_extract(d.snapshot_json, '$.goal.value'),
                     json_extract(g.snapshot_json, '$.goal.value'), t.task_id),
            (SELECT run_id FROM runs WHERE task_id = t.task_id
-             ORDER BY created_at DESC, rowid DESC LIMIT 1)
+             ORDER BY created_at DESC, rowid DESC LIMIT 1),
+           (SELECT json_extract(outcome_json, '$.status') FROM research_outcomes
+             WHERE task_id = t.task_id ORDER BY task_revision DESC LIMIT 1)
       FROM tasks t
       LEFT JOIN goal_versions g
         ON (g.task_id, g.goal_id, g.version) = (t.task_id, t.goal_id, t.goal_version)
@@ -135,5 +150,5 @@ _OVERVIEWS = """
 
 
 def _overview(row: tuple) -> TaskOverview:
-    task_id, *fields, title, run_id = row
-    return TaskOverview(_task_from_row(task_id, fields), title, run_id)
+    task_id, *fields, title, run_id, research_status = row
+    return TaskOverview(_task_from_row(task_id, fields), title, run_id, research_status)

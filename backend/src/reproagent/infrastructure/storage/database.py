@@ -8,7 +8,8 @@ from pathlib import Path
 from time import monotonic, sleep
 
 _BUSY_TIMEOUT_MS = 5000
-_MIGRATIONS = ("0001_initial.sql", "0002_review_drafts.sql", "0003_message_sources.sql")
+_MIGRATIONS = ("0001_initial.sql", "0002_review_drafts.sql", "0003_message_sources.sql",
+               "0004_research_outcomes.sql")
 
 
 def resolve_database_path(path: str | Path | None = None) -> Path:
@@ -59,6 +60,9 @@ def migrate(path: str | Path | None = None) -> int:
     database = resolve_database_path(path)
     database.parent.mkdir(parents=True, exist_ok=True)
     with closing(_connect(database, create=True)) as connection:
+        # Rebuilding a referenced table requires foreign keys off on this connection.
+        # Verify the entire database before committing any upgrade.
+        connection.execute("PRAGMA foreign_keys = OFF")
         # Take the write lock before reading the version, so concurrent invocations agree.
         connection.execute("BEGIN IMMEDIATE")
         version, = connection.execute("PRAGMA user_version").fetchone()
@@ -74,6 +78,8 @@ def migrate(path: str | Path | None = None) -> int:
             # Migration files contain DDL and data changes only, with no transaction control.
             connection.executescript(migrations.joinpath(migration).read_text(encoding="utf-8"))
         if version < latest:
+            if connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
+                raise sqlite3.IntegrityError("Migration left an invalid foreign key.")
             connection.execute(f"PRAGMA user_version = {latest}")
         connection.execute("COMMIT")
         # Closing the connection rolls back any open transaction on failure.

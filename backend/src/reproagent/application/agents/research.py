@@ -166,7 +166,7 @@ class ResearchAgent:
                             warnings.append("部分官方文档暂时不可读取。")
         except ToolError:
             await context.emit_event(RunnerEvent(type="research_failed", message="公开资料检索失败"))
-            return ResearchResult(evidence=(), candidates=_pinned(specified), questions=("公开资料检索失败，请稍后重试。",))
+            raise RunnerError("Public research sources failed") from None
         for warning in dict.fromkeys(warnings):
             await context.emit_event(RunnerEvent(type="research_degraded", message=warning))
         evidence_by_url = {}
@@ -182,7 +182,7 @@ class ResearchAgent:
         if not evidence:
             await context.emit_event(RunnerEvent(type="research_empty", message="未找到可用的公开资料"))
             if not specified:
-                return ResearchResult(evidence=(), candidates=(), questions=("未找到参考资料。能否提供项目链接或最小样例？",))
+                return ResearchResult(evidence=(), candidates=(), warnings=tuple(warnings), no_solution=True)
         for item in evidence:
             await context.emit_event(RunnerEvent(type="research_source", message=item.source_url))
         draft = await self._draft(
@@ -210,13 +210,14 @@ class ResearchAgent:
         candidates = _pinned(specified) or _merge_candidates(draft.candidates, evidence_ids)
         if not candidates:
             return ResearchResult(
-                evidence=evidence, candidates=(), questions=draft.questions or ("未找到有来源支持的修复方案。",),
+                evidence=evidence, candidates=(), questions=draft.questions,
+                warnings=tuple(dict.fromkeys(warnings)), no_solution=not draft.questions,
             )
         oracle = await self._publish_oracle(draft.oracle) if draft.oracle else None
         return ResearchResult(
             evidence=evidence, candidates=candidates, environment_spec=draft.environment_spec,
             reproduction_steps=draft.reproduction_steps, proposed_scope=draft.proposed_scope,
-            oracle_draft=oracle, questions=tuple(dict.fromkeys((*draft.questions, *warnings))),
+            oracle_draft=oracle, questions=draft.questions, warnings=tuple(dict.fromkeys(warnings)),
         )
 
     async def _publish_oracle(self, draft: _OracleDraft) -> OracleSpec:

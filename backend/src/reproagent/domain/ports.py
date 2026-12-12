@@ -108,6 +108,8 @@ class ResearchResult:
     proposed_scope: ExecutionScope | None = None
     oracle_draft: OracleSpec | None = None
     questions: tuple[str, ...] = ()
+    warnings: tuple[str, ...] = ()
+    no_solution: bool = False
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

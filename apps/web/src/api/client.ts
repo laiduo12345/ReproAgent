@@ -86,6 +86,8 @@ export const api = {
   confirmGoal: (id: string, body: Schema["ConfirmationRequest"]) =>
     request<Schema["ConfirmationResponse"]>(`${taskUrl(id)}/goal/confirm`, post(body)),
   plan: (id: string) => request<Schema["PlanDraft"]>(`${taskUrl(id)}/plan`),
+  researchOutcome: (id: string) =>
+    request<Schema["ResearchOutcome"] | null>(`${taskUrl(id)}/research-outcome`),
   confirmPlan: (id: string, body: Schema["PlanConfirmationRequest"]) =>
     request<Schema["ConfirmationResponse"]>(`${taskUrl(id)}/plan/confirm`, post(body)),
   progress: (id: string) => request<Schema["RunProgress"] | null>(`${taskUrl(id)}/progress`),

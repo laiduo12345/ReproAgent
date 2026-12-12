@@ -25,6 +25,7 @@ API 启动后可在 FastAPI 的交互式文档中查看接口结构并发起请�
 | `PATCH /api/tasks/{id}/goal` | `200 GoalCardVersion` | 更新目标草稿并生成新版本。 |
 | `POST /api/tasks/{id}/goal/confirm` | `200 ConfirmationResponse` | 提交已审阅的目标版本。 |
 | `GET /api/tasks/{id}/plan` | `200 PlanDraft` | 读取最新方案草案、候选方案、判据和执行边界。 |
+| `GET /api/tasks/{id}/research-outcome` | `200 ResearchOutcome` 或 JSON `null` | 读取最近结束的研究作业及其来源、追问、警告和重试原因。已存在任务尚无研究结果时返回 null。 |
 | `POST /api/tasks/{id}/plan/confirm` | `200 ConfirmationResponse` | 提交已审阅的草案版本和已选候选项。 |
 | `GET /api/tasks/{id}/progress` | `200 RunProgress` 或 JSON `null` | 获取最近运行的状态与当前阶段。任务尚无运行时返回 `null`。 |
 | `GET /api/tasks/{id}/runs/{run_id}/report` | `200 ReportResponse` | 读取结构化验证结果和已发布的报告、工件、复现包引用。 |
@@ -51,6 +52,8 @@ URL 导入接受公开的 GitHub Issue（含 `#issuecomment-...`）和 Stack Ove
 
 ### 确认和错误响应
 
+研究结果区分 `reviewable`（可审阅）、`not_found`（本轮无解）、`needs_input`（待补充）、`budget_exhausted`（待预算授权）和 `failed`（技术失败）。任务摘要提供最近状态 `research_status`。无解与待补充使用 `WAITING_USER(research_followup)`，技术失败使用 `FAILED`。零预算不发起研究调用，从预算门禁处理。部分来源失败只要仍有可执行的方案就保留审阅和警告。无可读草稿时 `/plan` 返回 404，具体原因以研究结果为准。补充后创建新一轮研究由 M2 交付。
+
 两阶段确认均提交 `reviewed`（含 `object_id`、`version`、`content_hash`）和读取任务时取得的 `expected_revision`。目标确认的 `object_id` 来自目标卡片的 `goal_id`，方案确认的 `reviewed` 对应 `PlanDraft.reference`，还需提交非空的 `selected_candidate_ids`。后端根据已审阅内容校验并固化正式方案包，返回任务详情和绑定正式版本的 `Confirmation`。按钮与明确的对话确认遵守同一版本校验，确认渠道由服务端记录。对话确认将 `reviewed` 和 `expected_revision` 放在消息端点的 `reviewed_goal` 中，并提交明确的 `text`，例如「确认目标」。消息端点仍返回 `TaskMessage`，客户端读任务详情或监听 `task.status_changed` 获取确认结果。缺少审阅上下文的确认文字会作为普通消息保存，并提示审阅当前版本。
 
 任务或所需资源不存在时，返回 HTTP 404 和 `detail.code = "not_found"`。例如，在报告发布前读取报告。确认的版本、摘要或修订号已变化时返回 HTTP 409 和 `stale_confirmation`，前端重新读取详情并请用户审阅。当前状态或选择无法完成确认时返回 HTTP 409 和 `confirmation_conflict`。业务错误采用 `{"detail":{"code":"…","message":"…"}}`。字段验证失败保留 FastAPI HTTP 422 的 `detail` 数组。
@@ -69,6 +72,7 @@ URL 导入接受公开的 GitHub Issue（含 `#issuecomment-...`）和 Stack Ove
 | `message.added` | `message_id` | 读取当前对话消息。 |
 | `goal.updated` | `version`（`VersionRef`） | 刷新目标卡片详情。 |
 | `plan.updated` | `version`（`VersionRef`） | 刷新方案草案详情。 |
+| `research.outcome` | `job_id`、`status` | 研究结束但没有发布可执行草稿时，读取研究结果。发布草稿时由 `plan.updated` 通知。 |
 | `execution.stage_changed` | `stage`、`status`（`RunStatus`） | 更新该运行的执行阶段。 |
 | `log` | `message`、`channel`（可选） | 追加该运行的日志片段。 |
 | `report.ready` | `report`（`ArtifactRef`） | 使用信封的 `run_id` 读取报告。 |

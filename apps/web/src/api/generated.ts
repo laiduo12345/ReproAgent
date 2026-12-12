@@ -263,6 +263,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/tasks/{id}/research-outcome": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Research Outcome */
+        get: operations["get_research_outcome_api_tasks__id__research_outcome_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/tasks/{id}/runs/{run_id}/report": {
         parameters: {
             query?: never;
@@ -817,6 +834,64 @@ export interface components {
          * @enum {string}
          */
         ResearchMode: "specified" | "auto_discover";
+        /** ResearchOutcome */
+        ResearchOutcome: {
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Job Id */
+            job_id: string;
+            /**
+             * Questions
+             * @default []
+             */
+            questions: string[];
+            /** Retry Reason */
+            retry_reason?: ("additional_context" | "budget_authorization" | "technical_error") | null;
+            /**
+             * Sources
+             * @default []
+             */
+            sources: components["schemas"]["SourceEvidence"][];
+            status: components["schemas"]["ResearchStatus"];
+            /**
+             * Warnings
+             * @default []
+             */
+            warnings: string[];
+        };
+        /** ResearchOutcomePayload */
+        ResearchOutcomePayload: {
+            /** Job Id */
+            job_id: string;
+            status: components["schemas"]["ResearchStatus"];
+        };
+        /** ResearchOutcomePublished */
+        ResearchOutcomePublished: {
+            /** Event Id */
+            event_id: string;
+            payload: components["schemas"]["ResearchOutcomePayload"];
+            /** Run Id */
+            run_id?: null;
+            /** Seq */
+            seq: number;
+            /** Task Id */
+            task_id: string;
+            /**
+             * Timestamp
+             * Format: date-time
+             */
+            timestamp: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "research.outcome";
+        };
+        /** @enum {string} */
+        ResearchStatus: "reviewable" | "not_found" | "needs_input" | "budget_exhausted" | "failed";
         /** RunProgress */
         RunProgress: {
             /** Run Id */
@@ -871,6 +946,7 @@ export interface components {
             /** Latest Run Id */
             latest_run_id?: string | null;
             package_version?: components["schemas"]["VersionRef"] | null;
+            research_status?: components["schemas"]["ResearchStatus"] | null;
             /** Revision */
             revision: number;
             status: components["schemas"]["TaskStatus"];
@@ -887,7 +963,7 @@ export interface components {
          * TaskEvent
          * @description An event whose type determines the payload schema.
          */
-        TaskEvent: components["schemas"]["TaskStatusChanged"] | components["schemas"]["MessageAdded"] | components["schemas"]["GoalUpdated"] | components["schemas"]["PlanUpdated"] | components["schemas"]["ExecutionStageChanged"] | components["schemas"]["LogEvent"] | components["schemas"]["ReportReady"];
+        TaskEvent: components["schemas"]["TaskStatusChanged"] | components["schemas"]["MessageAdded"] | components["schemas"]["GoalUpdated"] | components["schemas"]["PlanUpdated"] | components["schemas"]["ResearchOutcomePublished"] | components["schemas"]["ExecutionStageChanged"] | components["schemas"]["LogEvent"] | components["schemas"]["ReportReady"];
         /** TaskMessage */
         TaskMessage: {
             /**
@@ -949,6 +1025,7 @@ export interface components {
         TaskSummary: {
             /** Id */
             id: string;
+            research_status?: components["schemas"]["ResearchStatus"] | null;
             status: components["schemas"]["TaskStatus"];
             /** Title */
             title: string;
@@ -1043,7 +1120,7 @@ export interface components {
          * WaitingReason
          * @enum {string}
          */
-        WaitingReason: "confirm_goal" | "confirm_package" | "budget_exhausted" | "plan_change" | "recovery_uncertain";
+        WaitingReason: "confirm_goal" | "confirm_package" | "budget_exhausted" | "plan_change" | "recovery_uncertain" | "research_followup";
     };
     responses: never;
     parameters: never;
@@ -1858,6 +1935,46 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RunProgress"] | null;
+                };
+            };
+            /** @description Task or requested resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_research_outcome_api_tasks__id__research_outcome_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchOutcome"] | null;
                 };
             };
             /** @description Task or requested resource not found */
