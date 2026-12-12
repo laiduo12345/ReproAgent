@@ -1,15 +1,24 @@
+from collections.abc import Awaitable, Callable
 from typing import Annotated
 
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 from pydantic import Field
 
-from reproagent.domain.ports import SandboxProvider
+from .gateway import ToolGateway
+
+from reproagent.domain.ports import CommandOutput, SandboxProvider
 
 
-def create_execution_server(provider: SandboxProvider, *, sandbox_id: str) -> FastMCP:
+def create_execution_server(
+    provider: SandboxProvider,
+    *,
+    sandbox_id: str,
+    gateway: ToolGateway,
+    on_output: Callable[[CommandOutput], Awaitable[None]] | None = None,
+) -> FastMCP:
     """Bind execution tools to one caller-assigned sandbox."""
-    server = FastMCP("execution-mcp")
+    server = FastMCP("execution-mcp", middleware=[gateway], mask_error_details=True)
 
     @server.tool
     async def exec_cmd(
@@ -18,7 +27,9 @@ def create_execution_server(provider: SandboxProvider, *, sandbox_id: str) -> Fa
         cwd: str = ".",
     ) -> dict[str, str | int | bool]:
         """Run an argument vector through the configured sandbox provider."""
-        result = await provider.exec_cmd(sandbox_id, tuple(argv), timeout_ms=timeout_ms, cwd=cwd)
+        result = await provider.exec_cmd(
+            sandbox_id, tuple(argv), timeout_ms=timeout_ms, cwd=cwd, on_output=on_output,
+        )
         return {
             "exit_code": result.exit_code,
             "elapsed_ms": result.elapsed_ms,

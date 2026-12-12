@@ -4,6 +4,8 @@ from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 from pydantic import Field
 
+from .gateway import ToolGateway
+
 from reproagent.domain.ports import ArtifactStore
 
 
@@ -18,9 +20,10 @@ def create_research_server(
     artifacts: ArtifactStore,
     *,
     readable_artifacts: frozenset[str],
+    gateway: ToolGateway,
 ) -> FastMCP:
     """Create a tool server bound to a read-only research grant."""
-    server = FastMCP("research-mcp")
+    server = FastMCP("research-mcp", middleware=[gateway], mask_error_details=True)
 
     @server.tool(annotations={"readOnlyHint": True, "openWorldHint": True})
     async def search_public(

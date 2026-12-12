@@ -13,6 +13,16 @@ _DOC_HOSTS = frozenset({"docs.python.org", "pandas.pydata.org", "numpy.org", "do
 _MAX_BODY = 512_000
 
 
+def is_public_documentation_url(value: object) -> bool:
+    if not isinstance(value, str) or any(ord(char) < 32 for char in value):
+        return False
+    try:
+        target = urlsplit(value)
+        return target.scheme == "https" and target.netloc in _DOC_HOSTS
+    except ValueError:
+        return False
+
+
 class _NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
@@ -55,14 +65,13 @@ class CommunityResearch:
             for item in row:
                 if item is not None:
                     unique.setdefault(item["url"], item)
-        return list(unique.values())[:limit]
+        results = list(unique.values())[:limit]
+        if len(sources) < len(responses):
+            results.append({"warning": "partial_community_failure"})
+        return results
 
     async def fetch(self, url: str) -> dict[str, str]:
-        target = urlsplit(url)
-        if (
-            target.scheme != "https" or target.netloc not in _DOC_HOSTS
-            or target.username is not None
-        ):
+        if not is_public_documentation_url(url):
             raise RunnerError("Documentation URL is outside the public documentation allowlist")
         content = await asyncio.to_thread(fetch_public_text, url)
         page = _PageText()

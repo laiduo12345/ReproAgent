@@ -7,6 +7,7 @@ import logging
 import sqlite3
 from datetime import UTC, datetime, timedelta
 from threading import Event, Thread
+from time import time_ns
 from uuid import uuid4
 
 from reproagent.domain.enums import ExecutionStage, RunStatus, TaskStatus
@@ -103,7 +104,23 @@ class Worker:
                 self._finish(job, task, FinishTask.COMPLETE, run_output=result)
 
     async def _dispatch(self, job: ClaimedJob, task: Task) -> PlanDraft | RunOutput:
+        def tool_call_allowed() -> bool:
+            try:
+                with self.jobs.active_lease(job) as (db, _):
+                    current = self.tasks.get_task(job.task_id, connection=db)
+                    return current.status == _JOB_STAGES[job.kind] and current.revision == task.revision
+            except LeaseLost:
+                return False
+
         async def emit(event: RunnerEvent) -> None:
+            if event.type == "tool_audit":
+                # A denial must remain visible even when the job's lease has expired.
+                self.events.append(
+                    event_id=uuid4().hex, task_id=job.task_id, run_id=job.run_id,
+                    type="log", timestamp=time_ns() // 1_000_000,
+                    payload={"message": event.message, "channel": "system"},
+                )
+                return
             if job.run_id is None:
                 logger.info("Research job %s: %s", job.job_id, event.message)
                 return
@@ -116,7 +133,10 @@ class Worker:
                     job, "log", {"message": event.message, "channel": "system"}, db, now,
                 )
 
-        context = RunContext(task_id=job.task_id, run_id=job.run_id or job.job_id, emit_event=emit)
+        context = RunContext(
+            task_id=job.task_id, run_id=job.run_id or job.job_id,
+            emit_event=emit, tool_call_allowed=tool_call_allowed,
+        )
         payload = json.loads(job.payload_json)
         if job.kind == "research":
             reference = VersionRef.model_validate(payload["goal_version"])

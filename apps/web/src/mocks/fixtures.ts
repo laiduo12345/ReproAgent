@@ -69,6 +69,12 @@ for (const [index, [title, status, waiting_reason]] of samples.entries()) {
   const task = makeTask({
     id, title, status, waiting_reason, revision: 0, created_at: createdAt, updated_at: createdAt,
   });
+  if (status === "RESEARCHING" || waiting_reason === "confirm_package" || status === "EXECUTING" || status === "COMPLETED") {
+    task.detail.goal_version = sampleVersion(id, "goal");
+  }
+  if (status === "EXECUTING" || status === "COMPLETED") {
+    task.detail.package_version = sampleVersion(id, "package");
+  }
   tasks.set(id, task);
 }
 seedMessages(tasks.get(demoFlowId)!);
@@ -127,12 +133,29 @@ export function createTask(body: Schema["TaskCreateRequest"]) {
   return task.detail;
 }
 
-export function addMessage(task: MockTask, role: Schema["TaskMessage"]["role"], text: string) {
+export function deleteTask(task: MockTask): "ok" | "confirmation_conflict" {
+  if (task.detail.goal_version || (task.detail.status !== "CREATED" && task.detail.waiting_reason !== "confirm_goal")) {
+    return "confirmation_conflict";
+  }
+  tasks.delete(task.detail.id);
+  return "ok";
+}
+
+export function addMessage(
+  task: MockTask,
+  role: Schema["TaskMessage"]["role"],
+  text: string,
+  extra?: {
+    attachments?: Schema["MessageAttachment"][];
+    source?: Schema["ImportedSource"];
+  },
+) {
   const message: Schema["TaskMessage"] = {
     message_id: `${task.detail.id}-message-${task.messages.length + 1}`,
     role,
     text,
-    attachments: [],
+    attachments: extra?.attachments ?? [],
+    source: extra?.source,
     created_at: new Date().toISOString(),
   };
   task.messages.push(message);

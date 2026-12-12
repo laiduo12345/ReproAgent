@@ -26,7 +26,7 @@ npm run dev
 
 在 `apps/web/` 执行 `npm run dev:mock` 可独立启动 MSW 演示，无需后端。普通 `npm run dev` 使用真实 API。任务 API 已可用，UI-01 至 UI-05 的全流程联调见 [#20](https://github.com/laiduo12345/ReproAgent/issues/20)。生产构建默认使用真实模式。演示模式不得用于业务验收。
 
-在 `/` 通过 Research Agent 对话或传统表单创建演示任务，两种入口创建的任务都会出现在侧栏与 `/tasks`。首页的 Tool Gateway 轨迹使用 pandas 样例。可以在首页确认目标与方案并进入实际对应的 Mock 执行页，也可以打开 `/tasks/demo-flow/chat`，使用任务页的目标、方案确认按钮完成同一流程。执行页可暂停、恢复和完成演示实验，报告页可下载验证报告和复现 ZIP。Mock 任务记录保存在当前页面内存，刷新后重新初始化。
+在 `/` 对话首页或 `/tasks` 传统表单创建演示任务，都会出现在左侧历史会话与 `/tasks`。首页发起对话后无缝跳转至 `/tasks/:id/chat`，也可以直接打开 `/tasks/demo-flow/chat`，通过顶部紧凑四阶段切换条与目标/方案确认按钮完成全流程。执行页可暂停、恢复和完成演示实验，报告页可下载验证报告和复现 ZIP。Mock 任务记录保存在当前页面内存，刷新后重新初始化。
 
 打开 `/tasks/demo-4/execution` 检查历史日志分页、关键字筛选和 Diff。初始显示 3 条历史日志，点击“加载下一页历史”后显示 6 条。点击“播放实时日志演示”后分两次收到新增事件。演示结束后，可再次加载历史，确认重叠事件只显示一次。打开 `/tasks/missing/chat` 可检查错误重试，搜索不存在的标题可检查空态。
 
@@ -52,6 +52,15 @@ Diff 在报告发布后读取报告 JSON 的 `attempts[].patch` 引用，再从�
 回归测试见 `apps/web/src/ExecutionMonitor.test.tsx`，使用 Node 加密 API 验证真实字节和摘要，开发依赖包含 `@types/node`。真实验收可在方案确认后打开执行页，再运行一次离线 Worker，观察自动日志与阶段变化；stub 运行不产出补丁。补丁成功路径需使用已有 patch 引用的运行或隔离测试工件，不能将测试夹具视作实际修复验证结果。
 
 任务总览（UI-01）在 Mock 和真实 API 模式下均读取 `/api/dashboard/summary` 与 `/api/tasks`。统计不受列表筛选影响；编号/名称搜索与状态筛选交由 API 处理，支持手动刷新及 15 秒轮询。统计和列表分别显示加载/失败状态，可独立重试。窄屏将任务行排为卡片，保留状态和审阅入口。该页面的回归测试位于 `apps/web/src/Dashboard.test.tsx`；任务详情与后续阶段按各自 Issue 继续实现。
+
+首页 `/` 和目标对话页 `/tasks/:id/chat`（UI-02）使用真实 API 完成问题澄清、20 MiB 以内附件暂存与带文上传、公开 GitHub / Stack Overflow URL 导入、目标草稿行内编辑及目标确认。首页创建任务后无缝跳转至 `/tasks/:id/chat`，保留该地址可在刷新后恢复消息和右侧可折叠目标卡片，并可通过顶部紧凑四阶段切换条查看研究、执行与报告阶段。确认按钮与明确的“确认目标”消息均携带当前审阅版本和任务修订号；遇到 409 冲突重新读取数据，需再次审阅后确认。SSE 更新消息、目标与状态，断线自动重连。
+
+UI-02 回归测试位于 `apps/web/src/GoalConversation.test.tsx`。真实模式可先输入“目标：修复 CSV 类型；实际：id 被推断为 float64；预期：保留空值并使用 Int64”，拖入或选择 `tests/e2e_cases/case_pandas_csv_dtype/sample.csv` 并导入一个公开讨论 URL，刷新后核对消息、来源及目标版本，再通过按钮或对话确认。每次上传一个文件。切换任务时会清空未发送的文字和 URL，首次上传或导入失败后可在当前任务重试。研究作业由独立 Worker 消费，启动方式见下文。
+
+研究与方案审阅页（UI-03，`/tasks/:id/research`）在研究期间每 3 秒读取任务状态，待 Worker 发布草稿后加载方案并核对目标版本。通过候选方案查看外部出处与 Agent 推导，打开实验资料包核对复现步骤、Oracle 文件与断言、执行范围、环境和预算。提交时按草稿顺序传入所有勾选的候选编号、完整草稿版本引用和任务修订号。409 冲突会触发重新读取并清空勾选，页面不会自动重试确认。
+
+- 在真实 API 模式下确认目标后进入研究页。若尚未启动常驻 Worker，可在 `backend/` 运行 `uv run --locked python -m reproagent.worker --mode stub --once` 处理研究作业。勾选方案并确认，核对任务进入 `EXECUTING` 并产生资料包版本和运行编号。返回研究页并刷新，检查只读展示。现有接口未返回冻结时的勾选记录。执行页的真实数据接入由 #19 跟进。
+- 在 Mock 模式下打开 `/tasks/waiting-0/research`，从方案跳到证据再返回，切换屏幕宽度并核对多选结果。无候选时禁止确认。草稿缺失、任务失败和请求错误分别展示，单凭 404 无法确定失败原因。回归测试见 `apps/web/src/ResearchWorkspace.test.tsx`。
 
 - 前端在 `apps/web/` 运行 `npm run build`，执行 TypeScript 检查和生产构建。
 - 前端 Mock 契约验证在 `apps/web/` 运行 `npm test`。浏览器检查首页对话、表单建单、任务确认、日志分页与过滤、报告下载，以及桌面和窄屏布局。

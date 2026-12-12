@@ -14,12 +14,18 @@ from tempfile import TemporaryDirectory
 from threading import Barrier, Event
 from time import monotonic
 from zipfile import ZipFile
+from unittest.mock import AsyncMock
+
+from fastmcp import Client
+from fastmcp.exceptions import ToolError
 
 from reproagent.api.events import TaskEvent
 from reproagent.application.orchestrator import TaskOrchestrator
 from reproagent.domain.enums import TaskStatus, WaitingReason
 from reproagent.domain.ports import RunnerError
 from reproagent.domain.state_machine import FinishTask
+from reproagent.infrastructure.mcp.gateway import PolicyGuard, ToolGateway
+from reproagent.infrastructure.mcp.research import PublicResearch, create_research_server
 from reproagent.infrastructure.storage import EventRepository, LocalArtifactStore, connect, migrate
 from reproagent.infrastructure.storage.jobs import JobRepository, LeaseLost
 from reproagent.infrastructure.storage.task_repository import TaskRepository
@@ -112,6 +118,48 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
             self.query("SELECT status, worker_id, lease_expires_at FROM jobs"),
             [("SUCCEEDED", None, None)],
         )
+
+    async def test_tool_authorization_is_rechecked_and_denial_survives_expired_lease(self):
+        task = self.enqueue_research()
+        job = self.jobs.claim("worker-1", lease_ms=30_000)
+        test = self
+        source = AsyncMock(spec=PublicResearch)
+        source.search.return_value = []
+
+        class ProbeResearch:
+            async def research(self, context, goal):
+                server = create_research_server(
+                    source, test.artifacts, readable_artifacts=frozenset(),
+                    gateway=ToolGateway(context, PolicyGuard("research")),
+                )
+                async with Client(server) as client:
+                    await client.call_tool("search_public", {"query": "initial lookup"})
+                    with closing(connect(test.database)) as db:
+                        db.execute("UPDATE tasks SET status = 'PAUSED' WHERE task_id = ?", (task.task_id,))
+                    with test.assertRaisesRegex(ToolError, "lease no longer authorizes"):
+                        await client.call_tool("search_public", {"query": "paused marker"})
+                    with closing(connect(test.database)) as db:
+                        db.execute("UPDATE tasks SET status = 'CANCELLED' WHERE task_id = ?", (task.task_id,))
+                    with test.assertRaisesRegex(ToolError, "lease no longer authorizes"):
+                        await client.call_tool("search_public", {"query": "cancelled marker"})
+                    with closing(connect(test.database)) as db:
+                        db.execute("UPDATE tasks SET status = 'RESEARCHING' WHERE task_id = ?", (task.task_id,))
+                        db.execute("UPDATE jobs SET lease_expires_at = 0 WHERE job_id = ?", (job.job_id,))
+                    with test.assertRaisesRegex(ToolError, "lease no longer authorizes"):
+                        await client.call_tool("search_public", {"query": "expired marker"})
+                raise RunnerError("Probe finished")
+
+        self.workflow.research = ProbeResearch()
+        with self.assertRaisesRegex(RunnerError, "Probe finished"):
+            await self.make_worker()._dispatch(job, task)
+        source.search.assert_awaited_once_with("initial lookup", limit=5)
+        audit = [record.payload["message"] for record in self.events.list_after(task.task_id) if record.type == "log"]
+        self.assertEqual(audit, [
+            "research search_public completed",
+            "research search_public denied",
+            "research search_public denied",
+            "research search_public denied",
+        ])
 
     async def test_heartbeat_renews_even_while_async_runner_is_blocked(self):
         self.enqueue_research()
