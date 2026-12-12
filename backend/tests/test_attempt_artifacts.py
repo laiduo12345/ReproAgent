@@ -114,3 +114,12 @@ class AttemptArtifactsTests(unittest.TestCase):
                 self.assertEqual(denial.status_code, 404)
         unlinked = asyncio.run(store.publish(chunks(b"unlinked"), media_type="text/plain"))
         self.assertEqual(client.get(path + "/artifacts/" + unlinked.artifact_id).status_code, 404)
+
+        # File retention may expire while the report and artifact index remain available.
+        missing_id = report["attempts"][1]["patch"]["artifact_id"]
+        (database.parent / "artifacts" / missing_id).unlink()
+        self.assertEqual(asyncio.run(store.stat(missing_id)).artifact_id, missing_id)
+        missing = client.get(f"{path}/artifacts/{missing_id}")
+        self.assertEqual(missing.status_code, 404, missing.text)
+        self.assertEqual(missing.json()["detail"]["code"], "not_found")
+        self.assertEqual(client.get(report_path).status_code, 200)

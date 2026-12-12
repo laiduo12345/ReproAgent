@@ -43,11 +43,15 @@ class BudgetExceeded(PortError):
 
 
 class ArtifactNotFound(PortError):
-    """No published artifact matches the requested ID."""
+    """The requested artifact or its published bytes are missing."""
 
 
 class ArtifactIntegrityError(PortError):
     """The artifact bytes or frozen Oracle do not match their expected digest."""
+
+
+class ArtifactFileMissing(ArtifactIntegrityError, ArtifactNotFound):
+    """A missing indexed file fails integrity checks and is unavailable for download."""
 
 
 class ApprovalUnavailable(PortError):
