@@ -9,11 +9,11 @@ from uuid import uuid4
 
 from reproagent.domain.enums import FactLevel, ResearchMode, TaskStatus, WaitingReason
 from reproagent.domain.models import BudgetLimits, EnvironmentFact, GoalCardVersion, GoalFact, Task, TaskMessage
-from reproagent.domain.ports import ConversationMessage, FactUpdate, RunContext, RunnerError
+from reproagent.domain.ports import ClarificationResult, ConversationMessage, FactUpdate, RunContext, RunnerError
 from reproagent.domain.state_machine import (
     ConfirmationConflict, ConfirmGoal, NotFound, StaleConfirmation, TaskChange, Transition,
 )
-from reproagent.infrastructure.agent.outbound import OutboundPolicy
+from reproagent.infrastructure.agent.outbound import OutboundDenied, OutboundPolicy
 from reproagent.infrastructure.storage.database import connect
 from reproagent.infrastructure.storage.events import EventRepository
 from reproagent.infrastructure.storage.task_repository import TaskRepository, _at_to_millis
@@ -62,17 +62,19 @@ class TaskCommands:
         if message is not None:
             try:
                 await self._clarify(task, sent=message)
-            except RunnerError:
+            except RunnerError as error:
                 # Creation already committed. Return its ID so both Web entry points
                 # open the saved conversation instead of retrying POST /tasks.
                 with self._transaction() as tx:
                     tx.add_message(task_id, TaskMessage(
                         message_id=uuid4().hex, role="assistant", created_at=datetime.now(UTC),
-                        text="任务和首条消息已保存，澄清服务暂时不可用。请稍后在本对话中继续。",
+                        text=("任务和首条消息已保存。" + str(error) if isinstance(error, OutboundDenied)
+                              else "任务和首条消息已保存，澄清服务暂时不可用。请稍后在本对话中继续。"),
                     ))
         return task_id
 
     async def submit(self, task_id: str, message: TaskMessage, review: ReviewContext | None) -> None:
+        result = None
         if review is not None:
             goal = self.tasks.get_goal_draft(task_id)
             result = await self.clarify(
@@ -88,6 +90,8 @@ class TaskCommands:
 
         with self._transaction() as tx:
             task = self.tasks.get_task(task_id, connection=tx.db)
+            if review is not None and task.revision != review.expected_revision:
+                raise StaleConfirmation("The task revision has changed.")
             tx.add_message(task_id, message)
             if not can_edit_goal(task):
                 return
@@ -100,7 +104,8 @@ class TaskCommands:
             task = task.model_copy(update={"revision": revision})
             tx.status_event(task, message.created_at)
 
-        await self._clarify(task, sent=message)
+        # A reviewed message that changes the goal was already classified above.
+        await self._clarify(task, sent=message, result=result)
 
     def edit_goal(
         self, task_id: str, expected_revision: int, fields: dict[str, str],
@@ -158,19 +163,22 @@ class TaskCommands:
     def _context(task_id: str) -> RunContext:
         return RunContext(task_id=task_id, run_id=f"clarification-{task_id}", emit_event=_ignore_clarification_event)
 
-    async def _clarify(self, task: Task, *, sent: TaskMessage) -> None:
+    async def _clarify(
+        self, task: Task, *, sent: TaskMessage, result: ClarificationResult | None = None,
+    ) -> None:
         try:
             goal = self.tasks.get_goal_draft(task.task_id)
-            result = await self.clarify(
-                self._context(task.task_id), self._conversation(task.task_id), goal=goal,
-            )
+            if result is None:
+                result = await self.clarify(
+                    self._context(task.task_id), self._conversation(task.task_id), goal=goal,
+                )
             with self._transaction() as tx:
                 current = self.tasks.get_task(task.task_id, connection=tx.db)
                 if current.revision != task.revision or not can_edit_goal(current):
                     return
                 at = datetime.now(UTC)
                 facts = _goal_updates(result.fact_updates, goal)
-                if not result.confirms_goal and (goal is None or facts):
+                if facts or (goal is None and not result.confirms_goal):
                     if goal is None and "goal" not in facts and sent.text.strip():
                         facts["goal"] = _user_fact(sent.text.strip().splitlines()[0][:160], sent.message_id)
                     draft = _next_goal(task.task_id, goal, facts, at)

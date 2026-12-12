@@ -132,6 +132,42 @@ class RealRuntimeTests(unittest.TestCase):
             self.assertEqual(len(client.get("/api/tasks").json()), 1)
             model.run.assert_awaited()
 
+    def test_confirmation_with_new_conditions_updates_draft_in_a_single_turn(self):
+        database = Path(self.enterContext(TemporaryDirectory())) / "tasks.sqlite3"
+        model = AsyncMock()
+
+        async def respond(prompt):
+            data = json.loads(prompt.split("Input data:\n", 1)[1])
+            message_id = data["conversation"][-1]["id"]
+            return AgentTurn(json.dumps({"confirms_goal": True, "facts": [{
+                "field_path": "constraints",
+                "fact": {"value": "Keep Python 3.12", "level": "confirmed", "source_refs": [message_id]},
+            }]}))
+
+        model.run.side_effect = respond
+        with (patch.dict(os.environ, {**_CONFIG, "REPROAGENT_REQUEST_LIMIT": "1"}),
+              patch("reproagent.api.main.model_backend", return_value=model),
+              TestClient(create_app(database, clarify=None)) as client):
+            task = client.post("/api/tasks", json={}, headers=consent(client)).json()
+            path = "/api/tasks/" + task["id"]
+            goal = client.patch(path + "/goal", json={
+                "expected_revision": task["revision"], "goal": "Reproduce", "observed_behavior": "fails",
+                "expected_behavior": "passes",
+            }).json()
+            review = {
+                "reviewed": {**{key: goal[key] for key in ("version", "content_hash")}, "object_id": goal["goal_id"]},
+                "expected_revision": client.get(path).json()["revision"],
+            }
+            response = client.post(path + "/messages", json={
+                "text": "确认目标，但必须保留 Python 3.12", "reviewed_goal": review,
+            })
+            self.assertEqual(response.status_code, 201, response.text)
+            updated = client.get(path + "/goal").json()
+            self.assertGreater(updated["version"], goal["version"])
+            self.assertEqual(updated["constraints"][0]["value"], "Keep Python 3.12")
+            self.assertEqual(client.get(path).json()["waiting_reason"], "confirm_goal")
+            model.run.assert_awaited_once()
+
     def test_missing_request_limit_blocks_real_launch_and_stub_cannot_import_public_urls(self):
         database = Path(self.enterContext(TemporaryDirectory())) / "tasks.sqlite3"
         with patch.dict(os.environ, {**_CONFIG, "REPROAGENT_REQUEST_LIMIT": ""}):

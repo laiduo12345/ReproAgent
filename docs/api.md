@@ -45,6 +45,8 @@ API 启动后可在 FastAPI 的交互式文档中查看接口结构并发起请�
 {"prompt":"目标：复现 pandas CSV 类型推断\n实际：id 列读成 float64\n预期：id 列读成 Int64"}
 ```
 
+建单后首次澄清失败仍返回 `201` 和已保存的任务，助手会在对话中提示继续。请沿用返回的任务编号。已有任务的澄清服务不可用时返回 `503 adapter_unavailable`，额度不足时返回 `403 outbound_denied`。消息可能已保存，请读取对话后再决定是否重试。
+
 目标卡片缺少实际现象或预期时，API 保存当前草稿，任务处于 `CREATED`，并通过助手消息提示补充。目标信息齐全时任务进入 `WAITING_USER(confirm_goal)`。客户端可用带 `expected_revision` 的 PATCH 更新 `goal`、`observed_behavior`、`expected_behavior` 中的一个或多个字段。删除仅适用于目标未确认的草稿，目标一经确认，删除请求返回 `409 confirmation_conflict`。草稿删除移除任务及其消息、版本草稿和事件，附件随之失去任务下载入口。
 
 每次上传一个附件，同名只计最新版本。每个任务的实验输入合计最多 16 MiB、126 个文件，上传超出剩余字节数返回 `413 attachment_too_large`。保留名称（如 `verification.json`）等非法文件名返回 `400 invalid_workspace_input`，文件数量超限或确认时发现历史输入超限返回 `413 invalid_workspace_input`。每个 `TaskMessage` 包含 `attachments` 数组，上传时每条消息返回一份附件的工件引用和原始文件名。附件下载使用任务及工件编号。
@@ -52,8 +54,6 @@ API 启动后可在 FastAPI 的交互式文档中查看接口结构并发起请�
 URL 导入接受公开的 GitHub Issue（含 `#issuecomment-...`）和 Stack Overflow 问题或指定回答（支持 `/a/<id>` 与问题页上的回答链接）。`TaskMessage.text` 保存平台返回的正文，Stack Overflow 返回 HTML，客户端渲染时按不可信内容处理。`source` 包含原始链接、平台和资源类型，以及平台提供的作者、标题。链接格式或所属讨论不匹配时返回 `400 unsupported_url`，平台内容无法读取时返回 `502 import_failed`。
 
 ### 确认和错误响应
-
-建单后首次澄清失败仍返回 `201` 和已保存的任务，助手会在对话中提示继续。请沿用返回的任务编号。已有任务的澄清服务不可用时返回 `503 adapter_unavailable`，额度不足时返回 `403 outbound_denied`。消息可能已保存，请读取对话后再决定是否重试。
 
 两阶段确认均提交 `reviewed`（含 `object_id`、`version`、`content_hash`）和读取任务时取得的 `expected_revision`。目标确认的 `object_id` 来自目标卡片的 `goal_id`，方案确认的 `reviewed` 对应 `PlanDraft.reference`，还需提交非空的 `selected_candidate_ids`。后端根据已审阅内容校验并固化正式方案包，返回任务详情和绑定正式版本的 `Confirmation`。按钮与明确的对话确认遵守同一版本校验，确认渠道由服务端记录。对话确认将 `reviewed` 和 `expected_revision` 放在消息端点的 `reviewed_goal` 中，并提交明确的 `text`，例如「确认目标」。消息端点仍返回 `TaskMessage`，客户端读任务详情或监听 `task.status_changed` 获取确认结果。缺少审阅上下文的确认文字会作为普通消息保存，并提示审阅当前版本。
 

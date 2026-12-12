@@ -107,11 +107,6 @@ class Worker:
                 self._finish(job, task, FinishTask.COMPLETE, run_output=result)
 
     async def _dispatch(self, job: ClaimedJob, task: Task) -> PlanDraft | RunOutput:
-        workflow = self.workflow(job) if callable(self.workflow) else nullcontext(self.workflow)
-        async with workflow as active:
-            return await self._run_job(job, task, active)
-
-    async def _run_job(self, job: ClaimedJob, task: Task, workflow: Workflow) -> PlanDraft | RunOutput:
         def tool_call_allowed() -> bool:
             try:
                 with self.jobs.active_lease(job) as (db, _):
@@ -146,18 +141,20 @@ class Worker:
             emit_event=emit, tool_call_allowed=tool_call_allowed,
         )
         payload = json.loads(job.payload_json)
-        if job.kind == "research":
-            reference = VersionRef.model_validate(payload["goal_version"])
-            if reference != task.goal_version:
-                raise RunnerError("The research job does not refer to the task's confirmed goal.")
-            goal = self.tasks.get_goal_version(job.task_id, reference)
-            return await workflow.draft_plan(context, goal)
+        resources = self.workflow(job) if callable(self.workflow) else nullcontext(self.workflow)
+        async with resources as workflow:
+            if job.kind == "research":
+                reference = VersionRef.model_validate(payload["goal_version"])
+                if reference != task.goal_version:
+                    raise RunnerError("The research job does not refer to the task's confirmed goal.")
+                goal = self.tasks.get_goal_version(job.task_id, reference)
+                return await workflow.draft_plan(context, goal)
 
-        reference = VersionRef.model_validate(payload["package_version"])
-        if reference != task.package_version or job.run_id is None:
-            raise RunnerError("The execution job does not refer to a run and the confirmed package.")
-        package = self.tasks.get_package_version(job.task_id, reference)
-        return await workflow.execute(context, package)
+            reference = VersionRef.model_validate(payload["package_version"])
+            if reference != task.package_version or job.run_id is None:
+                raise RunnerError("The execution job does not refer to a run and the confirmed package.")
+            package = self.tasks.get_package_version(job.task_id, reference)
+            return await workflow.execute(context, package)
 
     def _finish(
         self, job: ClaimedJob, task: Task, change: PlanDraft | FinishTask,

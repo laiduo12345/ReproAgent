@@ -98,7 +98,8 @@ class ResearchAgent:
             "reproduction_steps and constraints as evidence-backed fact updates. Use environment.<name> "
             "for each environment fact. For a changed list return all its items in order, repeating "
             "the field_path once per item. Preserve exact user commands and arguments. Ask for missing "
-            "conditions. Mark confirms_goal only for explicit acceptance of the displayed goal.",
+            "conditions. For explicit acceptance of the displayed goal without changes, return "
+            "confirms_goal=true and no facts. Any new condition requires a fresh review.",
             {"conversation": inputs, "displayed_goal": goal.model_dump(mode="json") if goal else None},
         )
         facts = tuple(
@@ -108,7 +109,9 @@ class ResearchAgent:
                 "environment", "reproduction_steps", "constraints",
             } and refs.issuperset(item.fact.source_refs)
         )
-        confirms = bool(goal and messages and messages[-1].role == "user" and proposal.confirms_goal)
+        confirms = bool(
+            goal and messages and messages[-1].role == "user" and proposal.confirms_goal and not proposal.facts
+        )
         return ClarificationDraft(fact_updates=facts, questions=proposal.questions, confirms_goal=confirms)
 
     async def research(self, context: RunContext, goal: GoalCardVersion) -> ResearchResult:
