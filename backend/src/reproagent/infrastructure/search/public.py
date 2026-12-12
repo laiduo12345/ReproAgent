@@ -65,7 +65,10 @@ class CommunityResearch:
             for item in row:
                 if item is not None:
                     unique.setdefault(item["url"], item)
-        return list(unique.values())[:limit]
+        results = list(unique.values())[:limit]
+        if len(sources) < len(responses):
+            results.append({"warning": "partial_community_failure"})
+        return results
 
     async def fetch(self, url: str) -> dict[str, str]:
         if not is_public_documentation_url(url):

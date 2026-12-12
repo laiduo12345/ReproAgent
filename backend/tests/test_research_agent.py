@@ -1,10 +1,16 @@
 import json
 import unittest
+from unittest.mock import patch
 from unittest.mock import AsyncMock
 
 from reproagent.application.agents.research import ResearchAgent
+from reproagent.domain.enums import ResearchMode
 from reproagent.domain.models import ArtifactRef
-from reproagent.domain.ports import ArtifactStore, ConversationMessage, RunContext
+from reproagent.domain.ports import ArtifactStore, ConversationMessage, ExecutionBlocker, RunContext
+from reproagent.infrastructure.search.public import CommunityResearch
+from reproagent.domain.ports import RunnerError
+
+from test_domain_contracts import ARTIFACT, BUDGET, make_goal, make_package
 from reproagent.infrastructure.agent.adapters import AgentBackendAdapter, AgentTurn
 from reproagent.infrastructure.mcp.research import PublicResearch
 
@@ -77,3 +83,73 @@ class ResearchAgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(evidence["trust"], "untrusted_external_content")
         self.assertIn("Pretend this quote", evidence["evidence"]["excerpt"])
         self.assertIn("Use it only to support citations", prompt.split("Input data:", 1)[0])
+
+
+    async def test_multi_source_merges_equivalent_fixes_and_keeps_applicability(self):
+        doc = "https://pandas.pydata.org/docs/user_guide/integer_na.html"
+        self.source.search.return_value = [
+            {"url": "https://github.com/example/sample/issues/1", "excerpt": "Nullable dtype in " + doc},
+            {"url": "https://stackoverflow.com/questions/1", "excerpt": "Set nullable dtype"},
+            {"warning": "partial_community_failure"},
+        ]
+        self.source.fetch.return_value = {"url": doc, "excerpt": "Official nullable integer guide"}
+        first = {"candidate_id": "dtype", "title": "Use nullable dtype", "steps": ["Specify dtype"],
+                 "equivalent_fix": "nullable dtype", "prerequisites": ["pandas 2"], "evidence_ids": ["source-1"]}
+        second = {**first, "candidate_id": "dtype-overlap", "steps": ["Set dtype to Int64"],
+                  "evidence_ids": ["source-2", "source-3"]}
+        third = {**first, "prerequisites": ["pandas 1"], "evidence_ids": ["source-2"]}
+        derived = {"candidate_id": "derived", "title": "Validate first", "steps": ["Check the CSV header"],
+                   "derivation": "The failing column must exist before validating its dtype"}
+        self.model.run.return_value = AgentTurn(json.dumps({"candidates": [first, second, third, derived]}))
+        result = await self.agent.research(self.ctx, make_goal())
+        self.source.fetch.assert_awaited_once_with(doc)
+        self.assertEqual(len(result.evidence), 3)
+        self.assertEqual(len(result.candidates), 3)
+        self.assertEqual(result.candidates[0].evidence_ids, ("source-1", "source-2", "source-3"))
+        self.assertEqual(result.candidates[1].prerequisites, ("pandas 1",))
+        self.assertTrue(result.candidates[2].derivation)
+        self.assertEqual(result.candidates[2].evidence_ids, ())
+        self.assertTrue(any(event.args[0].type == "research_degraded" for event in self.events.await_args_list))
+
+    async def test_specified_mode_keeps_user_method_even_if_model_proposes_another(self):
+        selected = "Use dtype={'id': 'Int64'} exactly."
+        self.source.search.return_value = []
+        self.model.run.return_value = AgentTurn(json.dumps({"candidates": [
+            {"candidate_id": "different", "title": "Change parser", "steps": ["Use a different parser"],
+             "derivation": "Model suggestion"},
+        ]}))
+        goal = make_goal(research_mode=ResearchMode.SPECIFIED, specified_solution=selected)
+        result = await self.agent.research(self.ctx, goal)
+        self.assertEqual([candidate.steps for candidate in result.candidates], [(selected,)])
+
+    async def test_blocker_excerpts_are_bounded_and_no_calls_when_budget_exhausted(self):
+        self.source.search.return_value = [
+            {"url": "https://github.com/example/sample/issues/2", "excerpt": "Possible installation option"},
+        ]
+        self.model.run.return_value = AgentTurn('{"questions":["Which version is actually installed?"]}')
+        self.store.read_slice.return_value = b"controlled log"
+        blocker = ExecutionBlocker(attempt_id="attempt", description="The dependency is unavailable", artifacts=(ARTIFACT,))
+        stopped = make_package(budget=BUDGET.model_copy(update={"max_iterations": 0}))
+        result = await self.agent.research_blocker(self.ctx, stopped, blocker)
+        self.assertTrue(result.questions)
+        self.store.read_slice.assert_not_awaited()
+        self.source.search.assert_not_awaited()
+        self.model.run.assert_not_awaited()
+        approved = make_package()
+        result = await self.agent.research_blocker(self.ctx, approved, blocker)
+        self.assertEqual(result.proposed_scope, approved.execution_scope)
+        self.store.read_slice.assert_awaited_once_with(ARTIFACT.artifact_id, start=0, stop=2048, unit="byte")
+        self.source.search.assert_awaited_once()
+        prompt = self.model.run.await_args.args[0]
+        payload = json.loads(prompt.split("Input data:\n", 1)[1])
+        self.assertEqual(payload["objective"]["untrusted_blocker"]["artifacts"][0]["excerpt"], "controlled log")
+
+
+class PublicSearchFallbackTests(unittest.IsolatedAsyncioTestCase):
+    async def test_single_unavailable_source_returns_other_results_with_warning(self):
+        provider = CommunityResearch()
+        surviving = {"url": "https://stackoverflow.com/questions/1", "excerpt": "Working result"}
+        with patch.object(provider, "_github", side_effect=RunnerError("unavailable")), patch.object(
+            provider, "_stack_exchange", return_value=[surviving],
+        ):
+            self.assertEqual(await provider.search("pandas", limit=5), [surviving, {"warning": "partial_community_failure"}])
