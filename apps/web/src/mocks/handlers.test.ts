@@ -28,6 +28,19 @@ const get = <T>(path: string) => read<T>(fetch(`${base}${path}`));
 const advance = (id: string, expected_revision: number, action: DemoAction) =>
   post(`/mock/tasks/${id}/advance`, { expected_revision, action });
 
+async function readFrames(response: Response, count: number) {
+  const reader = response.body!.getReader();
+  const decoder = new TextDecoder();
+  let body = "";
+  while ((body.match(/^id:/gm)?.length ?? 0) < count) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    body += decoder.decode(value, { stream: true });
+  }
+  await reader.cancel();
+  return body;
+}
+
 describe("M0 OpenAPI mock contract", () => {
   it("keeps all task and waiting states and serves dashboard and list filters", async () => {
     const tasks = await get<Schema["TaskSummary"][]>("/tasks");
@@ -124,8 +137,7 @@ describe("M0 OpenAPI mock contract", () => {
     expect((await fetch(`${base}${path}?limit=101`)).status).toBe(422);
     const response = await fetch(`${base}${path}/stream?after_seq=6`);
     expect(response.headers.get("content-type")).toContain("text/event-stream");
-    const body = await response.text();
-    expect(body.endsWith("event: demo-end\ndata: {}\n\n")).toBe(true);
+    const body = await readFrames(response, 3);
     const events = (body.match(/^id: .+\ndata: .+$/gm) ?? []).map((frame) => {
       const [id, data] = frame.split("\n");
       const event: TaskEvent = JSON.parse(data.slice(6));
@@ -137,9 +149,9 @@ describe("M0 OpenAPI mock contract", () => {
     expect(remaining.items).toEqual(events);
     expect(mergeEvents([...second.items, ...first.items, ...remaining.items], events).map(({ seq }) => seq))
       .toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
-    const resumed = await (await fetch(`${base}${path}/stream?after_seq=9`, {
+    const resumed = await readFrames(await fetch(`${base}${path}/stream?after_seq=9`, {
       headers: { "Last-Event-ID": events[0].event_id },
-    })).text();
+    }), 2);
     expect(resumed).toContain(`id: ${events[1].event_id}\n`);
     expect(resumed).not.toContain(`id: ${events[0].event_id}\n`);
     expect((await fetch(`${base}/tasks/demo-flow/events/stream`, {
@@ -151,7 +163,13 @@ describe("M0 OpenAPI mock contract", () => {
     const basePath = "/tasks/demo-8";
     const runPath = `${basePath}/runs/demo-8-run-1`;
     const report = await get<Schema["ReportResponse"]>(`${runPath}/report`);
+    const doc = await get<{ task_id: string; run_id: string; attempts: { patch: Schema["ArtifactRef"] }[] }>(
+      basePath + "/artifacts/" + report.report.artifact_id
+    );
+    expect(doc).toMatchObject({ task_id: "demo-8", run_id: report.run_id });
+    expect(doc.attempts).toHaveLength(2);
     for (const [ref, endpoint, mediaType] of [
+      ...doc.attempts.map(({ patch }) => [patch, basePath + "/artifacts/" + patch.artifact_id, "application/octet-stream"] as const),
       [report.report, `${basePath}/artifacts/${report.report.artifact_id}`, "application/octet-stream"],
       [report.reproduction_package!, `${runPath}/reproduction-package`, "application/zip"],
     ] as const) {

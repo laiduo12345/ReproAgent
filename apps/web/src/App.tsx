@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   skipToken,
-  useInfiniteQuery,
   useMutation,
   useQuery,
   useQueryClient,
@@ -11,15 +10,11 @@ import {
   Bot,
   Box,
   CheckCircle2,
-  Circle,
-  Cpu,
   Download,
   FileCheck2,
-  FileCode2,
   FileText,
   FlaskConical,
   HardDrive,
-  HeartPulse,
   KeyRound,
   LayoutGrid,
   Lock,
@@ -28,15 +23,11 @@ import {
   PanelLeftClose,
   PanelLeftOpen,
   PanelRight,
-  Pause,
   Play,
-  Radio,
   ShieldAlert,
   SlidersHorizontal,
-  Square,
   Terminal,
   Trash2,
-  WifiOff,
   X,
 } from "lucide-react";
 import {
@@ -52,39 +43,31 @@ import {
   useParams,
 } from "react-router-dom";
 import { Dashboard } from "./Dashboard";
+import { ExecutionWorkspace } from "./ExecutionWorkspace";
 import { ResearchWorkspace } from "./ResearchWorkspace";
 import { HomeChat, ManualOrchestratorModal } from "./HomeChat";
 import { GoalConversation } from "./GoalConversation";
 import { api, isMock } from "./api/client";
 import {
-  mergeEvents,
   type Schema,
-  type TaskEvent,
   type TaskStatus,
   type Verdict,
 } from "./api/contracts";
 import { demoActions, isDemoFlow, type DemoAction } from "./api/demo";
-import { taskPath } from "./api/task-navigation";
+import { taskPath, taskStage } from "./api/task-navigation";
 import {
   Button,
-  CodeDiffViewer,
   EmptyState,
   ErrorNotice,
   Panel,
   Skeleton,
   StatusBadge,
-  TerminalLogViewer,
   statusTone,
   verdictDescriptions,
   verdictLabels,
   waitingReasonLabels,
 } from "./components";
 import { useWorkspace } from "./store";
-
-function activeStageKey(task: Schema["TaskSummary"]): "chat" | "research" | "execution" | "report" {
-  const parts = taskPath(task).split("/");
-  return (parts[3] as "chat" | "research" | "execution" | "report") ?? "chat";
-}
 
 function statusDotColor(status: TaskStatus): string {
   const tone = statusTone(status);
@@ -525,17 +508,14 @@ function Shell({
   );
 }
 
-function ContractPending() {
+function ReportPending() {
+  const task = useOutletContext<Schema["TaskDetail"]>();
   return (
-    <EmptyState
-      title="业务接口待接入"
-      icon={<WifiOff className="h-5 w-5 text-amber-400" />}
-    >
-      此阶段的真实前端流程将在后续独立 Issue 中接入。运行{" "}
-      <code className="rounded bg-[#171C28] px-1.5 py-0.5 font-mono text-[11px] text-indigo-300">
-        npm run dev:mock
-      </code>{" "}
-      可浏览完整深色工作台演示。
+    <EmptyState title="验证报告页尚未开放">
+      <Link className="text-indigo-300 underline underline-offset-4"
+        to={`/tasks/${encodeURIComponent(task.id)}/execution`}>
+        返回执行记录
+      </Link>
     </EmptyState>
   );
 }
@@ -598,16 +578,22 @@ function DemoFlowAdvanceButton({ task }: { task: Schema["TaskDetail"] }) {
 function TaskLayout() {
   const { id = "" } = useParams();
   const location = useLocation();
+  const isExecutionRoute = /\/execution\/?$/.test(location.pathname);
   const isResearchRoute = /\/research\/?$/.test(location.pathname);
   const {
     sidebarOpen, toggleSidebar, goalPanelOpen, toggleGoalPanel, planPanelOpen, setPlanPanelOpen,
+    runPanelOpen, setRunPanelOpen,
   } = useWorkspace();
   const query = useQuery({
     queryKey: ["task", id],
     queryFn: () => api.task(id),
     retry: false,
-    refetchInterval: (q) =>
-      isResearchRoute && q.state.data?.status === "RESEARCHING" ? 3000 : false,
+    refetchInterval: (q) => {
+      const task = q.state.data;
+      if (isResearchRoute && task?.status === "RESEARCHING") return 3000;
+      if (isExecutionRoute && task?.status === "EXECUTING" && !task.latest_run_id) return 2000;
+      return false;
+    },
   });
 
   if (query.isPending) {
@@ -617,11 +603,11 @@ function TaskLayout() {
       </div>
     );
   }
-  if (query.isError) {
+  if (!query.data) {
     return (
       <div className="mx-auto w-full max-w-4xl p-6">
         <ErrorNotice
-          message={query.error.message}
+          message={query.error?.message ?? "未能读取任务。"}
           retry={() => void query.refetch()}
         />
       </div>
@@ -629,7 +615,7 @@ function TaskLayout() {
   }
 
   const task = query.data;
-  const currentStage = activeStageKey(task);
+  const currentStage = taskStage(task);
   const isChatRoute = /\/chat\/?$/.test(location.pathname);
 
   const stages = [
@@ -641,6 +627,7 @@ function TaskLayout() {
 
   const showTopWaitingBanner =
     Boolean(task.waiting_reason) &&
+    !(isExecutionRoute && !task.latest_run_id) &&
     !(isResearchRoute &&
       (task.waiting_reason === "confirm_package" || task.waiting_reason === "confirm_goal")) &&
     !(isChatRoute && task.waiting_reason === "confirm_goal");
@@ -711,7 +698,21 @@ function TaskLayout() {
 
           {/* Stage actions */}
           <div className="flex shrink-0 items-center gap-2">
-            <DemoFlowAdvanceButton key={`demo:${id}`} task={task} />
+            {(isChatRoute || isResearchRoute) && isMock && (
+              <DemoFlowAdvanceButton key={`demo:${id}`} task={task} />
+            )}
+            {isExecutionRoute && task.latest_run_id && (
+              <button
+                id="run-panel-toggle"
+                type="button"
+                aria-expanded={runPanelOpen}
+                onClick={() => setRunPanelOpen(!runPanelOpen)}
+                className="hidden h-8 items-center gap-1.5 rounded-lg border border-border-strong bg-surface px-2.5 text-xs text-ink-secondary hover:bg-hover aria-expanded:border-indigo-400/35 aria-expanded:bg-indigo-500/12 aria-expanded:text-indigo-200 @min-[810px]/task:inline-flex"
+              >
+                <PanelRight className="size-3.5" aria-hidden="true" />
+                运行详情
+              </button>
+            )}
             {isResearchRoute && (
               <button
                 id="plan-panel-toggle"
@@ -766,7 +767,10 @@ function TaskLayout() {
       )}
 
       {/* Stage Workspace Container */}
-      {isChatRoute || isResearchRoute ? (
+      {query.isRefetchError && (
+        <ErrorNotice message={query.error.message} retry={() => void query.refetch()} />
+      )}
+      {isChatRoute || isResearchRoute || isExecutionRoute ? (
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
           <Outlet key={`stage:${id}`} context={task} />
         </div>
@@ -793,247 +797,7 @@ function Research() {
 
 function Execution() {
   const task = useOutletContext<Schema["TaskDetail"]>();
-  const { id } = task;
-  const client = useQueryClient();
-  const advance = useDemoAdvance(task);
-  const [live, setLive] = useState<TaskEvent[]>([]);
-  const [connection, setConnection] = useState("尚未开始");
-  const [afterSeq, setAfterSeq] = useState<number | null>(null);
-
-  const history = useInfiniteQuery({
-    queryKey: ["events", id],
-    queryFn: ({ pageParam }) => api.events(id, pageParam),
-    initialPageParam: undefined as string | undefined,
-    getNextPageParam: (page) => page.next_cursor ?? undefined,
-  });
-  const progress = useQuery({ queryKey: ["progress", id], queryFn: () => api.progress(id) });
-
-  useEffect(() => {
-    if (afterSeq === null) return;
-    const source = new EventSource(api.eventStreamUrl(id, afterSeq));
-    source.onopen = () => setConnection("已连接");
-    source.onmessage = (event) => {
-      try {
-        const item = JSON.parse(event.data) as TaskEvent;
-        setLive((previous) => mergeEvents(previous, [item]));
-        if (item.type === "execution.stage_changed") {
-          void client.invalidateQueries({ queryKey: ["progress", id] });
-        }
-      } catch {
-        setConnection("事件解析失败");
-        source.close();
-      }
-    };
-    source.addEventListener("demo-end", () => {
-      source.close();
-      setConnection("演示已结束");
-      void client.invalidateQueries({ queryKey: ["events", id] });
-    });
-    source.onerror = () => {
-      setConnection(
-        source.readyState === EventSource.CLOSED ? "连接失败" : "等待重连",
-      );
-    };
-    return () => source.close();
-  }, [afterSeq, client, id]);
-
-  const historyEvents = history.data?.pages.flatMap((page) => page.items) ?? [];
-  const events = mergeEvents(historyEvents, live);
-
-  const pipeline = [
-    { num: "01", label: "环境准备", stage: "environment_setup" },
-    { num: "02", label: "基线复现", stage: "baseline_reproduction" },
-    { num: "03", label: "方案执行", stage: "solution_execution" },
-    { num: "04", label: "独立验证", stage: "independent_verification" },
-  ];
-  const activeStage = pipeline.findIndex((step) => step.stage === progress.data?.stage);
-  const finished = progress.data?.status === "FINISHED";
-  const canControl = isDemoFlow(id) && (task.status === "EXECUTING" || task.status === "PAUSED");
-
-  return (
-    <div className="space-y-5">
-      {/* 4-Stage Pipeline Bar */}
-      <div className="grid grid-cols-2 gap-2 rounded-xl border border-[#1F2533] bg-[#11151E] p-2 lg:grid-cols-4">
-        {pipeline.map((step, index) => {
-          const done = finished || index < activeStage;
-          const active = !finished && index === activeStage;
-          return (
-            <div
-              key={step.num}
-              aria-current={active ? "step" : undefined}
-              className={`flex items-center gap-2.5 rounded-lg border px-3 py-2.5 text-xs font-medium transition-colors ${
-                active
-                  ? "border-indigo-400/40 bg-indigo-500/12 text-[#F3F4F6]"
-                  : done
-                    ? "border-emerald-500/20 bg-emerald-500/6 text-emerald-200"
-                    : "border-transparent bg-[#0D1017] text-[#7C859B]"
-              }`}
-            >
-              {done ? (
-                <CheckCircle2
-                  className="h-4 w-4 shrink-0 text-emerald-400"
-                  aria-hidden="true"
-                />
-              ) : active ? (
-                <span className="relative flex h-4 w-4 shrink-0 items-center justify-center">
-                  {task.status === "EXECUTING" && <span className="absolute h-3 w-3 animate-ping rounded-full bg-indigo-400/60" />}
-                  <span className="relative h-2 w-2 rounded-full bg-indigo-400" />
-                </span>
-              ) : (
-                <Circle
-                  className="h-4 w-4 shrink-0 text-[#454E63]"
-                  aria-hidden="true"
-                />
-              )}
-              <span className="font-mono text-[10px] opacity-70">{step.num}</span>
-              <span>{step.label}</span>
-            </div>
-          );
-        })}
-      </div>
-      {progress.isError && (
-        <ErrorNotice message={progress.error.message} retry={() => void progress.refetch()} />
-      )}
-      {advance.isError && <ErrorNotice message={advance.error.message} />}
-
-      {/* Main 3-Zone Execution Grid */}
-      <div className="grid grid-cols-1 gap-5 xl:grid-cols-[1.35fr_1fr_0.72fr]">
-        {/* Terminal Console */}
-        <div className="space-y-3">
-          {history.isError && (
-            <ErrorNotice
-              message={history.error.message}
-              retry={() => void history.refetch()}
-            />
-          )}
-          <TerminalLogViewer
-            lines={events.filter((event) => event.type === "log").map(
-              (event) => `[${event.seq}] ${event.payload.message}`,
-            )}
-            statusText={`事件流：${connection}`}
-            isLive={connection === "已连接" || connection === "连接中"}
-            footer={
-              <>
-                {history.hasNextPage && (
-                  <Button
-                    size="sm"
-                    onClick={() => void history.fetchNextPage()}
-                    disabled={history.isFetchingNextPage}
-                  >
-                    加载下一页历史
-                  </Button>
-                )}
-                {history.isSuccess &&
-                  !history.hasNextPage &&
-                  afterSeq === null && (
-                    <Button
-                      variant="primary"
-                      size="sm"
-                      onClick={() => {
-                        setConnection("连接中");
-                        setAfterSeq(historyEvents.at(-1)?.seq ?? 0);
-                      }}
-                    >
-                      <Radio className="h-3.5 w-3.5" aria-hidden="true" />
-                      播放实时日志演示
-                    </Button>
-                  )}
-              </>
-            }
-          />
-        </div>
-
-        {/* Workspace Diff */}
-        <Panel
-          title="工作区改动"
-          subtitle="Unified Diff · 示例补丁"
-          icon={<FileCode2 className="h-4 w-4" />}
-          noPadding
-          headerRight={
-            <div className="flex items-center gap-1.5">
-              {canControl && (
-                <Button size="sm" disabled={advance.isPending}
-                  onClick={() => advance.mutate(task.status === "PAUSED" ? "resume" : "pause")}>
-                  {task.status === "PAUSED" ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
-                  {task.status === "PAUSED" ? "恢复实验" : "暂停实验"}
-                </Button>
-              )}
-              <Button variant="danger" size="sm" disabled title="M1 接入取消">
-                <Square className="h-3 w-3" aria-hidden="true" />
-                取消
-              </Button>
-            </div>
-          }
-        >
-          <div className="p-3">
-            <CodeDiffViewer
-              diff={
-                  '--- a/reproduce.py\n+++ b/reproduce.py\n@@ -1,3 +1,3 @@\n import pandas as pd\n def load_csv(path):\n-    return pd.read_csv(path)\n+    return pd.read_csv(path, dtype={"id": "Int64"})'
-              }
-            />
-          </div>
-          {canControl && task.status === "EXECUTING" && (
-            <div className="border-t border-border p-3">
-              <Button size="sm" disabled={advance.isPending} onClick={() => advance.mutate("complete")}>
-                <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
-                完成演示实验
-              </Button>
-            </div>
-          )}
-        </Panel>
-
-        {/* Resource & Lease Telemetry */}
-        <Panel
-          title="资源与租约"
-          subtitle="M1/M2 接入真实遥测"
-          accentBar
-          icon={<Cpu className="h-4 w-4" />}
-        >
-          <div className="space-y-4">
-            {[
-              { label: "CPU 配额", value: "待接入", pct: 22 },
-              { label: "内存占用", value: "待接入", pct: 30 },
-              { label: "Token 用量", value: "待接入", pct: 28 },
-            ].map((item) => (
-              <div key={item.label} className="space-y-1.5">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="text-[#9CA3B4]">{item.label}</span>
-                  <span className="font-mono text-[11px] text-[#7C859B] tabular-nums">
-                    {item.value}
-                  </span>
-                </div>
-                <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#1B2232]">
-                  <div
-                    className="h-full rounded-full bg-indigo-500/45"
-                    style={{ width: `${item.pct}%` }}
-                  />
-                </div>
-              </div>
-            ))}
-
-            <div className="space-y-2 border-t border-[#1C2230] pt-3 text-xs">
-              <div className="flex items-center justify-between">
-                <span className="text-[#8B94A8]">剩余时限</span>
-                <span className="font-mono text-[#CBD5E1] tabular-nums">—</span>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="inline-flex items-center gap-1.5 text-[#8B94A8]">
-                  <HeartPulse
-                    className="h-3.5 w-3.5 text-emerald-400"
-                    aria-hidden="true"
-                  />
-                  Worker 心跳
-                </span>
-                <span className="rounded-full border border-[#252D40] bg-[#151A26] px-2 py-0.5 text-[10px] text-[#9CA3B4]">
-                  待接入
-                </span>
-              </div>
-            </div>
-          </div>
-        </Panel>
-      </div>
-    </div>
-  );
+  return <ExecutionWorkspace key={task.id} task={task} />;
 }
 
 function Report() {
@@ -1434,8 +1198,8 @@ export function App() {
           <Route index element={<Navigate to="chat" replace />} />
           <Route path="chat" element={<Chat />} />
           <Route path="research" element={<Research />} />
-          <Route path="execution" element={isMock ? <Execution /> : <ContractPending />} />
-          <Route path="report" element={isMock ? <Report /> : <ContractPending />} />
+          <Route path="execution" element={<Execution />} />
+          <Route path="report" element={isMock ? <Report /> : <ReportPending />} />
         </Route>
         <Route
           path="settings"
