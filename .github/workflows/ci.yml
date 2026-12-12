@@ -93,3 +93,5 @@ jobs:
           assert '200' in responses
           assert health().model_dump() == {'status': 'ok'}
           PY
+          uv run --locked python -m unittest discover -s tests -p test_research_outcomes.py
+          uv run --locked python -m unittest discover -s tests -p test_sqlite_storage.py

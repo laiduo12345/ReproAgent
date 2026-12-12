@@ -16,6 +16,7 @@ from reproagent.domain.models import (
 )
 from reproagent.domain.research_events import research_progress
 from reproagent.infrastructure.storage.events import StoredEvent
+from reproagent.domain.research_outcome import ResearchStatus
 
 from .schemas import TaskState
 
@@ -78,6 +79,17 @@ class PlanUpdated(_Envelope):
     payload: VersionPayload
 
 
+class ResearchOutcomePayload(BaseModel):
+    job_id: NonEmptyStr
+    status: ResearchStatus
+
+
+class ResearchOutcomePublished(_Envelope):
+    run_id: None = None
+    type: Literal["research.outcome"]
+    payload: ResearchOutcomePayload
+
+
 class ExecutionStageChanged(_RunEnvelope):
     type: Literal["execution.stage_changed"]
     payload: ExecutionStagePayload
@@ -115,6 +127,7 @@ class TaskEvent(
             | MessageAdded
             | GoalUpdated
             | PlanUpdated
+            | ResearchOutcomePublished
             | ExecutionStageChanged
             | LogEvent
             | ResearchProgress

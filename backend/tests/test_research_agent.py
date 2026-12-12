@@ -44,7 +44,7 @@ class ResearchAgentTests(unittest.IsolatedAsyncioTestCase):
         self.source.search.return_value = []
         draft = await self.agent._research(self.ctx, {}, "pandas read_csv Int64")
         self.assertFalse(draft.candidates)
-        self.assertTrue(draft.questions)
+        self.assertTrue(draft.no_solution)
         self.model.run.assert_not_awaited()
 
     async def test_pandas_research_preserves_evidence_and_publishes_oracle(self):
@@ -110,6 +110,7 @@ class ResearchAgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result.candidates[2].derivation)
         self.assertEqual(result.candidates[2].evidence_ids, ())
         self.assertTrue(any(event.args[0].type == "research_degraded" for event in self.events.await_args_list))
+        self.assertTrue(result.warnings)
 
     async def test_specified_mode_keeps_user_method_even_if_model_proposes_another(self):
         selected = "Use dtype={'id': 'Int64'} exactly."

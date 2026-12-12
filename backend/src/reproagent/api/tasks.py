@@ -15,6 +15,7 @@ from reproagent.application.orchestrator import ReviewContext
 from reproagent.domain.enums import TaskStatus
 from reproagent.domain.models import GoalCardVersion, MessageAttachment, TaskMessage
 from reproagent.domain.ports import RunnerError
+from reproagent.domain.research_outcome import ResearchOutcome
 from reproagent.domain.state_machine import NotFound
 from reproagent.infrastructure.search.importer import UnsupportedSource
 from reproagent.infrastructure.storage.task_queries import TaskOverview
@@ -63,6 +64,7 @@ def _detail(overview: TaskOverview) -> TaskDetail:
         id=task.task_id, title=overview.title, status=task.status, waiting_reason=task.waiting_reason,
         created_at=task.created_at, updated_at=task.updated_at, revision=task.revision,
         goal_version=task.goal_version, package_version=task.package_version, latest_run_id=overview.latest_run_id,
+        research_status=overview.research_status,
     )
 
 
@@ -227,6 +229,11 @@ def confirm_plan(id: str, body: PlanConfirmationRequest, services: Services) -> 
     return ConfirmationResponse(
         task=_detail(services.queries.overview(id)), confirmation=result.approved.confirmation,
     )
+
+
+@router.get("/tasks/{id}/research-outcome", responses={404: NOT_FOUND})
+def get_research_outcome(id: str, services: Services) -> ResearchOutcome | None:
+    return services.queries.research_outcome(id)
 
 
 @router.get("/tasks/{id}/progress", responses={404: NOT_FOUND})

@@ -174,6 +174,8 @@ export const handlers = [
     return goal ? HttpResponse.json(goal) : notFound();
   }),
   confirmRoute("goal"),
+  http.get(`${task}/research-outcome`, ({ params }) =>
+    taskFor(String(params.id)) ? HttpResponse.json(null) : notFound()),
   http.get(`${task}/plan`, ({ params }) => {
     const current = taskFor(String(params.id));
     const plan = current && planFor(current);

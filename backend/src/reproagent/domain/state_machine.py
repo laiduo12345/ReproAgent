@@ -42,6 +42,8 @@ class ConfirmPlan:
 class FinishTask(StrEnum):
     COMPLETE = "complete"
     FAIL = "fail"
+    RESEARCH_FOLLOWUP = "research_followup"
+    RESEARCH_BUDGET = "research_budget"
 
 
 type ReviewDraft = GoalCardVersion | PlanDraft
@@ -109,17 +111,23 @@ def transition(
 
 
 def _finish(task: Task, change: FinishTask, at: datetime) -> Transition:
+    waiting_reason = None
     if change is FinishTask.COMPLETE and task.status is TaskStatus.EXECUTING:
         status = TaskStatus.COMPLETED
     elif change is FinishTask.FAIL and (
         task.status in _M1_ACTIVE_STATUSES or (task.status, task.waiting_reason) in {_GOAL_REVIEW, _PLAN_REVIEW}
     ):
         status = TaskStatus.FAILED
+    elif task.status is TaskStatus.RESEARCHING and change in (FinishTask.RESEARCH_FOLLOWUP, FinishTask.RESEARCH_BUDGET):
+        status = TaskStatus.WAITING_USER
+        waiting_reason = (
+            WaitingReason.BUDGET_EXHAUSTED if change is FinishTask.RESEARCH_BUDGET else WaitingReason.RESEARCH_FOLLOWUP
+        )
     else:
         raise ConfirmationConflict(f"Cannot {change} a task in {task.status}.")
 
     return Transition(task.model_copy(update={
-        "status": status, "waiting_reason": None,
+        "status": status, "waiting_reason": waiting_reason,
         "revision": task.revision + 1, "updated_at": at,
     }))
 

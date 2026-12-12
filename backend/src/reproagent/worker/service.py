@@ -10,16 +10,19 @@ from threading import Event, Thread
 from time import time_ns
 from uuid import uuid4
 
+from pydantic import ValidationError
+
 from reproagent.domain import research_events
 from reproagent.domain.enums import ExecutionStage, RunStatus, TaskStatus
 from reproagent.domain.models import PlanDraft, Task, VersionRef
 from reproagent.domain.ports import RunContext, RunnerError, RunnerEvent
+from reproagent.domain.research_outcome import ResearchOutcome
 from reproagent.domain.state_machine import FinishTask, TransitionError
 from reproagent.infrastructure.storage.events import EventRepository
 from reproagent.infrastructure.storage.jobs import ClaimedJob, JobRepository, LeaseLost
 from reproagent.infrastructure.storage.task_repository import TaskRepository
 
-from .workflow import RunOutput, Workflow
+from .workflow import ResearchWork, RunOutput, Workflow
 
 logger = logging.getLogger(__name__)
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
@@ -99,12 +102,21 @@ class Worker:
             logger.exception("Job %s (%s) failed", job.job_id, job.kind)
             self._finish(job, task, FinishTask.FAIL, error=type(error).__name__)
         else:
-            if isinstance(result, PlanDraft):
-                self._finish(job, task, result)
+            if isinstance(result, ResearchWork):
+                change = result.draft
+                if change is None:
+                    change = (FinishTask.RESEARCH_BUDGET if result.status == "budget_exhausted"
+                              else FinishTask.RESEARCH_FOLLOWUP)
+                try:
+                    self._finish(job, task, change, research=result)
+                except ValidationError:
+                    # The transaction rolled back. Publish a technical failure without the invalid adapter data.
+                    logger.exception("Invalid research output for job %s", job.job_id)
+                    self._finish(job, task, FinishTask.FAIL, error="ValidationError")
             else:
                 self._finish(job, task, FinishTask.COMPLETE, run_output=result)
 
-    async def _dispatch(self, job: ClaimedJob, task: Task) -> PlanDraft | RunOutput:
+    async def _dispatch(self, job: ClaimedJob, task: Task) -> ResearchWork | RunOutput:
         def tool_call_allowed() -> bool:
             try:
                 with self.jobs.active_lease(job) as (db, _):
@@ -167,6 +179,7 @@ class Worker:
     def _finish(
         self, job: ClaimedJob, task: Task, change: PlanDraft | FinishTask,
         *, run_output: RunOutput | None = None, error: str | None = None,
+        research: ResearchWork | None = None,
     ) -> None:
         def effects(db: sqlite3.Connection, now: int) -> None:
             result = self.tasks.commit_transition(
@@ -178,6 +191,25 @@ class Worker:
                 self._append(
                     job, "plan.updated", {"version": result.draft.reference().model_dump()}, db, now,
                 )
+            if job.kind == "research":
+                status = research.status if research else "failed"
+                retry_reason = {
+                    "needs_input": "additional_context", "budget_exhausted": "budget_authorization",
+                    "failed": "technical_error",
+                }.get(status)
+                outcome = ResearchOutcome(
+                    job_id=job.job_id, status=status, created_at=next_task.updated_at,
+                    sources=research.result.evidence if research else (),
+                    questions=research.result.questions if research else (),
+                    warnings=research.result.warnings if research else (),
+                    retry_reason=retry_reason,
+                )
+                db.execute(
+                    "INSERT INTO research_outcomes VALUES (?, ?, ?, ?)",
+                    (job.job_id, job.task_id, next_task.revision, outcome.model_dump_json()),
+                )
+                if status != "reviewable":
+                    self._append(job, "research.outcome", {"job_id": job.job_id, "status": status}, db, now)
             if run_output is not None:
                 self._append(job, "report.ready", {"report": run_output.report.model_dump()}, db, now)
             self._append(job, "task.status_changed", {

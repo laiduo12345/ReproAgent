@@ -5,6 +5,7 @@ from typing import Annotated, Literal, Self
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from reproagent.domain.enums import ExecutionStage, RunStatus, TaskStatus, WaitingReason
+from reproagent.domain.research_outcome import ResearchStatus
 from reproagent.domain.models import (
     ArtifactRef,
     BudgetLimits,
@@ -37,6 +38,7 @@ class TaskSummary(TaskState):
     id: NonEmptyStr
     title: NonEmptyStr
     updated_at: UtcDatetime
+    research_status: ResearchStatus | None = None
 
 
 class TaskDetail(TaskSummary):

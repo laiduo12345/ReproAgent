@@ -1482,6 +1482,136 @@
         "title": "ResearchMode",
         "type": "string"
       },
+      "ResearchOutcome": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "job_id": {
+            "minLength": 1,
+            "title": "Job Id",
+            "type": "string"
+          },
+          "questions": {
+            "default": [],
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "title": "Questions",
+            "type": "array"
+          },
+          "retry_reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "additional_context",
+                  "budget_authorization",
+                  "technical_error"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Retry Reason"
+          },
+          "sources": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/SourceEvidence"
+            },
+            "title": "Sources",
+            "type": "array"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ResearchStatus"
+          },
+          "warnings": {
+            "default": [],
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "title": "Warnings",
+            "type": "array"
+          }
+        },
+        "required": [
+          "job_id",
+          "status",
+          "created_at"
+        ],
+        "title": "ResearchOutcome",
+        "type": "object"
+      },
+      "ResearchOutcomePayload": {
+        "properties": {
+          "job_id": {
+            "minLength": 1,
+            "title": "Job Id",
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ResearchStatus"
+          }
+        },
+        "required": [
+          "job_id",
+          "status"
+        ],
+        "title": "ResearchOutcomePayload",
+        "type": "object"
+      },
+      "ResearchOutcomePublished": {
+        "properties": {
+          "event_id": {
+            "minLength": 1,
+            "title": "Event Id",
+            "type": "string"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/ResearchOutcomePayload"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "null"
+          },
+          "seq": {
+            "exclusiveMinimum": 0.0,
+            "title": "Seq",
+            "type": "integer"
+          },
+          "task_id": {
+            "minLength": 1,
+            "title": "Task Id",
+            "type": "string"
+          },
+          "timestamp": {
+            "format": "date-time",
+            "title": "Timestamp",
+            "type": "string"
+          },
+          "type": {
+            "const": "research.outcome",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "event_id",
+          "seq",
+          "task_id",
+          "timestamp",
+          "type",
+          "payload"
+        ],
+        "title": "ResearchOutcomePublished",
+        "type": "object"
+      },
       "ResearchProgress": {
         "properties": {
           "event_id": {
@@ -1605,6 +1735,16 @@
         ],
         "title": "ResearchProgressPayload",
         "type": "object"
+      },
+      "ResearchStatus": {
+        "enum": [
+          "reviewable",
+          "not_found",
+          "needs_input",
+          "budget_exhausted",
+          "failed"
+        ],
+        "type": "string"
       },
       "RunProgress": {
         "properties": {
@@ -1784,6 +1924,16 @@
               }
             ]
           },
+          "research_status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResearchStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "revision": {
             "minimum": 0.0,
             "title": "Revision",
@@ -1834,6 +1984,7 @@
             "message.added": "#/components/schemas/MessageAdded",
             "plan.updated": "#/components/schemas/PlanUpdated",
             "report.ready": "#/components/schemas/ReportReady",
+            "research.outcome": "#/components/schemas/ResearchOutcomePublished",
             "research.progress": "#/components/schemas/ResearchProgress",
             "task.status_changed": "#/components/schemas/TaskStatusChanged"
           },
@@ -1851,6 +2002,9 @@
           },
           {
             "$ref": "#/components/schemas/PlanUpdated"
+          },
+          {
+            "$ref": "#/components/schemas/ResearchOutcomePublished"
           },
           {
             "$ref": "#/components/schemas/ExecutionStageChanged"
@@ -2024,6 +2178,16 @@
             "minLength": 1,
             "title": "Id",
             "type": "string"
+          },
+          "research_status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResearchStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "status": {
             "$ref": "#/components/schemas/TaskStatus"
@@ -2289,7 +2453,8 @@
           "confirm_package",
           "budget_exhausted",
           "plan_change",
-          "recovery_uncertain"
+          "recovery_uncertain",
+          "research_followup"
         ],
         "title": "WaitingReason",
         "type": "string"
@@ -3470,6 +3635,66 @@
           }
         },
         "summary": "Get Progress",
+        "tags": [
+          "Task lifecycle"
+        ]
+      }
+    },
+    "/api/tasks/{id}/research-outcome": {
+      "get": {
+        "operationId": "get_research_outcome_api_tasks__id__research_outcome_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ResearchOutcome"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Response Get Research Outcome Api Tasks  Id  Research Outcome Get"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Task or requested resource not found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Research Outcome",
         "tags": [
           "Task lifecycle"
         ]

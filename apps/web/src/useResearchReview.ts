@@ -93,6 +93,12 @@ export function useResearchReview(task: Schema["TaskDetail"]) {
     queryFn: () => optionalResource(api.goal(id)),
     retry: false,
   });
+  const outcome = useQuery({
+    queryKey: ["research-outcome", id, task.revision],
+    enabled: Boolean(task.research_status) && !researching,
+    queryFn: () => api.researchOutcome(id),
+    retry: false,
+  });
 
   const draft = plan.data;
   const card = goal.data;
@@ -122,6 +128,7 @@ export function useResearchReview(task: Schema["TaskDetail"]) {
       refreshTask(),
       client.invalidateQueries({ queryKey: ["plan", id] }),
       client.invalidateQueries({ queryKey: ["goal", id] }),
+      client.invalidateQueries({ queryKey: ["research-outcome", id] }),
     ]);
   const confirmation = useMutation({
     retry: false,
@@ -181,6 +188,7 @@ export function useResearchReview(task: Schema["TaskDetail"]) {
     researching,
     pendingReview,
     plan,
+    outcome,
     goal,
     matchingGoal,
     reviewKey,
