@@ -1,0 +1,398 @@
+// @vitest-environment jsdom
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
+import { http, HttpResponse } from "msw";
+import { setupServer } from "msw/node";
+import { App } from "./App";
+import { useWorkspace } from "./store";
+import type { Schema } from "./api/contracts";
+import { sampleGoal, samplePlan } from "./mocks/pandas";
+
+let task: Schema["TaskDetail"];
+let plan: Schema["PlanDraft"] | null;
+let goal: Schema["GoalCardVersion"];
+let sent: Schema["PlanConfirmationRequest"][];
+let width: number;
+const server = setupServer(
+  http.get("*/api/health", () => HttpResponse.json({ status: "ok" })),
+  http.get("*/api/tasks", () => HttpResponse.json([task])),
+  http.get("*/api/tasks/review-18/messages", () => HttpResponse.json([])),
+  http.get("*/api/tasks/review-18", () => HttpResponse.json(task)),
+  http.get("*/api/tasks/review-18/plan", () =>
+    plan ? HttpResponse.json(plan) : new HttpResponse(null, { status: 404 }),
+  ),
+  http.get("*/api/tasks/review-18/goal", () => HttpResponse.json(goal)),
+  http.post("*/api/tasks/review-18/plan/confirm", async ({ request }) => {
+    sent.push((await request.json()) as Schema["PlanConfirmationRequest"]);
+    task = {
+      ...task,
+      status: "EXECUTING",
+      waiting_reason: null,
+      revision: 5,
+      latest_run_id: "run-18",
+      package_version: { ...plan!.reference, content_hash: "c".repeat(64) },
+    };
+    return HttpResponse.json({ task });
+  }),
+);
+beforeAll(() => {
+  server.listen({ onUnhandledFrame: "error" });
+  vi.stubGlobal(
+    "EventSource",
+    class {
+      close() {}
+    },
+  );
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(private notify: (entries: { contentRect: { width: number } }[]) => void) {}
+      observe() {
+        this.notify([{ contentRect: { width } }]);
+      }
+      disconnect() {}
+    },
+  );
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) =>
+    setTimeout(() => callback(0), 0),
+  );
+  const fetch = globalThis.fetch;
+  vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) =>
+    fetch(typeof input === "string" ? new URL(input, "http://localhost").href : input, init),
+  );
+});
+beforeEach(() => {
+  width = 960;
+  useWorkspace.setState({ planPanelOpen: true });
+  Element.prototype.scrollIntoView = vi.fn();
+  task = {
+    id: "review-18",
+    title: "CSV 审阅",
+    status: "WAITING_USER",
+    waiting_reason: "confirm_package",
+    revision: 4,
+    created_at: "2026-12-12T01:00:00Z",
+    updated_at: "2026-12-12T01:00:00Z",
+  };
+  plan = samplePlan(task.id);
+  task.goal_version = plan.goal_version;
+  goal = sampleGoal(task.id);
+  sent = [];
+});
+afterEach(() => {
+  cleanup();
+  server.resetHandlers();
+});
+afterAll(() => {
+  server.close();
+  vi.unstubAllGlobals();
+});
+function Location() {
+  const navigate = useNavigate();
+  return (
+    <>
+      <output data-testid="path">{useLocation().pathname}</output>
+      <button onClick={() => navigate("/tasks/other/research")}>切换任务</button>
+    </>
+  );
+}
+
+function mount(stage = "research") {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={["/tasks/review-18/" + stage]}>
+        <App />
+        <Location />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  return client;
+}
+
+const button = () => screen.getByRole<HTMLButtonElement>("button", { name: "冻结资料包并执行" });
+const boxes = () => screen.findAllByRole<HTMLInputElement>("checkbox");
+const click = (name: string | RegExp) => userEvent.click(screen.getByRole("button", { name }));
+
+it("opens real research from chat and submits the displayed version once in draft order", async () => {
+  mount("chat");
+  await userEvent.click(await screen.findByRole("link", { name: "查看研究阶段" }));
+  const [first, second] = await boxes();
+  expect(first.checked || second.checked).toBe(false);
+  expect(button().disabled).toBe(true);
+  await userEvent.click(second);
+  await userEvent.click(first);
+  expect(screen.getByText("已选 2 / 2 项")).toBeTruthy();
+  await userEvent.click(button());
+  await waitFor(() =>
+    expect(screen.getByTestId("path").textContent).toBe("/tasks/review-18/execution"),
+  );
+  expect(sent).toEqual([
+    {
+      reviewed: plan!.reference,
+      expected_revision: 4,
+      selected_candidate_ids: plan!.candidates.map((item) => item.candidate_id),
+    },
+  ]);
+});
+
+it("keeps instructions as prose and renders indexed assignments and fenced snippets as code", async () => {
+  const assignment = plan!.candidates[1].steps[0];
+  plan!.candidates[1].steps = ["检查缺失值位置。", assignment, "```python\nprint(df.dtypes)\n```"];
+  mount();
+  await boxes();
+  expect(screen.getByText("检查缺失值位置。").closest("pre")).toBeNull();
+  expect(screen.getByText(assignment).closest("pre")).toBeTruthy();
+  expect(screen.getByText("print(df.dtypes)").closest("pre")).toBeTruthy();
+});
+
+it("distinguishes citations and derivation, and preserves selection while following evidence", async () => {
+  goal.research_mode = "specified";
+  goal.specified_solution = "使用可空整数";
+  plan!.candidates[0].derivation = "由预期的列类型推导";
+  plan!.source_evidence[0].source_url = "javascript:alert(1)";
+  plan!.source_evidence[0].excerpt = "<script>untrusted</script>";
+  mount();
+  const [first, second] = await boxes();
+  expect(screen.getByText("验证指定方案")).toBeTruthy();
+  expect(screen.getByText("使用可空整数")).toBeTruthy();
+  expect(screen.getAllByText("Agent 推导")).toHaveLength(2);
+  await userEvent.click(second);
+  await click("dtype");
+  expect(screen.getByText("<script>untrusted</script>")).toBeTruthy();
+  expect(screen.queryByRole("link", { name: /javascript/ })).toBeNull();
+  await click(/全部来源/);
+  await userEvent.click(screen.getAllByRole("button", { name: /定位到/ })[1]);
+  await waitFor(() => expect(document.activeElement?.id).toBe("candidate-read-int64"));
+  expect(first.checked).toBe(false);
+  expect(second.checked).toBe(true);
+  expect(screen.getByRole("link", { name: /integer_na/ })).toBeTruthy();
+  await userEvent.click(screen.getAllByText("推导依据")[0]);
+  expect(screen.getByText("由预期的列类型推导")).toBeTruthy();
+  await click(/移除读取后/);
+  expect(button().disabled).toBe(true);
+});
+
+it("locates shared evidence in the wide source column without selecting either solution", async () => {
+  width = 1200;
+  plan!.candidates[1].evidence_ids = ["pandas-read-csv"];
+  mount();
+  const checkboxes = await boxes();
+  await userEvent.click(screen.getAllByRole("button", { name: "dtype" })[0]);
+  const source = document.getElementById("source-pandas-read-csv")!;
+  await waitFor(() => expect(document.activeElement).toBe(source));
+  expect(source.getAttribute("aria-current")).toBe("true");
+  await click(/定位到「读取后/);
+  await waitFor(() => expect(document.activeElement?.id).toBe("candidate-convert-int64"));
+  expect(checkboxes.every((box) => !box.checked)).toBe(true);
+});
+
+it("returns keyboard focus and preserves decisions on compact screens", async () => {
+  width = 390;
+  mount();
+  const [first] = await boxes();
+  await userEvent.click(first);
+  await click("审阅资料包");
+  expect(screen.getByRole("button", { name: "返回方案" })).toBe(document.activeElement);
+  expect(button().disabled).toBe(false);
+  await userEvent.keyboard("{Escape}");
+  await waitFor(() => expect(document.activeElement?.id).toBe("open-plan-panel"));
+  expect(first.checked).toBe(true);
+});
+
+it.each(["CREATED", "WAITING_USER"] as const)(
+  "links back to chat before confirmation in %s",
+  async (status) => {
+    task = {
+      ...task,
+      status,
+      goal_version: null,
+      waiting_reason: status === "CREATED" ? null : "confirm_goal",
+    };
+    mount();
+    expect(
+      (await screen.findByRole("link", { name: "返回对话审阅目标" })).getAttribute("href"),
+    ).toBe("/tasks/review-18/chat");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("checkbox")).toBeNull();
+  },
+);
+
+it("starts reading the plan when the shared task moves out of research", async () => {
+  const ready = task;
+  task = { ...task, status: "RESEARCHING", waiting_reason: null, revision: 3 };
+  let reads = 0;
+  server.use(
+    http.get("*/api/tasks/review-18/plan", () => {
+      reads++;
+      return task.status === "RESEARCHING"
+        ? new HttpResponse(null, { status: 404 })
+        : HttpResponse.json(plan);
+    }),
+  );
+  const client = mount();
+  await screen.findByText(/正在研究/);
+  expect(reads).toBe(0);
+  task = ready;
+  await client.invalidateQueries({ queryKey: ["task", task.id] });
+  expect(await boxes()).toHaveLength(2);
+  expect(reads).toBe(1);
+});
+
+it("keeps a missing draft, failed task, and transport error distinct", async () => {
+  plan = null;
+  mount();
+  await screen.findByText("任务已进入确认阶段，但未能读取方案");
+  task = { ...task, status: "FAILED", waiting_reason: null };
+  await click("刷新研究结果");
+  await screen.findByText("任务失败，未取得研究草稿");
+  server.use(
+    http.get("*/api/tasks/review-18/plan", () =>
+      HttpResponse.json({ detail: { message: "无法读取研究结果" } }, { status: 500 }),
+    ),
+  );
+  await click("刷新研究结果");
+  await screen.findByText("无法读取研究结果");
+  expect(screen.queryByRole("checkbox")).toBeNull();
+});
+
+it("requires an explicit choice even with a single candidate and no external evidence", async () => {
+  plan!.candidates = [plan!.candidates[1]];
+  plan!.source_evidence = [];
+  mount();
+  const [only] = await boxes();
+  expect(only.checked).toBe(false);
+  expect(screen.queryByText(/可多选/)).toBeNull();
+  expect(screen.queryByRole("button", { name: /全部来源/ })).toBeNull();
+  expect(button().disabled).toBe(true);
+  only.focus();
+  await userEvent.keyboard(" ");
+  expect(button().disabled).toBe(false);
+});
+
+it("does not offer execution for empty candidates", async () => {
+  plan!.candidates = [];
+  plan!.source_evidence = [];
+  mount();
+  await screen.findByText("未找到可用方案（Not found）");
+  expect(screen.queryByRole("checkbox")).toBeNull();
+  expect(button().disabled).toBe(true);
+});
+
+it.each(["goal", "task"])("makes a mismatched %s reference read-only", async (mismatch) => {
+  if (mismatch === "goal") goal.version++;
+  else task.goal_version = { ...task.goal_version!, content_hash: "e".repeat(64) };
+  mount();
+  await screen.findByText(/无法核对目标版本/);
+  expect(screen.queryByRole("checkbox")).toBeNull();
+  expect(screen.queryByText("冻结资料包并执行")).toBeNull();
+  expect(sent).toHaveLength(0);
+});
+
+it("discards prior decisions even if a mismatched goal is restored", async () => {
+  const client = mount();
+  await userEvent.click((await boxes())[0]);
+  goal.version++;
+  await client.invalidateQueries({ queryKey: ["goal", task.id] });
+  await screen.findByText(/无法核对目标版本/);
+  goal.version--;
+  await client.invalidateQueries({ queryKey: ["goal", task.id] });
+  expect((await boxes()).every((box) => !box.checked)).toBe(true);
+  expect(button().disabled).toBe(true);
+});
+
+it("clears checks when the draft hash changes at the same version", async () => {
+  const client = mount();
+  await userEvent.click((await boxes())[0]);
+  plan!.reference.content_hash = "d".repeat(64);
+  await client.invalidateQueries({ queryKey: ["plan", task.id] });
+  await screen.findByText("已选 0 / 2 项");
+  expect(button().disabled).toBe(true);
+});
+
+it("reloads after conflict and asks for a new explicit decision without retrying", async () => {
+  server.use(
+    http.post("*/api/tasks/review-18/plan/confirm", async ({ request }) => {
+      sent.push((await request.json()) as Schema["PlanConfirmationRequest"]);
+      task.revision++;
+      plan!.reference = { ...plan!.reference, version: 2, content_hash: "d".repeat(64) };
+      return HttpResponse.json({ detail: { message: "stale_confirmation" } }, { status: 409 });
+    }),
+  );
+  mount();
+  await userEvent.click((await boxes())[0]);
+  await userEvent.click(button());
+  await screen.findByText(/请重新审阅当前版本/);
+  expect(screen.getByText("v2 · 草稿")).toBeTruthy();
+  expect(screen.getByText("已选 0 / 2 项")).toBeTruthy();
+  expect(button().disabled).toBe(true);
+  expect(sent).toHaveLength(1);
+});
+
+it.each([true, false])(
+  "does not reconstruct frozen selections, draft available %s",
+  async (available) => {
+    task = {
+      ...task,
+      status: "EXECUTING",
+      waiting_reason: null,
+      latest_run_id: "r1",
+      package_version: { ...plan!.reference, content_hash: "e".repeat(64) },
+    };
+    if (!available) plan = null;
+    mount();
+    await screen.findByText("资料包 v1 · 已冻结");
+    if (available) await screen.findByText(plan!.candidates[0].title);
+    expect(screen.getByRole("link", { name: "查看执行阶段" }).getAttribute("href")).toBe(
+      "/tasks/review-18/execution",
+    );
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(screen.queryByText("冻结资料包并执行")).toBeNull();
+  },
+);
+
+it("isolates another task from a late confirmation response", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const other = {
+    ...task,
+    id: "other",
+    title: "另一个任务",
+    goal_version: samplePlan("other").goal_version,
+  };
+  server.use(
+    http.get("*/api/tasks/other", () => HttpResponse.json(other)),
+    http.get("*/api/tasks/other/goal", () => HttpResponse.json(sampleGoal("other"))),
+    http.get("*/api/tasks/other/plan", () => HttpResponse.json(samplePlan("other"))),
+    http.post("*/api/tasks/review-18/plan/confirm", async () => {
+      await gate;
+      task = {
+        ...task,
+        status: "EXECUTING",
+        revision: 5,
+        waiting_reason: null,
+        latest_run_id: "r1",
+        package_version: plan!.reference,
+      };
+      return HttpResponse.json({ task });
+    }),
+  );
+  const client = mount();
+  await userEvent.click((await boxes())[0]);
+  await userEvent.click(button());
+  await waitFor(() => expect(client.isMutating()).toBe(1));
+  await click("切换任务");
+  await screen.findByRole("heading", { name: "另一个任务" });
+  expect((await boxes()).every((b) => !b.checked)).toBe(true);
+  release();
+  await waitFor(() => expect(client.isMutating()).toBe(0));
+  expect(client.getQueryData(["task", task.id])).toMatchObject({ status: "EXECUTING" });
+  expect(screen.getByTestId("path").textContent).toBe("/tasks/other/research");
+});

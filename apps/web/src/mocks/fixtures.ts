@@ -69,6 +69,12 @@ for (const [index, [title, status, waiting_reason]] of samples.entries()) {
   const task = makeTask({
     id, title, status, waiting_reason, revision: 0, created_at: createdAt, updated_at: createdAt,
   });
+  if (status === "RESEARCHING" || waiting_reason === "confirm_package" || status === "EXECUTING" || status === "COMPLETED") {
+    task.detail.goal_version = sampleVersion(id, "goal");
+  }
+  if (status === "EXECUTING" || status === "COMPLETED") {
+    task.detail.package_version = sampleVersion(id, "package");
+  }
   tasks.set(id, task);
 }
 seedMessages(tasks.get(demoFlowId)!);
