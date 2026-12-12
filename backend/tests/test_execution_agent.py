@@ -1,0 +1,105 @@
+import json
+import unittest
+from hashlib import sha256
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import AsyncMock
+
+from test_domain_contracts import make_package
+from reproagent.application.agents.context import ContextBuilder
+from reproagent.application.agents.execution import ExecutionAgent
+from reproagent.domain.enums import RunStatus
+from reproagent.domain.models import ArtifactRef, ExecutionScope, SolutionAttempt
+from reproagent.domain.ports import ArtifactStore, CommandOutput, CommandResult, RunContext, SandboxProvider
+from reproagent.infrastructure.agent.adapters import AgentBackendAdapter, AgentTurn
+from reproagent.infrastructure.storage import LocalArtifactStore, migrate
+
+PATCH = (
+    "diff --git a/src/case.py b/src/case.py\n--- a/src/case.py\n+++ b/src/case.py\n"
+    "@@ -1 +1 @@\n-pass\n+print(1)\n"
+)
+
+
+class ExecutionAgentTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.mock_model = AsyncMock(spec=AgentBackendAdapter)
+        self.sandbox = AsyncMock(spec=SandboxProvider)
+        self.store = AsyncMock(spec=ArtifactStore)
+        self.ctx = RunContext(task_id="task-1", run_id="run", emit_event=AsyncMock())
+        self.package = make_package()
+        self.attempt = SolutionAttempt(
+            attempt_id="attempt", run_id="run", sandbox_id="sandbox", candidate_id="a",
+            baseline_id="base", status=RunStatus.RUNNING,
+        )
+        self.sandbox.list_files.return_value = ("src/case.py", "tests/check.py")
+        self.sandbox.read_file.return_value = b"pass"
+        self.sandbox.export_diff.return_value = PATCH.encode()
+        self.sandbox.snapshot.return_value = "snapshot-1"
+        self.sandbox.exec_cmd.return_value = CommandResult(
+            exit_code=0, elapsed_ms=4, stdout=b"ok", stderr=b"",
+        )
+        self.published: list[tuple[bytes, str]] = []
+        self.store.publish.side_effect = self.publish
+
+    async def publish(self, data, *, media_type):
+        body = b"".join([chunk async for chunk in data])
+        self.published.append((body, media_type))
+        return ArtifactRef(
+            artifact_id=f"artifact-{len(self.published)}", sha256=sha256(body).hexdigest(), size_bytes=len(body),
+        )
+
+    async def test_valid_repair_returns_patch_and_snapshot(self):
+        self.mock_model.run.return_value = AgentTurn(json.dumps({"patch": PATCH}))
+        agent = ExecutionAgent(self.mock_model, self.sandbox, self.store, checks=(("python", "check.py"),))
+        outcome = await agent.run_attempt(self.ctx, self.package, self.attempt)
+        self.assertIsNone(outcome.blocker)
+        self.assertEqual(outcome.attempt.status, RunStatus.FINISHED)
+        self.assertEqual(outcome.attempt.snapshot_id, "snapshot-1")
+        self.sandbox.apply_patch.assert_awaited_once_with("sandbox", PATCH.encode())
+        self.sandbox.read_file.assert_awaited_once_with("sandbox", "src/case.py", start=0, stop=8192)
+        self.assertEqual(self.published, [(PATCH.encode(), "text/x-diff")])
+
+    async def test_oracle_patch_is_blocked_even_if_model_requests_it(self):
+        self.mock_model.run.return_value = AgentTurn(json.dumps({
+            "patch": PATCH.replace("src/case.py", "tests/check.py"),
+        }))
+        agent = ExecutionAgent(self.mock_model, self.sandbox, self.store)
+        package = make_package(execution_scope=ExecutionScope(writable_paths=(".",)))
+        outcome = await agent.run_attempt(self.ctx, package, self.attempt)
+        self.assertEqual(outcome.attempt.status, RunStatus.FAILED)
+        self.assertIsNotNone(outcome.blocker)
+        self.sandbox.apply_patch.assert_not_awaited()
+        self.sandbox.snapshot.assert_not_awaited()
+
+    async def test_long_context_retains_head_tail_and_full_artifact(self):
+        output = b"head-" + b"middle" * 200 + b"-tail"
+        compact = await ContextBuilder(self.store, threshold=32).retain(output)
+        self.assertTrue(compact.text.startswith("head-"))
+        self.assertTrue(compact.text.endswith("-tail"))
+        self.assertIn("artifact_id=artifact-1", compact.text)
+        self.assertEqual(self.published, [(output, "text/plain")])
+
+    async def test_streamed_command_output_is_published_before_preview_truncation(self):
+        self.mock_model.run.return_value = AgentTurn(json.dumps({"patch": PATCH}))
+        full_log = b"head" + b"x" * 10_000 + b"tail"
+
+        async def run(*args, on_output, **kwargs):
+            await on_output(CommandOutput(stream="stdout", data=full_log))
+            return CommandResult(exit_code=0, elapsed_ms=1, stdout=b"preview", stderr=b"", truncated=True)
+
+        self.sandbox.exec_cmd.side_effect = run
+        with TemporaryDirectory() as temporary:
+            database = Path(temporary) / "runtime.sqlite3"
+            migrate(database)
+            store = LocalArtifactStore(database)
+            agent = ExecutionAgent(self.mock_model, self.sandbox, store, checks=(("python", "check.py"),))
+            result = await agent.run_attempt(self.ctx, self.package, self.attempt)
+
+            self.assertEqual(result.attempt.status, RunStatus.FINISHED)
+            log, = result.attempt.artifacts
+            for ref, expected in ((log, full_log), (result.attempt.patch, PATCH.encode())):
+                self.assertEqual(await store.verify_integrity(ref.artifact_id), ref)
+                self.assertEqual(
+                    await store.read_slice(ref.artifact_id, start=0, stop=ref.size_bytes, unit="byte"),
+                    expected,
+                )

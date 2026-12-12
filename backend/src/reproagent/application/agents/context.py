@@ -1,0 +1,50 @@
+from dataclasses import dataclass
+from io import BytesIO
+from typing import BinaryIO
+
+from reproagent.domain.models import ArtifactRef
+from reproagent.domain.ports import ArtifactStore
+
+
+@dataclass(frozen=True, slots=True)
+class ContextOutput:
+    text: str
+    artifact: ArtifactRef | None = None
+
+
+class ContextBuilder:
+    def __init__(self, artifacts: ArtifactStore, *, threshold: int = 8_192) -> None:
+        if threshold < 16:
+            raise ValueError("Context threshold must be at least 16 bytes")
+        self._artifacts = artifacts
+        self._threshold = threshold
+
+    async def retain(
+        self, data: bytes, *, media_type: str = "text/plain", always_publish: bool = False,
+    ) -> ContextOutput:
+        return await self.retain_stream(
+            BytesIO(data), media_type=media_type, always_publish=always_publish,
+        )
+
+    async def retain_stream(
+        self, stream: BinaryIO, *, media_type: str = "text/plain", always_publish: bool = False,
+    ) -> ContextOutput:
+        stream.seek(0, 2)
+        length = stream.tell()
+        stream.seek(0)
+        if length <= self._threshold and not always_publish:
+            return ContextOutput(stream.read().decode(errors="replace"))
+
+        async def chunks():
+            while chunk := stream.read(65_536):
+                yield chunk
+
+        artifact = await self._artifacts.publish(chunks(), media_type=media_type)
+        stream.seek(0)
+        if length <= self._threshold:
+            return ContextOutput(stream.read().decode(errors="replace"), artifact)
+        size = self._threshold // 2
+        head = stream.read(size).decode(errors="replace")
+        stream.seek(-size, 2)
+        tail = stream.read(size).decode(errors="replace")
+        return ContextOutput(f"{head}\n[… artifact_id={artifact.artifact_id} …]\n{tail}", artifact)
