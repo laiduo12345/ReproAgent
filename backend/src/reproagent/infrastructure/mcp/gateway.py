@@ -1,5 +1,6 @@
 import re
 from dataclasses import dataclass
+from pathlib import PurePosixPath
 from typing import Literal
 
 from fastmcp.exceptions import ToolError
@@ -8,6 +9,7 @@ from pydantic import TypeAdapter, ValidationError
 
 from reproagent.domain.models import ExecutionScope, WorkspacePath
 from reproagent.domain.ports import RunContext, RunnerEvent
+from reproagent.infrastructure.search.public import is_public_documentation_url
 
 Role = Literal["research", "execution"]
 _ROLE_TOOLS = {
@@ -16,6 +18,11 @@ _ROLE_TOOLS = {
 }
 _PATH = TypeAdapter(WorkspacePath)
 _PROTECTED_ROOTS = (".git", "tests", "oracle")
+_PRIVILEGED_OR_SHELL = frozenset({
+    "sudo", "su", "doas", "sh", "bash", "dash", "zsh", "fish", "cmd", "powershell", "pwsh",
+    "rm", "rmdir", "unlink", "chmod", "chown", "env", "printenv", "set", "curl", "wget", "ssh",
+    "scp", "docker", "podman",
+})
 _PATCH_HEADER = re.compile(r"diff --git a/([^\s]+) b/([^\s]+)")
 _PATCH_TARGET = re.compile(r"(---|\+\+\+) ((?:[ab]/[^\s]+)|/dev/null)")
 
@@ -30,7 +37,10 @@ class PolicyGuard:
     def authorize(self, tool: str, arguments: dict) -> None:
         if tool not in _ROLE_TOOLS[self.role]:
             raise ToolError("Tool is unavailable for this role")
-        if tool in {"read_file", "write_file", "list_files"}:
+        if tool == "fetch_public":
+            if not is_public_documentation_url(arguments.get("url")):
+                raise ToolError("URL is outside the public documentation allowlist")
+        elif tool in {"read_file", "write_file", "list_files"}:
             path = self._path(arguments.get("path", "." if tool == "list_files" else None))
             if tool == "write_file":
                 self._writable(path)
@@ -38,10 +48,17 @@ class PolicyGuard:
             cwd = self._path(arguments.get("cwd", "."))
             argv = arguments.get("argv")
             if (
-                not isinstance(argv, list) or not all(isinstance(arg, str) for arg in argv)
+                not isinstance(argv, list) or not argv or not all(isinstance(arg, str) for arg in argv)
                 or (cwd, tuple(argv)) not in self.approved_commands
             ):
                 raise ToolError("Command is outside the host-approved command list")
+            executable = PurePosixPath(argv[0].replace("\\", "/")).name
+            program = executable.casefold().removesuffix(".exe")
+            if program in _PRIVILEGED_OR_SHELL or (
+                program.startswith(("python", "pypy"))
+                and any(arg.startswith("-c") for arg in argv[1:])
+            ):
+                raise ToolError("Command form is forbidden for execution tools")
         elif tool == "apply_patch":
             self._patch_paths(arguments.get("patch"))
 
@@ -97,6 +114,9 @@ class ToolGateway(Middleware):
         label = tool if tool in _ROLE_TOOLS[self.guard.role] else "unknown"
         status = "denied"
         try:
+            active = self.context.tool_call_allowed
+            if active is not None and not active():
+                raise ToolError("Task or job lease no longer authorizes tool calls")
             self.guard.authorize(tool, context.message.arguments or {})
             status = "failed"
             result = await call_next(context)
