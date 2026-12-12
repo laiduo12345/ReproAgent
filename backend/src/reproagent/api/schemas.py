@@ -141,7 +141,7 @@ class ReportResponse(BaseModel):
 class ApiErrorDetail(BaseModel):
     code: Literal[
         "not_found", "stale_confirmation", "confirmation_conflict", "invalid_cursor",
-        "attachment_too_large", "unsupported_url", "import_failed",
+        "attachment_too_large", "unsupported_url", "import_failed", "adapter_unavailable",
     ]
     message: NonEmptyStr
 

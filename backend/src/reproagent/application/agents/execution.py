@@ -8,10 +8,12 @@ from fastmcp import Client
 from fastmcp.exceptions import ToolError
 from pydantic import BaseModel, Field, ValidationError
 
+from reproagent.application.verification.oracle import MANIFEST, OracleFreezer
+
 from reproagent.domain.enums import RunStatus
 from reproagent.domain.models import ArtifactRef, IssuePackageVersion, SolutionAttempt
 from reproagent.domain.ports import (
-    ArtifactStore, CommandOutput, ExecutionBlocker, ExecutionOutcome, RunContext, RunnerError,
+    ArtifactIntegrityError, ArtifactNotFound, ArtifactStore, CommandOutput, ExecutionBlocker, ExecutionOutcome, RunContext, RunnerError,
     RunnerEvent, SandboxError, SandboxProvider,
 )
 from reproagent.infrastructure.agent.adapters import AgentBackendAdapter, AgentBackendError
@@ -37,6 +39,7 @@ class ExecutionAgent:
         self._backend = backend
         self._provider = provider
         self._context = ContextBuilder(artifacts)
+        self._oracle = OracleFreezer(provider, artifacts)
         self._checks = tuple(checks)
         self._max_rounds = max_rounds
 
@@ -50,15 +53,21 @@ class ExecutionAgent:
             or candidate is None
         ):
             raise RunnerError("Attempt does not belong to the approved run and candidate")
-        protected = tuple(item.path for item in package.verification_oracle.files) + (".git",)
-        guard = PolicyGuard(
-            "execution", scope=package.execution_scope, protected_paths=protected,
-            approved_commands=frozenset((".", command) for command in self._checks),
-        )
-        gateway = ToolGateway(context, guard)
         artifacts = list(attempt.artifacts)
         try:
             async with asyncio.timeout(package.budget.max_execution_ms / 1000):
+                files = package.verification_oracle.files
+                inputs = ()
+                if any(file.path == MANIFEST for file in files):
+                    inputs = (await self._oracle.freeze(package)).inputs
+                # Workspace copies may be patched only inside the approved execution scope.
+                # The Oracle code and its mounted bytes are protected separately.
+                protected = tuple(file.path for file in files if file not in inputs) + (".git",)
+                guard = PolicyGuard(
+                    "execution", scope=package.execution_scope, protected_paths=protected,
+                    approved_commands=frozenset((".", command) for command in self._checks),
+                )
+                gateway = ToolGateway(context, guard)
                 with SpooledTemporaryFile(max_size=65_536) as transcript:
                     return await self._repair(
                         context, package, attempt, candidate.model_dump(mode="json"), guard,
@@ -66,7 +75,7 @@ class ExecutionAgent:
                     )
         except TimeoutError:
             return self._blocked(attempt, artifacts, "Repair exceeded its execution time budget")
-        except (SandboxError, ToolError, AgentBackendError, ValidationError):
+        except (SandboxError, ToolError, AgentBackendError, ValidationError, ArtifactIntegrityError, ArtifactNotFound):
             return self._blocked(attempt, artifacts, "Sandbox or model rejected the repair step")
 
     async def _repair(

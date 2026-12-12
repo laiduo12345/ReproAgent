@@ -311,7 +311,7 @@ export interface components {
              * Code
              * @enum {string}
              */
-            code: "not_found" | "stale_confirmation" | "confirmation_conflict" | "invalid_cursor" | "attachment_too_large" | "unsupported_url" | "import_failed";
+            code: "not_found" | "stale_confirmation" | "confirmation_conflict" | "invalid_cursor" | "attachment_too_large" | "unsupported_url" | "import_failed" | "adapter_unavailable";
             /** Message */
             message: string;
         };
@@ -1156,6 +1156,15 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            /** @description The clarification adapter could not respond */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
         };
     };
     get_task_api_tasks__id__get: {
@@ -1336,6 +1345,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description The clarification adapter could not respond */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
                 };
             };
         };
@@ -1652,6 +1670,15 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
+            /** @description The clarification adapter could not respond */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
         };
     };
     list_messages_api_tasks__id__messages_get: {
@@ -1743,6 +1770,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description The clarification adapter could not respond */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
                 };
             };
         };

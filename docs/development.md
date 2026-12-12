@@ -4,12 +4,12 @@
 
 ## 本地启动
 
-在第一个终端从仓库根目录启动 API。
+在第一个终端从仓库根目录启动离线 API。这种方式可在 Windows 上验证持久化、澄清与方案流程，无需模型或 Docker。
 
 ```sh
 cd backend
 uv sync --locked
-uv run --locked uvicorn reproagent.api.main:app --reload --port 8010
+REPROAGENT_API_MODE=stub uv run --locked uvicorn reproagent.api.main:app --reload --port 8010
 ```
 
 在第二个终端从仓库根目录启动 Web 工作台。
@@ -21,6 +21,8 @@ npm run dev
 ```
 
 打开工作台查看 API 连接状态。Vite 开发服务器将 `/api` 请求代理到 `127.0.0.1:8010`。[Web 工作台](http://127.0.0.1:5173) · [FastAPI 接口文档](http://127.0.0.1:8010/docs)
+
+PowerShell 中使用 `$env:REPROAGENT_API_MODE = "stub"`，再运行 uvicorn 命令。双进程（Web + API）可建单并确认目标。加入第三个独立进程 Worker 后，才会消费研究和执行作业。
 
 ## 前端 M0 演示与契约生成
 
@@ -90,6 +92,17 @@ Worker 启动时会应用 SQLite 迁移，默认与控制平面使用仓库的 `
 
 ## Agent 接入原型
 
+API 和 Worker 的真实运行时默认启用，需要在两个进程中配置相同的模型与 `REPROAGENT_DB_PATH`。在 Linux 或 WSL 2 中运行 Worker，先确认 Docker CLI 可连接 `/var/run/docker.sock`。有 Python 依赖时设置 `REPROAGENT_WHEELHOUSE`，指向按案例锁文件准备的离线 wheel 目录。
+
+- Codex CLI 模式设置 `REPROAGENT_MODEL_BACKEND=codex`。进程使用宿主机登录，找不到可执行文件时可用 `REPROAGENT_CODEX_EXECUTABLE` 指定。
+- 兼容服务模式设置 `REPROAGENT_MODEL_BACKEND=openai-compatible`、`REPROAGENT_MODEL_BASE_URL`、`REPROAGENT_MODEL` 和服务需要的 `REPROAGENT_MODEL_API_KEY`。凭据只配置在宿主进程。
+- API 使用 `REPROAGENT_API_MODE=real`，运行 `uv run --locked uvicorn reproagent.api.main:app --port 8010`。Worker 运行 `uv run --locked python -m reproagent.worker --mode real`。缺少模型配置、Docker CLI、套接字或显式指定的 wheel 目录时直接报错。仍可显式选用离线模式。
+- 真实外发冒烟须先完成 [#50](https://github.com/laiduo12345/ReproAgent/issues/50) 的外发告知和 [#47](https://github.com/laiduo12345/ReproAgent/issues/47) 的预算保护。本地离线装配测试使用替代模型与沙箱，无需外发。
+
+真实研究在开始处理作业时收集当前任务附件，按文件名使用最近一次上传。在方案的 Oracle 文件清单中检查文件编号和摘要，确认后基线按 `verification.json` 写入已审阅的字节。确认以来的后续上传不会替换运行输入。pandas 案例需提交实际使用的 `sample.csv` 和 `reproduce.py`，在目标中注明实际输出 `id.dtype = float64`、预期输出 `id.dtype = Int64` 及命令 `python -I -B reproduce.py`。核对首条非零退出命令中含有目标卡已确认的原始故障文本，Oracle 按 `baseline` 和 `fix` 返回相应断言 ID，退出码为 0 或 1。
+
+运行 `uv run --locked python -m unittest discover -s tests -p test_real_runtime.py` 可验证真实组件接线、替换后的上传样本、版本冻结、报告与 ZIP。正例和故障输出不匹配的对照均在隔离数据库中运行。测试替身提供模型和沙箱返回值，真实 pandas 的 Docker 裁决需要另行验收。
+
 在 `backend/` 安装锁定依赖后，可以运行以下离线单测。
 
 ```sh
@@ -141,7 +154,7 @@ REPROAGENT_DOCKER_TESTS=1 uv run --locked python -m unittest discover -s tests -
 docker -H unix:///var/run/docker.sock ps -a --filter label=io.reproagent.sandbox
 ```
 
-测试检查 Docker 不可用及配额不足的错误、完整生命周期、运行中资源采样、命令输出截断、TTL 和命令超时回收、凭据隔离、离线安装、只读工件，以及独立克隆之间的文件隔离和 Git 补丁重演。Worker 命令行当前装配离线 Stub，真实端到端装配随验证器及报告模块联调。
+测试检查 Docker 不可用及配额不足的错误、完整生命周期、运行中资源采样、命令输出截断、TTL 和命令超时回收、凭据隔离、离线安装、只读工件，以及独立克隆之间的文件隔离和 Git 补丁重演。真实 Worker 为每个作业建立独立的 Provider 生命周期。命令、沙箱和模型配置见上文。
 
 ## pandas CSV Int64 黄金案例
 

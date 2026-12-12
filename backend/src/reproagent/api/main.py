@@ -7,10 +7,14 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
+from reproagent.application.agents.research import ResearchAgent
 from reproagent.application.clarification import clarify_offline
-from reproagent.domain.ports import ArtifactNotFound
+from reproagent.domain.ports import ArtifactNotFound, RunnerError
 from reproagent.domain.state_machine import NotFound, TransitionError
+from reproagent.infrastructure.agent.runtime import RuntimeConfigurationError, model_backend
 from reproagent.infrastructure.search.importer import PublicDiscussionImporter
+from reproagent.infrastructure.search.public import CommunityResearch
+from reproagent.infrastructure.storage import LocalArtifactStore
 from reproagent.infrastructure.storage.database import migrate, resolve_database_path
 
 from .services import ApiServices
@@ -38,6 +42,13 @@ async def missing_artifact(request: Request, error: ArtifactNotFound) -> JSONRes
     )
 
 
+async def adapter_failed(request: Request, error: RunnerError) -> JSONResponse:
+    return JSONResponse(
+        status_code=503,
+        content={"detail": {"code": "adapter_unavailable", "message": "The clarification service could not respond."}},
+    )
+
+
 def create_app(
     database: str | Path | None = None, *, importer: PublicDiscussionImporter | None = None,
     clarify=clarify_offline, sandbox_capacity: int = 1,
@@ -45,19 +56,29 @@ def create_app(
     @asynccontextmanager
     async def lifespan(application: FastAPI):
         path = resolve_database_path(database if database is not None else getenv("REPROAGENT_DB_PATH"))
+        chosen_clarify = clarify
+        if chosen_clarify is None:
+            mode = getenv("REPROAGENT_API_MODE", "real")
+            if mode == "real":
+                chosen_clarify = ResearchAgent(model_backend(), CommunityResearch(), LocalArtifactStore(path)).clarify
+            elif mode == "stub":
+                chosen_clarify = clarify_offline
+            else:
+                raise RuntimeConfigurationError("REPROAGENT_API_MODE must be real or stub.")
         migrate(path)
         application.state.services = ApiServices.build(
             path, importer=importer if importer is not None else PublicDiscussionImporter(),
-            clarify=clarify, sandbox_capacity=sandbox_capacity,
+            clarify=chosen_clarify, sandbox_capacity=sandbox_capacity,
         )
         yield
 
     application = FastAPI(title="ReproAgent", lifespan=lifespan)
     application.add_exception_handler(TransitionError, transition_error)
     application.add_exception_handler(ArtifactNotFound, missing_artifact)
+    application.add_exception_handler(RunnerError, adapter_failed)
     application.get("/api/health")(health)
     application.include_router(task_router)
     return application
 
 
-app = create_app()
+app = create_app(clarify=None)

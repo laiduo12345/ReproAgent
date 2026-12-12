@@ -4,7 +4,7 @@ import shlex
 from time import monotonic
 from uuid import uuid4
 
-from reproagent.domain.enums import RunStatus, VerificationStageStatus as Stage, VerificationVerdict as Verdict
+from reproagent.domain.enums import ExecutionStage, RunStatus, VerificationStageStatus as Stage, VerificationVerdict as Verdict
 from reproagent.domain.models import (
     ArtifactRef, BaselineExperiment, ExecutionScope, IssuePackageVersion, SolutionAttempt, VerificationResult,
     VerificationStage,
@@ -73,7 +73,9 @@ class BaselineRunner:
                 raise OracleEvidenceError("The approved package belongs to a different task.")
             commands = reproduction_argv(package.reproduction_steps)
             frozen = await self._oracle.freeze(package)
-            await context.emit_event(RunnerEvent(type="verification.setup", message="Preparing a clean baseline sandbox."))
+            await context.emit_event(RunnerEvent(
+                type=ExecutionStage.ENVIRONMENT_SETUP, message="Preparing a clean baseline sandbox.",
+            ))
             scope = package.execution_scope.model_copy(update={
                 "writable_paths": tuple(dict.fromkeys(
                     (*package.execution_scope.writable_paths, *(item.path for item in frozen.inputs))
@@ -94,6 +96,9 @@ class BaselineRunner:
                 detail=f"Prepared baseline and checked the frozen Oracle in {setup_elapsed_ms} ms.",
             )
             setup_is_ready = True
+            await context.emit_event(RunnerEvent(
+                type=ExecutionStage.BASELINE_REPRODUCTION, message="Running the approved reproduction commands.",
+            ))
 
             observed = False
             signature = package.observed_behavior.strip()

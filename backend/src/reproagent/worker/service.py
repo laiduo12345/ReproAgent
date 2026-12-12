@@ -5,6 +5,8 @@ import asyncio
 import json
 import logging
 import sqlite3
+from collections.abc import Callable
+from contextlib import AbstractAsyncContextManager, nullcontext
 from datetime import UTC, datetime, timedelta
 from threading import Event, Thread
 from time import time_ns
@@ -27,7 +29,8 @@ _JOB_STAGES = {"research": TaskStatus.RESEARCHING, "execute": TaskStatus.EXECUTI
 
 class Worker:
     def __init__(
-        self, jobs: JobRepository, tasks: TaskRepository, events: EventRepository, workflow: Workflow,
+        self, jobs: JobRepository, tasks: TaskRepository, events: EventRepository,
+        workflow: Workflow | Callable[[ClaimedJob], AbstractAsyncContextManager[Workflow]],
         *, lease_ms: int = 30_000, heartbeat_ms: int = 5_000,
     ) -> None:
         if not 0 < heartbeat_ms < lease_ms:
@@ -104,6 +107,11 @@ class Worker:
                 self._finish(job, task, FinishTask.COMPLETE, run_output=result)
 
     async def _dispatch(self, job: ClaimedJob, task: Task) -> PlanDraft | RunOutput:
+        workflow = self.workflow(job) if callable(self.workflow) else nullcontext(self.workflow)
+        async with workflow as active:
+            return await self._run_job(job, task, active)
+
+    async def _run_job(self, job: ClaimedJob, task: Task, workflow: Workflow) -> PlanDraft | RunOutput:
         def tool_call_allowed() -> bool:
             try:
                 with self.jobs.active_lease(job) as (db, _):
@@ -143,13 +151,13 @@ class Worker:
             if reference != task.goal_version:
                 raise RunnerError("The research job does not refer to the task's confirmed goal.")
             goal = self.tasks.get_goal_version(job.task_id, reference)
-            return await self.workflow.draft_plan(context, goal)
+            return await workflow.draft_plan(context, goal)
 
         reference = VersionRef.model_validate(payload["package_version"])
         if reference != task.package_version or job.run_id is None:
             raise RunnerError("The execution job does not refer to a run and the confirmed package.")
         package = self.tasks.get_package_version(job.task_id, reference)
-        return await self.workflow.execute(context, package)
+        return await workflow.execute(context, package)
 
     def _finish(
         self, job: ClaimedJob, task: Task, change: PlanDraft | FinishTask,

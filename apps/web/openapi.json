@@ -23,7 +23,8 @@
               "invalid_cursor",
               "attachment_too_large",
               "unsupported_url",
-              "import_failed"
+              "import_failed",
+              "adapter_unavailable"
             ],
             "title": "Code",
             "type": "string"
@@ -2314,6 +2315,16 @@
               }
             },
             "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The clarification adapter could not respond"
           }
         },
         "summary": "Create Task",
@@ -2560,6 +2571,16 @@
               }
             },
             "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The clarification adapter could not respond"
           }
         },
         "summary": "Upload Attachment",
@@ -3029,6 +3050,16 @@
               }
             },
             "description": "Public discussion could not be retrieved"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The clarification adapter could not respond"
           }
         },
         "summary": "Import Url",
@@ -3155,6 +3186,16 @@
               }
             },
             "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The clarification adapter could not respond"
           }
         },
         "summary": "Add Message",

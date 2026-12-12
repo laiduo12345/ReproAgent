@@ -42,6 +42,7 @@ from .services import ApiServices
 NOT_FOUND = {"model": ApiError, "description": "Task or requested resource not found"}
 CONFIRMATION_CONFLICT = {"model": ApiError, "description": "Reviewed revision or task state conflicts"}
 INVALID_CURSOR = {"model": ApiError, "description": "Cursor cannot be resolved for this task"}
+ADAPTER_UNAVAILABLE = {"model": ApiError, "description": "The clarification adapter could not respond"}
 DOWNLOAD_HEADERS = {"Content-Disposition": {"schema": {"type": "string"}}}
 _MAX_UPLOAD = 20 * 1024 * 1024
 _HEARTBEAT_SECONDS = 15
@@ -91,7 +92,7 @@ def list_tasks(
     ]
 
 
-@router.post("/tasks", status_code=201)
+@router.post("/tasks", status_code=201, responses={503: ADAPTER_UNAVAILABLE})
 async def create_task(body: TaskCreateRequest, services: Services) -> TaskDetail:
     task_id = await services.commands.create(body.prompt)
     return _detail(services.queries.overview(task_id))
@@ -115,7 +116,8 @@ def list_messages(id: str, services: Services) -> list[TaskMessage]:
 
 
 @router.post(
-    "/tasks/{id}/messages", status_code=201, responses={404: NOT_FOUND, 409: CONFIRMATION_CONFLICT},
+    "/tasks/{id}/messages", status_code=201,
+    responses={404: NOT_FOUND, 409: CONFIRMATION_CONFLICT, 503: ADAPTER_UNAVAILABLE},
 )
 async def add_message(id: str, body: MessageCreateRequest, services: Services) -> TaskMessage:
     review = None
@@ -130,7 +132,8 @@ async def add_message(id: str, body: MessageCreateRequest, services: Services) -
 
 @router.post(
     "/tasks/{id}/attachments", status_code=201,
-    responses={404: NOT_FOUND, 413: {"model": ApiError, "description": "Upload exceeds the file size limit"}},
+    responses={404: NOT_FOUND, 413: {"model": ApiError, "description": "Upload exceeds the file size limit"},
+               503: ADAPTER_UNAVAILABLE},
 )
 async def upload_attachment(
     id: str, services: Services, file: Annotated[UploadFile, File()],
@@ -165,6 +168,7 @@ async def upload_attachment(
         400: {"model": ApiError, "description": "Unsupported discussion URL"},
         404: NOT_FOUND,
         502: {"model": ApiError, "description": "Public discussion could not be retrieved"},
+        503: ADAPTER_UNAVAILABLE,
     },
 )
 async def import_url(id: str, body: UrlImportRequest, services: Services) -> TaskMessage:
