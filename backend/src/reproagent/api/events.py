@@ -14,9 +14,8 @@ from reproagent.domain.models import (
     UtcDatetime,
     VersionRef,
 )
-
-from reproagent.infrastructure.storage.events import StoredEvent
 from reproagent.domain.research_events import research_progress
+from reproagent.infrastructure.storage.events import StoredEvent
 
 from .schemas import TaskState
 
@@ -131,8 +130,11 @@ class TaskEvent(
         kind, payload = event.type, event.payload
         # Older workers stored research tool audits as system logs before a run existed.
         if kind == "log" and event.run_id is None and payload.get("channel") == "system":
-            kind = "research.progress"
-            payload = research_progress("tool_audit", payload.get("message", ""), None)
+            message = payload.get("message")
+            if isinstance(message, str):
+                audit = research_progress("tool_audit", message, None)
+                if audit is not None:
+                    kind, payload = "research.progress", audit
         return cls.model_validate({
             "event_id": event.event_id, "seq": event.seq, "task_id": event.task_id, "run_id": event.run_id,
             "timestamp": datetime(1970, 1, 1, tzinfo=UTC) + timedelta(milliseconds=event.timestamp),

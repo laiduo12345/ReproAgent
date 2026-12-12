@@ -17,6 +17,13 @@ export function useResearchProgress(id: string, researching: boolean) {
   useEffect(() => {
     if (!researching || isMock || typeof EventSource === "undefined") return;
     const stream = new EventSource(api.eventStreamUrl(id, 0));
+    const taskKey = ["task", id];
+    let timer: number | undefined;
+    function refresh() {
+      timer = undefined;
+      void client.invalidateQueries({ queryKey: ["plan", id] });
+      void client.invalidateQueries({ queryKey: taskKey });
+    }
     stream.onmessage = ({ data }) => {
       const event: Schema["TaskEvent"] = JSON.parse(data);
       if (event.task_id !== id) return;
@@ -27,12 +34,20 @@ export function useResearchProgress(id: string, researching: boolean) {
             .slice(-8),
         );
       }
-      if (event.type === "plan.updated" || event.type === "task.status_changed") {
-        void client.invalidateQueries({ queryKey: ["plan", id] });
-        void client.invalidateQueries({ queryKey: ["task", id] });
+      if (event.type === "task.status_changed") {
+        // Replay restores activity, but the task query already includes earlier revisions.
+        const current = client.getQueryData<Schema["TaskDetail"]>(taskKey);
+        if (current && event.payload.revision <= current.revision) return;
+      } else if (event.type !== "plan.updated") {
+        return;
       }
+      // The worker publishes the plan and its new task state together.
+      if (timer === undefined) timer = window.setTimeout(refresh, 80);
     };
-    return () => stream.close();
+    return () => {
+      stream.close();
+      window.clearTimeout(timer);
+    };
   }, [client, id, researching]);
   return events;
 }

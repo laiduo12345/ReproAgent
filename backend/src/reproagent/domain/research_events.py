@@ -15,6 +15,9 @@ def research_progress(kind: str, message: str, job_id: str | None) -> dict | Non
     payload = {"job_id": job_id, "stage": "research"}
     if kind == "tool_audit":
         match = _AUDIT.fullmatch(message)
+        # Legacy logs have no job identifier. Only the exact gateway format identifies them.
+        if job_id is None and match is None:
+            return None
         return {
             **payload, "kind": "tool", "summary": "研究工具调用已记录。",
             "tool": match[1] if match else None, "outcome": match[2] if match else None,

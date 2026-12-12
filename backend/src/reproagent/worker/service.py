@@ -10,10 +10,10 @@ from threading import Event, Thread
 from time import time_ns
 from uuid import uuid4
 
+from reproagent.domain import research_events
 from reproagent.domain.enums import ExecutionStage, RunStatus, TaskStatus
 from reproagent.domain.models import PlanDraft, Task, VersionRef
 from reproagent.domain.ports import RunContext, RunnerError, RunnerEvent
-from reproagent.domain.research_events import research_progress
 from reproagent.domain.state_machine import FinishTask, TransitionError
 from reproagent.infrastructure.storage.events import EventRepository
 from reproagent.infrastructure.storage.jobs import ClaimedJob, JobRepository, LeaseLost
@@ -115,11 +115,12 @@ class Worker:
 
         async def emit(event: RunnerEvent) -> None:
             if job.kind == "research":
-                progress = research_progress(event.type, event.message, job.job_id)
+                progress = research_events.research_progress(event.type, event.message, job.job_id)
                 if progress is None:
                     return
-                if progress.get("outcome") == "denied":
-                    # Keep authorization denials even when the lease has expired.
+                if event.type == "tool_audit":
+                    # Calls can finish or fail after authorization expires. Only audit writes
+                    # survive lease loss. Normal progress and publication remain fenced.
                     self.events.append(
                         event_id=uuid4().hex, task_id=job.task_id, type="research.progress",
                         timestamp=time_ns() // 1_000_000, payload=progress,

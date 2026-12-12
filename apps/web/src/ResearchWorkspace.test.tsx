@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
@@ -16,6 +16,7 @@ let plan: Schema["PlanDraft"] | null;
 let goal: Schema["GoalCardVersion"];
 let sent: Schema["PlanConfirmationRequest"][];
 let width: number;
+let stream: { onmessage: ((event: MessageEvent) => void) | null };
 const server = setupServer(
   http.get("*/api/health", () => HttpResponse.json({ status: "ok" })),
   http.get("*/api/tasks", () => HttpResponse.json([task])),
@@ -43,6 +44,10 @@ beforeAll(() => {
   vi.stubGlobal(
     "EventSource",
     class {
+      onmessage = null;
+      constructor() {
+        stream = this;
+      }
       close() {}
     },
   );
@@ -222,6 +227,47 @@ it.each(["CREATED", "WAITING_USER"] as const)(
     expect(screen.queryByRole("checkbox")).toBeNull();
   },
 );
+
+it("replays research activity without refetching known revisions and batches publication", async () => {
+  const ready = { ...task, revision: 55 };
+  task = { ...task, status: "RESEARCHING", waiting_reason: null, revision: 54 };
+  let reads = 0;
+  server.use(
+    http.get("*/api/tasks/review-18", () => {
+      reads++;
+      return HttpResponse.json(task);
+    }),
+  );
+  const emit = (type: Schema["TaskEvent"]["type"], seq: number, payload: object) =>
+    stream.onmessage!(new MessageEvent("message", {
+      data: JSON.stringify({
+        task_id: task.id, event_id: `evt-${seq}`, seq, type, payload, timestamp: task.updated_at,
+      }),
+    }));
+  mount();
+  await screen.findByText(/正在研究/);
+  vi.useFakeTimers();
+  try {
+    await act(async () => {
+      for (let revision = 1; revision <= task.revision; revision++) {
+        emit("task.status_changed", revision, { status: "RESEARCHING", revision });
+      }
+      const notice = { kind: "source", job_id: "job", stage: "research", summary: "已记录来源" };
+      emit("research.progress", 55, notice);
+      emit("research.progress", 55, notice);
+      await vi.advanceTimersByTimeAsync(200);
+    });
+    expect(reads).toBe(1);
+    expect(screen.getAllByText(/已记录来源/)).toHaveLength(1);
+  } finally {
+    vi.useRealTimers();
+  }
+  task = ready;
+  emit("plan.updated", 56, { version: plan!.reference });
+  emit("task.status_changed", 57, { status: task.status, revision: task.revision });
+  expect(await boxes()).toHaveLength(2);
+  expect(reads).toBe(2);
+});
 
 it("starts reading the plan when the shared task moves out of research", async () => {
   const ready = task;
