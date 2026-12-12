@@ -6,6 +6,8 @@ export const useWorkspace = create<{
   status: TaskStatus | "";
   sidebarOpen: boolean;
   goalPanelOpen: boolean;
+  runPanelOpen: boolean;
+  setRunPanelOpen: (open: boolean) => void;
   planPanelOpen: boolean;
   setPlanPanelOpen: (open: boolean) => void;
   setSearch: (search: string) => void;
@@ -19,6 +21,8 @@ export const useWorkspace = create<{
   status: "",
   sidebarOpen: true,
   goalPanelOpen: true,
+  runPanelOpen: true,
+  setRunPanelOpen: (runPanelOpen) => set({ runPanelOpen }),
   planPanelOpen: true,
   setPlanPanelOpen: (planPanelOpen) => set({ planPanelOpen }),
   setSearch: (search) => set({ search }),
