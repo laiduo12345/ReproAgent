@@ -17,6 +17,7 @@ from reproagent.domain.ports import (
 )
 from reproagent.domain.models import IssuePackageVersion
 from reproagent.infrastructure.agent.adapters import AgentBackendAdapter, AgentBackendError
+from reproagent.infrastructure.mcp.gateway import PolicyGuard, ToolGateway
 from reproagent.infrastructure.mcp.research import PublicResearch, create_research_server
 
 from .structured import json_text
@@ -114,7 +115,10 @@ class ResearchAgent:
     async def _research(self, context: RunContext, objective: dict, query: str) -> ResearchResult:
         if not query.strip():
             return ResearchResult(evidence=(), candidates=(), questions=("请补充需要复现的现象。",))
-        server = create_research_server(self._source, self._artifacts, readable_artifacts=frozenset())
+        server = create_research_server(
+            self._source, self._artifacts, readable_artifacts=frozenset(),
+            gateway=ToolGateway(context, PolicyGuard("research")),
+        )
         try:
             async with Client(server) as client:
                 response = await client.call_tool("search_public", {"query": query[:512], "limit": 5})

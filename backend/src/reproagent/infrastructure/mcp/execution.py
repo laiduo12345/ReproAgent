@@ -4,12 +4,14 @@ from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 from pydantic import Field
 
+from .gateway import ToolGateway
+
 from reproagent.domain.ports import SandboxProvider
 
 
-def create_execution_server(provider: SandboxProvider, *, sandbox_id: str) -> FastMCP:
+def create_execution_server(provider: SandboxProvider, *, sandbox_id: str, gateway: ToolGateway) -> FastMCP:
     """Bind execution tools to one caller-assigned sandbox."""
-    server = FastMCP("execution-mcp")
+    server = FastMCP("execution-mcp", middleware=[gateway], mask_error_details=True)
 
     @server.tool
     async def exec_cmd(
