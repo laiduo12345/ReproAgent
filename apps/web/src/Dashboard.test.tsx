@@ -117,9 +117,9 @@ it("loads real-contract totals and routes review and progress actions by task st
     "pathname",
     "/tasks/task-19/execution",
   );
-  expect(screen.getByRole("link", { name: "查看报告" })).toHaveProperty(
+  expect(screen.getByRole("link", { name: "查看执行记录" })).toHaveProperty(
     "pathname",
-    "/tasks/task-20/report",
+    "/tasks/task-20/execution",
   );
   const stats = within(screen.getByRole("region", { name: "任务统计" }));
   expect(stats.getByText("2", { exact: true })).toBeTruthy();

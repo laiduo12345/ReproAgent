@@ -9,7 +9,7 @@ export class ApiRequestError extends Error {
   }
 }
 
-async function fetchOk(path: string, init?: RequestInit) {
+export async function fetchOk(path: string, init?: RequestInit) {
   const response = await fetch(path, init);
   if (!response.ok) {
     const error: Schema["ApiError"] | Schema["HTTPValidationError"] | undefined =
@@ -35,6 +35,8 @@ function post(body: unknown): RequestInit {
 }
 
 const taskUrl = (id: string) => `/api/tasks/${encodeURIComponent(id)}`;
+export const artifactUrl = (id: string, artifactId: string) =>
+  `${taskUrl(id)}/artifacts/${encodeURIComponent(artifactId)}`;
 const runUrl = (id: string, runId: string) =>
   `${taskUrl(id)}/runs/${encodeURIComponent(runId)}`;
 
@@ -92,13 +94,13 @@ export const api = {
   report: (id: string, runId: string) =>
     request<Schema["ReportResponse"]>(`${runUrl(id, runId)}/report`),
   downloadArtifact: (id: string, artifactId: string) =>
-    download(`${taskUrl(id)}/artifacts/${encodeURIComponent(artifactId)}`, artifactId),
+    download(artifactUrl(id, artifactId), artifactId),
   downloadPackage: (id: string, runId: string) =>
     download(`${runUrl(id, runId)}/reproduction-package`, "reproduction.zip"),
-  events: (id: string, cursor?: string) => {
-    const params = new URLSearchParams({ limit: "3" });
+  events: (id: string, cursor?: string, limit = 50, signal?: AbortSignal) => {
+    const params = new URLSearchParams({ limit: String(limit) });
     if (cursor) params.set("cursor", cursor);
-    return request<Schema["EventPage"]>(`${taskUrl(id)}/events?${params}`);
+    return request<Schema["EventPage"]>(`${taskUrl(id)}/events?${params}`, { signal });
   },
   eventStreamUrl: (id: string, afterSeq: number) =>
     `${taskUrl(id)}/events/stream?after_seq=${afterSeq}`,
