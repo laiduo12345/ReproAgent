@@ -12,9 +12,11 @@ from zipfile import ZipFile
 from fastapi.testclient import TestClient
 
 from reproagent.api.main import create_app
-from reproagent.infrastructure.agent.adapters import AgentTurn
+from reproagent.infrastructure.agent.adapters import AgentBackendError, AgentTurn
+from reproagent.infrastructure.agent.outbound import OutboundDenied, OutboundPolicy, TaskSearch
 from reproagent.infrastructure.agent.runtime import RuntimeConfigurationError
 from reproagent.infrastructure.storage import EventRepository
+from reproagent.infrastructure.storage.jobs import JobRepository
 from reproagent.worker.runtime import real_worker
 from reproagent.worker.stubs import FakeSandbox
 
@@ -37,9 +39,13 @@ class FixtureSandbox(FakeSandbox):
     def __init__(self, *, owner, **_):
         super().__init__()
         self.owner = owner
+        self.frozen_wheelhouse = None
         self.mounted = {}
         self.expected = b"approved failure"
         self.closed = False
+
+    def image_digest(self, sandbox_id):
+        return "b" * 64
 
     async def __aenter__(self):
         return self
@@ -75,6 +81,19 @@ class FixtureSandbox(FakeSandbox):
         return result(code=1, stderr=self.expected)
 
 
+_CONFIG = {
+    "REPROAGENT_API_MODE": "real", "REPROAGENT_WHEELHOUSE": "",
+    "REPROAGENT_REQUEST_LIMIT": "20", "REPROAGENT_MODEL_BACKEND": "openai-compatible",
+    "REPROAGENT_MODEL_BASE_URL": "https://model.example.org/v1", "REPROAGENT_MODEL": "offline-fixture",
+}
+
+
+def consent(client):
+    response = client.post("/api/tasks", json={})
+    assert response.status_code == 403
+    return {"X-ReproAgent-Consent": response.json()["detail"]["scope"]}
+
+
 class RealRuntimeTests(unittest.TestCase):
     def test_real_process_reports_missing_model_config_without_stub_fallback(self):
         database = Path(self.enterContext(TemporaryDirectory())) / "tasks.sqlite3"
@@ -85,6 +104,114 @@ class RealRuntimeTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeConfigurationError, "REPROAGENT_MODEL_BACKEND"):
                 real_worker(database)
         self.assertFalse(database.exists())
+
+    def test_new_task_requires_consent_and_failed_clarification_keeps_the_task_id(self):
+        database = Path(self.enterContext(TemporaryDirectory())) / "tasks.sqlite3"
+        model = AsyncMock()
+        model.run.side_effect = AgentBackendError("private provider response")
+        with (patch.dict(os.environ, _CONFIG), patch("reproagent.api.main.model_backend", return_value=model),
+              TestClient(create_app(database, clarify=None)) as client):
+            body = {"prompt": "first message"}
+            response = client.post("/api/tasks", json=body)
+            self.assertEqual(response.status_code, 403)
+            self.assertIn("model.example.org", response.json()["detail"]["message"])
+            self.assertEqual(client.post("/api/tasks", json=body,
+                             headers={"X-ReproAgent-Consent": "stale"}).status_code, 403)
+            self.assertEqual(client.get("/api/tasks").json(), [])
+            model.run.assert_not_awaited()
+            created = client.post("/api/tasks", json=body, headers=consent(client))
+            self.assertEqual(created.status_code, 201)
+            path = "/api/tasks/" + created.json()["id"]
+            messages = client.get(path + "/messages").json()
+            self.assertEqual(messages[0]["text"], body["prompt"])
+            self.assertIn("已保存", messages[1]["text"])
+            self.assertNotIn("private provider response", str(messages))
+            model.run.side_effect = None
+            model.run.return_value = AgentTurn('{"questions":["Which version?"]}')
+            self.assertEqual(client.post(path + "/messages", json={"text": "continue"}).status_code, 201)
+            self.assertEqual(len(client.get("/api/tasks").json()), 1)
+            model.run.assert_awaited()
+
+    def test_missing_request_limit_blocks_real_launch_and_stub_cannot_import_public_urls(self):
+        database = Path(self.enterContext(TemporaryDirectory())) / "tasks.sqlite3"
+        with patch.dict(os.environ, {**_CONFIG, "REPROAGENT_REQUEST_LIMIT": ""}):
+            with self.assertRaisesRegex(RuntimeConfigurationError, "REPROAGENT_REQUEST_LIMIT"):
+                with TestClient(create_app(database, clarify=None)):
+                    self.fail("The API started without a request budget.")
+            with self.assertRaisesRegex(RuntimeConfigurationError, "REPROAGENT_REQUEST_LIMIT"):
+                real_worker(database)
+        with (patch.dict(os.environ, {"REPROAGENT_API_MODE": "stub"}),
+              patch("reproagent.api.main.PublicDiscussionImporter") as importer,
+              TestClient(create_app(database, clarify=None)) as client):
+            task = client.post("/api/tasks", json={}).json()
+            response = client.post(f"/api/tasks/{task['id']}/imports",
+                                   json={"url": "https://github.com/example/project/issues/1"})
+            self.assertEqual(response.status_code, 403)
+            importer.assert_not_called()
+
+    def test_budget_is_persistent_and_shared_with_search_and_retries(self):
+        database = Path(self.enterContext(TemporaryDirectory())) / "tasks.sqlite3"
+        model = AsyncMock()
+        model.run.return_value = AgentTurn('{"questions":["Which version?"]}')
+        with (patch.dict(os.environ, {**_CONFIG, "REPROAGENT_REQUEST_LIMIT": "2"}),
+              patch("reproagent.api.main.model_backend", return_value=model),
+              TestClient(create_app(database, clarify=None)) as client):
+            created = client.post("/api/tasks", json={"prompt": "start"}, headers=consent(client)).json()
+            policy = OutboundPolicy.configured(database)
+            source = AsyncMock()
+            search = TaskSearch(source, policy, created["id"])
+            with self.assertRaises(OutboundDenied):
+                asyncio.run(search.search("query", limit=1))
+            source.search.assert_not_awaited()
+            messages = f"/api/tasks/{created['id']}/messages"
+            self.assertEqual(client.post(messages, json={"text": "second"}).status_code, 201)
+            self.assertEqual(client.post(messages, json={"text": "third"}).status_code, 403)
+            self.assertEqual(model.run.await_count, 2)
+            with self.assertRaises(OutboundDenied):
+                OutboundPolicy.configured(database).reserve(created["id"])
+        with TestClient(create_app(database)) as stub:
+            self.assertEqual(stub.post(messages, json={"text": "offline content"}).status_code, 403)
+            self.assertNotIn("offline content", stub.get(messages).text)
+
+    def test_real_worker_leaves_unapproved_stub_jobs_queued(self):
+        database = Path(self.enterContext(TemporaryDirectory())) / "tasks.sqlite3"
+        with TestClient(create_app(database)) as client:
+            task = client.post("/api/tasks", json={"prompt": "目标：private\n实际：a\n预期：b"}).json()
+            path = "/api/tasks/" + task["id"]
+            goal = client.get(path + "/goal").json()
+            response = client.post(path + "/goal/confirm", json={
+                "reviewed": {**{k: goal[k] for k in ("version", "content_hash")}, "object_id": goal["goal_id"]},
+                "expected_revision": task["revision"],
+            })
+            self.assertEqual(response.status_code, 200, response.text)
+        with (patch.dict(os.environ, _CONFIG),
+              patch("reproagent.worker.runtime.sys", SimpleNamespace(platform="linux")),
+              patch("reproagent.worker.runtime.shutil.which", return_value="docker"),
+              patch.object(Path, "is_socket", return_value=True),
+              patch("reproagent.worker.runtime.CommunityResearch") as source):
+            self.assertFalse(asyncio.run(real_worker(database).run_once()))
+            source.assert_not_called()
+        self.assertEqual(JobRepository(database).claim("stub", lease_ms=1000).task_id, task["id"])
+
+    def test_reject_input_overflow_before_confirmation_and_allow_replacement(self):
+        database = Path(self.enterContext(TemporaryDirectory())) / "tasks.sqlite3"
+        with TestClient(create_app(database)) as client:
+            task = client.post("/api/tasks", json={}).json()
+            path = "/api/tasks/" + task["id"]
+
+            def upload(filename, size):
+                return client.post(path + "/attachments", files={"file": (filename, b"a" * size)})
+
+            mb = 1024 * 1024
+            self.assertEqual(upload("verification.json", 50).status_code, 400)
+            self.assertEqual(upload("sample.csv", 17 * mb).status_code, 413)
+            self.assertEqual(upload("sample.csv", 9 * mb).status_code, 201)
+            self.assertEqual(upload("other.csv", 8 * mb).status_code, 413)
+            self.assertEqual(upload("sample.csv", 8 * mb).status_code, 201)
+            self.assertEqual(upload("other.csv", 8 * mb).status_code, 201)
+            messages = client.get(path + "/messages").json()
+            self.assertEqual(sum(len(msg["attachments"]) for msg in messages), 3)
+            self.assertEqual(len(list((database.parent / "artifacts").iterdir())), 3)
 
     def test_real_assembly_freezes_uploaded_bytes_and_reports_positive_and_negative_controls(self):
         for verified in (True, False):
@@ -108,10 +235,18 @@ class RealRuntimeTests(unittest.TestCase):
                         return AgentTurn(json.dumps({"facts": [
                             {"field_path": name, "fact": {"value": value, "level": "confirmed", "source_refs": [message_id]}}
                             for name, value in (("goal", "Preserve uploaded IDs"), ("observed_behavior", "approved failure"),
-                                                ("expected_behavior", "fixed"))
+                                                ("expected_behavior", "fixed"), ("environment.python", "3.12"),
+                                                ("reproduction_steps", "python reproduce.py"),
+                                                ("constraints", "Keep Python version"),
+                                                ("acceptance_criteria", "Retain empty cells"))
                         ]}))
                     if "Propose bounded fixes" in prompt:
                         data = json.loads(prompt.split("Input data:\n", 1)[1])
+                        objective = data["objective"]
+                        self.assertEqual(objective["environment"][0]["name"], "python")
+                        self.assertEqual(objective["reproduction_steps"][0]["value"], "python reproduce.py")
+                        self.assertEqual(objective["constraints"][0]["value"], "Keep Python version")
+                        self.assertEqual(objective["acceptance_criteria"][0]["value"], "Retain empty cells")
                         self.assertEqual([item["path"] for item in data["workspace_inputs"]], ["reproduce.py", "sample.csv"])
                         return AgentTurn(json.dumps({
                             "candidates": [{"candidate_id": "fix", "title": "Preserve IDs", "steps": ["Update the parser."],
@@ -127,7 +262,7 @@ class RealRuntimeTests(unittest.TestCase):
                     return AgentTurn(json.dumps({"patch": _PATCH}))
 
                 model.run.side_effect = respond
-                with (patch.dict(os.environ, {"REPROAGENT_API_MODE": "real", "REPROAGENT_WHEELHOUSE": ""}),
+                with (patch.dict(os.environ, _CONFIG),
                       patch("reproagent.api.main.model_backend", return_value=model),
                       patch("reproagent.worker.runtime.model_backend", return_value=model),
                       patch("reproagent.worker.runtime.sys", SimpleNamespace(platform="linux")),
@@ -137,7 +272,7 @@ class RealRuntimeTests(unittest.TestCase):
                       patch("reproagent.worker.runtime.CommunityResearch", return_value=source),
                       TestClient(create_app(database, clarify=None)) as client):
                     worker = real_worker(database)
-                    task = client.post("/api/tasks", json={}).json()
+                    task = client.post("/api/tasks", json={}, headers=consent(client)).json()
                     path = "/api/tasks/" + task["id"]
                     self.assertEqual(client.post(path + "/attachments", files={"file": ("sample.csv", b"id\n1\n")}).status_code, 201)
                     upload = client.post(path + "/attachments", files={"file": ("sample.csv", _SAMPLE)})
@@ -151,6 +286,8 @@ class RealRuntimeTests(unittest.TestCase):
                         "expected_revision": client.get(path).json()["revision"],
                     })
                     self.assertEqual(goal_confirm.status_code, 200, goal_confirm.text)
+                    self.assertIsNone(JobRepository(database).claim("stub", lease_ms=1000))
+                    self.assertIsNone(JobRepository(database, outbound_scope="other").claim("changed", lease_ms=1000))
                     self.assertTrue(asyncio.run(worker.run_once()))
                     plan = client.get(path + "/plan").json()
                     sample = next(row["artifact"] for row in plan["verification_oracle"]["files"] if row["path"] == "sample.csv")
@@ -174,6 +311,7 @@ class RealRuntimeTests(unittest.TestCase):
                         self.assertEqual(stages, ["environment_setup", "baseline_reproduction", "solution_execution", "independent_verification"])
                     archive = client.get(f"{path}/runs/{run_id}/reproduction-package")
                     with ZipFile(io.BytesIO(archive.content)) as zipped:
+                        self.assertEqual(json.loads(zipped.read("run-manifest.json"))["image_digest"], "b" * 64)
                         self.assertEqual(zipped.read("artifacts/" + sample["sha256"]), _SAMPLE)
                         self.assertEqual("changes.patch" in zipped.namelist(), verified)
                     self.assertTrue(all(sandbox.closed for sandbox in instances))

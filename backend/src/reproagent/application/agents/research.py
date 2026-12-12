@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from reproagent.domain.models import (
     CandidateSolution, EnvironmentSpec, ExecutionScope, GoalCardVersion, GoalFact,
-    OracleFile, OracleSpec, RelativePath, SourceEvidence,
+    NonEmptyStr, OracleFile, OracleSpec, RelativePath, SourceEvidence,
 )
 from reproagent.domain.ports import (
     ArtifactStore, ClarificationResult, ConversationMessage, ExecutionBlocker,
@@ -32,9 +32,9 @@ class _Fact(BaseModel):
     fact: GoalFact
 
 
-class _Clarification(BaseModel):
+class _Clarification(BaseModel, str_strip_whitespace=True):
     facts: list[_Fact] = Field(default_factory=list, max_length=32)
-    questions: tuple[str, ...] = ()
+    questions: tuple[NonEmptyStr, ...] = ()
     confirms_goal: bool = False
 
 
@@ -95,7 +95,9 @@ class ResearchAgent:
         proposal = await self._draft(
             _Clarification,
             "Extract goal, observed_behavior, expected_behavior, acceptance_criteria, environment, "
-            "reproduction_steps and constraints as evidence-backed fact updates. Ask for missing "
+            "reproduction_steps and constraints as evidence-backed fact updates. Use environment.<name> "
+            "for each environment fact. For a changed list return all its items in order, repeating "
+            "the field_path once per item. Preserve exact user commands and arguments. Ask for missing "
             "conditions. Mark confirms_goal only for explicit acceptance of the displayed goal.",
             {"conversation": inputs, "displayed_goal": goal.model_dump(mode="json") if goal else None},
         )
@@ -199,7 +201,8 @@ class ResearchAgent:
             "one JSON object with an assertions array of {id, passed, expected, observed}, and exits "
             "0 when all checks pass or 1 otherwise. Baseline emits exactly failure_assertions IDs "
             "and fix emits exactly acceptance_assertions and regression_assertions IDs. "
-            "Use the supplied workspace filenames as-is; only propose approved source files for editing. "
+            "Respect the confirmed environment, constraints, acceptance criteria and exact reproduction "
+            "commands. Use the supplied workspace filenames as-is; only propose approved source files for editing. "
             "Cite only the supplied evidence IDs. "
             "Label independently reasoned proposals with a derivation. Give semantically equivalent "
             "fixes the same equivalent_fix label and preserve distinct prerequisites. "
@@ -251,7 +254,7 @@ class ResearchAgent:
         if inputs:
             manifest = await self._artifacts.publish(chunks(json.dumps({
                 "schema_version": 1, "script": draft.path, "inputs": [item.path for item in inputs],
-            }).encode()), media_type="application/json")
+            }, ensure_ascii=False).encode()), media_type="application/json")
             files += (OracleFile(path=MANIFEST, artifact=manifest), *inputs)
         return OracleSpec(
             files=files,

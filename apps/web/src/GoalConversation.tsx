@@ -426,8 +426,8 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
       return;
     }
     const file = files[0];
-    if (file.size > 20 * 1024 * 1024) {
-      setInputError("附件不能超过 20 MiB。");
+    if (file.size > 16 * 1024 * 1024) {
+      setInputError("附件不能超过 16 MiB。");
       return;
     }
     setInputError("");
@@ -599,7 +599,7 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
             <p className="text-sm font-medium text-[#F3F4F6]">
               释放文件以附加到对话
             </p>
-            <p className="mt-1 text-xs text-[#8B94A8]">单个文件，最大 20 MiB</p>
+            <p className="mt-1 text-xs text-[#8B94A8]">每次一个文件，实验输入合计最多 16 MiB</p>
           </div>
         )}
       </div>
@@ -847,7 +847,7 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
           <p className="text-sm font-medium text-[#F3F4F6]">
             释放文件以附加到当前对话
           </p>
-          <p className="mt-1 text-xs text-[#8B94A8]">单个文件，最大 20 MiB</p>
+          <p className="mt-1 text-xs text-[#8B94A8]">每次一个文件，实验输入合计最多 16 MiB</p>
         </div>
       )}
     </div>

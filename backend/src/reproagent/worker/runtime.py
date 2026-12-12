@@ -6,16 +6,13 @@ from pathlib import Path
 import shutil
 import sys
 
-from pydantic import TypeAdapter, ValidationError
-
 from reproagent.application.agents.execution import ExecutionAgent
 from reproagent.application.agents.research import ResearchAgent
-from reproagent.application.verification.oracle import MAX_FILES, MAX_INPUT_BYTES
+from reproagent.application.workspace_inputs import workspace_inputs
 from reproagent.application.verification.packager import ReproductionPackager
 from reproagent.application.verification.report import ReportBuilder
 from reproagent.application.verification.runner import IndependentVerifier
-from reproagent.domain.models import ArtifactRef, OracleFile, RelativePath
-from reproagent.domain.ports import RunnerError
+from reproagent.infrastructure.agent.outbound import OutboundPolicy, TaskModel, TaskSearch
 from reproagent.infrastructure.agent.runtime import RuntimeConfigurationError, model_backend
 from reproagent.infrastructure.sandbox.provider import DockerSandboxProvider, SandboxOwner
 from reproagent.infrastructure.search.public import CommunityResearch
@@ -26,32 +23,10 @@ from reproagent.infrastructure.storage.task_repository import TaskRepository
 from .service import Worker
 from .workflow import Workflow
 
-_PATH = TypeAdapter(RelativePath)
-
-
-def _research_inputs(tasks: TaskRepository, task_id: str) -> tuple[OracleFile, ...]:
-    selected: dict[str, ArtifactRef] = {}
-    for message in tasks.list_messages(task_id):
-        for attachment in message.attachments:
-            if not attachment.filename:
-                raise RunnerError("A task attachment is missing its workspace filename.")
-            try:
-                path = _PATH.validate_python(attachment.filename)
-            except ValidationError:
-                raise RunnerError("An attachment has an unsupported workspace filename.") from None
-            if "/" in path or path in {".git", "verification.json"}:
-                raise RunnerError("An attachment filename conflicts with a reserved workspace path.")
-            # The latest upload of the same name is proposed in the next draft.
-            selected[path] = ArtifactRef(
-                artifact_id=attachment.artifact_id, sha256=attachment.sha256, size_bytes=attachment.size_bytes,
-            )
-    if len(selected) > MAX_FILES - 2 or sum(item.size_bytes for item in selected.values()) > MAX_INPUT_BYTES:
-        raise RunnerError("Task attachments exceed the verification workspace limits.")
-    return tuple(OracleFile(path=path, artifact=ref) for path, ref in sorted(selected.items()))
-
 
 def real_worker(database: Path) -> Worker:
     backend = model_backend()
+    policy = OutboundPolicy.configured(database)
     if sys.platform != "linux":
         raise RuntimeConfigurationError("Real sandbox execution requires Linux or WSL 2.")
     docker = shutil.which("docker")
@@ -67,16 +42,20 @@ def real_worker(database: Path) -> Worker:
 
     @asynccontextmanager
     async def workflow_for_job(job):
-        inputs = _research_inputs(tasks, job.task_id) if job.kind == "research" else ()
+        inputs = workspace_inputs(tasks.list_messages(job.task_id)) if job.kind == "research" else ()
+        model = TaskModel(backend, policy, job.task_id)
+        search = TaskSearch(CommunityResearch(), policy, job.task_id)
         owner = SandboxOwner(database=database, task_id=job.task_id, run_id=job.run_id, job_id=job.job_id)
         async with DockerSandboxProvider(
             artifacts=artifacts, owner=owner, wheelhouse=wheelhouse, docker_executable=docker,
         ) as sandbox:
             yield Workflow(
-                research=ResearchAgent(backend, CommunityResearch(), artifacts, inputs=inputs),
-                execution=ExecutionAgent(backend, sandbox, artifacts),
+                research=ResearchAgent(model, search, artifacts, inputs=inputs),
+                execution=ExecutionAgent(model, sandbox, artifacts),
                 sandbox=sandbox, verification=IndependentVerifier(sandbox, artifacts),
-                reports=ReportBuilder(artifacts), packager=ReproductionPackager(artifacts, wheelhouse=wheelhouse),
+                reports=ReportBuilder(artifacts),
+                packager=ReproductionPackager(artifacts, wheelhouse=sandbox.frozen_wheelhouse),
             )
 
-    return Worker(JobRepository(database), tasks, EventRepository(database), workflow_for_job)
+    jobs = JobRepository(database, outbound_scope=policy.scope)
+    return Worker(jobs, tasks, EventRepository(database), workflow_for_job)

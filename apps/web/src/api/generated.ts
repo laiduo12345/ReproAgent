@@ -311,9 +311,11 @@ export interface components {
              * Code
              * @enum {string}
              */
-            code: "not_found" | "stale_confirmation" | "confirmation_conflict" | "invalid_cursor" | "attachment_too_large" | "unsupported_url" | "import_failed" | "adapter_unavailable";
+            code: "outbound_consent_required" | "outbound_denied" | "not_found" | "stale_confirmation" | "confirmation_conflict" | "invalid_cursor" | "attachment_too_large" | "invalid_workspace_input" | "unsupported_url" | "import_failed" | "adapter_unavailable";
             /** Message */
             message: string;
+            /** Scope */
+            scope?: string | null;
         };
         /** ArtifactRef */
         ArtifactRef: {
@@ -1128,7 +1130,9 @@ export interface operations {
     create_task_api_tasks_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "X-ReproAgent-Consent"?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -1147,6 +1151,15 @@ export interface operations {
                     "application/json": components["schemas"]["TaskDetail"];
                 };
             };
+            /** @description Missing authorization or insufficient request allowance */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -1154,15 +1167,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-            /** @description The clarification adapter could not respond */
-            503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ApiError"];
                 };
             };
         };
@@ -1320,6 +1324,24 @@ export interface operations {
                     "application/json": components["schemas"]["TaskMessage"];
                 };
             };
+            /** @description The attachment filename is unsupported */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Missing authorization or insufficient request allowance */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
             /** @description Task or requested resource not found */
             404: {
                 headers: {
@@ -1329,7 +1351,7 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
-            /** @description Upload exceeds the file size limit */
+            /** @description The input does not fit the verification workspace */
             413: {
                 headers: {
                     [name: string]: unknown;
@@ -1528,6 +1550,15 @@ export interface operations {
                     "application/json": components["schemas"]["GoalCardVersion"];
                 };
             };
+            /** @description Missing authorization or insufficient request allowance */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
             /** @description Task or requested resource not found */
             404: {
                 headers: {
@@ -1581,6 +1612,24 @@ export interface operations {
                     "application/json": components["schemas"]["ConfirmationResponse"];
                 };
             };
+            /** @description The attachment filename is unsupported */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Missing authorization or insufficient request allowance */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
             /** @description Task or requested resource not found */
             404: {
                 headers: {
@@ -1592,6 +1641,15 @@ export interface operations {
             };
             /** @description Reviewed revision or task state conflicts */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The input does not fit the verification workspace */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -1636,6 +1694,15 @@ export interface operations {
             };
             /** @description Unsupported discussion URL */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Missing authorization or insufficient request allowance */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -1745,6 +1812,24 @@ export interface operations {
                     "application/json": components["schemas"]["TaskMessage"];
                 };
             };
+            /** @description The attachment filename is unsupported */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Missing authorization or insufficient request allowance */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
             /** @description Task or requested resource not found */
             404: {
                 headers: {
@@ -1756,6 +1841,15 @@ export interface operations {
             };
             /** @description Reviewed revision or task state conflicts */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The input does not fit the verification workspace */
+            413: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -1845,6 +1939,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ConfirmationResponse"];
+                };
+            };
+            /** @description Missing authorization or insufficient request allowance */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
                 };
             };
             /** @description Task or requested resource not found */
