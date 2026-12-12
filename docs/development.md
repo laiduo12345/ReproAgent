@@ -49,7 +49,7 @@ npm run api:generate
 
 首页 `/` 和目标对话页 `/tasks/:id/chat`（UI-02）使用真实 API 完成问题澄清、20 MiB 以内附件上传、公开 GitHub / Stack Overflow URL 导入及目标确认。首页创建任务后将编号写入 `/?task=:id`，保留该地址可在刷新后恢复消息和目标卡片。确认按钮与明确的“确认目标”消息均携带当前审阅版本和任务修订号；遇到 409 冲突重新读取数据，需再次审阅后确认。SSE 更新消息、目标与状态，断线自动重连。手工编辑与保存目标草稿规划在 M2，研究页及后续阶段的真实前端按独立 Issue 推进。
 
-UI-02 回归测试位于 `apps/web/src/GoalConversation.test.tsx`。真实模式可先输入“目标：修复 CSV 类型；实际：id 被推断为 float64；预期：保留空值并使用 Int64”，上传 `tests/e2e_cases/case_pandas_csv_dtype/sample.csv` 并导入一个公开讨论 URL，刷新后核对消息、来源及目标版本，再通过按钮或对话确认。研究作业由独立 Worker 消费，启动方式见下文。
+UI-02 回归测试位于 `apps/web/src/GoalConversation.test.tsx`。真实模式可先输入“目标：修复 CSV 类型；实际：id 被推断为 float64；预期：保留空值并使用 Int64”，拖入或选择 `tests/e2e_cases/case_pandas_csv_dtype/sample.csv` 并导入一个公开讨论 URL，刷新后核对消息、来源及目标版本，再通过按钮或对话确认。每次上传一个文件。切换任务时会清空未发送的文字和 URL，首次上传或导入失败后可在当前任务重试。研究作业由独立 Worker 消费，启动方式见下文。
 
 - 前端在 `apps/web/` 运行 `npm run build`，执行 TypeScript 检查和生产构建。
 - 前端 Mock 契约验证在 `apps/web/` 运行 `npm test`。浏览器检查首页对话、表单建单、任务确认、日志分页与过滤、报告下载，以及桌面和窄屏布局。

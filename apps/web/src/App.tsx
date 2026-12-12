@@ -425,7 +425,6 @@ function DemoFlowAdvanceButton({ task }: { task: Schema["TaskDetail"] }) {
 
 function TaskLayout() {
   const { id = "" } = useParams();
-  const location = useLocation();
   const query = useQuery({
     queryKey: ["task", id],
     queryFn: () => api.task(id),
@@ -472,7 +471,7 @@ function TaskLayout() {
               </span>
               <StatusBadge status={task.status} />
             </div>
-            <h1 className="text-xl font-semibold tracking-[-0.02em] text-[#F3F4F6] sm:text-2xl">
+            <h1 className="wrap-anywhere text-xl font-semibold tracking-[-0.02em] text-[#F3F4F6] sm:text-2xl">
               {task.title}
             </h1>
           </div>
@@ -536,9 +535,7 @@ function TaskLayout() {
         </nav>
       </header>
 
-      {!isMock && !location.pathname.endsWith("/chat")
-        ? <ContractPending />
-        : <Outlet key={`stage:${id}`} context={task} />}
+      <Outlet key={`stage:${id}`} context={task} />
     </div>
   );
 }
@@ -1619,9 +1616,9 @@ export function App() {
         <Route path="tasks/:id" element={<TaskLayout />}>
           <Route index element={<Navigate to="chat" replace />} />
           <Route path="chat" element={<Chat />} />
-          <Route path="research" element={<Research />} />
-          <Route path="execution" element={<Execution />} />
-          <Route path="report" element={<Report />} />
+          <Route path="research" element={isMock ? <Research /> : <ContractPending />} />
+          <Route path="execution" element={isMock ? <Execution /> : <ContractPending />} />
+          <Route path="report" element={isMock ? <Report /> : <ContractPending />} />
         </Route>
         <Route path="settings" element={<Settings />} />
         <Route

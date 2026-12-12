@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useSearchParams } from "react-router-dom";
 import {
   ArrowRight,
   Bot,
@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { api, ApiRequestError } from "./api/client";
 import { goalReference, type Schema } from "./api/contracts";
+import { useGoalStream } from "./useGoalStream";
 import {
   Button,
   EmptyState,
@@ -46,6 +47,9 @@ export function RealHomeChat({
 }) {
   const [params, setParams] = useSearchParams();
   const taskId = params.get("task") || undefined;
+  const location = useLocation();
+  // Preserve the composer only when replacing a blank chat with its own new task.
+  const conversationKey = location.state?.conversationKey ?? location.key;
   return (
     <div className="space-y-5">
       <header
@@ -76,8 +80,11 @@ export function RealHomeChat({
         </div>
       </header>
       <GoalConversation
+        key={conversationKey}
         taskId={taskId}
-        onTaskCreated={(id) => setParams({ task: id }, { replace: true })}
+        onTaskCreated={(id) =>
+          setParams({ task: id }, { replace: true, state: { conversationKey } })
+        }
       />
     </div>
   );
@@ -93,14 +100,19 @@ export function GoalConversation({
   const client = useQueryClient();
   // Keep a successfully created task even if a following upload/import fails.
   const createdId = useRef(taskId);
-  useEffect(() => {
-    createdId.current = taskId;
-  }, [taskId]);
+  const active = useRef(false);
+  useLayoutEffect(() => {
+    active.current = true;
+    return () => {
+      active.current = false;
+    };
+  }, []);
   const [text, setText] = useState("");
   const [url, setUrl] = useState("");
   const [showUrl, setShowUrl] = useState(false);
   const [inputError, setInputError] = useState("");
-  const [streamState, setStreamState] = useState("连接中");
+  const [dragging, setDragging] = useState(false);
+  const streamState = useGoalStream(taskId);
   const fileInput = useRef<HTMLInputElement>(null);
   const transcript = useRef<HTMLDivElement>(null);
   const task = useQuery({
@@ -145,29 +157,13 @@ export function GoalConversation({
     await client.invalidateQueries({ queryKey: ["dashboard"] });
   }
 
-  useEffect(() => {
-    if (!taskId) return;
-    const source = new EventSource(api.eventStreamUrl(taskId, 0));
-    source.onopen = () => setStreamState("实时同步");
-    source.onmessage = () => {
-      // Events are invalidation signals; authoritative data comes from the API.
-      for (const key of ["task", "messages", "goal"]) {
-        void client.invalidateQueries({ queryKey: [key, taskId] });
-      }
-      void client.invalidateQueries({ queryKey: ["tasks"] });
-      void client.invalidateQueries({ queryKey: ["dashboard"] });
-    };
-    source.onerror = () => setStreamState("连接中断，正在重连");
-    return () => source.close();
-  }, [client, taskId]);
-
   async function ensureTask(prompt?: string) {
     if (createdId.current) return createdId.current;
     const created = await api.createTask(prompt ? { prompt } : {});
     createdId.current = created.id;
     client.setQueryData(["task", created.id], created);
-    // Persist the id before any second request, including failures.
-    onTaskCreated?.(created.id);
+    // A late response may populate its own cache, but must not navigate another chat.
+    if (active.current) onTaskCreated?.(created.id);
     return created.id;
   }
 
@@ -226,6 +222,21 @@ export function GoalConversation({
     !!task.data &&
     task.data.status !== "CREATED" &&
     task.data.waiting_reason !== "confirm_goal";
+  function upload(files: FileList | null) {
+    if (!files?.length || busy || readOnly) return;
+    if (files.length > 1) {
+      setInputError("请每次上传一个附件。");
+      return;
+    }
+    const file = files[0];
+    if (file.size > 20 * 1024 * 1024) {
+      setInputError("附件不能超过 20 MiB。");
+      return;
+    }
+    setInputError("");
+    action.mutate({ kind: "file", file });
+  }
+
   function reviewed(): Schema["ConfirmationRequest"] | undefined {
     return canConfirm && card && task.data
       ? { reviewed: goalReference(card), expected_revision: task.data.revision }
@@ -256,7 +267,27 @@ export function GoalConversation({
     );
 
   return (
-    <div className="space-y-4">
+    <div
+      className={`space-y-4 rounded-xl ${dragging ? "outline-2 outline-indigo-400" : ""}`}
+      onDragOver={(event) => {
+        if (!event.dataTransfer.types.includes("Files")) return;
+        event.preventDefault();
+        event.dataTransfer.dropEffect = busy || readOnly ? "none" : "copy";
+        setDragging(!busy && !readOnly);
+      }}
+      onDragLeave={(event) => {
+        const next = event.relatedTarget;
+        if (!(next instanceof Node && event.currentTarget.contains(next))) {
+          setDragging(false);
+        }
+      }}
+      onDrop={(event) => {
+        if (!event.dataTransfer.files.length) return;
+        event.preventDefault();
+        setDragging(false);
+        upload(event.dataTransfer.files);
+      }}
+    >
       {task.data && (
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#8B94A8]">
           <Link
@@ -355,15 +386,8 @@ export function GoalConversation({
                 className="sr-only"
                 disabled={busy || readOnly}
                 onChange={(event) => {
-                  const file = event.target.files?.[0];
+                  upload(event.target.files);
                   event.target.value = "";
-                  if (!file) return;
-                  if (file.size > 20 * 1024 * 1024) {
-                    setInputError("附件不能超过 20 MiB。");
-                    return;
-                  }
-                  setInputError("");
-                  action.mutate({ kind: "file", file });
                 }}
               />
               {showUrl && (
@@ -400,9 +424,9 @@ export function GoalConversation({
                 </form>
               )}
               <p className="text-xs leading-relaxed text-[#7C859B]">
-                附件上限 20
-                MiB。审阅右侧版本后，可发送“确认目标”或点击确认按钮。
-                {readOnly && "当前目标已冻结，对话只读。"}
+                {readOnly
+                  ? "当前目标已冻结，对话只读。"
+                  : "可拖入或选择单个附件，最大 20 MiB。审阅目标卡片后，可发送“确认目标”或点击确认按钮。"}
               </p>
               {inputError && <ErrorNotice message={inputError} />}
               {action.isError && (
