@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import {
   skipToken,
-  useInfiniteQuery,
   useMutation,
   useQuery,
   useQueryClient,
@@ -13,30 +12,23 @@ import {
   Bot,
   Box,
   CheckCircle2,
-  Circle,
-  Cpu,
   Download,
   FileCheck2,
-  FileCode2,
   FileText,
   FlaskConical,
   HardDrive,
-  HeartPulse,
   KeyRound,
   LayoutGrid,
   Lock,
   MessageSquare,
   MessageSquarePlus,
   Paperclip,
-  Pause,
   Play,
-  Radio,
   Send,
   ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
-  Square,
   Target,
   Terminal,
   User,
@@ -55,13 +47,12 @@ import {
   useParams,
 } from "react-router-dom";
 import { Dashboard } from "./Dashboard";
+import { ExecutionMonitor } from "./ExecutionMonitor";
 import { HomeChat, ManualOrchestratorModal } from "./HomeChat";
 import { api, isMock } from "./api/client";
 import {
   goalReference,
-  mergeEvents,
   type Schema,
-  type TaskEvent,
   type TaskStatus,
   type Verdict,
 } from "./api/contracts";
@@ -69,14 +60,12 @@ import { demoActions, isDemoFlow, type DemoAction } from "./api/demo";
 import { taskPath } from "./api/task-navigation";
 import {
   Button,
-  CodeDiffViewer,
   EmptyState,
   ErrorNotice,
   FactLevelTag,
   Panel,
   Skeleton,
   StatusBadge,
-  TerminalLogViewer,
   VersionTag,
   statusTone,
   verdictDescriptions,
@@ -358,7 +347,7 @@ function ContractPending() {
       title="业务接口待接入"
       icon={<WifiOff className="h-5 w-5 text-amber-400" />}
     >
-      当前真实 API 仅提供健康检查。运行{" "}
+      此阶段的真实前端流程将在后续独立 Issue 中接入。运行{" "}
       <code className="rounded bg-[#171C28] px-1.5 py-0.5 font-mono text-[11px] text-indigo-300">
         npm run dev:mock
       </code>{" "}
@@ -424,14 +413,16 @@ function DemoFlowAdvanceButton({ task }: { task: Schema["TaskDetail"] }) {
 
 function TaskLayout() {
   const { id = "" } = useParams();
+  const location = useLocation();
+  const realExecution = location.pathname.endsWith("/execution");
   const query = useQuery({
     queryKey: ["task", id],
     queryFn: () => api.task(id),
-    enabled: isMock,
+    enabled: isMock || realExecution,
     retry: false,
   });
 
-  if (!isMock) return <ContractPending />;
+  if (!isMock && !realExecution) return <ContractPending />;
   if (query.isPending) return <Skeleton />;
   if (query.isError) {
     return (
@@ -493,7 +484,7 @@ function TaskLayout() {
                   {waitingReasonLabels[task.waiting_reason]}
                 </strong>
                 <span className="ml-2 text-amber-200/80">
-                  当前任务已暂停在人工决策门禁，请核对下方信息后确认继续（Mock 演示态）。
+                  请核对下方信息后确认继续。{isMock && "（Mock 演示态）"}
                 </span>
               </span>
             </div>
@@ -965,247 +956,7 @@ function Research() {
 
 function Execution() {
   const task = useOutletContext<Schema["TaskDetail"]>();
-  const { id } = task;
-  const client = useQueryClient();
-  const advance = useDemoAdvance(task);
-  const [live, setLive] = useState<TaskEvent[]>([]);
-  const [connection, setConnection] = useState("尚未开始");
-  const [afterSeq, setAfterSeq] = useState<number | null>(null);
-
-  const history = useInfiniteQuery({
-    queryKey: ["events", id],
-    queryFn: ({ pageParam }) => api.events(id, pageParam),
-    initialPageParam: undefined as string | undefined,
-    getNextPageParam: (page) => page.next_cursor ?? undefined,
-  });
-  const progress = useQuery({ queryKey: ["progress", id], queryFn: () => api.progress(id) });
-
-  useEffect(() => {
-    if (afterSeq === null) return;
-    const source = new EventSource(api.eventStreamUrl(id, afterSeq));
-    source.onopen = () => setConnection("已连接");
-    source.onmessage = (event) => {
-      try {
-        const item = JSON.parse(event.data) as TaskEvent;
-        setLive((previous) => mergeEvents(previous, [item]));
-        if (item.type === "execution.stage_changed") {
-          void client.invalidateQueries({ queryKey: ["progress", id] });
-        }
-      } catch {
-        setConnection("事件解析失败");
-        source.close();
-      }
-    };
-    source.addEventListener("demo-end", () => {
-      source.close();
-      setConnection("演示已结束");
-      void client.invalidateQueries({ queryKey: ["events", id] });
-    });
-    source.onerror = () => {
-      setConnection(
-        source.readyState === EventSource.CLOSED ? "连接失败" : "等待重连",
-      );
-    };
-    return () => source.close();
-  }, [afterSeq, client, id]);
-
-  const historyEvents = history.data?.pages.flatMap((page) => page.items) ?? [];
-  const events = mergeEvents(historyEvents, live);
-
-  const pipeline = [
-    { num: "01", label: "环境准备", stage: "environment_setup" },
-    { num: "02", label: "基线复现", stage: "baseline_reproduction" },
-    { num: "03", label: "方案执行", stage: "solution_execution" },
-    { num: "04", label: "独立验证", stage: "independent_verification" },
-  ];
-  const activeStage = pipeline.findIndex((step) => step.stage === progress.data?.stage);
-  const finished = progress.data?.status === "FINISHED";
-  const canControl = isDemoFlow(id) && (task.status === "EXECUTING" || task.status === "PAUSED");
-
-  return (
-    <div className="space-y-5">
-      {/* 4-Stage Pipeline Bar */}
-      <div className="grid grid-cols-2 gap-2 rounded-xl border border-[#1F2533] bg-[#11151E] p-2 lg:grid-cols-4">
-        {pipeline.map((step, index) => {
-          const done = finished || index < activeStage;
-          const active = !finished && index === activeStage;
-          return (
-            <div
-              key={step.num}
-              aria-current={active ? "step" : undefined}
-              className={`flex items-center gap-2.5 rounded-lg border px-3 py-2.5 text-xs font-medium transition-colors ${
-                active
-                  ? "border-indigo-400/40 bg-indigo-500/12 text-[#F3F4F6]"
-                  : done
-                    ? "border-emerald-500/20 bg-emerald-500/6 text-emerald-200"
-                    : "border-transparent bg-[#0D1017] text-[#7C859B]"
-              }`}
-            >
-              {done ? (
-                <CheckCircle2
-                  className="h-4 w-4 shrink-0 text-emerald-400"
-                  aria-hidden="true"
-                />
-              ) : active ? (
-                <span className="relative flex h-4 w-4 shrink-0 items-center justify-center">
-                  {task.status === "EXECUTING" && <span className="absolute h-3 w-3 animate-ping rounded-full bg-indigo-400/60" />}
-                  <span className="relative h-2 w-2 rounded-full bg-indigo-400" />
-                </span>
-              ) : (
-                <Circle
-                  className="h-4 w-4 shrink-0 text-[#454E63]"
-                  aria-hidden="true"
-                />
-              )}
-              <span className="font-mono text-[10px] opacity-70">{step.num}</span>
-              <span>{step.label}</span>
-            </div>
-          );
-        })}
-      </div>
-      {progress.isError && (
-        <ErrorNotice message={progress.error.message} retry={() => void progress.refetch()} />
-      )}
-      {advance.isError && <ErrorNotice message={advance.error.message} />}
-
-      {/* Main 3-Zone Execution Grid */}
-      <div className="grid grid-cols-1 gap-5 xl:grid-cols-[1.35fr_1fr_0.72fr]">
-        {/* Terminal Console */}
-        <div className="space-y-3">
-          {history.isError && (
-            <ErrorNotice
-              message={history.error.message}
-              retry={() => void history.refetch()}
-            />
-          )}
-          <TerminalLogViewer
-            lines={events.filter((event) => event.type === "log").map(
-              (event) => `[${event.seq}] ${event.payload.message}`,
-            )}
-            statusText={`事件流：${connection}`}
-            isLive={connection === "已连接" || connection === "连接中"}
-            footer={
-              <>
-                {history.hasNextPage && (
-                  <Button
-                    size="sm"
-                    onClick={() => void history.fetchNextPage()}
-                    disabled={history.isFetchingNextPage}
-                  >
-                    加载下一页历史
-                  </Button>
-                )}
-                {history.isSuccess &&
-                  !history.hasNextPage &&
-                  afterSeq === null && (
-                    <Button
-                      variant="primary"
-                      size="sm"
-                      onClick={() => {
-                        setConnection("连接中");
-                        setAfterSeq(historyEvents.at(-1)?.seq ?? 0);
-                      }}
-                    >
-                      <Radio className="h-3.5 w-3.5" aria-hidden="true" />
-                      播放实时日志演示
-                    </Button>
-                  )}
-              </>
-            }
-          />
-        </div>
-
-        {/* Workspace Diff */}
-        <Panel
-          title="工作区改动"
-          subtitle="Unified Diff · 示例补丁"
-          icon={<FileCode2 className="h-4 w-4" />}
-          noPadding
-          headerRight={
-            <div className="flex items-center gap-1.5">
-              {canControl && (
-                <Button size="sm" disabled={advance.isPending}
-                  onClick={() => advance.mutate(task.status === "PAUSED" ? "resume" : "pause")}>
-                  {task.status === "PAUSED" ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
-                  {task.status === "PAUSED" ? "恢复实验" : "暂停实验"}
-                </Button>
-              )}
-              <Button variant="danger" size="sm" disabled title="M1 接入取消">
-                <Square className="h-3 w-3" aria-hidden="true" />
-                取消
-              </Button>
-            </div>
-          }
-        >
-          <div className="p-3">
-            <CodeDiffViewer
-              diff={
-                  '--- a/reproduce.py\n+++ b/reproduce.py\n@@ -1,3 +1,3 @@\n import pandas as pd\n def load_csv(path):\n-    return pd.read_csv(path)\n+    return pd.read_csv(path, dtype={"id": "Int64"})'
-              }
-            />
-          </div>
-          {canControl && task.status === "EXECUTING" && (
-            <div className="border-t border-border p-3">
-              <Button size="sm" disabled={advance.isPending} onClick={() => advance.mutate("complete")}>
-                <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
-                完成演示实验
-              </Button>
-            </div>
-          )}
-        </Panel>
-
-        {/* Resource & Lease Telemetry */}
-        <Panel
-          title="资源与租约"
-          subtitle="M1/M2 接入真实遥测"
-          accentBar
-          icon={<Cpu className="h-4 w-4" />}
-        >
-          <div className="space-y-4">
-            {[
-              { label: "CPU 配额", value: "待接入", pct: 22 },
-              { label: "内存占用", value: "待接入", pct: 30 },
-              { label: "Token 用量", value: "待接入", pct: 28 },
-            ].map((item) => (
-              <div key={item.label} className="space-y-1.5">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="text-[#9CA3B4]">{item.label}</span>
-                  <span className="font-mono text-[11px] text-[#7C859B] tabular-nums">
-                    {item.value}
-                  </span>
-                </div>
-                <div className="h-1.5 w-full overflow-hidden rounded-full bg-[#1B2232]">
-                  <div
-                    className="h-full rounded-full bg-indigo-500/45"
-                    style={{ width: `${item.pct}%` }}
-                  />
-                </div>
-              </div>
-            ))}
-
-            <div className="space-y-2 border-t border-[#1C2230] pt-3 text-xs">
-              <div className="flex items-center justify-between">
-                <span className="text-[#8B94A8]">剩余时限</span>
-                <span className="font-mono text-[#CBD5E1] tabular-nums">—</span>
-              </div>
-              <div className="flex items-center justify-between">
-                <span className="inline-flex items-center gap-1.5 text-[#8B94A8]">
-                  <HeartPulse
-                    className="h-3.5 w-3.5 text-emerald-400"
-                    aria-hidden="true"
-                  />
-                  Worker 心跳
-                </span>
-                <span className="rounded-full border border-[#252D40] bg-[#151A26] px-2 py-0.5 text-[10px] text-[#9CA3B4]">
-                  待接入
-                </span>
-              </div>
-            </div>
-          </div>
-        </Panel>
-      </div>
-    </div>
-  );
+  return <ExecutionMonitor key={task.id} taskId={task.id} />;
 }
 
 function Report() {

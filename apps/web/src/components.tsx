@@ -567,8 +567,10 @@ function parseDiff(diff: string): {
   if (!diff.trim()) {
     return { fileName: "无变更", addedCount: 0, removedCount: 0, rows: [] };
   }
-  const rawLines = diff.split("\n");
+  const rawLines = diff.split(/\r?\n/);
   let fileName = "workspace.patch";
+  let oldFileName = fileName;
+  const fileNames = new Set<string>();
   let oldNum = 1;
   let newNum = 1;
   let addedCount = 0;
@@ -576,8 +578,15 @@ function parseDiff(diff: string): {
   const rows: ParsedDiffRow[] = [];
 
   for (const line of rawLines) {
+    if (!line) continue;
+    if (/^(diff --git |index |new file mode |deleted file mode |old mode |new mode |similarity index |rename from |rename to |Binary files |GIT binary patch|\\ No newline)/.test(line)) {
+      rows.push({ type: "meta", oldLine: "", newLine: "", marker: "", content: line });
+      continue;
+    }
     if (line.startsWith("+++ ")) {
       fileName = line.replace(/^\+\+\+\s+(b\/)?/, "").trim() || fileName;
+      if (fileName === "/dev/null") fileName = oldFileName;
+      fileNames.add(fileName);
       rows.push({
         type: "meta",
         oldLine: "",
@@ -588,6 +597,9 @@ function parseDiff(diff: string): {
       continue;
     }
     if (line.startsWith("--- ")) {
+      oldFileName = line.replace(/^---\s+(a\/)?/, "").trim();
+      oldNum = 1;
+      newNum = 1;
       rows.push({
         type: "meta",
         oldLine: "",
@@ -640,7 +652,7 @@ function parseDiff(diff: string): {
       });
     }
   }
-  return { fileName, addedCount, removedCount, rows };
+  return { fileName: fileNames.size > 1 ? `${fileNames.size} 个文件` : fileName, addedCount, removedCount, rows };
 }
 
 export function CodeDiffViewer({ diff }: { diff: string }) {
