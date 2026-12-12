@@ -220,11 +220,6 @@ def get_plan(id: str, services: Services) -> PlanDraft:
     return PlanDraft(reference=draft.reference(), **draft.model_dump(exclude={"content_hash"}))
 
 
-@router.get("/tasks/{id}/research-outcome", responses={404: NOT_FOUND})
-def get_research_outcome(id: str, services: Services) -> ResearchOutcome | None:
-    return services.queries.research_outcome(id)
-
-
 @router.post("/tasks/{id}/plan/confirm", responses={404: NOT_FOUND, 409: CONFIRMATION_CONFLICT})
 def confirm_plan(id: str, body: PlanConfirmationRequest, services: Services) -> ConfirmationResponse:
     result = services.commands.confirm_plan(
@@ -234,6 +229,11 @@ def confirm_plan(id: str, body: PlanConfirmationRequest, services: Services) -> 
     return ConfirmationResponse(
         task=_detail(services.queries.overview(id)), confirmation=result.approved.confirmation,
     )
+
+
+@router.get("/tasks/{id}/research-outcome", responses={404: NOT_FOUND})
+def get_research_outcome(id: str, services: Services) -> ResearchOutcome | None:
+    return services.queries.research_outcome(id)
 
 
 @router.get("/tasks/{id}/progress", responses={404: NOT_FOUND})
