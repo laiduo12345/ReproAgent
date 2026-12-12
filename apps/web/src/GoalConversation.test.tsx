@@ -287,6 +287,87 @@ it("creates once from home via Enter key, seamlessly navigates to /tasks/:id/cha
   expect(creates).toHaveLength(1);
 });
 
+const consent = {
+  code: "outbound_consent_required",
+  message: "是否允许将本任务的描述和附件片段发送到配置的模型？",
+  scope: "scope-for-this-task",
+};
+
+function requireConsent() {
+  const scopes: (string | null)[] = [];
+  server.use(
+    http.post("*/api/tasks", async ({ request }) => {
+      creates.push(await request.json());
+      const scope = request.headers.get("X-ReproAgent-Consent");
+      scopes.push(scope);
+      return scope === consent.scope
+        ? HttpResponse.json(task, { status: 201 })
+        : HttpResponse.json({ detail: consent }, { status: 403 });
+    }),
+  );
+  return scopes;
+}
+
+it("asks before retrying chat creation and sends the approved scope only once", async () => {
+  const scopes = requireConsent();
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+  mountApp(["/"]);
+  await userEvent.type(screen.getByLabelText("补充问题"), "修复类型{Enter}");
+  await ready();
+  expect(confirm).toHaveBeenCalledExactlyOnceWith(consent.message);
+  expect(scopes).toEqual([null, consent.scope]);
+  expect(creates).toEqual([{ prompt: "修复类型" }, { prompt: "修复类型" }]);
+  expect(screen.getByTestId("path").textContent).toBe("/tasks/t17/chat");
+});
+
+it("keeps the manual form and sends no second request when consent is declined", async () => {
+  const scopes = requireConsent();
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+  server.use(
+    http.get("*/api/dashboard/summary", () => HttpResponse.json({
+      waiting_confirmation: 1, executing: 0, queued: 0, sandbox_usage: { used: 0, capacity: 1 },
+    })),
+  );
+  mountApp(["/tasks"]);
+  const user = userEvent.setup();
+  await user.click(screen.getByRole("button", { name: "传统表单新建" }));
+  const title = screen.getByLabelText("任务标题") as HTMLInputElement;
+  await user.type(title, "修复类型");
+  await user.click(screen.getByRole("button", { name: "提交草稿" }));
+  await screen.findByText("已取消外发授权，未创建任务。");
+  expect(confirm).toHaveBeenCalledExactlyOnceWith(consent.message);
+  expect(scopes).toEqual([null]);
+  expect(title.value).toBe("修复类型");
+  expect(screen.getByTestId("path").textContent).toBe("/tasks");
+});
+
+it("stops after a rejected retry and never reuses consent for a new task", async () => {
+  const scopes: (string | null)[] = [];
+  const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(true).mockReturnValue(false);
+  server.use(
+    http.post("*/api/tasks", ({ request }) => {
+      scopes.push(request.headers.get("X-ReproAgent-Consent"));
+      return HttpResponse.json({ detail: consent }, { status: 403 });
+    }),
+  );
+  await expect(api.createTask({})).rejects.toMatchObject({ status: 403 });
+  expect(confirm).toHaveBeenCalledOnce();
+  await expect(api.createTask({})).rejects.toThrow(/已取消/);
+  expect(scopes).toEqual([null, consent.scope, null]);
+});
+
+it.each([{ ...consent, scope: null }, { ...consent, code: "outbound_denied" }])(
+  "does not ask for consent on a 403 without a valid challenge",
+  async (detail) => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    server.use(
+      http.post("*/api/tasks", () => HttpResponse.json({ detail }, { status: 403 })),
+    );
+    await expect(api.createTask({})).rejects.toMatchObject({ status: 403 });
+    expect(confirm).not.toHaveBeenCalled();
+  },
+);
+
 it("confirms the displayed version through explicit conversation phrase", async () => {
   mountApp(["/tasks/t17/chat"]);
   await ready();
@@ -424,9 +505,9 @@ it("stages file in composer, uploads actual multipart file with text, and reject
   expect(uploads).toEqual([{ name: "sample.csv", text: "附带样本说明" }]);
 
   const large = new File(["x"], "large.csv");
-  Object.defineProperty(large, "size", { value: 20 * 1024 * 1024 + 1 });
+  Object.defineProperty(large, "size", { value: 16 * 1024 * 1024 + 1 });
   await user.upload(screen.getByLabelText("上传附件"), large);
-  expect(await screen.findByText("附件不能超过 20 MiB。")).toBeTruthy();
+  expect(await screen.findByText("附件不能超过 16 MiB。")).toBeTruthy();
   expect(uploads).toHaveLength(1);
 });
 
@@ -585,7 +666,7 @@ it("shares upload validation for dropped files and keeps frozen tasks read-only"
   const confirm = await ready();
   const file = new File(["id\n1\n"], "sample.csv");
   const large = new File([], "large.csv");
-  Object.defineProperty(large, "size", { value: 20 * 1024 * 1024 + 1 });
+  Object.defineProperty(large, "size", { value: 16 * 1024 * 1024 + 1 });
   const drop = (...files: File[]) =>
     fireEvent.drop(screen.getByLabelText("补充问题"), {
       dataTransfer: { files },
@@ -593,7 +674,7 @@ it("shares upload validation for dropped files and keeps frozen tasks read-only"
   drop(file, file);
   expect(screen.getByText("请每次上传一个附件。")).toBeTruthy();
   drop(large);
-  expect(screen.getByText("附件不能超过 20 MiB。")).toBeTruthy();
+  expect(screen.getByText("附件不能超过 16 MiB。")).toBeTruthy();
   expect(upload).not.toHaveBeenCalled();
 
   drop(file);

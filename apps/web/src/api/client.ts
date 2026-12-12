@@ -4,7 +4,11 @@ import type { DemoAction } from "./demo";
 export const isMock = import.meta.env.VITE_API_MODE === "mock";
 
 export class ApiRequestError extends Error {
-  constructor(message: string, public readonly status: number) {
+  constructor(
+    message: string,
+    public readonly status: number,
+    public readonly detail?: Schema["ApiErrorDetail"],
+  ) {
     super(message);
   }
 }
@@ -14,10 +18,10 @@ export async function fetchOk(path: string, init?: RequestInit) {
   if (!response.ok) {
     const error: Schema["ApiError"] | Schema["HTTPValidationError"] | undefined =
       await response.json().catch(() => undefined);
-    const detail = error?.detail;
-    const message = detail && typeof detail === "object" && "message" in detail
-      ? detail.message : undefined;
-    throw new ApiRequestError(message || `请求失败（HTTP ${response.status}）`, response.status);
+    const detail = Array.isArray(error?.detail) ? undefined : error?.detail;
+    throw new ApiRequestError(
+      detail?.message || `请求失败（HTTP ${response.status}）`, response.status, detail,
+    );
   }
   return response;
 }
@@ -40,6 +44,26 @@ export const artifactUrl = (id: string, artifactId: string) =>
 const runUrl = (id: string, runId: string) =>
   `${taskUrl(id)}/runs/${encodeURIComponent(runId)}`;
 
+async function createTask(body: Schema["TaskCreateRequest"]) {
+  const init = post(body);
+  try {
+    return await request<Schema["TaskDetail"]>("/api/tasks", init);
+  } catch (error) {
+    if (
+      !(error instanceof ApiRequestError) || error.status !== 403 ||
+      error.detail?.code !== "outbound_consent_required" ||
+      !error.detail.message || !error.detail.scope
+    ) throw error;
+    if (!window.confirm(error.detail.message)) {
+      throw new Error("已取消外发授权，未创建任务。");
+    }
+    // Consent only applies to this submission. A changed scope requires a new user action.
+    const headers = new Headers(init.headers);
+    headers.set("X-ReproAgent-Consent", error.detail.scope);
+    return request<Schema["TaskDetail"]>("/api/tasks", { ...init, headers });
+  }
+}
+
 async function download(path: string, fallbackName: string) {
   const response = await fetchOk(path);
   const filename = response.headers.get("Content-Disposition")?.match(/filename="([^"]+)"/i)?.[1];
@@ -61,8 +85,7 @@ export const api = {
     const query = params.toString();
     return request<Schema["TaskSummary"][]>(query ? `/api/tasks?${query}` : "/api/tasks");
   },
-  createTask: (body: Schema["TaskCreateRequest"]) =>
-    request<Schema["TaskDetail"]>("/api/tasks", post(body)),
+  createTask,
   task: (id: string) => request<Schema["TaskDetail"]>(taskUrl(id)),
   deleteTask: async (id: string) => {
     await fetchOk(taskUrl(id), { method: "DELETE" });
