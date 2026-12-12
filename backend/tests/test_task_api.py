@@ -48,7 +48,7 @@ def _goal_review(goal, task):
 
 def _run_worker(database):
     return subprocess.run(
-        [sys.executable, "-m", "reproagent.worker", "--db-path", str(database), "--once"],
+        [sys.executable, "-m", "reproagent.worker", "--mode", "stub", "--db-path", str(database), "--once"],
         capture_output=True, encoding="utf-8", errors="replace", timeout=20, check=True,
     )
 

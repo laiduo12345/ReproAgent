@@ -20,6 +20,7 @@ from reproagent.domain.models import EnvironmentSpec, ExecutionScope
 from reproagent.domain.ports import RunContext, SandboxError, SandboxTimeout
 from reproagent.infrastructure.mcp.execution import create_execution_server
 from reproagent.infrastructure.mcp.gateway import PolicyGuard, ToolGateway
+from reproagent.infrastructure.sandbox.docker_client import ProcessResult
 from reproagent.infrastructure.sandbox.preflight import EnvironmentUnsupported
 from reproagent.infrastructure.sandbox.provider import DockerSandboxProvider, SandboxOwner
 from reproagent.infrastructure.storage.artifacts import LocalArtifactStore
@@ -34,6 +35,32 @@ SCOPE = ExecutionScope(writable_paths=(".",))
 
 
 class PreflightTests(unittest.IsolatedAsyncioTestCase):
+    async def test_replay_inputs_match_created_container_after_host_wheel_change(self):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        wheel = directory / "example-1.0-py3-none-any.whl"
+        wheel.write_bytes(b"baseline wheel")
+        spec = ENVIRONMENT.model_copy(update={"dependencies": ("example==1.0",)})
+        image = "sha256:" + "a" * 64
+        metadata = json.dumps({"Os": "linux", "Config": {}, "Id": image}).encode()
+
+        async def docker_run(command, *args, **kwargs):
+            if command == "create":
+                self.assertIn(image, args)
+                self.assertTrue(any(f"source={frozen},target=/wheels,readonly" in arg for arg in args))
+            output = {"image": metadata, "create": b"container", "container": b"created", "rm": b""}
+            return ProcessResult(code=0, stdout=output[command], stderr=b"", truncated=False)
+
+        provider = DockerSandboxProvider(wheelhouse=directory)
+        with patch.object(provider.preflight, "check"), patch.object(provider._docker, "run", docker_run):
+            async with provider:
+                frozen = provider.frozen_wheelhouse
+                sandbox = await provider.create(spec, SCOPE, ttl_ms=60_000)
+                self.assertEqual(provider.image_digest(sandbox), "a" * 64)
+                wheel.write_bytes(b"replacement wheel")
+                await provider.destroy(sandbox)
+                self.assertEqual((frozen / wheel.name).read_bytes(), b"baseline wheel")
+        self.assertFalse(frozen.exists())
+
     async def test_missing_docker_maps_to_unsupported(self):
         async with DockerSandboxProvider(docker_executable="/missing/reproagent-docker") as provider:
             with patch("reproagent.infrastructure.sandbox.preflight.sys.platform", "linux"):

@@ -265,6 +265,10 @@ class SandboxProvider(Protocol):
         self, environment: EnvironmentSpec, scope: ExecutionScope, *, ttl_ms: int
     ) -> str: ...
 
+    def image_digest(self, sandbox_id: str) -> str | None:
+        """Return the resolved image ID before destruction, or None for image-free adapters."""
+        ...
+
     async def disable_network(self, sandbox_id: str) -> None:
         """End the preparation phase before execution or verification."""
         ...
@@ -294,6 +298,7 @@ class BaselineOutcome:
     environment_setup: VerificationStage
     baseline_reproduction: VerificationStage
     terminal_result: VerificationResult | None = None
+    image_digest: str | None = None
 
 
 class VerificationRunner(Protocol):

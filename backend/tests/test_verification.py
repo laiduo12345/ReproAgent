@@ -45,6 +45,9 @@ class FakeSandbox:
         self.calls.append(("create", scope.writable_paths))
         return "baseline"
 
+    def image_digest(self, sandbox_id):
+        return "d" * 64
+
     async def exec_cmd(self, sandbox_id, argv, *, timeout_ms):
         self.calls.append(("exec", sandbox_id, argv[-1]))
         if argv[:4] == ("python", "-I", "-B", "-c"):
@@ -148,6 +151,7 @@ class VerificationTests(unittest.IsolatedAsyncioTestCase):
             task_id=self.context.task_id, run_id=self.context.run_id,
             package_version=self.package.reference(), baseline_id=baseline.experiment.baseline_id,
             attempt_id=verification.attempt_id, environment_spec=self.package.environment_spec,
+            image_digest=baseline.image_digest,
             oracle_id=self.package.verification_oracle.oracle_id,
             oracle_bundle_hash=self.package.verification_oracle.bundle_hash, **updates,
         )
@@ -178,6 +182,7 @@ class VerificationTests(unittest.IsolatedAsyncioTestCase):
             for marker in (b"runtime-user", b"private-test-token", b"/home/"):
                 self.assertNotIn(marker, public_bytes)
             public = json.loads(public_bytes)
+            self.assertEqual(public["image_digest"], baseline.image_digest)
             self.assertEqual(public["patch"]["sha256"], patch.sha256)
             self.assertEqual(public["oracle_bundle_hash"], self.package.verification_oracle.bundle_hash)
             self.assertEqual(public["replay_commands"], [["python3", "replay.py"]])
@@ -197,7 +202,9 @@ class VerificationTests(unittest.IsolatedAsyncioTestCase):
         data = b"".join([part async for part in self.artifacts.iter_bytes(export.artifact_id)])
         with ZipFile(BytesIO(data)) as archive:
             self.assertNotIn("changes.patch", archive.namelist())
-            self.assertEqual(json.loads(archive.read("run-manifest.json"))["verdict"], "NOT_REPRODUCED")
+            public = json.loads(archive.read("run-manifest.json"))
+            self.assertEqual(public["verdict"], "NOT_REPRODUCED")
+            self.assertEqual(public["image_digest"], baseline.image_digest)
         evidence = baseline.experiment.artifacts[0]
         artifact_dir = self.root / "artifacts"
         (artifact_dir / evidence.artifact_id).write_bytes(b"damaged evidence")
@@ -210,6 +217,7 @@ class VerificationTests(unittest.IsolatedAsyncioTestCase):
         self.sandbox.trigger = result(code=1, stderr=b"different failure")
         baseline = await self.verifier.run_baseline(self.context, self.package)
         self.assertEqual(baseline.terminal_result.verdict, VerificationVerdict.NOT_REPRODUCED)
+        self.assertEqual(baseline.image_digest, "d" * 64)
         self.assertEqual(baseline.terminal_result.fix_verification.status, VerificationStageStatus.NOT_RUN)
         self.assertFalse(baseline.experiment.reproduced)
         self.assertFalse(any(call[0] == "snapshot" for call in self.sandbox.calls))
@@ -224,6 +232,7 @@ class VerificationTests(unittest.IsolatedAsyncioTestCase):
     async def test_approved_candidate_is_checked_in_a_fresh_readonly_container(self):
         baseline = await self.verifier.run_baseline(self.context, self.package)
         self.assertIsNone(baseline.terminal_result)
+        self.assertEqual(baseline.image_digest, "d" * 64)
         self.assertEqual(baseline.experiment.snapshot_id, "baseline-snapshot")
         self.assertIn(("write", "baseline", "sample.csv", b"id\n1\n"), self.sandbox.calls)
         self.assertEqual(len(baseline.experiment.artifacts), 2)
@@ -278,6 +287,7 @@ class VerificationTests(unittest.IsolatedAsyncioTestCase):
         self.sandbox.setup_error = Unsupported("Docker unavailable")
         baseline = await self.verifier.run_baseline(self.context, self.package)
         self.assertEqual(baseline.terminal_result.verdict, VerificationVerdict.ENVIRONMENT_UNSUPPORTED)
+        self.assertIsNone(baseline.image_digest)
         self.assertEqual(baseline.environment_setup.status, VerificationStageStatus.FAILED)
         self.assertEqual(baseline.baseline_reproduction.status, VerificationStageStatus.NOT_RUN)
         self.assertEqual(self.sandbox.calls, [])

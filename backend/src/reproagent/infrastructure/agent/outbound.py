@@ -1,0 +1,109 @@
+"""One explicit grant and an atomic request ceiling for each real task."""
+
+from contextlib import closing
+from dataclasses import dataclass
+import json
+from os import getenv
+from pathlib import Path
+from sqlite3 import Connection
+from time import time_ns
+from urllib.parse import urlsplit
+
+from reproagent.domain.models import canonical_json_sha256
+from reproagent.domain.ports import RunnerError
+from reproagent.infrastructure.search.public import CommunityResearch
+from reproagent.infrastructure.storage.database import connect
+
+from .adapters import AgentBackendAdapter, AgentTurn
+from .runtime import RuntimeConfigurationError
+
+
+def check_task_scope(database: Path, task_id: str, expected: str | None) -> None:
+    # A different API process must never add offline content to an authorized task.
+    with closing(connect(database)) as db:
+        row = db.execute("SELECT json_extract(value_json, '$.scope') FROM settings WHERE key = ?",
+                         ("outbound:" + task_id,)).fetchone()
+    if (row[0] if row else None) != expected:
+        raise OutboundDenied("任务的外发授权与当前运行配置不一致，请使用原配置打开任务。")
+
+
+class OutboundDenied(RunnerError):
+    """The task has no matching consent or no remaining request allowance."""
+
+
+@dataclass(frozen=True)
+class OutboundPolicy:
+    database: Path
+    scope: str
+    notice: str
+    limit: int
+
+    @classmethod
+    def configured(cls, database: Path) -> "OutboundPolicy":
+        # Called after model_backend() has validated the adapter configuration.
+        try:
+            limit = int(getenv("REPROAGENT_REQUEST_LIMIT", ""))
+            if not 1 <= limit <= 2**31 - 1:
+                raise ValueError
+        except ValueError:
+            raise RuntimeConfigurationError("Set a positive per-task REPROAGENT_REQUEST_LIMIT.") from None
+        kind = getenv("REPROAGENT_MODEL_BACKEND", "").strip()
+        base = getenv("REPROAGENT_MODEL_BASE_URL", "").strip().rstrip("/")
+        model = getenv("REPROAGENT_MODEL", "").strip()
+        destination = "Codex CLI 当前登录的服务" if kind == "codex" else urlsplit(base).netloc
+        notice = (
+            f"本任务将向 {destination} 发送对话、附件片段、公开资料和可写文件片段，用于澄清、研究与修复。"
+            "公开讨论链接和目标检索词可能发送给 GitHub 和 Stack Overflow，"
+            "并可能读取 Python、pandas、NumPy 和 OpenCV 的官方文档。"
+            f"本任务最多使用 {limit} 次模型调用或资料请求，失败和重试也计数。"
+            "该额度仅统计请求次数。是否允许本任务按以上范围发送数据？"
+        )
+        scope = canonical_json_sha256([notice, kind, base, model, getenv("REPROAGENT_CODEX_EXECUTABLE")])
+        return cls(database, scope, notice, limit)
+
+    def grant(self, db: Connection, task_id: str) -> None:
+        now = time_ns() // 1_000_000
+        record = {"scope": self.scope, "notice": self.notice, "at": now, "limit": self.limit, "used": 0}
+        db.execute("INSERT INTO settings (key, value_json, updated_at) VALUES (?, ?, ?)",
+                   ("outbound:" + task_id, json.dumps(record, ensure_ascii=False), now))
+
+    def reserve(self, task_id: str, count: int = 1) -> None:
+        # Single atomic UPDATE shared by API, Worker and concurrent retries.
+        # Keep failed attempts charged because a request may already have left the host.
+        with closing(connect(self.database)) as db:
+            updated = db.execute("""
+                UPDATE settings
+                   SET value_json = json_set(value_json, '$.used', json_extract(value_json, '$.used') + ?),
+                       updated_at = ?
+                 WHERE key = ? AND json_extract(value_json, '$.scope') = ?
+                   AND json_extract(value_json, '$.used') + ? <= json_extract(value_json, '$.limit')
+            """, (count, time_ns() // 1_000_000, "outbound:" + task_id, self.scope, count))
+            if not updated.rowcount:
+                raise OutboundDenied("外发授权不匹配或本任务的请求额度不足，已停止本次调用。")
+
+
+@dataclass(frozen=True)
+class TaskModel:
+    backend: AgentBackendAdapter
+    policy: OutboundPolicy
+    task_id: str
+
+    async def run(self, prompt: str) -> AgentTurn:
+        self.policy.reserve(self.task_id)
+        return await self.backend.run(prompt)
+
+
+@dataclass(frozen=True)
+class TaskSearch:
+    source: CommunityResearch
+    policy: OutboundPolicy
+    task_id: str
+
+    async def search(self, query: str, *, limit: int) -> list[dict[str, str]]:
+        # CommunityResearch dispatches one request to each of two providers.
+        self.policy.reserve(self.task_id, 2)
+        return await self.source.search(query, limit=limit)
+
+    async def fetch(self, url: str) -> dict[str, str]:
+        self.policy.reserve(self.task_id)
+        return await self.source.fetch(url)

@@ -17,13 +17,17 @@
         "properties": {
           "code": {
             "enum": [
+              "outbound_consent_required",
+              "outbound_denied",
               "not_found",
               "stale_confirmation",
               "confirmation_conflict",
               "invalid_cursor",
               "attachment_too_large",
+              "invalid_workspace_input",
               "unsupported_url",
-              "import_failed"
+              "import_failed",
+              "adapter_unavailable"
             ],
             "title": "Code",
             "type": "string"
@@ -32,6 +36,17 @@
             "minLength": 1,
             "title": "Message",
             "type": "string"
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope"
           }
         },
         "required": [
@@ -2577,6 +2592,24 @@
       },
       "post": {
         "operationId": "create_task_api_tasks_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-ReproAgent-Consent",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Reproagent-Consent"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -2597,6 +2630,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Missing authorization or insufficient request allowance"
           },
           "422": {
             "content": {
@@ -2824,6 +2867,26 @@
             },
             "description": "Successful Response"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The attachment filename is unsupported"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Missing authorization or insufficient request allowance"
+          },
           "404": {
             "content": {
               "application/json": {
@@ -2842,7 +2905,7 @@
                 }
               }
             },
-            "description": "Upload exceeds the file size limit"
+            "description": "The input does not fit the verification workspace"
           },
           "422": {
             "content": {
@@ -2853,6 +2916,16 @@
               }
             },
             "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The clarification adapter could not respond"
           }
         },
         "summary": "Upload Attachment",
@@ -3139,6 +3212,16 @@
             },
             "description": "Successful Response"
           },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Missing authorization or insufficient request allowance"
+          },
           "404": {
             "content": {
               "application/json": {
@@ -3211,6 +3294,26 @@
             },
             "description": "Successful Response"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The attachment filename is unsupported"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Missing authorization or insufficient request allowance"
+          },
           "404": {
             "content": {
               "application/json": {
@@ -3230,6 +3333,16 @@
               }
             },
             "description": "Reviewed revision or task state conflicts"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The input does not fit the verification workspace"
           },
           "422": {
             "content": {
@@ -3293,6 +3406,16 @@
             },
             "description": "Unsupported discussion URL"
           },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Missing authorization or insufficient request allowance"
+          },
           "404": {
             "content": {
               "application/json": {
@@ -3322,6 +3445,16 @@
               }
             },
             "description": "Public discussion could not be retrieved"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The clarification adapter could not respond"
           }
         },
         "summary": "Import Url",
@@ -3419,6 +3552,26 @@
             },
             "description": "Successful Response"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The attachment filename is unsupported"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Missing authorization or insufficient request allowance"
+          },
           "404": {
             "content": {
               "application/json": {
@@ -3439,6 +3592,16 @@
             },
             "description": "Reviewed revision or task state conflicts"
           },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The input does not fit the verification workspace"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -3448,6 +3611,16 @@
               }
             },
             "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The clarification adapter could not respond"
           }
         },
         "summary": "Add Message",
@@ -3542,6 +3715,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Missing authorization or insufficient request allowance"
           },
           "404": {
             "content": {

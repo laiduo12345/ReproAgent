@@ -83,6 +83,8 @@ jobs:
       - name: Check backend health contract
         working-directory: backend
         run: |
+          uv run --locked python -m unittest discover -s tests -p test_real_runtime.py
+          uv run --locked python -m unittest discover -s tests -p test_verification.py
           uv sync --locked
           uv run --locked python -m unittest discover -s tests -p test_artifact_store.py
           uv run --locked python -m unittest discover -s tests -p test_attempt_artifacts.py

@@ -12,11 +12,13 @@ from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query
 from fastapi.responses import StreamingResponse
 
 from reproagent.application.orchestrator import ReviewContext
+from reproagent.application.workspace_inputs import upload_capacity
 from reproagent.domain.enums import TaskStatus
 from reproagent.domain.models import GoalCardVersion, MessageAttachment, TaskMessage
 from reproagent.domain.ports import RunnerError
 from reproagent.domain.research_outcome import ResearchOutcome
 from reproagent.domain.state_machine import NotFound
+from reproagent.infrastructure.agent.outbound import check_task_scope
 from reproagent.infrastructure.search.importer import UnsupportedSource
 from reproagent.infrastructure.storage.task_queries import TaskOverview
 
@@ -43,8 +45,11 @@ from .services import ApiServices
 NOT_FOUND = {"model": ApiError, "description": "Task or requested resource not found"}
 CONFIRMATION_CONFLICT = {"model": ApiError, "description": "Reviewed revision or task state conflicts"}
 INVALID_CURSOR = {"model": ApiError, "description": "Cursor cannot be resolved for this task"}
+OUTBOUND_DENIED = {"model": ApiError, "description": "Missing authorization or insufficient request allowance"}
+INVALID_INPUT = {"model": ApiError, "description": "The attachment filename is unsupported"}
+INPUT_LIMIT = {"model": ApiError, "description": "The input does not fit the verification workspace"}
+ADAPTER_UNAVAILABLE = {"model": ApiError, "description": "The clarification adapter could not respond"}
 DOWNLOAD_HEADERS = {"Content-Disposition": {"schema": {"type": "string"}}}
-_MAX_UPLOAD = 20 * 1024 * 1024
 _HEARTBEAT_SECONDS = 15
 _POLL_SECONDS = 0.2
 
@@ -56,6 +61,16 @@ def _services(request: Request) -> ApiServices:
 
 
 Services = Annotated[ApiServices, Depends(_services)]
+
+
+def _writable(id: str, services: Services) -> ApiServices:
+    services.tasks.get_task(id)
+    policy = services.outbound
+    check_task_scope(services.tasks.path, id, policy.scope if policy else None)
+    return services
+
+
+WritableServices = Annotated[ApiServices, Depends(_writable)]
 
 
 def _detail(overview: TaskOverview) -> TaskDetail:
@@ -93,9 +108,17 @@ def list_tasks(
     ]
 
 
-@router.post("/tasks", status_code=201)
-async def create_task(body: TaskCreateRequest, services: Services) -> TaskDetail:
-    task_id = await services.commands.create(body.prompt)
+@router.post("/tasks", status_code=201, responses={403: OUTBOUND_DENIED})
+async def create_task(
+    body: TaskCreateRequest, services: Services,
+    consent: Annotated[str | None, Header(alias="X-ReproAgent-Consent")] = None,
+) -> TaskDetail:
+    policy = services.outbound
+    if policy and consent != policy.scope:
+        raise HTTPException(status_code=403, detail={
+            "code": "outbound_consent_required", "message": policy.notice, "scope": policy.scope,
+        })
+    task_id = await services.commands.create(body.prompt, outbound=policy)
     return _detail(services.queries.overview(task_id))
 
 
@@ -117,9 +140,11 @@ def list_messages(id: str, services: Services) -> list[TaskMessage]:
 
 
 @router.post(
-    "/tasks/{id}/messages", status_code=201, responses={404: NOT_FOUND, 409: CONFIRMATION_CONFLICT},
+    "/tasks/{id}/messages", status_code=201,
+    responses={400: INVALID_INPUT, 403: OUTBOUND_DENIED, 404: NOT_FOUND, 409: CONFIRMATION_CONFLICT, 413: INPUT_LIMIT,
+               503: ADAPTER_UNAVAILABLE},
 )
-async def add_message(id: str, body: MessageCreateRequest, services: Services) -> TaskMessage:
+async def add_message(id: str, body: MessageCreateRequest, services: WritableServices) -> TaskMessage:
     review = None
     if body.reviewed_goal is not None:
         review = ReviewContext(
@@ -132,23 +157,23 @@ async def add_message(id: str, body: MessageCreateRequest, services: Services) -
 
 @router.post(
     "/tasks/{id}/attachments", status_code=201,
-    responses={404: NOT_FOUND, 413: {"model": ApiError, "description": "Upload exceeds the file size limit"}},
+    responses={400: INVALID_INPUT, 403: OUTBOUND_DENIED, 404: NOT_FOUND, 413: INPUT_LIMIT, 503: ADAPTER_UNAVAILABLE},
 )
 async def upload_attachment(
-    id: str, services: Services, file: Annotated[UploadFile, File()],
+    id: str, services: WritableServices, file: Annotated[UploadFile, File()],
     text: Annotated[str | None, Form()] = None,
 ) -> TaskMessage:
-    services.tasks.get_task(id)
     filename = _filename(file.filename or "", fallback="attachment")
-    if file.size is not None and file.size > _MAX_UPLOAD:
-        raise _error(413, "attachment_too_large", "The attachment exceeds 20 MiB.")
+    capacity = upload_capacity(services.tasks.list_messages(id), filename)
+    if file.size is not None and file.size > capacity:
+        raise _error(413, "attachment_too_large", "实验输入合计不能超过 16 MiB，请缩小附件后重试。")
 
     async def chunks() -> AsyncIterator[bytes]:
         size = 0
         while chunk := await file.read(64 * 1024):
             size += len(chunk)
-            if size > _MAX_UPLOAD:
-                raise _error(413, "attachment_too_large", "The attachment exceeds 20 MiB.")
+            if size > capacity:
+                raise _error(413, "attachment_too_large", "实验输入合计不能超过 16 MiB，请缩小附件后重试。")
             yield chunk
 
     artifact = await services.artifacts.publish(chunks(), media_type="application/octet-stream")
@@ -165,12 +190,17 @@ async def upload_attachment(
     "/tasks/{id}/imports", status_code=201,
     responses={
         400: {"model": ApiError, "description": "Unsupported discussion URL"},
+        403: OUTBOUND_DENIED,
         404: NOT_FOUND,
         502: {"model": ApiError, "description": "Public discussion could not be retrieved"},
+        503: ADAPTER_UNAVAILABLE,
     },
 )
-async def import_url(id: str, body: UrlImportRequest, services: Services) -> TaskMessage:
-    services.tasks.get_task(id)
+async def import_url(id: str, body: UrlImportRequest, services: WritableServices) -> TaskMessage:
+    if services.importer is None:
+        raise _error(403, "outbound_denied", "离线模式不访问外部讨论。请粘贴需要分析的内容。")
+    if services.outbound:
+        services.outbound.reserve(id)
     try:
         source, text = await services.importer.load(body.url)
     except UnsupportedSource as error:
@@ -195,15 +225,15 @@ def get_goal(id: str, services: Services) -> GoalCardVersion:
     return services.tasks.get_goal_version(id, task.goal_version)
 
 
-@router.patch("/tasks/{id}/goal", responses={404: NOT_FOUND, 409: CONFIRMATION_CONFLICT})
-def edit_goal(id: str, body: GoalUpdateRequest, services: Services) -> GoalCardVersion:
+@router.patch("/tasks/{id}/goal", responses={403: OUTBOUND_DENIED, 404: NOT_FOUND, 409: CONFIRMATION_CONFLICT})
+def edit_goal(id: str, body: GoalUpdateRequest, services: WritableServices) -> GoalCardVersion:
     return services.commands.edit_goal(
         id, body.expected_revision, body.model_dump(exclude={"expected_revision"}, exclude_none=True),
     )
 
 
-@router.post("/tasks/{id}/goal/confirm", responses={404: NOT_FOUND, 409: CONFIRMATION_CONFLICT})
-def confirm_goal(id: str, body: ConfirmationRequest, services: Services) -> ConfirmationResponse:
+@router.post("/tasks/{id}/goal/confirm", responses={400: INVALID_INPUT, 403: OUTBOUND_DENIED, 404: NOT_FOUND, 409: CONFIRMATION_CONFLICT, 413: INPUT_LIMIT})
+def confirm_goal(id: str, body: ConfirmationRequest, services: WritableServices) -> ConfirmationResponse:
     result = services.commands.confirm_goal(
         id, ReviewContext(reviewed=body.reviewed, expected_revision=body.expected_revision),
     )
@@ -220,8 +250,8 @@ def get_plan(id: str, services: Services) -> PlanDraft:
     return PlanDraft(reference=draft.reference(), **draft.model_dump(exclude={"content_hash"}))
 
 
-@router.post("/tasks/{id}/plan/confirm", responses={404: NOT_FOUND, 409: CONFIRMATION_CONFLICT})
-def confirm_plan(id: str, body: PlanConfirmationRequest, services: Services) -> ConfirmationResponse:
+@router.post("/tasks/{id}/plan/confirm", responses={403: OUTBOUND_DENIED, 404: NOT_FOUND, 409: CONFIRMATION_CONFLICT})
+def confirm_plan(id: str, body: PlanConfirmationRequest, services: WritableServices) -> ConfirmationResponse:
     result = services.commands.confirm_plan(
         id, ReviewContext(reviewed=body.reviewed, expected_revision=body.expected_revision),
         tuple(body.selected_candidate_ids),
