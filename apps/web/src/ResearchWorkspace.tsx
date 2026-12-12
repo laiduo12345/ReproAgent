@@ -149,9 +149,7 @@ export function ResearchWorkspace({ task }: { task: Schema["TaskDetail"] }) {
       frozenVersion={task.package_version?.version}
     >
       {frozen}
-      {outcome.data?.warnings.map((warning) => (
-        <p key={warning} role="status" className="rounded-lg border border-amber-500/30 p-3 text-sm text-amber-200">{warning}</p>
-      ))}
+      {outcome.data && <ResearchNotices result={outcome.data} />}
       {!matchingGoal && (
         <ErrorNotice
           message="无法核对目标版本，请重新读取目标和方案。"
@@ -165,13 +163,32 @@ export function ResearchWorkspace({ task }: { task: Schema["TaskDetail"] }) {
   );
 }
 
+function ResearchNotices({ result }: { result: Schema["ResearchOutcome"] }) {
+  return (
+    <>
+      {result.questions.length > 0 && (
+        <section aria-label="研究追问" className="rounded-lg border border-border p-3 text-sm">
+          <h3 className="font-medium text-ink">研究追问</h3>
+          <ul className="mt-1 list-disc space-y-1 pl-5 text-ink-secondary">
+            {result.questions.map((question, index) => (
+              <li key={index} className="break-words">{question}</li>
+            ))}
+          </ul>
+        </section>
+      )}
+      {result.warnings.map((warning, index) => (
+        <p key={index} role="status" className="rounded-lg border border-amber-500/30 p-3 text-sm text-amber-200">
+          {warning}
+        </p>
+      ))}
+    </>
+  );
+}
+
 function ResearchOutcomeDetails({ result }: { result: Schema["ResearchOutcome"] }) {
   return (
     <section aria-label="本轮研究结果" className="space-y-3 text-sm text-ink-secondary">
-      {result.questions.length > 0 && (
-        <ul className="list-disc space-y-1 pl-5">{result.questions.map((question, index) => <li key={index}>{question}</li>)}</ul>
-      )}
-      {result.warnings.map((warning) => <p key={warning} className="text-amber-200">{warning}</p>)}
+      <ResearchNotices result={result} />
       {result.sources.length > 0 && <details>
         <summary className="cursor-pointer">本轮来源（{result.sources.length}）</summary>
         <ul className="mt-2 space-y-2">{result.sources.map((source) => (

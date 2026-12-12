@@ -79,12 +79,11 @@ class Workflow:
     async def draft_plan(self, context: RunContext, goal: GoalCardVersion) -> ResearchWork:
         budget = goal.budget
         if (not budget.max_iterations or not budget.max_tokens or budget.max_cost_usd_micros == 0
-                or (not goal.specified_solution and not budget.max_search_rounds)):
+                or not budget.max_search_rounds):
             return ResearchWork("budget_exhausted", ResearchResult(evidence=(), candidates=()))
         result = await self.research.research(context, goal)
-        if not result.candidates:
-            status = "needs_input" if result.questions and not result.no_solution else "not_found"
-            return ResearchWork(status, result)
+        if not result.candidates and result.no_solution:
+            return ResearchWork("not_found", result)
         if (
             not goal.observed_behavior.value or not goal.expected_behavior.value
             or not result.environment_spec or not result.proposed_scope or not result.oracle_draft

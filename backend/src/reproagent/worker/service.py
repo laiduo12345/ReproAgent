@@ -10,6 +10,8 @@ from threading import Event, Thread
 from time import time_ns
 from uuid import uuid4
 
+from pydantic import ValidationError
+
 from reproagent.domain.enums import ExecutionStage, RunStatus, TaskStatus
 from reproagent.domain.models import PlanDraft, Task, VersionRef
 from reproagent.domain.ports import RunContext, RunnerError, RunnerEvent
@@ -104,7 +106,12 @@ class Worker:
                 if change is None:
                     change = (FinishTask.RESEARCH_BUDGET if result.status == "budget_exhausted"
                               else FinishTask.RESEARCH_FOLLOWUP)
-                self._finish(job, task, change, research=result)
+                try:
+                    self._finish(job, task, change, research=result)
+                except ValidationError:
+                    # The transaction rolled back. Publish a technical failure without the invalid adapter data.
+                    logger.exception("Invalid research output for job %s", job.job_id)
+                    self._finish(job, task, FinishTask.FAIL, error="ValidationError")
             else:
                 self._finish(job, task, FinishTask.COMPLETE, run_output=result)
 

@@ -9,7 +9,7 @@ from .models import NonEmptyStr, SourceEvidence, UtcDatetime
 type ResearchStatus = Literal["reviewable", "not_found", "needs_input", "budget_exhausted", "failed"]
 
 
-class ResearchOutcome(BaseModel, frozen=True):
+class ResearchOutcome(BaseModel, frozen=True, str_strip_whitespace=True, hide_input_in_errors=True):
     job_id: NonEmptyStr
     status: ResearchStatus
     created_at: UtcDatetime

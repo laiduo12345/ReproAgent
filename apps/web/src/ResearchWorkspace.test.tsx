@@ -7,6 +7,7 @@ import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { http, HttpResponse } from "msw";
 import { setupServer } from "msw/node";
 import { App } from "./App";
+import { taskActionLabel, taskPath, taskStage } from "./api/task-navigation";
 import { useWorkspace } from "./store";
 import type { Schema } from "./api/contracts";
 import { sampleGoal, samplePlan } from "./mocks/pandas";
@@ -259,6 +260,50 @@ it("keeps a missing draft, failed task, and transport error distinct", async () 
   await click("刷新研究结果");
   await screen.findByText("无法读取研究结果");
   expect(screen.queryByRole("checkbox")).toBeNull();
+});
+
+it.each(["reviewable", "needs_input"] as const)(
+  "restores questions and warnings alongside a %s result",
+  async (status) => {
+    task.research_status = status;
+    if (status === "needs_input") {
+      task.waiting_reason = "research_followup";
+      plan = null;
+    }
+    const result: Schema["ResearchOutcome"] = {
+      job_id: "research-18",
+      created_at: task.updated_at,
+      status,
+      questions: ["请确认输入文件的列名。"],
+      warnings: ["部分社区来源暂时不可用。"],
+      sources: [],
+    };
+    server.use(
+      http.get("*/api/tasks/review-18/research-outcome", () => HttpResponse.json(result)),
+    );
+    mount();
+    const questions = await screen.findByRole("region", { name: "研究追问" });
+    expect(questions.textContent).toContain(result.questions[0]);
+    expect(screen.getByText(result.warnings[0])).toBeTruthy();
+    if (status === "reviewable") {
+      await userEvent.click((await boxes())[0]);
+      expect(button().disabled).toBe(false);
+    } else {
+      expect(screen.queryByRole("checkbox")).toBeNull();
+      expect(screen.queryByText("冻结资料包并执行")).toBeNull();
+    }
+  },
+);
+
+it.each([
+  ["WAITING_USER", "research_followup", "not_found"],
+  ["WAITING_USER", "budget_exhausted", "budget_exhausted"],
+  ["FAILED", null, "failed"],
+] as const)("routes %s (%s, %s) to the research outcome", (status, waiting_reason, research_status) => {
+  const summary = { ...task, status, waiting_reason, research_status };
+  expect(taskStage(summary)).toBe("research");
+  expect(taskPath(summary)).toBe("/tasks/review-18/research");
+  expect(taskActionLabel(summary)).toBe("查看研究结果");
 });
 
 it("requires an explicit choice even with a single candidate and no external evidence", async () => {
