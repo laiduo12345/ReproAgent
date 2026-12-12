@@ -74,6 +74,7 @@ class RunContext:
     task_id: str
     run_id: str
     emit_event: Callable[[RunnerEvent], Awaitable[None]]
+    tool_call_allowed: Callable[[], bool] | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

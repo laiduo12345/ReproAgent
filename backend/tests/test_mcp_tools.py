@@ -1,4 +1,5 @@
 import tempfile
+from unittest.mock import patch
 import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock
@@ -9,6 +10,7 @@ from fastmcp.exceptions import ToolError
 from fake_sandbox import FakeSandbox
 from reproagent.domain.models import ExecutionScope
 from reproagent.domain.ports import ArtifactStore, RunContext
+from reproagent.infrastructure.sandbox import _workspace
 from reproagent.infrastructure.mcp.gateway import PolicyGuard, ToolGateway
 from reproagent.infrastructure.mcp.execution import create_execution_server
 from reproagent.infrastructure.mcp.research import PublicResearch, create_research_server
@@ -85,3 +87,44 @@ class ExecutionToolsTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await client.call_tool("list_files")).data, ["case.py"])
                 with self.assertRaises(ToolError):
                     await client.call_tool("read_file", {"path": "../outside.txt"})
+
+
+class GuardTests(unittest.TestCase):
+    def test_role_scope_paths_and_network_policy(self):
+        research = PolicyGuard("research")
+        research.authorize("fetch_public", {"url": "https://docs.python.org/3/"})
+        for tool, args in (
+            ("write_file", {"path": "code.py"}),
+            ("fetch_public", {"url": "http://localhost/example"}),
+            ("fetch_public", {"url": "https://example.invalid/"}),
+        ):
+            with self.subTest(tool=tool, args=args), self.assertRaises(ToolError):
+                research.authorize(tool, args)
+
+        commands = [("python", "case.py"), ("sh", "case.sh"), ("printenv",), ("python", "-c", "print(1)")]
+        guard = PolicyGuard(
+            "execution", scope=ExecutionScope(writable_paths=(".",)),
+            protected_paths=("frozen_probe.py",),
+            approved_commands=frozenset((".", command) for command in commands),
+        )
+        guard.authorize("exec_cmd", {"argv": list(commands[0])})
+        for command in commands[1:]:
+            with self.subTest(command=command), self.assertRaises(ToolError):
+                guard.authorize("exec_cmd", {"argv": list(command)})
+        for path in ("../outside.txt", "tests/test_case.py", "frozen_probe.py"):
+            with self.subTest(path=path), self.assertRaises(ToolError):
+                guard.authorize("write_file", {"path": path})
+
+    def test_docker_workspace_helper_refuses_symlinked_parent(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            link = root / "linked"
+            other = root / "target"
+            other.mkdir()
+            try:
+                link.symlink_to(other, target_is_directory=True)
+            except (NotImplementedError, OSError):
+                self.skipTest("The host cannot create symbolic links")
+            with patch.object(_workspace, "ROOT", root):
+                with self.assertRaisesRegex(ValueError, "symbolic links"):
+                    _workspace.within_workspace("linked/example.txt")
