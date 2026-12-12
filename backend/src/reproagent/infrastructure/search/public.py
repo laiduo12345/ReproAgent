@@ -1,6 +1,7 @@
 import asyncio
 import gzip
 import json
+import re
 from itertools import zip_longest
 from html.parser import HTMLParser
 from urllib.error import URLError
@@ -23,6 +24,19 @@ def is_public_documentation_url(value: object) -> bool:
         return False
 
 
+def documentation_for(query: str, environment: tuple[str, ...]) -> tuple[str, ...]:
+    """Resolve known library topics to official reference pages before examining community links."""
+    if not re.search(r"\bpandas\b", query, re.I):
+        return ()
+    if not re.search(r"\b(?:read_csv|csv|int64|nullable|dtype)\b", query, re.I):
+        return ()
+    version = next((match[1] for fact in environment
+                    if (match := re.search(r"\bpandas\b[ _a-z:=<>-]*(\d+\.\d+(?:\.\d+)?)\b", fact, re.I))), None)
+    root = (f"https://pandas.pydata.org/pandas-docs/version/{version}"
+            if version else "https://pandas.pydata.org/docs")
+    return (f"{root}/reference/api/pandas.read_csv.html", f"{root}/user_guide/integer_na.html")
+
+
 class _NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
@@ -32,19 +46,35 @@ class _PageText(HTMLParser):
     def __init__(self) -> None:
         super().__init__()
         self.parts: list[str] = []
+        self.article: list[str] = []
+        self._inside_article = False
         self._ignored: str | None = None
 
     def handle_starttag(self, tag, attrs):
-        if tag in {"head", "script", "style"} and self._ignored is None:
+        if tag in {"head", "script", "style", "nav"} and self._ignored is None:
             self._ignored = tag
+        if tag == "article":
+            self._inside_article = True
 
     def handle_endtag(self, tag):
         if tag == self._ignored:
             self._ignored = None
+        if tag == "article":
+            self._inside_article = False
 
     def handle_data(self, data):
-        if self._ignored is None and data.strip():
-            self.parts.append(data.strip())
+        if self._ignored is None and (text := " ".join(data.split())):
+            self.parts.append(text)
+            if self._inside_article:
+                self.article.append(text)
+
+    def excerpt(self, url: str) -> str:
+        text = " ".join(self.article or self.parts)
+        if urlsplit(url).path.endswith("/pandas.read_csv.html"):
+            parameter = re.search(r"\bdtype\s+(?:dtype|Type name|str|dict|Data type)", text, re.I)
+            if parameter:
+                return text[parameter.start():parameter.start() + 1_600]
+        return text[:4_000]
 
 
 class CommunityResearch:
@@ -76,7 +106,7 @@ class CommunityResearch:
         content = await asyncio.to_thread(fetch_public_text, url)
         page = _PageText()
         page.feed(content)
-        return {"url": url, "excerpt": " ".join(page.parts)[:4_000]}
+        return {"url": url, "excerpt": page.excerpt(url)}
 
     def _github(self, query: str, limit: int) -> list[dict[str, str]]:
         params = urlencode({"q": query + " is:issue", "per_page": limit})
