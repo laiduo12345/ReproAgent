@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   skipToken,
   useInfiniteQuery,
@@ -7,7 +7,6 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import {
-  ArrowLeft,
   ArrowRight,
   BookOpen,
   Bot,
@@ -27,20 +26,21 @@ import {
   Lock,
   MessageSquare,
   MessageSquarePlus,
-  Paperclip,
+  PanelLeftClose,
+  PanelLeftOpen,
+  PanelRight,
   Pause,
   Play,
   Radio,
-  Send,
   ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
   Sparkles,
   Square,
-  Target,
   Terminal,
-  User,
+  Trash2,
   WifiOff,
+  X,
 } from "lucide-react";
 import {
   Link,
@@ -59,7 +59,6 @@ import { HomeChat, ManualOrchestratorModal } from "./HomeChat";
 import { GoalConversation } from "./GoalConversation";
 import { api, isMock } from "./api/client";
 import {
-  goalReference,
   mergeEvents,
   type Schema,
   type TaskEvent,
@@ -73,7 +72,6 @@ import {
   CodeDiffViewer,
   EmptyState,
   ErrorNotice,
-  FactLevelTag,
   Panel,
   Skeleton,
   StatusBadge,
@@ -84,21 +82,11 @@ import {
   verdictLabels,
   waitingReasonLabels,
 } from "./components";
+import { useWorkspace } from "./store";
 
 function activeStageKey(task: Schema["TaskSummary"]): "chat" | "research" | "execution" | "report" {
   const parts = taskPath(task).split("/");
   return (parts[3] as "chat" | "research" | "execution" | "report") ?? "chat";
-}
-
-function formatTime(iso: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return iso;
-  return date.toLocaleString("zh-CN", {
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
 }
 
 function statusDotColor(status: TaskStatus): string {
@@ -112,14 +100,295 @@ function statusDotColor(status: TaskStatus): string {
   }[tone];
 }
 
+function groupTasksByRecency(tasks: Schema["TaskSummary"][]) {
+  const now = Date.now();
+  const oneDay = 24 * 60 * 60 * 1000;
+  const sevenDays = 7 * oneDay;
+  const groups: { label: string; items: Schema["TaskSummary"][] }[] = [
+    { label: "今天", items: [] },
+    { label: "近 7 天", items: [] },
+    { label: "更早", items: [] },
+  ];
+
+  for (const task of tasks) {
+    const ts = Date.parse(task.updated_at);
+    const diff = Number.isNaN(ts) ? Infinity : now - ts;
+    if (diff < oneDay) groups[0].items.push(task);
+    else if (diff < sevenDays) groups[1].items.push(task);
+    else groups[2].items.push(task);
+  }
+
+  return groups.filter((group) => group.items.length > 0);
+}
+
+function PageScrollContainer({ children }: { children: ReactNode }) {
+  const { sidebarOpen, toggleSidebar } = useWorkspace();
+  return (
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+      {!sidebarOpen && (
+        <div className="hidden h-11 shrink-0 items-center border-b border-[#1A202D] px-4 md:flex">
+          <button
+            type="button"
+            onClick={toggleSidebar}
+            aria-label="展开侧边栏"
+            title="展开侧边栏"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[#8B94A8] transition-colors hover:bg-[#151A26] hover:text-[#F3F4F6]"
+          >
+            <PanelLeftOpen className="h-4 w-4" aria-hidden="true" />
+          </button>
+        </div>
+      )}
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        <div className="mx-auto w-full max-w-[1440px] px-4 py-5 sm:px-6 lg:px-8 lg:py-6">
+          {children}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function SidebarContent({
+  tasks,
+  activeCount,
+  apiOnline,
+  healthPending,
+  onNewChat,
+  onNavigateItem,
+  onCollapse,
+  showCollapse = true,
+}: {
+  tasks: Schema["TaskSummary"][];
+  activeCount: number;
+  apiOnline: boolean;
+  healthPending: boolean;
+  onNewChat: () => void;
+  onNavigateItem?: () => void;
+  onCollapse: () => void;
+  showCollapse?: boolean;
+}) {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const client = useQueryClient();
+  const grouped = useMemo(() => groupTasksByRecency(tasks), [tasks]);
+
+  const deleteDraft = useMutation({
+    mutationFn: (id: string) => api.deleteTask(id),
+    onSuccess: (_data, deletedId) => {
+      void client.invalidateQueries({ queryKey: ["tasks"] });
+      void client.invalidateQueries({ queryKey: ["dashboard"] });
+      client.removeQueries({ queryKey: ["task", deletedId] });
+      client.removeQueries({ queryKey: ["messages", deletedId] });
+      client.removeQueries({ queryKey: ["goal", deletedId] });
+      if (location.pathname.startsWith(`/tasks/${encodeURIComponent(deletedId)}`)) {
+        navigate("/", { replace: true });
+      }
+    },
+  });
+
+  return (
+    <div className="flex h-full min-h-0 flex-col bg-[#0D1017]">
+      {/* Brand + Collapse */}
+      <div className="flex h-12 shrink-0 items-center justify-between gap-2 px-3.5">
+        <Link
+          to="/"
+          onClick={() => {
+            onNewChat();
+            onNavigateItem?.();
+          }}
+          className="flex items-center gap-2 text-[14px] font-semibold tracking-[-0.02em] text-[#F3F4F6] transition-opacity hover:opacity-90"
+        >
+          <span className="flex h-7 w-7 items-center justify-center rounded-lg border border-indigo-400/30 bg-indigo-500/15 text-indigo-300 shadow-[inset_0_1px_0_rgba(255,255,255,0.12)]">
+            <FlaskConical className="h-3.5 w-3.5" aria-hidden="true" />
+          </span>
+          <span>ReproAgent</span>
+        </Link>
+        {showCollapse && (
+          <button
+            type="button"
+            onClick={onCollapse}
+            aria-label="收起侧边栏"
+            title="收起侧边栏"
+            className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-[#7C859B] transition-colors hover:bg-[#171D2B] hover:text-[#F3F4F6]"
+          >
+            <PanelLeftClose className="h-4 w-4" aria-hidden="true" />
+          </button>
+        )}
+      </div>
+
+      {/* Primary New Chat CTA */}
+      <div className="shrink-0 px-3 pb-2.5 pt-1">
+        <Button
+          variant="secondary"
+          size="sm"
+          onClick={() => {
+            onNewChat();
+            onNavigateItem?.();
+          }}
+          className="w-full justify-start border-[#262E42] bg-[#141926] text-[#F3F4F6] hover:border-indigo-400/40 hover:bg-[#192032]"
+        >
+          <MessageSquarePlus
+            className="h-3.5 w-3.5 text-indigo-300"
+            aria-hidden="true"
+          />
+          <span>新对话</span>
+        </Button>
+      </div>
+
+      {/* Compact Workspace Navigation */}
+      <nav aria-label="主导航" className="shrink-0 space-y-0.5 px-3 pb-3">
+        <NavLink
+          to="/tasks"
+          onClick={onNavigateItem}
+          className={({ isActive }) =>
+            `flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-[13px] font-medium transition-colors ${
+              isActive
+                ? "bg-[#1A2030] text-[#F3F4F6]"
+                : "text-[#9CA3B4] hover:bg-[#141925] hover:text-[#E5E7EB]"
+            }`
+          }
+        >
+          <span className="flex items-center gap-2.5">
+            <LayoutGrid className="h-3.5 w-3.5 shrink-0 text-[#8B94A8]" aria-hidden="true" />
+            <span>任务总览</span>
+          </span>
+          {activeCount > 0 && (
+            <span className="rounded-full border border-indigo-400/30 bg-indigo-500/15 px-1.5 font-mono text-[10px] text-indigo-300 tabular-nums">
+              {activeCount}
+            </span>
+          )}
+        </NavLink>
+        <NavLink
+          to="/settings"
+          onClick={onNavigateItem}
+          className={({ isActive }) =>
+            `flex items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-[13px] font-medium transition-colors ${
+              isActive
+                ? "bg-[#1A2030] text-[#F3F4F6]"
+                : "text-[#9CA3B4] hover:bg-[#141925] hover:text-[#E5E7EB]"
+            }`
+          }
+        >
+          <SlidersHorizontal
+            className="h-3.5 w-3.5 shrink-0 text-[#8B94A8]"
+            aria-hidden="true"
+          />
+          <span>资源与模型</span>
+        </NavLink>
+      </nav>
+
+      {/* Scrollable Conversation History */}
+      <div className="min-h-0 flex-1 overflow-y-auto border-t border-[#181E2B] px-3 py-3">
+        {grouped.length === 0 ? (
+          <p className="px-2 py-4 text-xs text-[#667085]">
+            暂无历史会话，开始你的第一次排错对话。
+          </p>
+        ) : (
+          <div className="space-y-4">
+            {grouped.map((group) => (
+              <div key={group.label}>
+                <p className="mb-1.5 px-2 text-[10px] font-medium tracking-wider text-[#667085]">
+                  {group.label}
+                </p>
+                <div className="space-y-0.5">
+                  {group.items.map((task) => {
+                    const active = location.pathname.startsWith(
+                      `/tasks/${encodeURIComponent(task.id)}`,
+                    );
+                    const deletable =
+                      task.status === "CREATED" ||
+                      task.waiting_reason === "confirm_goal";
+                    return (
+                      <div
+                        key={task.id}
+                        className={`group flex items-center gap-1 rounded-lg transition-colors ${
+                          active
+                            ? "bg-[#192033] text-[#F3F4F6]"
+                            : "text-[#9CA3B4] hover:bg-[#141925] hover:text-[#E5E7EB]"
+                        }`}
+                      >
+                        <Link
+                          to={taskPath(task)}
+                          onClick={onNavigateItem}
+                          title={task.title}
+                          className="flex min-w-0 flex-1 items-center gap-2 px-2 py-1.5 text-[12.5px]"
+                        >
+                          <span
+                            className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusDotColor(task.status)}`}
+                          />
+                          <span className="truncate">{task.title}</span>
+                        </Link>
+                        {deletable && (
+                          <button
+                            type="button"
+                            aria-label={`删除草稿 ${task.title}`}
+                            title="删除未确认草稿"
+                            disabled={deleteDraft.isPending}
+                            onClick={() => deleteDraft.mutate(task.id)}
+                            className="mr-1 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-[#667085] opacity-0 transition-all hover:bg-rose-500/15 hover:text-rose-300 group-hover:opacity-100 focus-visible:opacity-100"
+                          >
+                            <Trash2 className="h-3 w-3" aria-hidden="true" />
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Minimal Status Footer */}
+      <div className="shrink-0 border-t border-[#181E2B] px-3.5 py-2.5">
+        <div
+          role="status"
+          className="flex items-center justify-between gap-2 text-[11px] text-[#8B94A8]"
+        >
+          <span className="inline-flex items-center gap-2">
+            <span className="relative flex h-2 w-2 shrink-0">
+              {(isMock || apiOnline) && (
+                <span
+                  className={`absolute inline-flex h-full w-full animate-ping rounded-full opacity-55 ${
+                    isMock ? "bg-indigo-400" : "bg-emerald-400"
+                  }`}
+                />
+              )}
+              <span
+                className={`relative inline-flex h-2 w-2 rounded-full ${
+                  isMock
+                    ? "bg-indigo-400"
+                    : healthPending
+                      ? "bg-amber-400"
+                      : apiOnline
+                        ? "bg-emerald-400"
+                        : "bg-rose-400"
+                }`}
+              />
+            </span>
+            <span>
+              {isMock
+                ? "Mock 演示"
+                : healthPending
+                  ? "连接中…"
+                  : apiOnline
+                    ? "本地 API 已连接"
+                    : "API 不可达"}
+            </span>
+          </span>
+          <span className="font-mono text-[10px] text-[#667085]">LOCAL</span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function Shell({
   onStartNewChat,
-  onOpenManualCreate,
   manualCreateOpen,
   onCloseManualCreate,
 }: {
   onStartNewChat: () => void;
-  onOpenManualCreate: () => void;
   manualCreateOpen: boolean;
   onCloseManualCreate: () => void;
 }) {
@@ -137,13 +406,14 @@ function Shell({
   const location = useLocation();
   const navigate = useNavigate();
   const mainRef = useRef<HTMLElement>(null);
+  const { sidebarOpen, setSidebarOpen } = useWorkspace();
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   useEffect(() => {
     mainRef.current?.focus();
   }, [location.pathname]);
 
   const tasks = tasksQuery.data ?? [];
-  const quickTasks = tasks.slice(0, 6);
   const activeCount = tasks.filter(
     (t) => t.status === "EXECUTING" || t.status === "WAITING_USER",
   ).length;
@@ -155,7 +425,7 @@ function Shell({
   };
 
   return (
-    <div className="flex min-h-screen flex-col bg-[#090B10] text-[#F3F4F6] md:flex-row">
+    <div className="flex h-dvh flex-col overflow-hidden bg-[#090B10] text-[#F3F4F6] md:flex-row">
       <a
         href="#main"
         className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-lg focus:border focus:border-indigo-400 focus:bg-[#11151E] focus:px-3.5 focus:py-2 focus:text-xs focus:font-medium focus:text-white"
@@ -163,187 +433,92 @@ function Shell({
         跳转到主要内容
       </a>
 
-      {/* Left Sidebar Rail */}
-      <aside className="flex shrink-0 flex-col border-b border-[#1C2230] bg-[#0D1017] md:sticky md:top-0 md:h-screen md:w-60 md:border-b-0 md:border-r">
-        <div className="flex items-center justify-between gap-2 px-4 py-3.5 md:px-4 md:pt-5 md:pb-3">
+      {/* Mobile Compact Top Header */}
+      <header className="flex h-12 shrink-0 items-center justify-between border-b border-[#1A202D] bg-[#0D1017] px-3 md:hidden">
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            aria-label="打开导航栏"
+            onClick={() => setMobileMenuOpen(true)}
+            className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[#9CA3B4] hover:bg-[#171D2B] hover:text-[#F3F4F6]"
+          >
+            <PanelLeftOpen className="h-4 w-4" aria-hidden="true" />
+          </button>
           <Link
             to="/"
-            onClick={onStartNewChat}
-            className="flex items-center gap-2.5 text-[15px] font-semibold tracking-[-0.02em] text-[#F3F4F6] transition-opacity hover:opacity-90"
+            onClick={handleNewChat}
+            className="flex items-center gap-2 text-sm font-semibold text-[#F3F4F6]"
           >
-            <span className="flex h-7 w-7 items-center justify-center rounded-lg border border-indigo-400/35 bg-indigo-500/15 text-indigo-300 shadow-[inset_0_1px_0_rgba(255,255,255,0.12)]">
-              <FlaskConical className="h-4 w-4" aria-hidden="true" />
-            </span>
+            <FlaskConical className="h-4 w-4 text-indigo-300" aria-hidden="true" />
             <span>ReproAgent</span>
           </Link>
-          <span className="rounded border border-[#242B3D] bg-[#141925] px-1.5 py-0.5 font-mono text-[10px] font-medium text-[#8B94A8]">
-            LOCAL
-          </span>
         </div>
-
-        <div className="px-3 pb-3">
-          <Button
-            variant="primary"
-            size="sm"
-            onClick={handleNewChat}
-            className="w-full justify-start"
-          >
-            <MessageSquarePlus className="h-3.5 w-3.5" aria-hidden="true" />
-            <span>新建 Agent 对话</span>
-          </Button>
-        </div>
-
-        <nav
-          aria-label="主导航"
-          className="flex items-center gap-1 px-3 pb-3 md:flex-col md:items-stretch md:gap-1"
+        <button
+          type="button"
+          onClick={handleNewChat}
+          aria-label="新对话"
+          className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[#252D40] bg-[#141926] px-2.5 text-xs font-medium text-[#E5E7EB]"
         >
-          <NavLink
-            to="/"
-            end
-            className={({ isActive }) =>
-              `flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] font-medium transition-colors ${
-                isActive
-                  ? "bg-[#1A2030] text-[#F3F4F6] shadow-[inset_0_1px_0_rgba(255,255,255,0.05)]"
-                  : "text-[#9CA3B4] hover:bg-[#141925] hover:text-[#E5E7EB]"
-              }`
-            }
+          <MessageSquarePlus className="h-3.5 w-3.5 text-indigo-300" aria-hidden="true" />
+          新对话
+        </button>
+      </header>
+
+      {/* Mobile Sidebar Drawer */}
+      {mobileMenuOpen && (
+        <div
+          className="fixed inset-0 z-50 flex bg-black/65 backdrop-blur-xs md:hidden"
+          onClick={() => setMobileMenuOpen(false)}
+        >
+          <aside
+            className="relative h-full w-68 border-r border-[#1A202D]"
+            onClick={(e) => e.stopPropagation()}
           >
-            <Sparkles className="h-4 w-4 shrink-0 text-indigo-400" aria-hidden="true" />
-            <span>Research 对话</span>
-          </NavLink>
-          <NavLink
-            to="/tasks"
-            className={({ isActive }) =>
-              `flex items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-[13px] font-medium transition-colors ${
-                isActive
-                  ? "bg-[#1A2030] text-[#F3F4F6] shadow-[inset_0_1px_0_rgba(255,255,255,0.05)]"
-                  : "text-[#9CA3B4] hover:bg-[#141925] hover:text-[#E5E7EB]"
-              }`
-            }
-          >
-            <span className="flex items-center gap-2.5">
-              <LayoutGrid className="h-4 w-4 shrink-0 text-[#8B94A8]" aria-hidden="true" />
-              <span>任务总览</span>
-            </span>
-            {activeCount > 0 && (
-              <span className="rounded-full border border-indigo-400/30 bg-indigo-500/15 px-1.5 py-0.2 font-mono text-[10px] text-indigo-300 tabular-nums">
-                {activeCount}
-              </span>
-            )}
-          </NavLink>
-          <NavLink
-            to="/settings"
-            className={({ isActive }) =>
-              `flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] font-medium transition-colors ${
-                isActive
-                  ? "bg-[#1A2030] text-[#F3F4F6] shadow-[inset_0_1px_0_rgba(255,255,255,0.05)]"
-                  : "text-[#9CA3B4] hover:bg-[#141925] hover:text-[#E5E7EB]"
-              }`
-            }
-          >
-            <SlidersHorizontal
-              className="h-4 w-4 shrink-0 text-[#8B94A8]"
-              aria-hidden="true"
+            <SidebarContent
+              tasks={tasks}
+              activeCount={activeCount}
+              apiOnline={apiOnline}
+              healthPending={health.isPending}
+              onNewChat={handleNewChat}
+              onNavigateItem={() => setMobileMenuOpen(false)}
+              onCollapse={() => setMobileMenuOpen(false)}
+              showCollapse={false}
             />
-            <span>资源与模型</span>
-          </NavLink>
-        </nav>
-
-        {/* Quick Task Switcher (Desktop) */}
-        {quickTasks.length > 0 && (
-          <div className="hidden flex-1 flex-col overflow-hidden border-t border-[#1A202D] px-3 pt-4 md:flex">
-            <div className="mb-2 flex items-center justify-between px-2">
-              <span className="text-[11px] font-medium tracking-wide text-[#6E778D]">
-                任务会话
-              </span>
-              <button
-                type="button"
-                onClick={onOpenManualCreate}
-                title="传统 Task Orchestrator 表单新建"
-                className="rounded px-1.5 py-0.5 text-[10px] text-[#7C859B] transition-colors hover:bg-[#161C29] hover:text-[#E5E7EB]"
-              >
-                + 表单
-              </button>
-            </div>
-            <div className="space-y-0.5 overflow-y-auto pr-1">
-              {quickTasks.map((task) => {
-                const active = location.pathname.startsWith(`/tasks/${encodeURIComponent(task.id)}/`);
-                return (
-                  <Link
-                    key={task.id}
-                    to={taskPath(task)}
-                    className={`group flex items-center gap-2 rounded-lg px-2 py-1.5 text-xs transition-colors ${
-                      active
-                        ? "bg-indigo-500/12 text-[#F3F4F6]"
-                        : "text-[#9CA3B4] hover:bg-[#141925] hover:text-[#E5E7EB]"
-                    }`}
-                  >
-                    <span
-                      className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusDotColor(task.status)}`}
-                    />
-                    <span className="truncate">{task.title}</span>
-                  </Link>
-                );
-              })}
-            </div>
-          </div>
-        )}
-
-        {/* Workspace Connection Footer */}
-        <div className="mt-auto hidden border-t border-[#1A202D] p-3 md:block">
-          <div className="rounded-lg border border-[#1E2433] bg-[#11151E] px-3 py-2.5">
-            <div className="flex items-center justify-between gap-2">
-              <span
-                role="status"
-                className="inline-flex items-center gap-2 text-xs font-medium text-[#E5E7EB]"
-              >
-                <span className="relative flex h-2 w-2 shrink-0">
-                  {(isMock || apiOnline) && (
-                    <span
-                      className={`absolute inline-flex h-full w-full animate-ping rounded-full opacity-60 ${
-                        isMock ? "bg-indigo-400" : "bg-emerald-400"
-                      }`}
-                    />
-                  )}
-                  <span
-                    className={`relative inline-flex h-2 w-2 rounded-full ${
-                      isMock
-                        ? "bg-indigo-400"
-                        : health.isPending
-                          ? "bg-amber-400"
-                          : apiOnline
-                            ? "bg-emerald-400"
-                            : "bg-rose-400"
-                    }`}
-                  />
-                </span>
-                {isMock
-                  ? "Mock 演示环境"
-                  : health.isPending
-                    ? "检查 API…"
-                    : apiOnline
-                      ? "本地 API 已连接"
-                      : "API 不可达"}
-              </span>
-            </div>
-            <p className="mt-1 text-[11px] leading-relaxed text-[#7C859B]">
-              Tool Gateway · 本地优先
-            </p>
-          </div>
+            <button
+              type="button"
+              aria-label="关闭导航栏"
+              onClick={() => setMobileMenuOpen(false)}
+              className="absolute right-3 top-2.5 inline-flex h-7 w-7 items-center justify-center rounded-lg text-[#8B94A8] hover:bg-[#171D2B] hover:text-[#F3F4F6]"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </aside>
         </div>
-      </aside>
+      )}
 
-      {/* Main Canvas */}
-      <div className="workspace-glow flex min-w-0 flex-1 flex-col">
-        <main
-          id="main"
-          ref={mainRef}
-          tabIndex={-1}
-          className="mx-auto w-full max-w-[1520px] flex-1 px-4 py-5 sm:px-6 lg:px-8 lg:py-6"
-        >
-          <Outlet />
-        </main>
-      </div>
+      {/* Desktop Collapsible Sidebar Rail */}
+      {sidebarOpen && (
+        <aside className="hidden h-full w-64 shrink-0 border-r border-[#1A202D] md:flex md:flex-col">
+          <SidebarContent
+            tasks={tasks}
+            activeCount={activeCount}
+            apiOnline={apiOnline}
+            healthPending={health.isPending}
+            onNewChat={handleNewChat}
+            onCollapse={() => setSidebarOpen(false)}
+          />
+        </aside>
+      )}
+
+      {/* Main Viewport Canvas */}
+      <main
+        id="main"
+        ref={mainRef}
+        tabIndex={-1}
+        className="workspace-glow flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
+      >
+        <Outlet />
+      </main>
 
       <ManualOrchestratorModal
         open={manualCreateOpen}
@@ -425,288 +600,175 @@ function DemoFlowAdvanceButton({ task }: { task: Schema["TaskDetail"] }) {
 
 function TaskLayout() {
   const { id = "" } = useParams();
+  const location = useLocation();
+  const { sidebarOpen, toggleSidebar, goalPanelOpen, toggleGoalPanel } =
+    useWorkspace();
   const query = useQuery({
     queryKey: ["task", id],
     queryFn: () => api.task(id),
     retry: false,
   });
 
-  if (query.isPending) return <Skeleton />;
+  if (query.isPending) {
+    return (
+      <div className="mx-auto w-full max-w-4xl p-6">
+        <Skeleton />
+      </div>
+    );
+  }
   if (query.isError) {
     return (
-      <ErrorNotice
-        message={query.error.message}
-        retry={() => void query.refetch()}
-      />
+      <div className="mx-auto w-full max-w-4xl p-6">
+        <ErrorNotice
+          message={query.error.message}
+          retry={() => void query.refetch()}
+        />
+      </div>
     );
   }
 
   const task = query.data;
   const currentStage = activeStageKey(task);
+  const isChatRoute = /\/chat\/?$/.test(location.pathname);
 
   const stages = [
-    { key: "chat", num: "01", label: "目标对话", Icon: MessageSquare },
-    { key: "research", num: "02", label: "研究方案", Icon: BookOpen },
-    { key: "execution", num: "03", label: "执行监控", Icon: Terminal },
-    { key: "report", num: "04", label: "验证报告", Icon: FileCheck2 },
+    { key: "chat", num: "01", label: "对话", Icon: MessageSquare },
+    { key: "research", num: "02", label: "研究", Icon: BookOpen },
+    { key: "execution", num: "03", label: "执行", Icon: Terminal },
+    { key: "report", num: "04", label: "报告", Icon: FileCheck2 },
   ] as const;
 
+  const showTopWaitingBanner =
+    Boolean(task.waiting_reason) &&
+    !(isChatRoute && task.waiting_reason === "confirm_goal");
+
   return (
-    <div className="space-y-5">
-      {/* Compact Unified Task Header */}
-      <header className="space-y-3 border-b border-[#1C2230] pb-4">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="min-w-0 space-y-1.5">
-            <div className="flex flex-wrap items-center gap-2 text-xs">
-              <Link
-                to="/tasks"
-                className="inline-flex items-center gap-1 text-[#8B94A8] transition-colors hover:text-[#F3F4F6]"
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+      {/* Compact Unified Single-Bar Task Header with 4-Stage Segmented Control */}
+      <header className="shrink-0 border-b border-[#1A202D] bg-[#0B0E15]/95 px-3 py-2 backdrop-blur sm:px-4">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          {/* Left: Sidebar Toggle + Task Title + Status */}
+          <div className="flex min-w-0 items-center gap-2">
+            {!sidebarOpen && (
+              <button
+                type="button"
+                onClick={toggleSidebar}
+                aria-label="展开侧边栏"
+                title="展开侧边栏"
+                className="hidden h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[#8B94A8] transition-colors hover:bg-[#171D2B] hover:text-[#F3F4F6] md:inline-flex"
               >
-                <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
-                任务总览
-              </Link>
-              <span className="text-[#3C465E]">/</span>
-              <span className="rounded border border-[#252D40] bg-[#141925] px-2 py-0.5 font-mono text-[11px] text-[#A1A9BC]">
-                {task.id}
-              </span>
-              <StatusBadge status={task.status} />
-            </div>
-            <h1 className="wrap-anywhere text-xl font-semibold tracking-[-0.02em] text-[#F3F4F6] sm:text-2xl">
+                <PanelLeftOpen className="h-4 w-4" aria-hidden="true" />
+              </button>
+            )}
+            <h1
+              title={task.title}
+              className="max-w-[180px] truncate text-[13.5px] font-semibold tracking-[-0.01em] text-[#F3F4F6] sm:max-w-[260px] lg:max-w-[320px]"
+            >
               {task.title}
             </h1>
+            <StatusBadge status={task.status} />
           </div>
 
-          <DemoFlowAdvanceButton key={`demo:${id}`} task={task} />
-        </div>
-
-        {/* HITL Waiting Reason Callout */}
-        {task.waiting_reason && (
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/30 bg-amber-500/8 px-3.5 py-2.5 text-xs text-amber-200">
-            <div className="flex items-center gap-2.5">
-              <ShieldAlert
-                className="h-4 w-4 shrink-0 text-amber-400"
-                aria-hidden="true"
-              />
-              <span>
-                <strong className="font-semibold text-amber-300">
-                  {waitingReasonLabels[task.waiting_reason]}
-                </strong>
-                <span className="ml-2 text-amber-200/80">
-                  请核对下方信息后确认继续。{isMock && "（Mock 演示态）"}
-                </span>
-              </span>
+          {/* Center: Compact 4-Stage Segmented Switcher */}
+          <nav
+            aria-label="任务阶段"
+            className="order-3 flex w-full items-center justify-center overflow-x-auto sm:order-none sm:w-auto"
+          >
+            <div className="inline-flex items-center rounded-lg border border-[#1E2535] bg-[#10141E] p-0.5">
+              {stages.map(({ key, num, label, Icon }) => {
+                const isCurrentStage = currentStage === key;
+                return (
+                  <NavLink
+                    key={key}
+                    to={`/tasks/${encodeURIComponent(id)}/${key}`}
+                    className={({ isActive }) =>
+                      `inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                        isActive
+                          ? "bg-[#1D2436] text-[#F3F4F6] shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]"
+                          : "text-[#8B94A8] hover:text-[#E5E7EB]"
+                      }`
+                    }
+                  >
+                    <span className="hidden font-mono text-[10px] text-[#667085] xl:inline">
+                      {num}
+                    </span>
+                    <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                    <span>{label}</span>
+                    {isCurrentStage && (
+                      <span
+                        className="h-1.5 w-1.5 rounded-full bg-indigo-400"
+                        title="当前所处阶段"
+                      />
+                    )}
+                  </NavLink>
+                );
+              })}
             </div>
-          </div>
-        )}
+          </nav>
 
-        {/* Stage Stepper Navigation */}
-        <nav
-          aria-label="任务阶段"
-          className="flex items-center gap-1.5 overflow-x-auto pt-1"
-        >
-          {stages.map(({ key, num, label, Icon }) => {
-            const isCurrentStage = currentStage === key;
-            return (
-              <NavLink
-                key={key}
-                to={`/tasks/${encodeURIComponent(id)}/${key}`}
-                className={({ isActive }) =>
-                  `inline-flex items-center gap-2 whitespace-nowrap rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
-                    isActive
-                      ? "border-indigo-400/40 bg-indigo-500/15 text-[#F3F4F6]"
-                      : "border-transparent bg-transparent text-[#8B94A8] hover:border-[#22293A] hover:bg-[#141925] hover:text-[#E5E7EB]"
-                  }`
-                }
+          {/* Right: Demo Advance + Goal Artifact Drawer Toggle */}
+          <div className="flex shrink-0 items-center gap-2">
+            <DemoFlowAdvanceButton key={`demo:${id}`} task={task} />
+            {isChatRoute && (
+              <button
+                type="button"
+                onClick={toggleGoalPanel}
+                aria-pressed={goalPanelOpen}
+                title={goalPanelOpen ? "收起目标卡片" : "展开目标卡片"}
+                className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors ${
+                  goalPanelOpen
+                    ? "border-indigo-400/35 bg-indigo-500/12 text-indigo-200"
+                    : "border-[#232B3D] bg-[#121622] text-[#9CA3B4] hover:border-[#323D56] hover:text-[#F3F4F6]"
+                }`}
               >
-                <span className="font-mono text-[10px] text-[#6E778D]">
-                  {num}
-                </span>
-                <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                <span>{label}</span>
-                {isCurrentStage && (
-                  <span
-                    className="h-1.5 w-1.5 rounded-full bg-indigo-400"
-                    title="当前所处阶段"
-                  />
+                <PanelRight className="h-3.5 w-3.5" aria-hidden="true" />
+                <span className="hidden sm:inline">目标卡片</span>
+                {task.waiting_reason === "confirm_goal" && (
+                  <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
                 )}
-              </NavLink>
-            );
-          })}
-        </nav>
+              </button>
+            )}
+          </div>
+        </div>
       </header>
 
-      <Outlet key={`stage:${id}`} context={task} />
+      {/* Slim HITL Notice for Non-Chat Waiting Reasons */}
+      {showTopWaitingBanner && task.waiting_reason && (
+        <div className="shrink-0 border-b border-amber-500/20 bg-amber-500/8 px-4 py-2 text-xs text-amber-200">
+          <div className="mx-auto flex max-w-[1440px] items-center gap-2">
+            <ShieldAlert
+              className="h-3.5 w-3.5 shrink-0 text-amber-400"
+              aria-hidden="true"
+            />
+            <strong className="font-semibold text-amber-300">
+              {waitingReasonLabels[task.waiting_reason]}
+            </strong>
+            <span className="text-amber-200/80">
+              请核对下方信息后确认继续。{isMock && "（Mock 演示态）"}
+            </span>
+          </div>
+        </div>
+      )}
+
+      {/* Stage Workspace Container */}
+      {isChatRoute ? (
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          <Outlet key={`stage:${id}`} context={task} />
+        </div>
+      ) : (
+        <div className="min-h-0 flex-1 overflow-y-auto">
+          <div className="mx-auto w-full max-w-[1440px] px-4 py-5 sm:px-6 lg:px-8">
+            <Outlet key={`stage:${id}`} context={task} />
+          </div>
+        </div>
+      )}
     </div>
   );
 }
 
 function Chat() {
   const task = useOutletContext<Schema["TaskDetail"]>();
-  return isMock ? <MockChat task={task} /> : <GoalConversation taskId={task.id} />;
-}
-
-function MockChat({ task }: { task: Schema["TaskDetail"] }) {
-  const { id } = task;
-  const [text, setText] = useState("");
-  const client = useQueryClient();
-  const messages = useQuery({ queryKey: ["messages", id], queryFn: () => api.messages(id) });
-  const hasGoal = task.status !== "CREATED";
-  const goal = useQuery({
-    queryKey: ["goal", id],
-    queryFn: () => api.goal(id),
-    enabled: hasGoal,
-  });
-  const send = useMutation({
-    mutationFn: (value: string) => api.addMessage(id, { text: value }),
-    onSuccess: () => {
-      setText("");
-      void client.invalidateQueries({ queryKey: ["messages", id] });
-      void client.invalidateQueries({ queryKey: ["events", id] });
-    },
-  });
-  const update = useTaskUpdate(id);
-  const confirm = useMutation({
-    mutationFn: (reviewed: Schema["VersionRef"]) =>
-      api.confirmGoal(id, { reviewed, expected_revision: task.revision }),
-    onSuccess: (result) => update.onSuccess(result.task),
-    onError: update.onError,
-  });
-  const goalCard = goal.data;
-  const isConfirmed = goalCard?.content_hash === task.goal_version?.content_hash &&
-    goalCard?.goal_id === task.goal_version?.object_id &&
-    goalCard?.version === task.goal_version?.version;
-
-  return (
-    <div className="grid grid-cols-1 gap-5 lg:grid-cols-[1.22fr_0.9fr]">
-      {/* Left: Conversational Clarification Stream */}
-      <Panel
-        title="问题澄清"
-        subtitle="Research Agent · 事实提取与边界确认"
-        icon={<MessageSquare className="h-4 w-4" />}
-        headerRight={
-          <Button size="sm" disabled title="M1 接入附件上传">
-            <Paperclip className="h-3.5 w-3.5" aria-hidden="true" />
-            添加附件
-          </Button>
-        }
-        footer={
-          <form onSubmit={(event) => {
-            event.preventDefault();
-            if (text.trim()) send.mutate(text.trim());
-          }}>
-            <div className="rounded-xl border border-[#262E42] bg-[#131823] p-2.5 transition-colors focus-within:border-indigo-400/50">
-              <textarea
-                rows={3}
-                aria-label="补充问题"
-                value={text}
-                disabled={send.isPending}
-                onChange={(event) => setText(event.target.value)}
-                placeholder="补充问题现象、报错堆栈或环境版本…"
-                className="w-full resize-none bg-transparent text-[13px] leading-relaxed text-[#E5E7EB] placeholder:text-[#6E778D] focus:outline-none"
-              />
-              <div className="mt-2 flex items-center justify-between gap-2 border-t border-[#1D2434] pt-2">
-                <span className="text-[11px] text-[#7C859B]">文本消息</span>
-                <Button type="submit" variant="primary" size="sm" disabled={!text.trim() || send.isPending}>
-                  <Send className="h-3.5 w-3.5" aria-hidden="true" />
-                  发送
-                </Button>
-              </div>
-            </div>
-            {send.isError && <ErrorNotice message={send.error.message} />}
-          </form>
-        }
-      >
-        <div className="space-y-4">
-          {messages.isPending && <Skeleton />}
-          {messages.isError && (
-            <ErrorNotice message={messages.error.message} retry={() => void messages.refetch()} />
-          )}
-          {messages.data?.length === 0 && <EmptyState title="暂无消息" />}
-          {messages.data?.map((message) => {
-            const fromUser = message.role === "user";
-            const Icon = fromUser ? User : Bot;
-            return (
-              <div key={message.message_id} className={fromUser ? "flex justify-end" : "flex"}>
-                <article className={`max-w-[88%] break-words rounded-2xl border px-4 py-3 ${
-                  fromUser ? "rounded-tr-sm border-indigo-400/25 bg-indigo-500/12"
-                    : "rounded-tl-sm border-[#22293A] bg-[#151A26]"
-                }`}>
-                  <div className="flex items-center gap-2 text-[11px] text-[#A1A9BC]">
-                    <Icon className="h-3.5 w-3.5 text-indigo-300" aria-hidden="true" />
-                    <span>{fromUser ? "你" : "Research Agent"}</span>
-                    <time dateTime={message.created_at} className="font-mono">{formatTime(message.created_at)}</time>
-                  </div>
-                  <p className="mt-2 whitespace-pre-wrap text-[13px] text-[#D4DCEB]">{message.text}</p>
-                </article>
-              </div>
-            );
-          })}
-        </div>
-      </Panel>
-
-      {/* Right: Structured Goal Card */}
-      <Panel
-        title="目标卡片"
-        subtitle="确认后冻结版本并启动研究"
-        accentBar
-        icon={<Target className="h-4 w-4" />}
-        headerRight={goalCard && <VersionTag version={goalCard.version} frozen={isConfirmed} />}
-        footer={
-          <div className="flex items-center justify-between gap-2.5">
-            <Button size="sm" disabled title="M2 接入手工编辑与草稿保存">
-              保存草稿
-            </Button>
-            <Button
-              variant="primary"
-              size="sm"
-              disabled={!goalCard || task.waiting_reason !== "confirm_goal" || confirm.isPending}
-              onClick={() => goalCard && confirm.mutate(goalReference(goalCard))}
-              className="flex-1 sm:flex-initial"
-            >
-              确认目标并开始研究
-              <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-            </Button>
-          </div>
-        }
-      >
-        {!hasGoal && <EmptyState title="等待生成目标卡片" />}
-        {hasGoal && goal.isPending && <Skeleton />}
-        {goal.isError && (
-          <ErrorNotice message={goal.error.message} retry={() => void goal.refetch()} />
-        )}
-        {goalCard && (
-          <div className="space-y-3">
-            {[
-              { ...goalCard.observed_behavior, name: "问题现象" },
-              { ...goalCard.expected_behavior, name: "预期行为" },
-              ...goalCard.environment,
-            ].map((fact) => (
-              <div key={fact.name} className="rounded-lg border border-[#202737] bg-[#151A25] p-3">
-                <div className="mb-1.5 flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold text-[#E5E7EB]">{fact.name}</span>
-                  <FactLevelTag level={fact.level} />
-                </div>
-                <p className="text-[13px] text-[#D4DCEB]">{fact.value ?? "待补充"}</p>
-              </div>
-            ))}
-            <div className="rounded-lg border border-[#202737] bg-[#151A25] p-3">
-              <h3 className="mb-2 text-xs font-semibold text-[#E5E7EB]">验收标准</h3>
-              <ul className="space-y-1 text-xs text-[#D4DCEB]">
-                {goalCard.acceptance_criteria.map((fact, index) => (
-                  <li key={index}>{fact.value ?? "待补充"}</li>
-                ))}
-              </ul>
-            </div>
-            <div className="rounded-lg border border-[#1E2535] bg-[#0F131B] px-3 py-2.5 text-[11px] text-[#8B94A8]">
-              搜索 {goalCard.budget.max_search_rounds} 轮 · 迭代 {goalCard.budget.max_iterations} 次 ·{" "}
-              {goalCard.budget.max_execution_ms / 1000} 秒 · {goalCard.budget.max_tokens} Token
-            </div>
-          </div>
-        )}
-        {confirm.isError && <ErrorNotice message={confirm.error.message} />}
-      </Panel>
-    </div>
-  );
+  return <GoalConversation key={task.id} taskId={task.id} />;
 }
 
 function Research() {
@@ -1588,29 +1650,21 @@ export function App() {
         element={
           <Shell
             onStartNewChat={resetChat}
-            onOpenManualCreate={() => setManualCreateOpen(true)}
             manualCreateOpen={manualCreateOpen}
             onCloseManualCreate={() => setManualCreateOpen(false)}
           />
         }
       >
-        <Route
-          index
-          element={
-            <HomeChat
-              key={chatSessionKey}
-              onResetSession={resetChat}
-              onOpenManualCreate={() => setManualCreateOpen(true)}
-            />
-          }
-        />
+        <Route index element={<HomeChat key={chatSessionKey} />} />
         <Route
           path="tasks"
           element={
-            <Dashboard
-              onOpenManualCreate={() => setManualCreateOpen(true)}
-              onStartNewChat={resetChat}
-            />
+            <PageScrollContainer>
+              <Dashboard
+                onOpenManualCreate={() => setManualCreateOpen(true)}
+                onStartNewChat={resetChat}
+              />
+            </PageScrollContainer>
           }
         />
         <Route path="tasks/:id" element={<TaskLayout />}>
@@ -1620,18 +1674,27 @@ export function App() {
           <Route path="execution" element={isMock ? <Execution /> : <ContractPending />} />
           <Route path="report" element={isMock ? <Report /> : <ContractPending />} />
         </Route>
-        <Route path="settings" element={<Settings />} />
+        <Route
+          path="settings"
+          element={
+            <PageScrollContainer>
+              <Settings />
+            </PageScrollContainer>
+          }
+        />
         <Route
           path="*"
           element={
-            <EmptyState title="页面不存在">
-              <Link
-                to="/"
-                className="text-indigo-400 underline-offset-4 hover:underline"
-              >
-                返回首页对话
-              </Link>
-            </EmptyState>
+            <PageScrollContainer>
+              <EmptyState title="页面不存在">
+                <Link
+                  to="/"
+                  className="text-indigo-400 underline-offset-4 hover:underline"
+                >
+                  返回首页对话
+                </Link>
+              </EmptyState>
+            </PageScrollContainer>
           }
         />
       </Route>

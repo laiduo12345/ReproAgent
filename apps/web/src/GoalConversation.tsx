@@ -1,32 +1,29 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link, useLocation, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import {
   ArrowRight,
   Bot,
-  Link2,
-  MessageSquare,
+  Check,
+  Copy,
+  ExternalLink,
+  FileText,
+  FlaskConical,
   Paperclip,
-  Send,
+  PanelLeftOpen,
+  Sparkles,
   Target,
-  User,
+  Upload,
 } from "lucide-react";
 import { api, ApiRequestError } from "./api/client";
 import { goalReference, type Schema } from "./api/contracts";
+import { ChatComposer, formatFileSize } from "./ChatComposer";
+import { GoalArtifactPanel } from "./GoalArtifactPanel";
+import { MarkdownMessage } from "./MarkdownMessage";
 import { useGoalStream } from "./useGoalStream";
-import {
-  Button,
-  EmptyState,
-  ErrorNotice,
-  FactLevelTag,
-  Panel,
-  Skeleton,
-  StatusBadge,
-  VersionTag,
-} from "./components";
+import { Button, ErrorNotice, Skeleton } from "./components";
+import { useWorkspace } from "./store";
 
-const fieldClass =
-  "w-full rounded-lg border border-[#262E42] bg-[#131823] p-3 text-sm text-[#E5E7EB] placeholder:text-[#6E778D] focus:border-indigo-400 focus:outline-none";
 const confirmationPhrases = new Set([
   "确认目标",
   "确认目标卡片",
@@ -38,67 +35,186 @@ const confirmationPhrases = new Set([
   "yes, confirm the goal",
 ]);
 
-export function RealHomeChat({
-  onResetSession,
-  onOpenManualCreate,
-}: {
-  onResetSession: () => void;
-  onOpenManualCreate: () => void;
-}) {
-  const [params, setParams] = useSearchParams();
-  const taskId = params.get("task") || undefined;
-  const location = useLocation();
-  // Preserve the composer only when replacing a blank chat with its own new task.
-  const conversationKey = location.state?.conversationKey ?? location.key;
+const starterPrompts = [
+  {
+    tag: "数据处理",
+    label: "pandas CSV 含空值列转 Int64 报错",
+    prompt:
+      "目标：修复 pandas 读取含空值 CSV 时 id 列类型转换异常\n实际：read_csv 将含空值的 id 列推断为 float64，astype(int) 报 ValueError: cannot convert float NaN to integer\n预期：保留缺失值为 <NA>，且 id 列类型为 pandas nullable Int64",
+  },
+  {
+    tag: "依赖冲突",
+    label: "NumPy 2.x 与旧版 OpenCV ABI 冲突",
+    prompt:
+      "目标：定位并修复 NumPy 2.1 与 opencv-python 的二进制兼容冲突\n实际：升级 numpy 2.1 后 import cv2 报 _ARRAY_API not found\n预期：在 Python 3.11 隔离容器中给出最小可运行依赖约束并通过导入检查",
+  },
+  {
+    tag: "配置排错",
+    label: ".env 与 config.yaml 加载顺序异常",
+    prompt:
+      "目标：排查服务启动时端口配置被默认值覆盖的问题\n实际：本地同时存在 .env 和 config.yaml 时，服务启动仍监听默认端口 8000\n预期：明确加载优先级并验证环境变量覆盖配置文件",
+  },
+  {
+    tag: "编码异常",
+    label: "Windows/Linux 跨平台 CSV 编码解码失败",
+    prompt:
+      "目标：复现并修复读取 UTF-8 BOM CSV 文件的字段名异常\n实际：读取带 BOM 的 CSV 后首列列名带有 \\ufeff 前缀导致 KeyError\n预期：统一使用 utf-8-sig 兼容读取，无 BOM 残留且回归测试通过",
+  },
+];
+
+interface DraftCarryState {
+  draftText?: string;
+  draftUrl?: string;
+  draftShowUrl?: boolean;
+  draftError?: string;
+}
+
+interface PendingTurn {
+  text?: string;
+  filename?: string;
+  fileSize?: number;
+  url?: string;
+}
+
+function formatMessageTime(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  return date.toLocaleTimeString("zh-CN", {
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+function CopyTextButton({ text }: { text: string }) {
+  const [copied, setCopied] = useState(false);
   return (
-    <div className="space-y-5">
-      <header
-        className={
-          taskId
-            ? "flex flex-wrap items-center justify-between gap-3"
-            : "mx-auto flex max-w-3xl flex-col items-center gap-4 pt-8 text-center"
-        }
-      >
-        <div>
-          <h1 className="text-2xl font-semibold text-[#F3F4F6]">
-            从问题开始，建立可验证的目标
-          </h1>
-          <p className="mt-2 text-sm text-[#8B94A8]">
-            描述实际现象与预期结果，上传复现材料，再审阅并确认目标。
-          </p>
-        </div>
-        <div className="flex gap-2">
-          <Button
-            onClick={() => {
-              setParams({});
-              onResetSession();
-            }}
-          >
-            新对话
-          </Button>
-          <Button onClick={onOpenManualCreate}>表单建单</Button>
-        </div>
-      </header>
-      <GoalConversation
-        key={conversationKey}
-        taskId={taskId}
-        onTaskCreated={(id) =>
-          setParams({ task: id }, { replace: true, state: { conversationKey } })
-        }
-      />
-    </div>
+    <button
+      type="button"
+      onClick={() => {
+        void navigator.clipboard?.writeText(text);
+        setCopied(true);
+        window.setTimeout(() => setCopied(false), 1500);
+      }}
+      title="复制消息"
+      className="inline-flex h-6 items-center gap-1 rounded px-1.5 text-[11px] text-[#6E778D] opacity-0 transition-all hover:bg-[#171D2B] hover:text-[#E5E7EB] group-hover:opacity-100 focus-visible:opacity-100"
+    >
+      {copied ? (
+        <Check className="h-3 w-3 text-emerald-400" aria-hidden="true" />
+      ) : (
+        <Copy className="h-3 w-3" aria-hidden="true" />
+      )}
+      <span>{copied ? "已复制" : "复制"}</span>
+    </button>
   );
 }
 
-export function GoalConversation({
-  taskId,
-  onTaskCreated,
-}: {
-  taskId?: string;
-  onTaskCreated?: (id: string) => void;
-}) {
+function MessageRow({ message }: { message: Schema["TaskMessage"] }) {
+  const isUser = message.role === "user";
+
+  if (isUser) {
+    return (
+      <div
+        id={`message-${message.message_id}`}
+        className="flex justify-end"
+      >
+        <article className="max-w-[85%] space-y-2 rounded-2xl rounded-br-sm border border-indigo-400/20 bg-[#182034] px-4 py-3 text-[14px] leading-relaxed text-[#F3F4F6] sm:max-w-[78%]">
+          {message.source && (
+            <div className="rounded-xl border border-[#2B3550] bg-[#101523] p-2.5 text-xs">
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[#8B94A8]">
+                <span className="rounded bg-indigo-500/15 px-1.5 py-0.5 font-mono text-[10px] uppercase text-indigo-300">
+                  {message.source.platform}
+                </span>
+                <span>外部来源 · 仅作为待核实材料</span>
+              </div>
+              {message.source.title && (
+                <p className="mt-1 font-medium text-[#E5E7EB]">
+                  {message.source.title}
+                </p>
+              )}
+              <a
+                className="mt-1 inline-flex max-w-full items-center gap-1 break-all text-[11px] text-indigo-300 hover:underline"
+                href={
+                  /^https?:\/\//.test(message.source.url)
+                    ? message.source.url
+                    : undefined
+                }
+                target="_blank"
+                rel="noreferrer"
+              >
+                <span className="truncate">{message.source.url}</span>
+                <ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" />
+              </a>
+            </div>
+          )}
+
+          {message.text && (
+            <p className="whitespace-pre-wrap break-words text-[14px] leading-relaxed text-[#F3F4F6]">
+              {message.text}
+            </p>
+          )}
+
+          {message.attachments.length > 0 && (
+            <div className="flex flex-wrap gap-1.5 pt-0.5">
+              {message.attachments.map((attachment) => (
+                <div
+                  key={attachment.artifact_id}
+                  title={`SHA-256: ${attachment.sha256}`}
+                  className="inline-flex max-w-full items-center gap-2 rounded-lg border border-indigo-400/25 bg-[#0F1422] px-2.5 py-1.5 text-xs text-[#D4DCEB]"
+                >
+                  <Paperclip
+                    className="h-3.5 w-3.5 shrink-0 text-indigo-300"
+                    aria-hidden="true"
+                  />
+                  <span className="truncate font-mono text-[11px]">
+                    {attachment.filename ?? attachment.artifact_id}
+                  </span>
+                  <span className="shrink-0 text-[10px] text-[#8B94A8] tabular-nums">
+                    {formatFileSize(attachment.size_bytes)}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </article>
+      </div>
+    );
+  }
+
+  return (
+    <article
+      id={`message-${message.message_id}`}
+      className="group flex items-start gap-3.5"
+    >
+      <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-indigo-400/25 bg-indigo-500/12 text-indigo-300">
+        <Bot className="h-4 w-4" aria-hidden="true" />
+      </span>
+      <div className="min-w-0 flex-1 space-y-1.5">
+        <div className="flex items-center gap-2 text-xs">
+          <span className="font-medium text-[#E5E7EB]">Research Agent</span>
+          <time
+            dateTime={message.created_at}
+            className="font-mono text-[11px] text-[#6E778D] tabular-nums"
+          >
+            {formatMessageTime(message.created_at)}
+          </time>
+          <div className="ml-auto">
+            <CopyTextButton text={message.text} />
+          </div>
+        </div>
+        <MarkdownMessage text={message.text} />
+      </div>
+    </article>
+  );
+}
+
+export function GoalConversation({ taskId }: { taskId?: string }) {
   const client = useQueryClient();
-  // Keep a successfully created task even if a following upload/import fails.
+  const navigate = useNavigate();
+  const location = useLocation();
+  const carry = (location.state as DraftCarryState | null) ?? null;
+  const { sidebarOpen, toggleSidebar, goalPanelOpen, setGoalPanelOpen } =
+    useWorkspace();
+
   const createdId = useRef(taskId);
   const active = useRef(false);
   useLayoutEffect(() => {
@@ -107,26 +223,33 @@ export function GoalConversation({
       active.current = false;
     };
   }, []);
-  const [text, setText] = useState("");
-  const [url, setUrl] = useState("");
-  const [showUrl, setShowUrl] = useState(false);
-  const [inputError, setInputError] = useState("");
+
+  const [text, setText] = useState(carry?.draftText ?? "");
+  const [stagedFile, setStagedFile] = useState<File | null>(null);
+  const [url, setUrl] = useState(carry?.draftUrl ?? "");
+  const [showUrl, setShowUrl] = useState(Boolean(carry?.draftShowUrl));
+  const [inputError, setInputError] = useState(carry?.draftError ?? "");
   const [dragging, setDragging] = useState(false);
+  const [pendingTurn, setPendingTurn] = useState<PendingTurn | null>(null);
+
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const transcriptRef = useRef<HTMLDivElement>(null);
   const streamState = useGoalStream(taskId);
-  const fileInput = useRef<HTMLInputElement>(null);
-  const transcript = useRef<HTMLDivElement>(null);
+
   const task = useQuery({
     queryKey: ["task", taskId],
     queryFn: () => api.task(taskId!),
     enabled: !!taskId,
     retry: false,
   });
+
   const messages = useQuery({
     queryKey: ["messages", taskId],
     queryFn: () => api.messages(taskId!),
     enabled: !!taskId,
     retry: false,
   });
+
   const goal = useQuery({
     queryKey: ["goal", taskId],
     enabled: !!taskId,
@@ -135,17 +258,19 @@ export function GoalConversation({
       try {
         return await api.goal(taskId!);
       } catch (error) {
-        if (error instanceof ApiRequestError && error.status === 404)
+        if (error instanceof ApiRequestError && error.status === 404) {
           return null;
+        }
         throw error;
       }
     },
   });
 
   useEffect(() => {
-    if (transcript.current)
-      transcript.current.scrollTop = transcript.current.scrollHeight;
-  }, [messages.data?.length]);
+    if (transcriptRef.current) {
+      transcriptRef.current.scrollTop = transcriptRef.current.scrollHeight;
+    }
+  }, [messages.data?.length, pendingTurn]);
 
   async function refresh(id: string) {
     await Promise.all(
@@ -158,44 +283,115 @@ export function GoalConversation({
   }
 
   async function ensureTask(prompt?: string) {
-    if (createdId.current) return createdId.current;
+    if (createdId.current) return { id: createdId.current, wasNew: false };
     const created = await api.createTask(prompt ? { prompt } : {});
     createdId.current = created.id;
     client.setQueryData(["task", created.id], created);
-    // A late response may populate its own cache, but must not navigate another chat.
-    if (active.current) onTaskCreated?.(created.id);
-    return created.id;
+    return { id: created.id, wasNew: true };
   }
 
   type Action =
-    | { kind: "message"; text: string; review?: Schema["ConfirmationRequest"] }
-    | { kind: "file"; file: File }
+    | {
+        kind: "send";
+        text: string;
+        file: File | null;
+        review?: Schema["ConfirmationRequest"];
+      }
     | { kind: "url"; url: string }
     | { kind: "confirm"; review: Schema["ConfirmationRequest"] };
+
   const action = useMutation({
     retry: false,
     mutationFn: async (value: Action) => {
-      const wasNew = !createdId.current;
-      const id = await ensureTask(
-        value.kind === "message" ? value.text : undefined,
-      );
-      if (value.kind === "message" && !wasNew)
-        await api.addMessage(id, {
-          text: value.text,
-          reviewed_goal: value.review,
+      if (value.kind === "send") {
+        setPendingTurn({
+          text: value.text || undefined,
+          filename: value.file?.name,
+          fileSize: value.file?.size,
         });
-      if (value.kind === "file") await api.uploadAttachment(id, value.file);
-      if (value.kind === "url") await api.importUrl(id, value.url);
-      if (value.kind === "confirm") await api.confirmGoal(id, value.review);
-      return value.kind;
+        if (value.file) {
+          const { id } = await ensureTask();
+          try {
+            await api.uploadAttachment(id, value.file, value.text || undefined);
+          } catch (error) {
+            if (!taskId && active.current) {
+              navigate(`/tasks/${encodeURIComponent(id)}/chat`, {
+                replace: true,
+                state: {
+                  draftText: value.text,
+                  draftError:
+                    error instanceof Error ? error.message : "上传失败",
+                } satisfies DraftCarryState,
+              });
+              return { kind: "redirected" as const, id };
+            }
+            throw error;
+          }
+          return { kind: value.kind, id };
+        }
+
+        const { id, wasNew } = await ensureTask(value.text);
+        if (!wasNew) {
+          await api.addMessage(id, {
+            text: value.text,
+            reviewed_goal: value.review,
+          });
+        }
+        return { kind: value.kind, id };
+      }
+
+      if (value.kind === "url") {
+        setPendingTurn({ url: value.url });
+        const { id } = await ensureTask();
+        try {
+          await api.importUrl(id, value.url);
+        } catch (error) {
+          if (!taskId && active.current) {
+            navigate(`/tasks/${encodeURIComponent(id)}/chat`, {
+              replace: true,
+              state: {
+                draftText: text,
+                draftUrl: value.url,
+                draftShowUrl: true,
+                draftError:
+                  error instanceof Error ? error.message : "导入失败",
+              } satisfies DraftCarryState,
+            });
+            return { kind: "redirected" as const, id };
+          }
+          throw error;
+        }
+        return { kind: value.kind, id };
+      }
+
+      const { id } = await ensureTask();
+      await api.confirmGoal(id, value.review);
+      return { kind: value.kind, id };
     },
-    onSuccess: (kind) => {
-      if (kind === "message") setText("");
+    onSuccess: ({ kind, id }) => {
+      setPendingTurn(null);
+      if (kind === "redirected") return;
+      if (kind === "send") {
+        setText("");
+        setStagedFile(null);
+      }
       if (kind === "url") {
         setUrl("");
         setShowUrl(false);
       }
       setInputError("");
+      if (!taskId && active.current) {
+        navigate(`/tasks/${encodeURIComponent(id)}/chat`, {
+          replace: true,
+          state:
+            kind === "url" && text
+              ? ({ draftText: text } satisfies DraftCarryState)
+              : undefined,
+        });
+      }
+    },
+    onError: () => {
+      setPendingTurn(null);
     },
     onSettled: async () => {
       if (createdId.current) await refresh(createdId.current);
@@ -222,7 +418,8 @@ export function GoalConversation({
     !!task.data &&
     task.data.status !== "CREATED" &&
     task.data.waiting_reason !== "confirm_goal";
-  function upload(files: FileList | null) {
+
+  function stageFiles(files: FileList | null) {
     if (!files?.length || busy || readOnly) return;
     if (files.length > 1) {
       setInputError("请每次上传一个附件。");
@@ -234,7 +431,8 @@ export function GoalConversation({
       return;
     }
     setInputError("");
-    action.mutate({ kind: "file", file });
+    setStagedFile(file);
+    textareaRef.current?.focus();
   }
 
   function reviewed(): Schema["ConfirmationRequest"] | undefined {
@@ -242,412 +440,415 @@ export function GoalConversation({
       ? { reviewed: goalReference(card), expected_revision: task.data.revision }
       : undefined;
   }
-  function send() {
+
+  function handleSend() {
     const value = text.trim();
-    if (!value || busy) return;
+    if ((!value && !stagedFile) || busy || readOnly) return;
     setInputError("");
-    const isConfirmation = confirmationPhrases.has(
-      value.replace(/[.。!！]+$/, "").toLowerCase(),
-    );
+
+    const isConfirmation =
+      !stagedFile &&
+      confirmationPhrases.has(value.replace(/[.。!！]+$/, "").toLowerCase());
     const review = isConfirmation ? reviewed() : undefined;
     if (isConfirmation && !review) {
       setInputError("请先补全并审阅当前目标卡片，等待目标进入待确认状态。");
       return;
     }
-    action.mutate({ kind: "message", text: value, review });
+    action.mutate({ kind: "send", text: value, file: stagedFile, review });
   }
 
-  if (taskId && task.isPending) return <Skeleton />;
-  if (task.isError)
+  function handleImportUrl() {
+    const value = url.trim();
+    if (!value || busy || readOnly) return;
+    setInputError("");
+    action.mutate({ kind: "url", url: value });
+  }
+
+  async function handleEditGoal(
+    update: Omit<Schema["GoalUpdateRequest"], "expected_revision">,
+  ) {
+    if (!taskId || !task.data) return;
+    await api.updateGoal(taskId, {
+      ...update,
+      expected_revision: task.data.revision,
+    });
+    await refresh(taskId);
+  }
+
+  const combinedError =
+    inputError ||
+    (action.isError
+      ? action.error instanceof ApiRequestError && action.error.status === 409
+        ? `目标或任务状态已变化，已重新读取。请核对最新版本后再次确认。${action.error.message}`
+        : action.error.message
+      : "");
+
+  const dropHandlers = {
+    onDragOver: (event: React.DragEvent<HTMLDivElement>) => {
+      if (!event.dataTransfer.types.includes("Files")) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = busy || readOnly ? "none" : "copy";
+      setDragging(!busy && !readOnly);
+    },
+    onDragLeave: (event: React.DragEvent<HTMLDivElement>) => {
+      const next = event.relatedTarget;
+      if (!(next instanceof Node && event.currentTarget.contains(next))) {
+        setDragging(false);
+      }
+    },
+    onDrop: (event: React.DragEvent<HTMLDivElement>) => {
+      if (!event.dataTransfer.files.length) return;
+      event.preventDefault();
+      setDragging(false);
+      stageFiles(event.dataTransfer.files);
+    },
+  };
+
+  // =========================================================================
+  // LANDING STATE: ChatGPT / Claude-style Centered Empty Conversation
+  // =========================================================================
+  if (!taskId) {
     return (
-      <ErrorNotice
-        message={task.error.message}
-        retry={() => void task.refetch()}
-      />
+      <div
+        {...dropHandlers}
+        className="relative flex h-full min-h-0 flex-1 flex-col overflow-y-auto"
+      >
+        {/* Minimal floating sidebar expand trigger when sidebar is collapsed */}
+        {!sidebarOpen && (
+          <div className="sticky top-0 z-10 flex h-12 shrink-0 items-center px-4">
+            <button
+              type="button"
+              onClick={toggleSidebar}
+              aria-label="展开侧边栏"
+              title="展开侧边栏"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[#8B94A8] transition-colors hover:bg-[#151A26] hover:text-[#F3F4F6]"
+            >
+              <PanelLeftOpen className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </div>
+        )}
+
+        <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col justify-center px-4 py-10 sm:px-6">
+          <div className="mb-7 text-center">
+            <div className="mx-auto mb-4 flex h-11 w-11 items-center justify-center rounded-2xl border border-indigo-400/30 bg-indigo-500/12 text-indigo-300 shadow-[inset_0_1px_0_rgba(255,255,255,0.12)]">
+              <FlaskConical className="h-5 w-5" aria-hidden="true" />
+            </div>
+            <h1 className="text-2xl font-semibold tracking-[-0.03em] text-[#F3F4F6] sm:text-3xl">
+              今天要排查什么故障？
+            </h1>
+            <p className="mx-auto mt-2 max-w-xl text-[13.5px] leading-relaxed text-[#8B94A8]">
+              描述报错现象、粘贴堆栈或拖入复现材料，Research Agent 会整理可验证的目标卡片并推进隔离复现。
+            </p>
+          </div>
+
+          <ChatComposer
+            landing
+            textareaRef={textareaRef}
+            text={text}
+            onTextChange={setText}
+            onSend={handleSend}
+            stagedFile={stagedFile}
+            onSelectFile={stageFiles}
+            onRemoveFile={() => setStagedFile(null)}
+            url={url}
+            onUrlChange={setUrl}
+            showUrl={showUrl}
+            onToggleUrl={setShowUrl}
+            onImportUrl={handleImportUrl}
+            busy={busy}
+            readOnly={false}
+            placeholder="描述遇到的问题、粘贴报错堆栈，或拖入样本文件…"
+            error={combinedError}
+          />
+
+          {/* Compact Starter Prompt Suggestions */}
+          <div className="mt-5 grid grid-cols-1 gap-2 sm:grid-cols-2">
+            {starterPrompts.map((item) => (
+              <button
+                key={item.label}
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  setText(item.prompt);
+                  setInputError("");
+                  textareaRef.current?.focus();
+                }}
+                className="group flex items-center justify-between gap-3 rounded-xl border border-[#1D2332] bg-[#0F131C]/80 px-3.5 py-2.5 text-left transition-all hover:border-indigo-400/35 hover:bg-[#141926] disabled:opacity-50"
+              >
+                <div className="min-w-0">
+                  <span className="inline-block font-mono text-[10px] text-indigo-300/90">
+                    {item.tag}
+                  </span>
+                  <p className="truncate text-[12.5px] font-medium text-[#D4DCEB] group-hover:text-white">
+                    {item.label}
+                  </p>
+                </div>
+                <ArrowRight
+                  className="h-3.5 w-3.5 shrink-0 text-[#555F75] transition-transform group-hover:translate-x-0.5 group-hover:text-indigo-300"
+                  aria-hidden="true"
+                />
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Drag Overlay */}
+        {dragging && (
+          <div className="pointer-events-none absolute inset-3 z-30 flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-indigo-400/70 bg-[#0D111C]/85 backdrop-blur-xs">
+            <Upload className="mb-2 h-7 w-7 text-indigo-300" aria-hidden="true" />
+            <p className="text-sm font-medium text-[#F3F4F6]">
+              释放文件以附加到对话
+            </p>
+            <p className="mt-1 text-xs text-[#8B94A8]">单个文件，最大 20 MiB</p>
+          </div>
+        )}
+      </div>
     );
+  }
+
+  // =========================================================================
+  // ACTIVE CONVERSATION STATE: Chat Stream + Collapsible Goal Artifact Drawer
+  // =========================================================================
+  if (task.isPending) {
+    return (
+      <div className="mx-auto w-full max-w-3xl p-6">
+        <Skeleton />
+      </div>
+    );
+  }
+  if (task.isError) {
+    return (
+      <div className="mx-auto w-full max-w-3xl p-6">
+        <ErrorNotice
+          message={task.error.message}
+          retry={() => void task.refetch()}
+        />
+      </div>
+    );
+  }
+
+  const streamDisconnected =
+    streamState !== "实时同步" && streamState !== "连接中";
 
   return (
     <div
-      className={`space-y-4 rounded-xl ${dragging ? "outline-2 outline-indigo-400" : ""}`}
-      onDragOver={(event) => {
-        if (!event.dataTransfer.types.includes("Files")) return;
-        event.preventDefault();
-        event.dataTransfer.dropEffect = busy || readOnly ? "none" : "copy";
-        setDragging(!busy && !readOnly);
-      }}
-      onDragLeave={(event) => {
-        const next = event.relatedTarget;
-        if (!(next instanceof Node && event.currentTarget.contains(next))) {
-          setDragging(false);
-        }
-      }}
-      onDrop={(event) => {
-        if (!event.dataTransfer.files.length) return;
-        event.preventDefault();
-        setDragging(false);
-        upload(event.dataTransfer.files);
-      }}
+      {...dropHandlers}
+      className="relative flex min-h-0 flex-1 overflow-hidden"
     >
-      {task.data && (
-        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#8B94A8]">
-          <Link
-            className="break-all text-indigo-300 hover:underline"
-            to={`/tasks/${encodeURIComponent(task.data.id)}/chat`}
-          >
-            {task.data.title}
-          </Link>
-          <div className="flex items-center gap-3">
-            <span role="status">{streamState}</span>
-            <StatusBadge status={task.data.status} />
-          </div>
-        </div>
-      )}
-      {frozen && (
+      {/* Left/Center: Scrollable Conversation Feed + Docked Bottom Composer */}
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        {/* Scrollable Transcript */}
         <div
-          role="status"
-          className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-4 text-sm text-emerald-200"
+          ref={transcriptRef}
+          className="flex-1 overflow-y-auto px-4 py-6 sm:px-6"
         >
-          目标 v{card.version} 已冻结，研究已解锁。
-          <Link
-            className="ml-3 inline-flex items-center gap-1 underline"
-            to={`/tasks/${encodeURIComponent(taskId!)}/research`}
-          >
-            查看研究阶段
-            <ArrowRight className="h-4 w-4" />
-          </Link>
-        </div>
-      )}
-      <div
-        className={
-          taskId
-            ? "grid grid-cols-1 items-start gap-5 lg:grid-cols-[1.22fr_0.9fr]"
-            : "mx-auto max-w-3xl"
-        }
-      >
-        <Panel
-          title="问题澄清"
-          subtitle="Research Agent · 事实提取与边界确认"
-          icon={<MessageSquare className="h-4 w-4" />}
-          footer={
-            <div className="space-y-3">
-              <form
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  send();
-                }}
-                className="space-y-2"
-              >
-                <textarea
-                  aria-label="补充问题"
-                  rows={4}
-                  maxLength={50000}
-                  className={fieldClass}
-                  value={text}
-                  disabled={busy || readOnly}
-                  onChange={(event) => setText(event.target.value)}
-                  placeholder={
-                    "目标：修复 CSV 类型转换\n实际：id 列变成 float64\n预期：保留空值并使用 Int64"
-                  }
-                />
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex gap-2">
-                    <Button
-                      size="sm"
-                      disabled={busy || readOnly}
-                      onClick={() => fileInput.current?.click()}
-                    >
-                      <Paperclip className="h-3.5 w-3.5" />
-                      添加附件
-                    </Button>
-                    <Button
-                      size="sm"
-                      disabled={busy || readOnly}
-                      onClick={() => setShowUrl(!showUrl)}
-                    >
-                      <Link2 className="h-3.5 w-3.5" />
-                      导入 URL
-                    </Button>
-                  </div>
-                  <Button
-                    size="sm"
-                    type="submit"
-                    variant="primary"
-                    disabled={!text.trim() || busy || readOnly}
-                  >
-                    <Send className="h-3.5 w-3.5" />
-                    {busy ? "处理中…" : "发送"}
-                  </Button>
-                </div>
-              </form>
-              <input
-                ref={fileInput}
-                type="file"
-                aria-label="上传附件"
-                className="sr-only"
-                disabled={busy || readOnly}
-                onChange={(event) => {
-                  upload(event.target.files);
-                  event.target.value = "";
-                }}
-              />
-              {showUrl && (
-                <form
-                  className="flex flex-wrap gap-2"
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    setInputError("");
-                    action.mutate({ kind: "url", url: url.trim() });
-                  }}
-                >
-                  <label
-                    className="w-full text-xs text-[#8B94A8]"
-                    htmlFor="source-url"
-                  >
-                    公开 GitHub Issue / 评论或 Stack Overflow 问答
-                  </label>
-                  <input
-                    id="source-url"
-                    type="url"
-                    required
-                    className={`${fieldClass} min-w-0 flex-1`}
-                    value={url}
-                    onChange={(event) => setUrl(event.target.value)}
-                    placeholder="https://github.com/…/issues/…"
-                    disabled={busy || readOnly}
-                  />
-                  <Button
-                    type="submit"
-                    disabled={busy || readOnly || !url.trim()}
-                  >
-                    导入
-                  </Button>
-                </form>
-              )}
-              <p className="text-xs leading-relaxed text-[#7C859B]">
-                {readOnly
-                  ? "当前目标已冻结，对话只读。"
-                  : "可拖入或选择单个附件，最大 20 MiB。审阅目标卡片后，可发送“确认目标”或点击确认按钮。"}
-              </p>
-              {inputError && <ErrorNotice message={inputError} />}
-              {action.isError && (
-                <ErrorNotice
-                  message={
-                    action.error instanceof ApiRequestError &&
-                    action.error.status === 409
-                      ? `目标或任务状态已变化，已重新读取。请核对最新版本后再次确认。${action.error.message}`
-                      : action.error.message
-                  }
-                />
-              )}
-            </div>
-          }
-        >
-          <div
-            ref={transcript}
-            className="max-h-[60vh] space-y-4 overflow-y-auto pr-1"
-          >
-            {messages.isPending && taskId && <Skeleton />}
+          <div className="mx-auto w-full max-w-3xl space-y-6">
+            {messages.isPending && <Skeleton />}
             {messages.isError && (
               <ErrorNotice
                 message={messages.error.message}
                 retry={() => void messages.refetch()}
               />
             )}
-            {(!taskId || messages.data?.length === 0) && (
-              <EmptyState title="描述你要复现的问题">
-                可以先发送问题，也可以上传材料或导入公开讨论。内容会保存到当前任务，刷新后可继续。
-              </EmptyState>
-            )}
-            {messages.data?.map((message) => (
-              <article
-                key={message.message_id}
-                id={`message-${message.message_id}`}
-                className={`break-words rounded-xl border p-4 ${message.role === "user" ? "ml-5 border-indigo-400/25 bg-indigo-500/10" : "mr-5 border-[#22293A] bg-[#151A26]"}`}
-              >
-                <div className="flex items-center gap-2 text-xs text-[#A1A9BC]">
-                  {message.role === "user" ? (
-                    <User className="h-3.5 w-3.5" />
-                  ) : (
-                    <Bot className="h-3.5 w-3.5" />
-                  )}
-                  {message.role === "user" ? "你" : "Research Agent"}
-                  <time className="ml-auto" dateTime={message.created_at}>
-                    {new Date(message.created_at).toLocaleTimeString()}
-                  </time>
-                </div>
-                <p className="mt-2 whitespace-pre-wrap text-sm leading-relaxed text-[#D4DCEB]">
-                  {message.text}
+
+            {messages.data?.length === 0 && !pendingTurn && (
+              <div className="py-16 text-center">
+                <p className="text-sm font-medium text-[#CBD5E1]">
+                  开始和 Research Agent 对话
                 </p>
-                {message.source && (
-                  <div className="mt-3 rounded-lg border border-[#30394D] p-2 text-xs text-[#9CA3B4]">
-                    <span>
-                      外部来源 · {message.source.platform} · 仅作为待核实材料
-                    </span>
-                    <p className="mt-1">{message.source.title}</p>
-                    <a
-                      className="break-all text-indigo-300 underline"
-                      href={
-                        /^https?:\/\//.test(message.source.url)
-                          ? message.source.url
-                          : undefined
-                      }
-                      target="_blank"
-                      rel="noreferrer"
-                    >
-                      {message.source.url}
-                    </a>
-                  </div>
-                )}
-                {message.attachments.map((attachment) => (
-                  <div
-                    key={attachment.artifact_id}
-                    className="mt-2 break-all rounded-lg bg-[#0E121A] p-2 text-xs text-[#A1A9BC]"
-                  >
-                    <Paperclip className="mr-1 inline h-3 w-3" />
-                    {attachment.filename ?? attachment.artifact_id} ·{" "}
-                    {attachment.size_bytes} 字节
-                    <p className="mt-1 font-mono text-[10px]">
-                      SHA-256 {attachment.sha256}
-                    </p>
-                  </div>
-                ))}
-              </article>
-            ))}
-          </div>
-        </Panel>
-        {taskId && (
-          <Panel
-            title="目标卡片"
-            subtitle="确认前核对事实、来源与预算"
-            accentBar
-            icon={<Target className="h-4 w-4" />}
-            headerRight={
-              card && <VersionTag version={card.version} frozen={frozen} />
-            }
-            footer={
-              <div className="space-y-3">
-                <p className="text-xs text-[#8B94A8]">
-                  手工编辑与保存草稿规划在 M2。当前请通过对话补充或更正事实。
+                <p className="mt-1 text-xs text-[#7C859B]">
+                  补充报错堆栈、预期行为，或上传复现样本与公开讨论链接。
                 </p>
-                <Button
-                  className="w-full"
-                  variant="primary"
-                  disabled={!canConfirm || busy}
-                  onClick={() => {
-                    const review = reviewed();
-                    if (review) action.mutate({ kind: "confirm", review });
-                  }}
-                >
-                  确认目标并开始研究
-                  <ArrowRight className="h-4 w-4" />
-                </Button>
               </div>
-            }
-          >
-            {goal.isPending && taskId && <Skeleton />}
-            {goal.isError && (
-              <ErrorNotice
-                message={goal.error.message}
-                retry={() => void goal.refetch()}
+            )}
+
+            {messages.data?.map((message) => (
+              <MessageRow key={message.message_id} message={message} />
+            ))}
+
+            {/* Optimistic Pending Turn & Agent Thinking Feedback */}
+            {pendingTurn && (
+              <div className="space-y-5">
+                <div className="flex justify-end">
+                  <div className="max-w-[85%] space-y-1.5 rounded-2xl rounded-br-sm border border-indigo-400/20 bg-[#182034]/75 px-4 py-3 text-[14px] text-[#E5E7EB]/90">
+                    {pendingTurn.text && (
+                      <p className="whitespace-pre-wrap break-words">
+                        {pendingTurn.text}
+                      </p>
+                    )}
+                    {pendingTurn.filename && (
+                      <div className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-400/25 bg-[#0F1422] px-2.5 py-1 text-xs">
+                        <FileText className="h-3.5 w-3.5 text-indigo-300" />
+                        <span className="font-mono text-[11px]">
+                          {pendingTurn.filename}
+                        </span>
+                        {pendingTurn.fileSize != null && (
+                          <span className="text-[10px] text-[#8B94A8]">
+                            {formatFileSize(pendingTurn.fileSize)}
+                          </span>
+                        )}
+                      </div>
+                    )}
+                    {pendingTurn.url && (
+                      <p className="break-all text-xs text-indigo-200">
+                        正在导入：{pendingTurn.url}
+                      </p>
+                    )}
+                  </div>
+                </div>
+                <div className="flex items-center gap-3 text-xs text-[#8B94A8]">
+                  <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-indigo-400/25 bg-indigo-500/12 text-indigo-300">
+                    <Bot className="h-4 w-4 animate-pulse" aria-hidden="true" />
+                  </span>
+                  <span className="inline-flex items-center gap-2">
+                    <Sparkles
+                      className="h-3.5 w-3.5 animate-pulse text-indigo-400"
+                      aria-hidden="true"
+                    />
+                    Research Agent 正在整理事实与目标…
+                  </span>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Contextual Action Strip + Docked Composer */}
+        <div className="shrink-0 bg-gradient-to-t from-[#090B10] via-[#090B10] to-transparent px-4 pb-4 pt-2 sm:px-6">
+          <div className="mx-auto w-full max-w-3xl space-y-2.5">
+            {/* Stream disconnection alert only when abnormal */}
+            {streamDisconnected && (
+              <div
+                role="status"
+                className="flex items-center justify-between rounded-lg border border-amber-500/25 bg-amber-500/8 px-3 py-1.5 text-xs text-amber-200"
+              >
+                <span>事件流状态：{streamState}</span>
+              </div>
+            )}
+
+            {/* Inline Confirmation Prompt when Goal Card is ready */}
+            {canConfirm && card && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-400/30 bg-indigo-500/10 px-3.5 py-2.5 text-xs">
+                <div className="flex items-center gap-2 text-indigo-100">
+                  <Target
+                    className="h-4 w-4 shrink-0 text-indigo-300"
+                    aria-hidden="true"
+                  />
+                  <span>
+                    目标卡片 <strong>v{card.version}</strong> 已就绪，审阅无误后可启动研究
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  {!goalPanelOpen && (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => setGoalPanelOpen(true)}
+                    >
+                      查看目标卡片
+                    </Button>
+                  )}
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    disabled={busy}
+                    onClick={() => {
+                      const review = reviewed();
+                      if (review) action.mutate({ kind: "confirm", review });
+                    }}
+                  >
+                    确认目标
+                    <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                  </Button>
+                </div>
+              </div>
+            )}
+
+            {/* Frozen Handoff Bar or Active Composer */}
+            {frozen && card ? (
+              <div
+                role="status"
+                className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-100"
+              >
+                <span>
+                  目标 v{card.version} 已冻结，研究已解锁，当前对话转为只读。
+                </span>
+                <Link
+                  to={`/tasks/${encodeURIComponent(taskId)}/research`}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#4F46E5] px-3.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-[#4338CA]"
+                >
+                  查看研究阶段
+                  <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                </Link>
+              </div>
+            ) : readOnly ? (
+              <div className="rounded-xl border border-[#1E2433] bg-[#11151E] px-4 py-3 text-center text-xs text-[#8B94A8]">
+                当前任务已进入后续阶段，目标对话只读。可通过顶部阶段条切换查看进展。
+              </div>
+            ) : (
+              <ChatComposer
+                textareaRef={textareaRef}
+                text={text}
+                onTextChange={setText}
+                onSend={handleSend}
+                stagedFile={stagedFile}
+                onSelectFile={stageFiles}
+                onRemoveFile={() => setStagedFile(null)}
+                url={url}
+                onUrlChange={setUrl}
+                showUrl={showUrl}
+                onToggleUrl={setShowUrl}
+                onImportUrl={handleImportUrl}
+                busy={busy}
+                readOnly={readOnly}
+                placeholder="继续补充报错现象、环境版本，或发送「确认目标」…"
+                error={combinedError}
               />
             )}
-            {taskId && !goal.isPending && !goal.isError && !card && (
-              <EmptyState title="等待生成目标卡片">
-                补充实际现象与预期结果，Agent 将整理目标并标注事实等级。
-              </EmptyState>
-            )}
-            {!taskId && <EmptyState title="等待生成目标卡片" />}
-            {card && (
-              <div className="space-y-3">
-                <GoalFact title="目标" fact={card.goal} />
-                <GoalFact title="问题现象" fact={card.observed_behavior} />
-                <GoalFact title="预期行为" fact={card.expected_behavior} />
-                {card.environment.map((fact, index) => (
-                  <GoalFact
-                    key={`env-${index}`}
-                    title={fact.name}
-                    fact={fact}
-                  />
-                ))}
-                {card.reproduction_steps.map((fact, index) => (
-                  <GoalFact
-                    key={`step-${index}`}
-                    title={`复现步骤 ${index + 1}`}
-                    fact={fact}
-                  />
-                ))}
-                {card.acceptance_criteria.map((fact, index) => (
-                  <GoalFact
-                    key={`accept-${index}`}
-                    title={`验收条件 ${index + 1}`}
-                    fact={fact}
-                  />
-                ))}
-                {card.constraints.map((fact, index) => (
-                  <GoalFact
-                    key={`constraint-${index}`}
-                    title={`约束 ${index + 1}`}
-                    fact={fact}
-                  />
-                ))}
-                <div className="rounded-lg border border-[#252D40] bg-[#151A25] p-3 text-xs text-[#A1A9BC]">
-                  <h3 className="mb-2 font-semibold text-[#E5E7EB]">
-                    研究模式与预算
-                  </h3>
-                  <p>
-                    {card.research_mode === "auto_discover"
-                      ? "自动研究"
-                      : "验证指定方案"}
-                    {card.specified_solution && ` · ${card.specified_solution}`}
-                  </p>
-                  <dl className="mt-2 grid grid-cols-2 gap-2">
-                    <dt>搜索轮次</dt>
-                    <dd>{card.budget.max_search_rounds}</dd>
-                    <dt>迭代次数</dt>
-                    <dd>{card.budget.max_iterations}</dd>
-                    <dt>Token 上限</dt>
-                    <dd>{card.budget.max_tokens.toLocaleString()}</dd>
-                    <dt>执行时长</dt>
-                    <dd>{card.budget.max_execution_ms / 1000} 秒</dd>
-                    <dt>沙箱 TTL</dt>
-                    <dd>{card.budget.sandbox_ttl_ms / 1000} 秒</dd>
-                    <dt>费用上限</dt>
-                    <dd>
-                      {card.budget.max_cost_usd_micros == null
-                        ? "未设置"
-                        : `$${card.budget.max_cost_usd_micros / 1000000}`}
-                    </dd>
-                  </dl>
-                </div>
-              </div>
-            )}
-          </Panel>
-        )}
+          </div>
+        </div>
       </div>
-    </div>
-  );
-}
 
-function GoalFact({
-  title,
-  fact,
-}: {
-  title: string;
-  fact: Schema["GoalFact"];
-}) {
-  return (
-    <div className="rounded-lg border border-[#202737] bg-[#151A25] p-3">
-      <div className="mb-2 flex items-center justify-between gap-2">
-        <h3 className="text-xs font-semibold text-[#E5E7EB]">{title}</h3>
-        <FactLevelTag level={fact.level} />
-      </div>
-      <p className="whitespace-pre-wrap break-words text-sm text-[#D4DCEB]">
-        {fact.value ?? "待澄清"}
-      </p>
-      {fact.source_refs.length > 0 && (
-        <p className="mt-2 break-all text-[10px] text-[#7C859B]">
-          来源：{fact.source_refs.join("、")}
-        </p>
+      {/* Right Collapsible Artifact Drawer (Desktop Side-by-Side / Mobile Slide-Over) */}
+      {goalPanelOpen && (
+        <>
+          <div
+            aria-hidden="true"
+            className="fixed inset-0 z-40 bg-black/60 backdrop-blur-xs lg:hidden"
+            onClick={() => setGoalPanelOpen(false)}
+          />
+          <div className="fixed inset-y-0 right-0 z-50 flex w-full max-w-md flex-col border-l border-[#1A202D] lg:static lg:z-auto lg:w-[390px] lg:max-w-none lg:shrink-0 xl:w-[430px]">
+            <GoalArtifactPanel
+              taskId={taskId}
+              task={task.data}
+              card={card}
+              isPending={goal.isPending}
+              isError={goal.isError}
+              errorMessage={goal.error?.message}
+              onRetry={() => void goal.refetch()}
+              frozen={frozen}
+              canConfirm={canConfirm}
+              busy={busy}
+              onConfirm={() => {
+                const review = reviewed();
+                if (review) action.mutate({ kind: "confirm", review });
+              }}
+              onEditGoal={handleEditGoal}
+              onClose={() => setGoalPanelOpen(false)}
+            />
+          </div>
+        </>
+      )}
+
+      {/* Drag Overlay */}
+      {dragging && (
+        <div className="pointer-events-none absolute inset-3 z-30 flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-indigo-400/70 bg-[#0D111C]/85 backdrop-blur-xs">
+          <Upload className="mb-2 h-7 w-7 text-indigo-300" aria-hidden="true" />
+          <p className="text-sm font-medium text-[#F3F4F6]">
+            释放文件以附加到当前对话
+          </p>
+          <p className="mt-1 text-xs text-[#8B94A8]">单个文件，最大 20 MiB</p>
+        </div>
       )}
     </div>
   );
