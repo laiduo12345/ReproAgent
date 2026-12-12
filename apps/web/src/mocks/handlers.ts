@@ -15,7 +15,7 @@ import {
   reportFor,
   taskFor,
 } from "./fixtures";
-import { reportText, reproductionZip } from "./pandas";
+import { reproductionZip } from "./pandas";
 
 const tasks = "*/api/tasks";
 const task = `${tasks}/:id`;
@@ -186,25 +186,26 @@ export const handlers = [
     const current = taskFor(String(params.id));
     return current ? HttpResponse.json(current.progress) : notFound();
   }),
-  http.get(`${task}/runs/:runId/report`, ({ params }) => {
+  http.get(`${task}/runs/:runId/report`, async ({ params }) => {
     const current = taskFor(String(params.id));
-    const report = current && reportFor(current);
+    const report = current && (await reportFor(current))?.response;
     return report && report.run_id === params.runId ? HttpResponse.json(report) : notFound();
   }),
-  http.get(`${task}/artifacts/:artifactId`, ({ params }) => {
+  http.get(`${task}/artifacts/:artifactId`, async ({ params }) => {
     const current = taskFor(String(params.id));
-    const report = current && reportFor(current);
-    if (report && report.report.artifact_id === params.artifactId) {
-      return download(reportText, "application/octet-stream", report.report.artifact_id);
-    }
+    const bundle = current && await reportFor(current);
+    const report = bundle?.response;
+    const id = String(params.artifactId);
+    const file = bundle?.files.get(id);
+    if (file) return download(file, "application/octet-stream", id);
     if (report?.reproduction_package && report.reproduction_package.artifact_id === params.artifactId) {
       return download(zipBytes(), "application/octet-stream", report.reproduction_package.artifact_id);
     }
     return notFound();
   }),
-  http.get(`${task}/runs/:runId/reproduction-package`, ({ params }) => {
+  http.get(`${task}/runs/:runId/reproduction-package`, async ({ params }) => {
     const current = taskFor(String(params.id));
-    const report = current && reportFor(current);
+    const report = current && (await reportFor(current))?.response;
     return report && report.run_id === params.runId && report.reproduction_package
       ? download(zipBytes(), "application/zip", report.reproduction_package.artifact_id)
       : notFound();
@@ -219,7 +220,7 @@ export const handlers = [
     if (input.expected_revision !== current.detail.revision) {
       return error(409, "stale_confirmation", "演示步骤已改变，请重新审阅");
     }
-    const next = advanceDemo(current, input.action);
+    const next = await advanceDemo(current, input.action);
     return next ? HttpResponse.json(next) : error(409, "confirmation_conflict", "当前阶段无法执行演示动作");
   }),
   http.get(`${task}/events`, ({ params, request }) => {
@@ -259,10 +260,12 @@ export const handlers = [
           await new Promise((resolve) => setTimeout(resolve, 350));
         }
         if (cancelled) return;
-        const event = nextLiveEvent(current, position);
+        const event = await nextLiveEvent(current, position);
+        if (cancelled) return;
+        if (request.signal.aborted) return controller.close();
         if (!event) {
-          controller.enqueue(encoder.encode("event: demo-end\ndata: {}\n\n"));
-          controller.close();
+          if (["COMPLETED", "FAILED", "CANCELLED"].includes(current.detail.status)) controller.close();
+          else controller.enqueue(encoder.encode(": heartbeat\n\n"));
           return;
         }
         position = event.seq;

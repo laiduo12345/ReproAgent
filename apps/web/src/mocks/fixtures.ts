@@ -1,6 +1,8 @@
 import type { Schema, TaskEvent, TaskStatus } from "../api/contracts";
 import { demoFlowId, isDemoFlow, type DemoAction } from "../api/demo";
-import { createdAt, prompt, sampleGoal, samplePlan, sampleReport, sampleVersion } from "./pandas";
+import { createdAt, prompt, sampleGoal, samplePlan, sampleVersion } from "./pandas";
+
+import { buildReport } from "./report";
 
 type EventInput = {
   [Kind in TaskEvent["type"]]: Omit<
@@ -15,6 +17,7 @@ type MockTask = {
   events: TaskEvent[];
   progress: Schema["RunProgress"] | null;
   sampleLogs: number;
+  selected?: string[];
 };
 
 function makeTask(detail: Schema["TaskDetail"]): MockTask {
@@ -79,22 +82,33 @@ for (const [index, [title, status, waiting_reason]] of samples.entries()) {
 }
 seedMessages(tasks.get(demoFlowId)!);
 
-const liveSample = tasks.get("demo-4")!;
-liveSample.detail.latest_run_id = "demo-4-run-1";
-liveSample.progress = { run_id: "demo-4-run-1", status: "RUNNING", stage: "solution_execution" };
-for (const message of [
-  "准备隔离环境（示例）",
-  "Python 3.11 / pandas 2.2.3",
-  "基线：read_csv 推断 id.dtype 为 float64",
-  "已记录基线（示例）",
-  "方案：读取时指定 nullable Int64",
-  "独立验证等待启动",
-]) {
-  appendEvent(liveSample, { type: "log", run_id: liveSample.progress.run_id, payload: { message } });
+function seedExecution(id: string, status: "RUNNING" | "FINISHED" | "FAILED") {
+  const task = tasks.get(id)!;
+  const run_id = id + "-run-1";
+  task.detail.latest_run_id = run_id;
+  task.detail.package_version = sampleVersion(id, "package");
+  const record = (message: string) => appendEvent(task, {
+    type: "log", run_id, payload: { message, channel: status === "FAILED" ? "stderr" : "system" },
+  });
+  setStage(task, "environment_setup", status === "FAILED" ? "FAILED" : "RUNNING");
+  if (status === "FAILED") {
+    record("未找到本地实验镜像，环境准备失败。");
+    return;
+  }
+  record("Python 3.11 / pandas 2.2.3 · sample.csv");
+  setStage(task, "baseline_reproduction", "RUNNING");
+  record("基线复现：read_csv 推断 id.dtype 为 float64");
+  setStage(task, "solution_execution", "RUNNING");
+  record("方案执行：读取时指定 nullable Int64");
+  if (status === "FINISHED") {
+    record("已记录两次尝试的补丁。");
+    setStage(task, "independent_verification", "FINISHED");
+    record("独立验证结束，报告已发布。");
+  }
 }
-const completed = tasks.get("demo-8")!;
-completed.detail.latest_run_id = "demo-8-run-1";
-completed.progress = { run_id: "demo-8-run-1", status: "FINISHED", stage: "independent_verification" };
+seedExecution("demo-4", "RUNNING");
+seedExecution("demo-8", "FINISHED");
+seedExecution("demo-9", "FAILED");
 
 export function taskFor(id: string) {
   return tasks.get(id);
@@ -175,7 +189,7 @@ export function planFor(task: MockTask) {
 
 export function reportFor(task: MockTask) {
   const { latest_run_id, status } = task.detail;
-  if (latest_run_id && status === "COMPLETED") return sampleReport(latest_run_id);
+  if (latest_run_id && status === "COMPLETED") return buildReport(task.detail.id, latest_run_id, task.selected);
 }
 
 function transition(task: MockTask, status: TaskStatus, waiting_reason?: Schema["WaitingReason"]) {
@@ -183,7 +197,7 @@ function transition(task: MockTask, status: TaskStatus, waiting_reason?: Schema[
   task.detail = {
     ...task.detail, status, waiting_reason, revision, updated_at: new Date().toISOString(),
   };
-  appendEvent(task, { type: "task.status_changed", payload: { status, waiting_reason, revision } });
+  appendEvent(task, { type: "task.status_changed", run_id: task.detail.latest_run_id, payload: { status, waiting_reason, revision } });
 }
 
 function setStage(task: MockTask, stage: Schema["ExecutionStage"], status: Schema["RunStatus"]) {
@@ -192,7 +206,7 @@ function setStage(task: MockTask, stage: Schema["ExecutionStage"], status: Schem
   return appendEvent(task, { type: "execution.stage_changed", run_id, payload: { stage, status } });
 }
 
-export function advanceDemo(task: MockTask, action: DemoAction) {
+export async function advanceDemo(task: MockTask, action: DemoAction) {
   const { id, status } = task.detail;
   if (!isDemoFlow(id)) return;
   switch (action) {
@@ -217,13 +231,7 @@ export function advanceDemo(task: MockTask, action: DemoAction) {
       break;
     case "complete":
       if (status !== "EXECUTING") return;
-      transition(task, "COMPLETED");
-      setStage(task, "independent_verification", "FINISHED");
-      appendEvent(task, {
-        type: "report.ready",
-        run_id: task.detail.latest_run_id!,
-        payload: { report: reportFor(task)!.report },
-      });
+      await finishRun(task);
       break;
   }
   return task.detail;
@@ -258,6 +266,7 @@ export function confirm(
     }
     target = sampleVersion(id, "package");
     task.detail.package_version = target;
+    task.selected = body.selected_candidate_ids;
     task.detail.latest_run_id = `${id}-run-1`;
     transition(task, "EXECUTING");
     setStage(task, "environment_setup", "RUNNING");
@@ -286,7 +295,16 @@ const nextStage: Partial<Record<Schema["ExecutionStage"], Schema["ExecutionStage
   solution_execution: "independent_verification",
 };
 
-export function nextLiveEvent(task: MockTask, after: number) {
+async function finishRun(task: MockTask) {
+  const run_id = task.detail.latest_run_id!;
+  const { response } = await buildReport(task.detail.id, run_id, task.selected);
+  if (task.detail.status !== "EXECUTING") return;
+  setStage(task, "independent_verification", "FINISHED");
+  appendEvent(task, { type: "report.ready", run_id, payload: { report: response.report } });
+  transition(task, "COMPLETED");
+}
+
+export async function nextLiveEvent(task: MockTask, after: number) {
   const published = task.events.find((event) => event.seq > after);
   if (published) return published;
   const progress = task.progress;
@@ -294,7 +312,11 @@ export function nextLiveEvent(task: MockTask, after: number) {
   if (after > (task.events.at(-1)?.seq ?? 0)) return;
   const stage = progress.stage && nextStage[progress.stage];
   if (stage) return setStage(task, stage, "RUNNING");
-  if (task.sampleLogs === 2) return;
+  if (task.sampleLogs === 2) {
+    if (task.detail.id === "demo-4") return;
+    await finishRun(task);
+    return task.events.find(event => event.seq > after);
+  }
   return appendEvent(task, {
     type: "log",
     run_id: progress.run_id,
