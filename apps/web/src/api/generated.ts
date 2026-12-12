@@ -890,6 +890,49 @@ export interface components {
              */
             type: "research.outcome";
         };
+        /** ResearchProgress */
+        ResearchProgress: {
+            /** Event Id */
+            event_id: string;
+            payload: components["schemas"]["ResearchProgressPayload"];
+            /** Run Id */
+            run_id?: null;
+            /** Seq */
+            seq: number;
+            /** Task Id */
+            task_id: string;
+            /**
+             * Timestamp
+             * Format: date-time
+             */
+            timestamp: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "research.progress";
+        };
+        /** ResearchProgressPayload */
+        ResearchProgressPayload: {
+            /** Job Id */
+            job_id: string | null;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "tool" | "source" | "degraded" | "empty" | "lookup_failed";
+            /** Outcome */
+            outcome?: ("completed" | "denied" | "failed") | null;
+            /**
+             * Stage
+             * @constant
+             */
+            stage: "research";
+            /** Summary */
+            summary: string;
+            /** Tool */
+            tool?: ("search_public" | "fetch_public" | "read_artifact_slice" | "unknown") | null;
+        };
         /** @enum {string} */
         ResearchStatus: "reviewable" | "not_found" | "needs_input" | "budget_exhausted" | "failed";
         /** RunProgress */
@@ -963,7 +1006,7 @@ export interface components {
          * TaskEvent
          * @description An event whose type determines the payload schema.
          */
-        TaskEvent: components["schemas"]["TaskStatusChanged"] | components["schemas"]["MessageAdded"] | components["schemas"]["GoalUpdated"] | components["schemas"]["PlanUpdated"] | components["schemas"]["ResearchOutcomePublished"] | components["schemas"]["ExecutionStageChanged"] | components["schemas"]["LogEvent"] | components["schemas"]["ReportReady"];
+        TaskEvent: components["schemas"]["TaskStatusChanged"] | components["schemas"]["MessageAdded"] | components["schemas"]["GoalUpdated"] | components["schemas"]["PlanUpdated"] | components["schemas"]["ResearchOutcomePublished"] | components["schemas"]["ExecutionStageChanged"] | components["schemas"]["LogEvent"] | components["schemas"]["ResearchProgress"] | components["schemas"]["ReportReady"];
         /** TaskMessage */
         TaskMessage: {
             /**

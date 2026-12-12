@@ -116,6 +116,7 @@ class TaskQueries:
                   FROM runs r WHERE r.task_id = :task AND r.status = 'FINISHED'
                     AND (json_extract(r.result_json, '$.report.artifact_id') = :artifact
                       OR json_extract(r.result_json, '$.reproduction_package.artifact_id') = :artifact
+                      OR json_extract(r.result_json, '$.manifest.patch.artifact_id') = :artifact
                       OR EXISTS (
                         SELECT 1 FROM json_each(r.result_json, '$.artifacts') a
                          WHERE json_extract(a.value, '$.artifact_id') = :artifact
@@ -123,6 +124,19 @@ class TaskQueries:
                       OR EXISTS (
                         SELECT 1 FROM json_tree(r.result_json, '$.verification') a
                          WHERE a.key = 'artifact_id' AND a.value = :artifact
+                      )
+                      OR EXISTS (
+                        SELECT 1 FROM json_each(r.result_json, '$.attempts') attempt
+                         WHERE json_extract(attempt.value, '$.run_id') = r.run_id
+                           AND (json_extract(attempt.value, '$.patch.artifact_id') = :artifact
+                             OR EXISTS (
+                               SELECT 1 FROM json_each(attempt.value, '$.artifacts') a
+                                WHERE json_extract(a.value, '$.artifact_id') = :artifact
+                             ))
+                      )
+                      OR EXISTS (
+                        SELECT 1 FROM json_tree(r.result_json, '$.verifications') a
+                        WHERE a.key = 'artifact_id' AND a.value = :artifact
                       ))
                  ORDER BY r.created_at DESC, r.rowid DESC LIMIT 1
             """, {"task": task_id, "artifact": artifact_id}).fetchone()

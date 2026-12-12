@@ -12,6 +12,7 @@ from uuid import uuid4
 
 from pydantic import ValidationError
 
+from reproagent.domain import research_events
 from reproagent.domain.enums import ExecutionStage, RunStatus, TaskStatus
 from reproagent.domain.models import PlanDraft, Task, VersionRef
 from reproagent.domain.ports import RunContext, RunnerError, RunnerEvent
@@ -125,6 +126,21 @@ class Worker:
                 return False
 
         async def emit(event: RunnerEvent) -> None:
+            if job.kind == "research":
+                progress = research_events.research_progress(event.type, event.message, job.job_id)
+                if progress is None:
+                    return
+                if event.type == "tool_audit":
+                    # Calls can finish or fail after authorization expires. Only audit writes
+                    # survive lease loss. Normal progress and publication remain fenced.
+                    self.events.append(
+                        event_id=uuid4().hex, task_id=job.task_id, type="research.progress",
+                        timestamp=time_ns() // 1_000_000, payload=progress,
+                    )
+                else:
+                    with self.jobs.active_lease(job) as (db, now):
+                        self._append(job, "research.progress", progress, db, now)
+                return
             if event.type == "tool_audit":
                 # A denial must remain visible even when the job's lease has expired.
                 self.events.append(
@@ -132,9 +148,6 @@ class Worker:
                     type="log", timestamp=time_ns() // 1_000_000,
                     payload={"message": event.message, "channel": "system"},
                 )
-                return
-            if job.run_id is None:
-                logger.info("Research job %s: %s", job.job_id, event.message)
                 return
             with self.jobs.active_lease(job) as (db, now):
                 if event.type in ExecutionStage:

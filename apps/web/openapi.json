@@ -1612,6 +1612,130 @@
         "title": "ResearchOutcomePublished",
         "type": "object"
       },
+      "ResearchProgress": {
+        "properties": {
+          "event_id": {
+            "minLength": 1,
+            "title": "Event Id",
+            "type": "string"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/ResearchProgressPayload"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "null"
+          },
+          "seq": {
+            "exclusiveMinimum": 0.0,
+            "title": "Seq",
+            "type": "integer"
+          },
+          "task_id": {
+            "minLength": 1,
+            "title": "Task Id",
+            "type": "string"
+          },
+          "timestamp": {
+            "format": "date-time",
+            "title": "Timestamp",
+            "type": "string"
+          },
+          "type": {
+            "const": "research.progress",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "event_id",
+          "seq",
+          "task_id",
+          "timestamp",
+          "type",
+          "payload"
+        ],
+        "title": "ResearchProgress",
+        "type": "object"
+      },
+      "ResearchProgressPayload": {
+        "properties": {
+          "job_id": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Job Id"
+          },
+          "kind": {
+            "enum": [
+              "tool",
+              "source",
+              "degraded",
+              "empty",
+              "lookup_failed"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "outcome": {
+            "anyOf": [
+              {
+                "enum": [
+                  "completed",
+                  "denied",
+                  "failed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Outcome"
+          },
+          "stage": {
+            "const": "research",
+            "title": "Stage",
+            "type": "string"
+          },
+          "summary": {
+            "minLength": 1,
+            "title": "Summary",
+            "type": "string"
+          },
+          "tool": {
+            "anyOf": [
+              {
+                "enum": [
+                  "search_public",
+                  "fetch_public",
+                  "read_artifact_slice",
+                  "unknown"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tool"
+          }
+        },
+        "required": [
+          "job_id",
+          "stage",
+          "kind",
+          "summary"
+        ],
+        "title": "ResearchProgressPayload",
+        "type": "object"
+      },
       "ResearchStatus": {
         "enum": [
           "reviewable",
@@ -1861,6 +1985,7 @@
             "plan.updated": "#/components/schemas/PlanUpdated",
             "report.ready": "#/components/schemas/ReportReady",
             "research.outcome": "#/components/schemas/ResearchOutcomePublished",
+            "research.progress": "#/components/schemas/ResearchProgress",
             "task.status_changed": "#/components/schemas/TaskStatusChanged"
           },
           "propertyName": "type"
@@ -1886,6 +2011,9 @@
           },
           {
             "$ref": "#/components/schemas/LogEvent"
+          },
+          {
+            "$ref": "#/components/schemas/ResearchProgress"
           },
           {
             "$ref": "#/components/schemas/ReportReady"
