@@ -1,21 +1,14 @@
 // @vitest-environment jsdom
 import { createHash, webcrypto } from "node:crypto";
-import {
-  afterAll,
-  afterEach,
-  beforeAll,
-  beforeEach,
-  expect,
-  it,
-  vi,
-} from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import { http, HttpResponse } from "msw";
 import { setupServer } from "msw/node";
-import { ExecutionMonitor } from "./ExecutionMonitor";
+import { App } from "./App";
+import { useWorkspace } from "./store";
 import { sampleReport } from "./mocks/pandas";
 import type { Schema, TaskEvent } from "./api/contracts";
 
@@ -75,7 +68,10 @@ class Stream {
     this.onmessage?.({ data: JSON.stringify(event) });
   }
 }
+let width = 1200;
 const server = setupServer(
+  http.get("*/api/tasks", () => HttpResponse.json([task])),
+  http.get("*/api/health", () => HttpResponse.json({ status: "ok" })),
   http.get("*/api/tasks/task-19", () => HttpResponse.json(task)),
   http.get("*/api/tasks/task-19/progress", () => HttpResponse.json(progress)),
   http.get("*/api/tasks/task-19/events", ({ request }) => {
@@ -88,19 +84,14 @@ const server = setupServer(
             next_cursor: null,
           }
         : {
-            items: [
-              log(1, "old run message", "old-run"),
-              log(2, "current line"),
-              stage,
-            ],
+            items: [log(1, "old run message", "old-run"), log(2, "current line"), stage],
             next_cursor: "cursor3",
           },
     );
   }),
   http.get("*/api/tasks/task-19/runs/run-19/report", () =>
     HttpResponse.json({
-      ...sampleReport("run-19"),
-      report: refs.report,
+      ...sampleReport("run-19", refs.report),
       artifacts: [refs.patch],
     }),
   ),
@@ -115,17 +106,27 @@ beforeAll(() => {
   server.listen({ onUnhandledFrame: "error" });
   const fetch = globalThis.fetch;
   vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) =>
-    fetch(
-      typeof input === "string"
-        ? new URL(input, "http://localhost").href
-        : input,
-      init,
-    ),
+    fetch(typeof input === "string" ? new URL(input, "http://localhost").href : input, init),
   );
   vi.stubGlobal("EventSource", Stream);
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(private notify: ResizeObserverCallback) {}
+      observe() {
+        this.notify(
+          [{ contentRect: { width } } as ResizeObserverEntry],
+          this as unknown as ResizeObserver,
+        );
+      }
+      disconnect() {}
+    },
+  );
   vi.stubGlobal("crypto", webcrypto);
 });
 beforeEach(() => {
+  width = 1200;
+  useWorkspace.setState({ runPanelOpen: true, sidebarOpen: true });
   task = {
     id: "task-19",
     title: "执行实验",
@@ -155,14 +156,14 @@ afterAll(() => {
   server.close();
   vi.unstubAllGlobals();
 });
-function mount() {
+function mount(page = "execution") {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, gcTime: 0 } },
   });
   return render(
     <QueryClientProvider client={client}>
-      <MemoryRouter>
-        <ExecutionMonitor taskId="task-19" />
+      <MemoryRouter initialEntries={["/tasks/task-19/" + page]}>
+        <App />
       </MemoryRouter>
     </QueryClientProvider>,
   );
@@ -184,12 +185,10 @@ it("starts SSE automatically from the initial history cursor and merges overlap 
     stream.emit(log(6, "sixth line"));
     stream.emit(log(4, "fourth line"));
   });
-  await userEvent.click(screen.getByRole("button", { name: "加载下一页历史" }));
+  await screen.findByText("sixth line");
   await screen.findByText("fifth line");
   expect(screen.getAllByText("fourth line")).toHaveLength(1);
-  const text = screen
-    .getByText("current line")
-    .closest(".min-w-max")?.textContent;
+  const text = screen.getByText("current line").closest('[aria-label="终端日志"]')?.textContent;
   expect(text).toMatch(/current line.*fourth line.*fifth line.*sixth line/s);
   expect(Stream.instances).toHaveLength(1);
   view.unmount();
@@ -210,13 +209,13 @@ it("keeps native reconnect behavior and reopens manually after the last accepted
   expect(stream.close).toHaveBeenCalled();
   await userEvent.click(screen.getByRole("button", { name: "重新连接日志流" }));
   await waitFor(() => expect(Stream.instances).toHaveLength(2));
-  expect(Stream.instances[1].url).toBe(
-    "/api/tasks/task-19/events/stream?after_seq=4",
-  );
+  expect(Stream.instances[1].url).toBe("/api/tasks/task-19/events/stream?after_seq=4");
 });
 it("updates progress from stage events and closes on terminal status without inventing metrics", async () => {
   mount();
   const stream = await connected();
+  expect(screen.getByRole("button", { name: "暂停" }).hasAttribute("disabled")).toBe(true);
+  expect(screen.getByRole("button", { name: "取消" }).hasAttribute("disabled")).toBe(true);
   progress = { ...progress, stage: "baseline_reproduction", status: "FAILED" };
   task = { ...task, status: "FAILED", revision: 5 };
   act(() =>
@@ -244,16 +243,8 @@ it("updates progress from stage events and closes on terminal status without inv
   await screen.findByText("final log after state response");
   await screen.findByText("运行已结束 · 历史日志");
   await waitFor(() => expect(stream.close).toHaveBeenCalled());
-  expect(screen.getAllByText("待接入")).toHaveLength(6);
+  expect(screen.getByText(/Worker 心跳和租约到期时间暂未接入/)).toBeTruthy();
   expect(screen.queryByRole("progressbar")).toBeNull();
-  expect(
-    screen
-      .getByRole("button", { name: "暂停 / 恢复（M2）" })
-      .hasAttribute("disabled"),
-  ).toBe(true);
-  expect(
-    screen.getByRole("button", { name: "取消（M2）" }).hasAttribute("disabled"),
-  ).toBe(true);
   expect(screen.queryByText("完成演示实验")).toBeNull();
 });
 it("discovers patch refs from report.ready and renders verified multi-file artifact bytes", async () => {
@@ -273,9 +264,9 @@ it("discovers patch refs from report.ready and renders verified multi-file artif
   await screen.findByText("2 个文件");
   expect(requests).toContain("artifact:report");
   expect(requests).toContain("artifact:patch");
-  expect(
-    screen.getByRole("link", { name: "下载原始补丁" }).getAttribute("href"),
-  ).toBe("/api/tasks/task-19/artifacts/patch");
+  expect(screen.getByRole("link", { name: "下载原始补丁" }).getAttribute("href")).toBe(
+    "/api/tasks/task-19/artifacts/patch",
+  );
   expect(screen.getByText("+2")).toBeTruthy();
   expect(screen.getByText("-2")).toBeTruthy();
 });
@@ -285,6 +276,8 @@ it("restores a finished run without SSE and shows empty diff when no patch was p
   publish(null);
   mount();
   await screen.findByText("本次运行未产出补丁");
+  expect(screen.queryByRole("region", { name: "文件变更" })).toBeNull();
+  expect(screen.getByRole("link", { name: "下载原始报告" })).toBeTruthy();
   expect(Stream.instances).toHaveLength(0);
   expect(requests).not.toContain("artifact:patch");
   expect(screen.queryByText(/reproduce.py/)).toBeNull();
@@ -323,18 +316,15 @@ it("switches between multiple attempt patches without keeping the previous artif
   );
   await screen.findByText("方案 candidate-2 · 执行 attempt-2");
   await waitFor(() => expect(requests).toContain("artifact:patch2"));
-  expect(
-    screen.getByRole("link", { name: "下载原始补丁" }).getAttribute("href"),
-  ).toBe("/api/tasks/task-19/artifacts/patch2");
+  expect(screen.getByRole("link", { name: "下载原始补丁" }).getAttribute("href")).toBe(
+    "/api/tasks/task-19/artifacts/patch2",
+  );
 });
 
 it("can start replay from zero when the history endpoint fails", async () => {
   server.use(
     http.get("*/api/tasks/task-19/events", () =>
-      HttpResponse.json(
-        { detail: { message: "历史读取暂时失败" } },
-        { status: 500 },
-      ),
+      HttpResponse.json({ detail: { message: "历史读取暂时失败" } }, { status: 500 }),
     ),
   );
   mount();
@@ -343,4 +333,204 @@ it("can start replay from zero when the history endpoint fails", async () => {
   await screen.findByText("历史读取暂时失败");
   act(() => stream.emit(log(2, "replayed current line")));
   await screen.findByText("replayed current line");
+});
+
+it("drains task pages even if the first 50 events all predate this run", async () => {
+  task.status = "COMPLETED";
+  progress.status = "FINISHED";
+  server.use(
+    http.get("*/api/tasks/task-19/events", ({ request }) => {
+      const older = Array.from({ length: 50 }, (_, index) => ({
+        ...log(index + 1, "research event"),
+        run_id: null,
+        type: "message.added",
+        payload: { message_id: "msg-" + index },
+      }));
+      return HttpResponse.json(
+        new URL(request.url).searchParams.get("cursor") === "after-research"
+          ? { items: [log(51, "only actual run log")], next_cursor: null }
+          : { items: older, next_cursor: "after-research" },
+      );
+    }),
+  );
+  mount();
+  await screen.findByText("only actual run log");
+  expect(screen.queryByText("research event")).toBeNull();
+  expect(Stream.instances).toHaveLength(0);
+});
+
+it("preserves logs without promising a report for a failed run returning 404", async () => {
+  task.status = "FAILED";
+  progress.status = "FAILED";
+  server.use(
+    http.get(
+      "*/api/tasks/task-19/runs/run-19/report",
+      () => new HttpResponse(null, { status: 404 }),
+    ),
+  );
+  mount();
+  await screen.findByText(/本次运行尚无已发布报告/);
+  await screen.findByText("fifth line");
+  expect(screen.queryByRole("link", { name: /查看.*报告|下载原始报告/ })).toBeNull();
+  expect(Stream.instances).toHaveLength(0);
+});
+
+it("directs an unconfirmed task back to research without fetching a run", async () => {
+  task = {
+    ...task,
+    status: "WAITING_USER",
+    waiting_reason: "confirm_package",
+    latest_run_id: null,
+  };
+  mount();
+  await screen.findByText("等待确认实验资料包");
+  expect(screen.getByRole("link", { name: "返回研究页" }).getAttribute("href")).toBe(
+    "/tasks/task-19/research",
+  );
+  expect(screen.queryByLabelText("终端日志")).toBeNull();
+  expect(requests).toEqual([]);
+  expect(Stream.instances).toHaveLength(0);
+});
+
+it("keeps the report deep link and makes the real history sidebar open execution", async () => {
+  task.status = "COMPLETED";
+  progress.status = "FINISHED";
+  mount("report");
+  const back = await screen.findByRole("link", { name: "返回执行记录" });
+  expect(back.getAttribute("href")).toBe("/tasks/task-19/execution");
+  await waitFor(() =>
+    expect(document.querySelector("aside a[title]")?.getAttribute("href")).toBe(
+      back.getAttribute("href"),
+    ),
+  );
+  await userEvent.click(back);
+  await screen.findByText("fifth line");
+  expect(Stream.instances).toHaveLength(0);
+});
+
+it("restarts the stream and clears old logs and artifacts when the latest run changes", async () => {
+  mount();
+  const stream = await connected();
+  task = { ...task, status: "COMPLETED", revision: 5 };
+  progress.status = "FINISHED";
+  act(() =>
+    stream.emit({
+      ...stage,
+      seq: 6,
+      event_id: "e6",
+      type: "task.status_changed",
+      payload: { status: "COMPLETED", revision: 5 },
+    }),
+  );
+  await screen.findByText("2 个文件");
+  expect(stream.close).toHaveBeenCalled();
+  task = { ...task, status: "EXECUTING", revision: 6, latest_run_id: "run-20" };
+  progress = { ...progress, run_id: "run-20", status: "RUNNING" };
+  await userEvent.click(screen.getByRole("button", { name: "刷新运行状态" }));
+  await waitFor(() => expect(Stream.instances).toHaveLength(2));
+  const current = Stream.instances[1];
+  act(() => {
+    current.onopen?.();
+    current.emit({
+      ...stage,
+      seq: 6,
+      event_id: "e6",
+      type: "task.status_changed",
+      payload: { status: "COMPLETED", revision: 5 },
+    });
+    current.emit(log(7, "new run only", "run-20"));
+  });
+  await screen.findByText("new run only");
+  expect(current.close).not.toHaveBeenCalled();
+  expect(screen.queryByText("current line")).toBeNull();
+  expect(screen.queryByText("2 个文件")).toBeNull();
+});
+
+it("keeps a paused log filter, unread count and keyboard focus on narrow screens", async () => {
+  width = 390;
+  const user = userEvent.setup();
+  mount();
+  const stream = await connected();
+  await screen.findByText("fifth line");
+  await user.type(screen.getByLabelText("筛选日志"), "line");
+  await user.click(screen.getByTitle("暂停自动滚动"));
+  const open = document.getElementById("open-run-details")!;
+  await user.click(open);
+  await waitFor(() => expect(document.activeElement?.id).toBe("close-run-details"));
+  act(() => stream.emit(log(6, "one more line")));
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(document.activeElement).toBe(open));
+  expect(screen.getByDisplayValue("line")).toBeTruthy();
+  await screen.findByText("1 条新日志 · 回到底部");
+  expect(screen.queryByText("one more line")).toBeNull();
+  await user.click(screen.getByText("1 条新日志 · 回到底部"));
+  await screen.findByText("one more line");
+});
+
+it("allows switching past an invalid reference, a missing patch and an empty attempt", async () => {
+  task.status = "COMPLETED";
+  progress.status = "FINISHED";
+  const document = JSON.parse(reportText);
+  document.attempts.push(
+    { attempt_id: "attempt-2", candidate_id: "bad", patch: {} },
+    {
+      attempt_id: "attempt-3",
+      candidate_id: "missing",
+      patch: { ...refs.patch, artifact_id: "missing" },
+    },
+    { attempt_id: "attempt-4", candidate_id: "none", patch: null },
+  );
+  reportText = JSON.stringify(document);
+  refs.report = ref("report", reportText);
+  server.use(
+    http.get(
+      "*/api/tasks/task-19/artifacts/missing",
+      () => new HttpResponse(null, { status: 404 }),
+    ),
+  );
+  mount();
+  await screen.findByText("2 个文件");
+  const select = screen.getByRole("combobox", { name: "选择方案执行的补丁" });
+  await userEvent.selectOptions(select, "attempt-2");
+  await screen.findByText("本次尝试的补丁引用格式不正确。");
+  await userEvent.selectOptions(select, "attempt-3");
+  await screen.findByText("请求失败（HTTP 404）");
+  await userEvent.selectOptions(select, "attempt-4");
+  await screen.findByText("本次尝试未产出补丁");
+  await userEvent.selectOptions(select, "attempt-1");
+  await screen.findByText("2 个文件");
+  expect(screen.getByText("current line")).toBeTruthy();
+});
+
+it("paginates the latest 100 rows and copies just the filtered records", async () => {
+  const user = userEvent.setup();
+  mount();
+  const stream = await connected();
+  await screen.findByText("fifth line");
+  act(() => {
+    for (let n = 6; n <= 110; n++) stream.emit(log(n, "output row " + n));
+  });
+  await screen.findByText("output row 110");
+  expect(screen.queryByText("current line")).toBeNull();
+  await user.click(screen.getByRole("button", { name: /加载更早的日志/ }));
+  await screen.findByText("current line");
+  await user.type(screen.getByLabelText("筛选日志"), "row 110");
+  await user.click(screen.getByRole("button", { name: "复制" }));
+  expect(await navigator.clipboard.readText()).toBe("[110] " + time + " output row 110");
+});
+
+it("keeps header-like patch content inside a hunk and resets both line numbers", async () => {
+  task.status = "COMPLETED";
+  progress.status = "FINISHED";
+  patchText =
+    "--- a/doc\n+++ b/doc\n@@ -2 +3 @@\n--- old text\n+++ new text\n@@ -9 +11 @@\n-old\n+new\n";
+  refs.patch = ref("patch", patchText);
+  publish();
+  mount();
+  await screen.findByText("++ new text");
+  expect(screen.getByText("doc")).toBeTruthy();
+  expect(screen.getByText("+2")).toBeTruthy();
+  expect(screen.getByText("-2")).toBeTruthy();
+  expect(screen.getByText("old").closest("tr")?.cells[0].textContent).toBe("9");
+  expect(screen.getByText("new").closest("tr")?.cells[1].textContent).toBe("11");
 });

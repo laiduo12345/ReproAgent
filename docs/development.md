@@ -26,9 +26,9 @@ npm run dev
 
 在 `apps/web/` 执行 `npm run dev:mock` 可独立启动 MSW 演示，无需后端。普通 `npm run dev` 使用真实 API。任务 API 已可用，UI-01 至 UI-05 的全流程联调见 [#20](https://github.com/laiduo12345/ReproAgent/issues/20)。生产构建默认使用真实模式。演示模式不得用于业务验收。
 
-在 `/` 对话首页或 `/tasks` 传统表单创建演示任务，都会出现在左侧历史会话与 `/tasks`。首页发起对话后无缝跳转至 `/tasks/:id/chat`，也可以直接打开 `/tasks/demo-flow/chat`，通过顶部紧凑四阶段切换条与目标/方案确认按钮完成全流程。执行页可暂停、恢复和完成演示实验，报告页可下载验证报告和复现 ZIP。Mock 任务记录保存在当前页面内存，刷新后重新初始化。
+在 `/` 对话首页或 `/tasks` 传统表单创建演示任务，都会出现在左侧历史会话与 `/tasks`。首页发起对话后无缝跳转至 `/tasks/:id/chat`，也可以直接打开 `/tasks/demo-flow/chat`，通过顶部紧凑四阶段切换条与目标/方案确认按钮完成全流程。确认资料包后，执行页自动接收演示事件并结束运行。报告页可下载验证报告和复现 ZIP。Mock 任务记录保存在当前页面内存，刷新后重新初始化。
 
-打开 `/tasks/demo-4/execution` 检查历史日志分页、关键字筛选和 Diff。初始显示 3 条历史日志，点击“加载下一页历史”后显示 6 条。点击“播放实时日志演示”后分两次收到新增事件。演示结束后，可再次加载历史，确认重叠事件只显示一次。打开 `/tasks/missing/chat` 可检查错误重试，搜索不存在的标题可检查空态。
+在 `/tasks/demo-4/execution` 检查自动接收、筛选、暂停跟随和复制。打开 `/tasks/demo-8/execution`，切换两次尝试并核对不同补丁。打开 `/tasks/demo-9/execution`，确认失败任务仍能回看日志，报告未发布时可重新查询。打开 `/tasks/waiting-0/execution` 可检查返回研究页的入口。
 
 TanStack Query 管理请求和缓存，Zustand 保存任务列表的搜索和筛选条件。MSW 按 [API 契约](api.md#任务生命周期) 提供任务、两阶段确认、进度、报告、下载和事件端点，覆盖全部任务状态与五种等待原因。演示版草稿生成和执行控制使用 `/api/mock/tasks/:id/advance`。页面布局和组件见 [DESIGN.md](../apps/web/DESIGN.md)。
 
@@ -41,15 +41,17 @@ npm run api:generate
 
 离线导出需要在 `backend/` 运行过 `uv sync --locked`。联调时也可用 `npm run api:generate:live` 从本地 API 的 `/openapi.json` 生成类型，提交前再运行上述命令同步快照和类型。
 
-`npm test` 验证任务流转、确认冲突、历史分页、SSE 游标、事件去重和下载内容。历史分页和 SSE 使用同一 `TaskEvent` 类型，按 `event_id` 合并。演示流用 `demo-end` 通知客户端主动关闭连接。真实流由 API 保持连接，支持 `Last-Event-ID` 或 `after_seq` 补拉。
+Mock 与真实 API 使用相同的 `TaskEvent` 数据结构。事件流按 `after_seq` 补拉，浏览器自动重连使用 `Last-Event-ID`。终态由本次运行的 `task.status_changed` 事件标识。
 
 ## 验证
 
-执行监控（UI-04）在 `/tasks/:id/execution` 自动读取历史事件并订阅真实 SSE，以 `event_id` 去重、按 `seq` 排序，显示当前运行的日志。历史分页与实时流可重叠；断线由 EventSource 自动续传，手动重连从最后接受的序号继续。运行结束时等到终态事件再关闭流，避免状态查询先返回结束而漏掉尾日志。刷新后恢复历史记录；日志仍支持筛选、跟随和复制。
+执行工作台（UI-04）在 `/tasks/:id/execution` 使用任务框架提供的最新运行编号。没有编号时展示对应的对话、研究、失败或同步状态。进入运行后自动读取所有历史页，首屏返回即订阅 SSE。历史读取失败可从序号 0 回放。以 `event_id` 去重，按 `seq` 排序，其他运行的日志不进入本次记录。若状态查询先返回结束，继续接收尾部事件，并在需要时重新读取历史。断线时浏览器自动续传，手动重连使用最后接受的序号。
 
-Diff 在报告发布后读取报告 JSON 的 `attempts[].patch` 引用，再从任务工件接口获取实际内容；可选择不同方案执行的补丁。当前 API 不提供运行中的差异快照，没有补丁时显示空态。报告与补丁预览上限均为 2 MiB，读取时核对实际大小与 SHA-256；超限保留原始下载入口。多文件 Unified Diff 的文件头与行号分别展示。资源卡只展示接口已有的运行编号、状态、阶段及事件时间，CPU/内存/Token/时限/心跳/租约均待后端提供；暂停、恢复与取消明确留至 M2。
+真实模式下，已完成任务的总览主操作和历史侧栏都打开执行记录。直接访问 `/tasks/:id/report` 可返回执行记录。#20 完成后再恢复报告直达。Mock 保留报告页。
 
-回归测试见 `apps/web/src/ExecutionMonitor.test.tsx`，使用 Node 加密 API 验证真实字节和摘要，开发依赖包含 `@types/node`。真实验收可在方案确认后打开执行页，再运行一次离线 Worker，观察自动日志与阶段变化；stub 运行不产出补丁。补丁成功路径需使用已有 patch 引用的运行或隔离测试工件，不能将测试夹具视作实际修复验证结果。
+Diff 在报告发布后读取报告 JSON 的 `attempts[].patch` 引用，再从任务工件接口获取实际内容；可选择不同方案执行的补丁。当前 API 不提供运行中的差异快照，没有补丁时显示空态。报告与补丁预览上限均为 2 MiB，读取时核对实际大小与 SHA-256；超限保留原始下载入口。多文件 Unified Diff 的文件头与行号分别展示。运行详情只展示接口已有的运行编号、状态、阶段及事件时间，CPU/内存/Token/时限/心跳/租约均待后端提供；暂停、恢复与取消明确留至 M2。
+
+回归测试见 `apps/web/src/ExecutionWorkspace.test.tsx`。真实联测时，确认资料包后留在执行页，再运行一次离线 Worker。核对日志与阶段变化，刷新并检查总览、历史侧栏与原报告链接。Stub 运行不产出补丁。真实研究事件读取与跨候选补丁下载分别依赖 #75 和 #76，联合验收归 #27。Mock 工件仅用于核对界面和校验逻辑。
 
 任务总览（UI-01）在 Mock 和真实 API 模式下均读取 `/api/dashboard/summary` 与 `/api/tasks`。统计不受列表筛选影响；编号/名称搜索与状态筛选交由 API 处理，支持手动刷新及 15 秒轮询。统计和列表分别显示加载/失败状态，可独立重试。窄屏将任务行排为卡片，保留状态和审阅入口。该页面的回归测试位于 `apps/web/src/Dashboard.test.tsx`；任务详情与后续阶段按各自 Issue 继续实现。
 
@@ -59,7 +61,7 @@ UI-02 回归测试位于 `apps/web/src/GoalConversation.test.tsx`。真实模式
 
 研究与方案审阅页（UI-03，`/tasks/:id/research`）在研究期间每 3 秒读取任务状态，待 Worker 发布草稿后加载方案并核对目标版本。通过候选方案查看外部出处与 Agent 推导，打开实验资料包核对复现步骤、Oracle 文件与断言、执行范围、环境和预算。提交时按草稿顺序传入所有勾选的候选编号、完整草稿版本引用和任务修订号。409 冲突会触发重新读取并清空勾选，页面不会自动重试确认。
 
-- 在真实 API 模式下确认目标后进入研究页。若尚未启动常驻 Worker，可在 `backend/` 运行 `uv run --locked python -m reproagent.worker --mode stub --once` 处理研究作业。勾选方案并确认，核对任务进入 `EXECUTING` 并产生资料包版本和运行编号。返回研究页并刷新，检查只读展示。现有接口未返回冻结时的勾选记录。执行页的真实数据接入由 #19 跟进。
+- 在真实 API 模式下确认目标后进入研究页。若尚未启动常驻 Worker，可在 `backend/` 运行 `uv run --locked python -m reproagent.worker --mode stub --once` 处理研究作业。勾选方案并确认，核对任务进入 `EXECUTING` 并产生资料包版本和运行编号。返回研究页并刷新，检查只读展示。现有接口未返回冻结时的勾选记录。按上方 UI-04 步骤核对执行记录。
 - 在 Mock 模式下打开 `/tasks/waiting-0/research`，从方案跳到证据再返回，切换屏幕宽度并核对多选结果。无候选时禁止确认。草稿缺失、任务失败和请求错误分别展示，单凭 404 无法确定失败原因。回归测试见 `apps/web/src/ResearchWorkspace.test.tsx`。
 
 - 前端在 `apps/web/` 运行 `npm run build`，执行 TypeScript 检查和生产构建。

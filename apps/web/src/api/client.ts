@@ -9,7 +9,7 @@ export class ApiRequestError extends Error {
   }
 }
 
-async function fetchOk(path: string, init?: RequestInit) {
+export async function fetchOk(path: string, init?: RequestInit) {
   const response = await fetch(path, init);
   if (!response.ok) {
     const error: Schema["ApiError"] | Schema["HTTPValidationError"] | undefined =
@@ -35,6 +35,8 @@ function post(body: unknown): RequestInit {
 }
 
 const taskUrl = (id: string) => `/api/tasks/${encodeURIComponent(id)}`;
+export const artifactUrl = (id: string, artifactId: string) =>
+  `${taskUrl(id)}/artifacts/${encodeURIComponent(artifactId)}`;
 const runUrl = (id: string, runId: string) =>
   `${taskUrl(id)}/runs/${encodeURIComponent(runId)}`;
 
@@ -92,41 +94,13 @@ export const api = {
   report: (id: string, runId: string) =>
     request<Schema["ReportResponse"]>(`${runUrl(id, runId)}/report`),
   downloadArtifact: (id: string, artifactId: string) =>
-    download(`${taskUrl(id)}/artifacts/${encodeURIComponent(artifactId)}`, artifactId),
-  artifactText: async (id: string, artifact: Schema["ArtifactRef"], signal?: AbortSignal) => {
-    const limit = 2 * 1024 * 1024;
-    if (artifact.size_bytes > limit) throw new Error("工件超过 2 MiB 预览上限，请下载查看。");
-    const response = await fetchOk(`${taskUrl(id)}/artifacts/${encodeURIComponent(artifact.artifact_id)}`, { signal });
-    const reader = response.body?.getReader();
-    if (!reader) throw new Error("工件响应没有内容。");
-    const chunks: Uint8Array[] = [];
-    let size = 0;
-    try {
-      while (true) {
-        const result = await reader.read();
-        if (result.done) break;
-        size += result.value.byteLength;
-        if (size > limit || size > artifact.size_bytes) {
-          await reader.cancel();
-          throw new Error("工件内容超过预览上限或与引用大小不符。");
-        }
-        chunks.push(result.value);
-      }
-    } finally { reader.releaseLock(); }
-    if (size !== artifact.size_bytes) throw new Error("工件内容与引用大小不符。");
-    const bytes = new Uint8Array(size);
-    let offset = 0;
-    for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
-    const digest = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))).map((value) => value.toString(16).padStart(2, "0")).join("");
-    if (digest !== artifact.sha256) throw new Error("工件内容与 SHA-256 引用不符。");
-    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-  },
+    download(artifactUrl(id, artifactId), artifactId),
   downloadPackage: (id: string, runId: string) =>
     download(`${runUrl(id, runId)}/reproduction-package`, "reproduction.zip"),
-  events: (id: string, cursor?: string, limit = 3) => {
+  events: (id: string, cursor?: string, limit = 50, signal?: AbortSignal) => {
     const params = new URLSearchParams({ limit: String(limit) });
     if (cursor) params.set("cursor", cursor);
-    return request<Schema["EventPage"]>(`${taskUrl(id)}/events?${params}`);
+    return request<Schema["EventPage"]>(`${taskUrl(id)}/events?${params}`, { signal });
   },
   eventStreamUrl: (id: string, afterSeq: number) =>
     `${taskUrl(id)}/events/stream?after_seq=${afterSeq}`,

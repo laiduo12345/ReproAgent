@@ -28,7 +28,6 @@ import {
   SlidersHorizontal,
   Terminal,
   Trash2,
-  WifiOff,
   X,
 } from "lucide-react";
 import {
@@ -44,7 +43,7 @@ import {
   useParams,
 } from "react-router-dom";
 import { Dashboard } from "./Dashboard";
-import { ExecutionMonitor } from "./ExecutionMonitor";
+import { ExecutionWorkspace } from "./ExecutionWorkspace";
 import { ResearchWorkspace } from "./ResearchWorkspace";
 import { HomeChat, ManualOrchestratorModal } from "./HomeChat";
 import { GoalConversation } from "./GoalConversation";
@@ -55,7 +54,7 @@ import {
   type Verdict,
 } from "./api/contracts";
 import { demoActions, isDemoFlow, type DemoAction } from "./api/demo";
-import { taskPath } from "./api/task-navigation";
+import { taskPath, taskStage } from "./api/task-navigation";
 import {
   Button,
   EmptyState,
@@ -69,11 +68,6 @@ import {
   waitingReasonLabels,
 } from "./components";
 import { useWorkspace } from "./store";
-
-function activeStageKey(task: Schema["TaskSummary"]): "chat" | "research" | "execution" | "report" {
-  const parts = taskPath(task).split("/");
-  return (parts[3] as "chat" | "research" | "execution" | "report") ?? "chat";
-}
 
 function statusDotColor(status: TaskStatus): string {
   const tone = statusTone(status);
@@ -514,17 +508,14 @@ function Shell({
   );
 }
 
-function ContractPending() {
+function ReportPending() {
+  const task = useOutletContext<Schema["TaskDetail"]>();
   return (
-    <EmptyState
-      title="业务接口待接入"
-      icon={<WifiOff className="h-5 w-5 text-amber-400" />}
-    >
-      此阶段的真实前端流程将在后续独立 Issue 中接入。运行{" "}
-      <code className="rounded bg-[#171C28] px-1.5 py-0.5 font-mono text-[11px] text-indigo-300">
-        npm run dev:mock
-      </code>{" "}
-      可浏览完整深色工作台演示。
+    <EmptyState title="验证报告页尚未开放">
+      <Link className="text-indigo-300 underline underline-offset-4"
+        to={`/tasks/${encodeURIComponent(task.id)}/execution`}>
+        返回执行记录
+      </Link>
     </EmptyState>
   );
 }
@@ -587,16 +578,22 @@ function DemoFlowAdvanceButton({ task }: { task: Schema["TaskDetail"] }) {
 function TaskLayout() {
   const { id = "" } = useParams();
   const location = useLocation();
+  const isExecutionRoute = /\/execution\/?$/.test(location.pathname);
   const isResearchRoute = /\/research\/?$/.test(location.pathname);
   const {
     sidebarOpen, toggleSidebar, goalPanelOpen, toggleGoalPanel, planPanelOpen, setPlanPanelOpen,
+    runPanelOpen, setRunPanelOpen,
   } = useWorkspace();
   const query = useQuery({
     queryKey: ["task", id],
     queryFn: () => api.task(id),
     retry: false,
-    refetchInterval: (q) =>
-      isResearchRoute && q.state.data?.status === "RESEARCHING" ? 3000 : false,
+    refetchInterval: (q) => {
+      const task = q.state.data;
+      if (isResearchRoute && task?.status === "RESEARCHING") return 3000;
+      if (isExecutionRoute && task?.status === "EXECUTING" && !task.latest_run_id) return 2000;
+      return false;
+    },
   });
 
   if (query.isPending) {
@@ -606,11 +603,11 @@ function TaskLayout() {
       </div>
     );
   }
-  if (query.isError) {
+  if (!query.data) {
     return (
       <div className="mx-auto w-full max-w-4xl p-6">
         <ErrorNotice
-          message={query.error.message}
+          message={query.error?.message ?? "未能读取任务。"}
           retry={() => void query.refetch()}
         />
       </div>
@@ -618,7 +615,7 @@ function TaskLayout() {
   }
 
   const task = query.data;
-  const currentStage = activeStageKey(task);
+  const currentStage = taskStage(task);
   const isChatRoute = /\/chat\/?$/.test(location.pathname);
 
   const stages = [
@@ -630,6 +627,7 @@ function TaskLayout() {
 
   const showTopWaitingBanner =
     Boolean(task.waiting_reason) &&
+    !(isExecutionRoute && !task.latest_run_id) &&
     !(isResearchRoute &&
       (task.waiting_reason === "confirm_package" || task.waiting_reason === "confirm_goal")) &&
     !(isChatRoute && task.waiting_reason === "confirm_goal");
@@ -700,7 +698,21 @@ function TaskLayout() {
 
           {/* Stage actions */}
           <div className="flex shrink-0 items-center gap-2">
-            <DemoFlowAdvanceButton key={`demo:${id}`} task={task} />
+            {(isChatRoute || isResearchRoute) && isMock && (
+              <DemoFlowAdvanceButton key={`demo:${id}`} task={task} />
+            )}
+            {isExecutionRoute && task.latest_run_id && (
+              <button
+                id="run-panel-toggle"
+                type="button"
+                aria-expanded={runPanelOpen}
+                onClick={() => setRunPanelOpen(!runPanelOpen)}
+                className="hidden h-8 items-center gap-1.5 rounded-lg border border-border-strong bg-surface px-2.5 text-xs text-ink-secondary hover:bg-hover aria-expanded:border-indigo-400/35 aria-expanded:bg-indigo-500/12 aria-expanded:text-indigo-200 @min-[810px]/task:inline-flex"
+              >
+                <PanelRight className="size-3.5" aria-hidden="true" />
+                运行详情
+              </button>
+            )}
             {isResearchRoute && (
               <button
                 id="plan-panel-toggle"
@@ -755,7 +767,10 @@ function TaskLayout() {
       )}
 
       {/* Stage Workspace Container */}
-      {isChatRoute || isResearchRoute ? (
+      {query.isRefetchError && (
+        <ErrorNotice message={query.error.message} retry={() => void query.refetch()} />
+      )}
+      {isChatRoute || isResearchRoute || isExecutionRoute ? (
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
           <Outlet key={`stage:${id}`} context={task} />
         </div>
@@ -782,7 +797,7 @@ function Research() {
 
 function Execution() {
   const task = useOutletContext<Schema["TaskDetail"]>();
-  return <ExecutionMonitor key={task.id} taskId={task.id} />;
+  return <ExecutionWorkspace key={task.id} task={task} />;
 }
 
 function Report() {
@@ -1184,7 +1199,7 @@ export function App() {
           <Route path="chat" element={<Chat />} />
           <Route path="research" element={<Research />} />
           <Route path="execution" element={<Execution />} />
-          <Route path="report" element={isMock ? <Report /> : <ContractPending />} />
+          <Route path="report" element={isMock ? <Report /> : <ReportPending />} />
         </Route>
         <Route
           path="settings"
