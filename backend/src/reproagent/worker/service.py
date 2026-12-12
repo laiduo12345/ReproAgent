@@ -104,7 +104,7 @@ class Worker:
 
     async def _dispatch(self, job: ClaimedJob, task: Task) -> PlanDraft | RunOutput:
         async def emit(event: RunnerEvent) -> None:
-            if job.run_id is None:
+            if job.run_id is None and event.type != "tool_audit":
                 logger.info("Research job %s: %s", job.job_id, event.message)
                 return
             with self.jobs.active_lease(job) as (db, now):

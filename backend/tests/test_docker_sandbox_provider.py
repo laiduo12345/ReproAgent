@@ -12,9 +12,14 @@ import unittest
 from unittest.mock import patch
 from zipfile import ZipFile
 
+from fastmcp import Client
+from fastmcp.exceptions import ToolError
+
 from reproagent.domain.enums import SandboxStatus, VerificationVerdict
 from reproagent.domain.models import EnvironmentSpec, ExecutionScope
-from reproagent.domain.ports import SandboxError, SandboxTimeout
+from reproagent.domain.ports import RunContext, SandboxError, SandboxTimeout
+from reproagent.infrastructure.mcp.execution import create_execution_server
+from reproagent.infrastructure.mcp.gateway import PolicyGuard, ToolGateway
 from reproagent.infrastructure.sandbox.preflight import EnvironmentUnsupported
 from reproagent.infrastructure.sandbox.provider import DockerSandboxProvider, SandboxOwner
 from reproagent.infrastructure.storage.artifacts import LocalArtifactStore
@@ -80,6 +85,39 @@ class DockerSandboxTests(unittest.IsolatedAsyncioTestCase):
         unavailable = ENVIRONMENT.model_copy(update={"base_image": "fixtures.invalid/python:absent"})
         with self.assertRaisesRegex(EnvironmentUnsupported, "not authorized"):
             await self.provider.create(unavailable, SCOPE, ttl_ms=60_000)
+
+    async def test_execution_gateway_routes_scoped_tools_to_docker(self):
+        scope = ExecutionScope(writable_paths=("case.py", "tests"))
+        sandbox = await self.provider.create(ENVIRONMENT, scope, ttl_ms=60_000)
+        await self.provider.disable_network(sandbox)
+        audit = []
+
+        async def emit(event):
+            audit.append(event.message)
+
+        command = ("python", "-I", "-B", "case.py")
+        gateway = ToolGateway(
+            RunContext(task_id="t1", run_id="run", emit_event=emit),
+            PolicyGuard("execution", scope=scope, approved_commands=frozenset({(".", command)})),
+        )
+        server = create_execution_server(self.provider, sandbox_id=sandbox, gateway=gateway)
+        async with Client(server) as client:
+            await client.call_tool("write_file", {"path": "case.py", "content": "print(1)\n"})
+            await client.call_tool("apply_patch", {"patch": (
+                "diff --git a/case.py b/case.py\n--- a/case.py\n+++ b/case.py\n"
+                "@@ -1 +1 @@\n-print(1)\n+print(2)\n"
+            )})
+            data = await client.call_tool("read_file", {"path": "case.py"})
+            self.assertEqual(data.data, "print(2)\n")
+            checked = await client.call_tool("exec_cmd", {"argv": list(command)})
+            self.assertEqual((checked.data["exit_code"], checked.data["stdout"]), (0, "2\n"))
+            with self.assertRaises(ToolError):
+                await client.call_tool("write_file", {"path": "tests/test_case.py", "content": "private"})
+        self.assertEqual(audit, [
+            "execution write_file completed", "execution apply_patch completed",
+            "execution read_file completed", "execution exec_cmd completed",
+            "execution write_file denied",
+        ])
 
     async def test_lifecycle_isolation_streaming_and_resources(self):
         real_run = self.provider._docker.run

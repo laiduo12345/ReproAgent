@@ -16,6 +16,8 @@ from unittest.mock import AsyncMock, patch
 from fastmcp import Client
 
 from reproagent.domain.ports import ArtifactIntegrityError, ArtifactNotFound
+from reproagent.domain.ports import RunContext
+from reproagent.infrastructure.mcp.gateway import PolicyGuard, ToolGateway
 from reproagent.infrastructure.mcp.research import PublicResearch, create_research_server
 from reproagent.infrastructure.storage import LocalArtifactStore, connect, migrate
 
@@ -254,6 +256,7 @@ class ArtifactStoreTests(unittest.IsolatedAsyncioTestCase):
         ref = await self.store.publish(stream(b"first\r\nsecond\nthird"), media_type="text/plain")
         server = create_research_server(
             AsyncMock(spec=PublicResearch), self.store, readable_artifacts=frozenset({ref.artifact_id}),
+            gateway=ToolGateway(RunContext(task_id="test", run_id="test", emit_event=AsyncMock()), PolicyGuard("research")),
         )
         async with Client(server) as client:
             result = await client.call_tool("read_artifact_slice", {
