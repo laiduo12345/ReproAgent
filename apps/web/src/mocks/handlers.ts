@@ -7,6 +7,7 @@ import {
   confirm,
   createTask,
   dashboardSummary,
+  deleteTask,
   goalFor,
   listTasks,
   nextLiveEvent,
@@ -107,6 +108,14 @@ export const handlers = [
     const current = taskFor(String(params.id));
     return current ? HttpResponse.json(current.detail) : notFound();
   }),
+  http.delete(task, ({ params }) => {
+    const current = taskFor(String(params.id));
+    if (!current) return notFound();
+    const result = deleteTask(current);
+    return result === "ok"
+      ? new HttpResponse(null, { status: 204 })
+      : error(409, result, "已确认目标的任务不可删除");
+  }),
   http.get(`${task}/messages`, ({ params }) => {
     const current = taskFor(String(params.id));
     return current ? HttpResponse.json(current.messages) : notFound();
@@ -116,7 +125,48 @@ export const handlers = [
     if (!current) return notFound();
     const input = await readBody<Schema["MessageCreateRequest"]>(request);
     if (!isText(input?.text)) return invalid("body", "text", "消息不能为空");
+    if (input.reviewed_goal) {
+      const result = confirm(current, "goal", input.reviewed_goal);
+      if (result === "stale_confirmation") return error(409, result, "版本或任务状态已更新，请重新审阅");
+      if (result === "confirmation_conflict") return error(409, result, "当前阶段无法确认目标");
+    }
     return HttpResponse.json(addMessage(current, "user", input.text), { status: 201 });
+  }),
+  http.post(`${task}/attachments`, async ({ params, request }) => {
+    const current = taskFor(String(params.id));
+    if (!current) return notFound();
+    const form = await request.formData();
+    const file = form.get("file");
+    const text = form.get("text");
+    if (!(file instanceof File)) return invalid("body", "file", "请提供上传文件");
+    const caption = typeof text === "string" && text.trim() ? text.trim() : file.name;
+    const message = addMessage(current, "user", caption, {
+      attachments: [{
+        artifact_id: `${current.detail.id}-att-${current.messages.length + 1}`,
+        filename: file.name,
+        size_bytes: file.size,
+        sha256: "0".repeat(64),
+      }],
+    });
+    return HttpResponse.json(message, { status: 201 });
+  }),
+  http.post(`${task}/imports`, async ({ params, request }) => {
+    const current = taskFor(String(params.id));
+    if (!current) return notFound();
+    const input = await readBody<{ url: string }>(request);
+    if (!isText(input?.url) || !/^https?:\/\//.test(input.url)) {
+      return error(400, "unsupported_url", "请输入有效的公开 GitHub 或 Stack Overflow 链接");
+    }
+    const platform = input.url.includes("stackoverflow.com") ? "stackoverflow" : "github";
+    const message = addMessage(current, "user", `已导入公开讨论内容（Mock 演示）：${input.url}`, {
+      source: {
+        platform,
+        kind: platform === "github" ? "issue" : "question",
+        url: input.url,
+        title: "公开讨论导入（演示）",
+      },
+    });
+    return HttpResponse.json(message, { status: 201 });
   }),
   http.get(`${task}/goal`, ({ params }) => {
     const current = taskFor(String(params.id));

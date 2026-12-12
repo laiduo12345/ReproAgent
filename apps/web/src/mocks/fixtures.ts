@@ -127,12 +127,29 @@ export function createTask(body: Schema["TaskCreateRequest"]) {
   return task.detail;
 }
 
-export function addMessage(task: MockTask, role: Schema["TaskMessage"]["role"], text: string) {
+export function deleteTask(task: MockTask): "ok" | "confirmation_conflict" {
+  if (task.detail.goal_version || (task.detail.status !== "CREATED" && task.detail.waiting_reason !== "confirm_goal")) {
+    return "confirmation_conflict";
+  }
+  tasks.delete(task.detail.id);
+  return "ok";
+}
+
+export function addMessage(
+  task: MockTask,
+  role: Schema["TaskMessage"]["role"],
+  text: string,
+  extra?: {
+    attachments?: Schema["MessageAttachment"][];
+    source?: Schema["ImportedSource"];
+  },
+) {
   const message: Schema["TaskMessage"] = {
     message_id: `${task.detail.id}-message-${task.messages.length + 1}`,
     role,
     text,
-    attachments: [],
+    attachments: extra?.attachments ?? [],
+    source: extra?.source,
     created_at: new Date().toISOString(),
   };
   task.messages.push(message);
