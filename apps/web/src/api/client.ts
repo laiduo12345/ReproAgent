@@ -62,10 +62,27 @@ export const api = {
   createTask: (body: Schema["TaskCreateRequest"]) =>
     request<Schema["TaskDetail"]>("/api/tasks", post(body)),
   task: (id: string) => request<Schema["TaskDetail"]>(taskUrl(id)),
+  deleteTask: async (id: string) => {
+    await fetchOk(taskUrl(id), { method: "DELETE" });
+  },
   messages: (id: string) => request<Schema["TaskMessage"][]>(`${taskUrl(id)}/messages`),
   addMessage: (id: string, body: Schema["MessageCreateRequest"]) =>
     request<Schema["TaskMessage"]>(`${taskUrl(id)}/messages`, post(body)),
+  uploadAttachment: (id: string, file: File, text?: string) => {
+    const body = new FormData();
+    body.append("file", file);
+    if (text?.trim()) body.append("text", text.trim());
+    return request<Schema["TaskMessage"]>(`${taskUrl(id)}/attachments`, { method: "POST", body });
+  },
+  importUrl: (id: string, url: string) =>
+    request<Schema["TaskMessage"]>(`${taskUrl(id)}/imports`, post({ url })),
   goal: (id: string) => request<Schema["GoalCardVersion"]>(`${taskUrl(id)}/goal`),
+  updateGoal: (id: string, body: Schema["GoalUpdateRequest"]) =>
+    request<Schema["GoalCardVersion"]>(`${taskUrl(id)}/goal`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
   confirmGoal: (id: string, body: Schema["ConfirmationRequest"]) =>
     request<Schema["ConfirmationResponse"]>(`${taskUrl(id)}/goal/confirm`, post(body)),
   plan: (id: string) => request<Schema["PlanDraft"]>(`${taskUrl(id)}/plan`),

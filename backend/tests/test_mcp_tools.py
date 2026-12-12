@@ -7,7 +7,9 @@ from fastmcp import Client
 from fastmcp.exceptions import ToolError
 
 from fake_sandbox import FakeSandbox
-from reproagent.domain.ports import ArtifactStore
+from reproagent.domain.models import ExecutionScope
+from reproagent.domain.ports import ArtifactStore, RunContext
+from reproagent.infrastructure.mcp.gateway import PolicyGuard, ToolGateway
 from reproagent.infrastructure.mcp.execution import create_execution_server
 from reproagent.infrastructure.mcp.research import PublicResearch, create_research_server
 
@@ -18,7 +20,11 @@ class ResearchToolsTests(unittest.IsolatedAsyncioTestCase):
         source.search.return_value = [{"url": "https://example.org/docs"}]
         artifacts = AsyncMock(spec=ArtifactStore)
         artifacts.read_slice.return_value = b"content"
-        server = create_research_server(source, artifacts, readable_artifacts=frozenset({"allowed"}))
+        emit = AsyncMock()
+        gateway = ToolGateway(RunContext(task_id="t", run_id="r", emit_event=emit), PolicyGuard("research"))
+        server = create_research_server(
+            source, artifacts, readable_artifacts=frozenset({"allowed"}), gateway=gateway,
+        )
         async with Client(server) as client:
             catalog = {item.name: item for item in await client.list_tools()}
             self.assertEqual(set(catalog), {"search_public", "fetch_public", "read_artifact_slice"})
@@ -39,7 +45,14 @@ class ExecutionToolsTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             provider = FakeSandbox(root)
-            server = create_execution_server(provider, sandbox_id="test-workspace")
+            emit = AsyncMock()
+            guard = PolicyGuard(
+                "execution", scope=ExecutionScope(writable_paths=("case.py",)),
+                protected_paths=("oracle.py",),
+                approved_commands=frozenset({(".", ("python", "case.py"))}),
+            )
+            gateway = ToolGateway(RunContext(task_id="t", run_id="r", emit_event=emit), guard)
+            server = create_execution_server(provider, sandbox_id="test-workspace", gateway=gateway)
             async with Client(server) as client:
                 catalog = {item.name: item for item in await client.list_tools()}
                 self.assertEqual(set(catalog), {
@@ -53,8 +66,22 @@ class ExecutionToolsTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(result.data, "as")
                 await client.call_tool("exec_cmd", {"argv": ["python", "case.py"], "timeout_ms": 2000})
                 self.assertEqual(provider.commands, [(("python", "case.py"), 2000, ".")])
-                await client.call_tool("apply_patch", {"patch": "patch fixture"})
-                self.assertEqual((await client.call_tool("export_diff")).data, "patch fixture")
+                patch = (
+                    "diff --git a/case.py b/case.py\n--- a/case.py\n+++ b/case.py\n"
+                    "@@ -1 +1 @@\n-pass\n+print(1)\n"
+                )
+                await client.call_tool("apply_patch", {"patch": patch})
+                self.assertEqual((await client.call_tool("export_diff")).data, patch)
+                with self.assertRaises(ToolError):
+                    await client.call_tool("apply_patch", {"patch": patch.replace("case.py", "oracle.py")})
+                with self.assertRaises(ToolError):
+                    await client.call_tool("exec_cmd", {"argv": ["python", "private.py"]})
+                with self.assertRaises(ToolError):
+                    await client.call_tool("write_file", {"path": "oracle.py", "content": "private"})
+                self.assertEqual(provider.patches, [patch.encode()])
+                audits = [item.args[0].message for item in emit.await_args_list]
+                self.assertIn("execution write_file denied", audits)
+                self.assertNotIn("private", " ".join(audits))
                 self.assertEqual((await client.call_tool("list_files")).data, ["case.py"])
                 with self.assertRaises(ToolError):
                     await client.call_tool("read_file", {"path": "../outside.txt"})
