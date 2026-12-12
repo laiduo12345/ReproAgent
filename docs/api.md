@@ -55,7 +55,7 @@ URL 导入接受公开的 GitHub Issue（含 `#issuecomment-...`）和 Stack Ove
 
 任务或所需资源不存在时，返回 HTTP 404 和 `detail.code = "not_found"`。例如，在报告发布前读取报告。确认的版本、摘要或修订号已变化时返回 HTTP 409 和 `stale_confirmation`，前端重新读取详情并请用户审阅。当前状态或选择无法完成确认时返回 HTTP 409 和 `confirmation_conflict`。业务错误采用 `{"detail":{"code":"…","message":"…"}}`。字段验证失败保留 FastAPI HTTP 422 的 `detail` 数组。
 
-下载响应通过 `Content-Disposition` 提供文件名。使用 API 返回的资源编号下载。单工件必须属于请求中的任务，复现包必须属于请求中的任务及运行。Worker 发布报告后可通过 `report.ready` 中的运行编号读取报告，再发现工件与复现包。
+下载响应通过 `Content-Disposition` 提供文件名。使用 API 返回的资源编号下载。单工件必须属于请求中的任务，复现包必须属于请求中的任务及运行。Worker 发布报告后可通过 `report.ready` 中的运行编号读取报告，再发现工件与复现包。报告 JSON 的 `attempts[].patch`、`attempts[].artifacts` 和各候选的验证证据都能按引用下载，包括未成为主裁决的候选。报告未发布、工件不属于当前任务或工件已缺失时返回 404。
 
 ### 历史分页和 SSE
 

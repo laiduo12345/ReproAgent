@@ -119,12 +119,14 @@ class ArtifactStoreTests(unittest.IsolatedAsyncioTestCase):
         ref = await self.store.publish(stream(b"data"), media_type="application/octet-stream")
         path = self.artifact_path(ref.artifact_id)
         path.write_bytes(b"fake")
-        with self.assertRaises(ArtifactIntegrityError):
+        with self.assertRaises(ArtifactIntegrityError) as corrupted:
             await self.store.verify_integrity(ref.artifact_id)
+        self.assertNotIsInstance(corrupted.exception, ArtifactNotFound)
 
         path.unlink()
-        with self.assertRaises(ArtifactIntegrityError):
+        with self.assertRaises(ArtifactIntegrityError) as missing:
             await self.store.verify_integrity(ref.artifact_id)
+        self.assertIsInstance(missing.exception, ArtifactNotFound)
         with self.assertRaises(ArtifactIntegrityError):
             await self.store.read_slice(ref.artifact_id, start=0, stop=1, unit="byte")
 
