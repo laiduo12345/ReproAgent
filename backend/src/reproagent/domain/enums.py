@@ -21,6 +21,7 @@ class WaitingReason(StrEnum):
     BUDGET_EXHAUSTED = "budget_exhausted"
     PLAN_CHANGE = "plan_change"
     RECOVERY_UNCERTAIN = "recovery_uncertain"
+    RESEARCH_FOLLOWUP = "research_followup"
 
 
 class RunStatus(StrEnum):

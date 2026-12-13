@@ -17,13 +17,17 @@
         "properties": {
           "code": {
             "enum": [
+              "outbound_consent_required",
+              "outbound_denied",
               "not_found",
               "stale_confirmation",
               "confirmation_conflict",
               "invalid_cursor",
               "attachment_too_large",
+              "invalid_workspace_input",
               "unsupported_url",
-              "import_failed"
+              "import_failed",
+              "adapter_unavailable"
             ],
             "title": "Code",
             "type": "string"
@@ -32,6 +36,17 @@
             "minLength": 1,
             "title": "Message",
             "type": "string"
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope"
           }
         },
         "required": [
@@ -1482,6 +1497,270 @@
         "title": "ResearchMode",
         "type": "string"
       },
+      "ResearchOutcome": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "job_id": {
+            "minLength": 1,
+            "title": "Job Id",
+            "type": "string"
+          },
+          "questions": {
+            "default": [],
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "title": "Questions",
+            "type": "array"
+          },
+          "retry_reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "additional_context",
+                  "budget_authorization",
+                  "technical_error"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Retry Reason"
+          },
+          "sources": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/SourceEvidence"
+            },
+            "title": "Sources",
+            "type": "array"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ResearchStatus"
+          },
+          "warnings": {
+            "default": [],
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "title": "Warnings",
+            "type": "array"
+          }
+        },
+        "required": [
+          "job_id",
+          "status",
+          "created_at"
+        ],
+        "title": "ResearchOutcome",
+        "type": "object"
+      },
+      "ResearchOutcomePayload": {
+        "properties": {
+          "job_id": {
+            "minLength": 1,
+            "title": "Job Id",
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ResearchStatus"
+          }
+        },
+        "required": [
+          "job_id",
+          "status"
+        ],
+        "title": "ResearchOutcomePayload",
+        "type": "object"
+      },
+      "ResearchOutcomePublished": {
+        "properties": {
+          "event_id": {
+            "minLength": 1,
+            "title": "Event Id",
+            "type": "string"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/ResearchOutcomePayload"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "null"
+          },
+          "seq": {
+            "exclusiveMinimum": 0.0,
+            "title": "Seq",
+            "type": "integer"
+          },
+          "task_id": {
+            "minLength": 1,
+            "title": "Task Id",
+            "type": "string"
+          },
+          "timestamp": {
+            "format": "date-time",
+            "title": "Timestamp",
+            "type": "string"
+          },
+          "type": {
+            "const": "research.outcome",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "event_id",
+          "seq",
+          "task_id",
+          "timestamp",
+          "type",
+          "payload"
+        ],
+        "title": "ResearchOutcomePublished",
+        "type": "object"
+      },
+      "ResearchProgress": {
+        "properties": {
+          "event_id": {
+            "minLength": 1,
+            "title": "Event Id",
+            "type": "string"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/ResearchProgressPayload"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "null"
+          },
+          "seq": {
+            "exclusiveMinimum": 0.0,
+            "title": "Seq",
+            "type": "integer"
+          },
+          "task_id": {
+            "minLength": 1,
+            "title": "Task Id",
+            "type": "string"
+          },
+          "timestamp": {
+            "format": "date-time",
+            "title": "Timestamp",
+            "type": "string"
+          },
+          "type": {
+            "const": "research.progress",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "event_id",
+          "seq",
+          "task_id",
+          "timestamp",
+          "type",
+          "payload"
+        ],
+        "title": "ResearchProgress",
+        "type": "object"
+      },
+      "ResearchProgressPayload": {
+        "properties": {
+          "job_id": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Job Id"
+          },
+          "kind": {
+            "enum": [
+              "tool",
+              "source",
+              "degraded",
+              "empty",
+              "lookup_failed"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "outcome": {
+            "anyOf": [
+              {
+                "enum": [
+                  "completed",
+                  "denied",
+                  "failed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Outcome"
+          },
+          "stage": {
+            "const": "research",
+            "title": "Stage",
+            "type": "string"
+          },
+          "summary": {
+            "minLength": 1,
+            "title": "Summary",
+            "type": "string"
+          },
+          "tool": {
+            "anyOf": [
+              {
+                "enum": [
+                  "search_public",
+                  "fetch_public",
+                  "read_artifact_slice",
+                  "unknown"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Tool"
+          }
+        },
+        "required": [
+          "job_id",
+          "stage",
+          "kind",
+          "summary"
+        ],
+        "title": "ResearchProgressPayload",
+        "type": "object"
+      },
+      "ResearchStatus": {
+        "enum": [
+          "reviewable",
+          "not_found",
+          "needs_input",
+          "budget_exhausted",
+          "failed"
+        ],
+        "type": "string"
+      },
       "RunProgress": {
         "properties": {
           "run_id": {
@@ -1660,6 +1939,16 @@
               }
             ]
           },
+          "research_status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResearchStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "revision": {
             "minimum": 0.0,
             "title": "Revision",
@@ -1710,6 +1999,8 @@
             "message.added": "#/components/schemas/MessageAdded",
             "plan.updated": "#/components/schemas/PlanUpdated",
             "report.ready": "#/components/schemas/ReportReady",
+            "research.outcome": "#/components/schemas/ResearchOutcomePublished",
+            "research.progress": "#/components/schemas/ResearchProgress",
             "task.status_changed": "#/components/schemas/TaskStatusChanged"
           },
           "propertyName": "type"
@@ -1728,10 +2019,16 @@
             "$ref": "#/components/schemas/PlanUpdated"
           },
           {
+            "$ref": "#/components/schemas/ResearchOutcomePublished"
+          },
+          {
             "$ref": "#/components/schemas/ExecutionStageChanged"
           },
           {
             "$ref": "#/components/schemas/LogEvent"
+          },
+          {
+            "$ref": "#/components/schemas/ResearchProgress"
           },
           {
             "$ref": "#/components/schemas/ReportReady"
@@ -1896,6 +2193,16 @@
             "minLength": 1,
             "title": "Id",
             "type": "string"
+          },
+          "research_status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResearchStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "status": {
             "$ref": "#/components/schemas/TaskStatus"
@@ -2161,7 +2468,8 @@
           "confirm_package",
           "budget_exhausted",
           "plan_change",
-          "recovery_uncertain"
+          "recovery_uncertain",
+          "research_followup"
         ],
         "title": "WaitingReason",
         "type": "string"
@@ -2284,6 +2592,24 @@
       },
       "post": {
         "operationId": "create_task_api_tasks_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-ReproAgent-Consent",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Reproagent-Consent"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -2304,6 +2630,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Missing authorization or insufficient request allowance"
           },
           "422": {
             "content": {
@@ -2531,6 +2867,26 @@
             },
             "description": "Successful Response"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The attachment filename is unsupported"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Missing authorization or insufficient request allowance"
+          },
           "404": {
             "content": {
               "application/json": {
@@ -2549,7 +2905,7 @@
                 }
               }
             },
-            "description": "Upload exceeds the file size limit"
+            "description": "The input does not fit the verification workspace"
           },
           "422": {
             "content": {
@@ -2560,6 +2916,16 @@
               }
             },
             "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The clarification adapter could not respond"
           }
         },
         "summary": "Upload Attachment",
@@ -2846,6 +3212,16 @@
             },
             "description": "Successful Response"
           },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Missing authorization or insufficient request allowance"
+          },
           "404": {
             "content": {
               "application/json": {
@@ -2918,6 +3294,26 @@
             },
             "description": "Successful Response"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The attachment filename is unsupported"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Missing authorization or insufficient request allowance"
+          },
           "404": {
             "content": {
               "application/json": {
@@ -2937,6 +3333,16 @@
               }
             },
             "description": "Reviewed revision or task state conflicts"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The input does not fit the verification workspace"
           },
           "422": {
             "content": {
@@ -3000,6 +3406,16 @@
             },
             "description": "Unsupported discussion URL"
           },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Missing authorization or insufficient request allowance"
+          },
           "404": {
             "content": {
               "application/json": {
@@ -3029,6 +3445,16 @@
               }
             },
             "description": "Public discussion could not be retrieved"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The clarification adapter could not respond"
           }
         },
         "summary": "Import Url",
@@ -3126,6 +3552,26 @@
             },
             "description": "Successful Response"
           },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The attachment filename is unsupported"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Missing authorization or insufficient request allowance"
+          },
           "404": {
             "content": {
               "application/json": {
@@ -3146,6 +3592,16 @@
             },
             "description": "Reviewed revision or task state conflicts"
           },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The input does not fit the verification workspace"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -3155,6 +3611,16 @@
               }
             },
             "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "The clarification adapter could not respond"
           }
         },
         "summary": "Add Message",
@@ -3250,6 +3716,16 @@
             },
             "description": "Successful Response"
           },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Missing authorization or insufficient request allowance"
+          },
           "404": {
             "content": {
               "application/json": {
@@ -3342,6 +3818,66 @@
           }
         },
         "summary": "Get Progress",
+        "tags": [
+          "Task lifecycle"
+        ]
+      }
+    },
+    "/api/tasks/{id}/research-outcome": {
+      "get": {
+        "operationId": "get_research_outcome_api_tasks__id__research_outcome_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ResearchOutcome"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "title": "Response Get Research Outcome Api Tasks  Id  Research Outcome Get"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Task or requested resource not found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Research Outcome",
         "tags": [
           "Task lifecycle"
         ]

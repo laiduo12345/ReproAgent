@@ -4,7 +4,7 @@ import shlex
 from time import monotonic
 from uuid import uuid4
 
-from reproagent.domain.enums import RunStatus, VerificationStageStatus as Stage, VerificationVerdict as Verdict
+from reproagent.domain.enums import ExecutionStage, RunStatus, VerificationStageStatus as Stage, VerificationVerdict as Verdict
 from reproagent.domain.models import (
     ArtifactRef, BaselineExperiment, ExecutionScope, IssuePackageVersion, SolutionAttempt, VerificationResult,
     VerificationStage,
@@ -62,6 +62,7 @@ class BaselineRunner:
     async def run_baseline(self, context: RunContext, package: IssuePackageVersion) -> BaselineOutcome:
         baseline_id = uuid4().hex
         sandbox_id = None
+        image_digest = None
         setup = VerificationStage(status=Stage.NOT_RUN)
         reproduction = VerificationStage(status=Stage.NOT_RUN)
         setup_is_ready = False
@@ -73,7 +74,9 @@ class BaselineRunner:
                 raise OracleEvidenceError("The approved package belongs to a different task.")
             commands = reproduction_argv(package.reproduction_steps)
             frozen = await self._oracle.freeze(package)
-            await context.emit_event(RunnerEvent(type="verification.setup", message="Preparing a clean baseline sandbox."))
+            await context.emit_event(RunnerEvent(
+                type=ExecutionStage.ENVIRONMENT_SETUP, message="Preparing a clean baseline sandbox.",
+            ))
             scope = package.execution_scope.model_copy(update={
                 "writable_paths": tuple(dict.fromkeys(
                     (*package.execution_scope.writable_paths, *(item.path for item in frozen.inputs))
@@ -83,6 +86,7 @@ class BaselineRunner:
             sandbox_id = await self._sandbox.create(
                 package.environment_spec, scope, ttl_ms=package.budget.sandbox_ttl_ms,
             )
+            image_digest = self._sandbox.image_digest(sandbox_id)
             await self._sandbox.disable_network(sandbox_id)
             await self._oracle.mount(sandbox_id, frozen)
             deadline = Deadline(package.budget.max_execution_ms)
@@ -94,6 +98,9 @@ class BaselineRunner:
                 detail=f"Prepared baseline and checked the frozen Oracle in {setup_elapsed_ms} ms.",
             )
             setup_is_ready = True
+            await context.emit_event(RunnerEvent(
+                type=ExecutionStage.BASELINE_REPRODUCTION, message="Running the approved reproduction commands.",
+            ))
 
             observed = False
             signature = package.observed_behavior.strip()
@@ -160,7 +167,7 @@ class BaselineRunner:
         ))
         return BaselineOutcome(
             experiment=experiment, environment_setup=setup, baseline_reproduction=reproduction,
-            terminal_result=terminal,
+            terminal_result=terminal, image_digest=image_digest,
         )
 
 

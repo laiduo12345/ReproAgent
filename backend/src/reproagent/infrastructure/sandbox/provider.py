@@ -168,6 +168,14 @@ class DockerSandboxProvider:
     def release_snapshot(self, snapshot_id: str) -> None:
         self._snapshots.pop(snapshot_id, None)
 
+    @property
+    def frozen_wheelhouse(self) -> Path:
+        """Private replay input directory, populated lazily for runs with dependencies."""
+        return self._root / "wheels"
+
+    def image_digest(self, sandbox_id: str) -> str:
+        return self._sandbox(sandbox_id).image.removeprefix("sha256:")
+
     def snapshot_image_digest(self, snapshot_id: str) -> str:
         snapshot = self._snapshots.get(snapshot_id)
         if snapshot is None:
@@ -249,7 +257,7 @@ class DockerSandboxProvider:
             raise EnvironmentUnsupported("Offline dependencies require a dedicated directory of wheel files.")
         if sum(entry.stat().st_size for entry in files) > 256 * 1024**2:
             raise EnvironmentUnsupported("The dedicated wheel directory exceeds 256 MiB.")
-        target = self._root / "wheels"
+        target = self.frozen_wheelhouse
         target.mkdir(mode=0o755)
         try:
             for entry in files:

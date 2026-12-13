@@ -5,6 +5,7 @@ from typing import Annotated, Literal, Self
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from reproagent.domain.enums import ExecutionStage, RunStatus, TaskStatus, WaitingReason
+from reproagent.domain.research_outcome import ResearchStatus
 from reproagent.domain.models import (
     ArtifactRef,
     BudgetLimits,
@@ -37,6 +38,7 @@ class TaskSummary(TaskState):
     id: NonEmptyStr
     title: NonEmptyStr
     updated_at: UtcDatetime
+    research_status: ResearchStatus | None = None
 
 
 class TaskDetail(TaskSummary):
@@ -140,10 +142,12 @@ class ReportResponse(BaseModel):
 
 class ApiErrorDetail(BaseModel):
     code: Literal[
+        "outbound_consent_required", "outbound_denied",
         "not_found", "stale_confirmation", "confirmation_conflict", "invalid_cursor",
-        "attachment_too_large", "unsupported_url", "import_failed",
+        "attachment_too_large", "invalid_workspace_input", "unsupported_url", "import_failed", "adapter_unavailable",
     ]
     message: NonEmptyStr
+    scope: str | None = None
 
 
 class ApiError(BaseModel):

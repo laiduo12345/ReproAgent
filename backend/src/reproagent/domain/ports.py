@@ -43,11 +43,15 @@ class BudgetExceeded(PortError):
 
 
 class ArtifactNotFound(PortError):
-    """No published artifact matches the requested ID."""
+    """The requested artifact or its published bytes are missing."""
 
 
 class ArtifactIntegrityError(PortError):
     """The artifact bytes or frozen Oracle do not match their expected digest."""
+
+
+class ArtifactFileMissing(ArtifactIntegrityError, ArtifactNotFound):
+    """A missing indexed file fails integrity checks and is unavailable for download."""
 
 
 class ApprovalUnavailable(PortError):
@@ -108,6 +112,8 @@ class ResearchResult:
     proposed_scope: ExecutionScope | None = None
     oracle_draft: OracleSpec | None = None
     questions: tuple[str, ...] = ()
+    warnings: tuple[str, ...] = ()
+    no_solution: bool = False
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -259,6 +265,10 @@ class SandboxProvider(Protocol):
         self, environment: EnvironmentSpec, scope: ExecutionScope, *, ttl_ms: int
     ) -> str: ...
 
+    def image_digest(self, sandbox_id: str) -> str | None:
+        """Return the resolved image ID before destruction, or None for image-free adapters."""
+        ...
+
     async def disable_network(self, sandbox_id: str) -> None:
         """End the preparation phase before execution or verification."""
         ...
@@ -288,6 +298,7 @@ class BaselineOutcome:
     environment_setup: VerificationStage
     baseline_reproduction: VerificationStage
     terminal_result: VerificationResult | None = None
+    image_digest: str | None = None
 
 
 class VerificationRunner(Protocol):

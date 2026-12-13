@@ -14,7 +14,7 @@ from reproagent.infrastructure.storage import connect, migrate
 
 TABLES = {
     "tasks", "messages", "goal_versions", "package_versions", "confirmations", "runs",
-    "jobs", "sandboxes", "events", "artifacts", "budget_ledger", "settings", "review_drafts",
+    "jobs", "sandboxes", "events", "artifacts", "budget_ledger", "settings", "review_drafts", "research_outcomes",
 }
 
 
@@ -40,7 +40,7 @@ class SQLiteStorageTests(unittest.TestCase):
         ]
         first = subprocess.run(command, capture_output=True, text=True, timeout=15)
         self.assertEqual(first.returncode, 0, first.stderr)
-        self.assertIn("schema version 3", first.stdout)
+        self.assertIn("schema version 4", first.stdout)
 
         with closing(connect(self.database)) as db:
             self.assertEqual(table_names(db), TABLES)
@@ -50,7 +50,7 @@ class SQLiteStorageTests(unittest.TestCase):
         second = subprocess.run(command, capture_output=True, text=True, timeout=15)
         self.assertEqual(second.returncode, 0, second.stderr)
         with closing(connect(self.database)) as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (3,))
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (4,))
             self.assertEqual(db.execute("SELECT value_json FROM settings").fetchall(), [("true",)])
 
     def test_v1_upgrade_preserves_tasks_and_adds_review_drafts(self) -> None:
@@ -61,7 +61,7 @@ class SQLiteStorageTests(unittest.TestCase):
             db.execute("INSERT INTO tasks (task_id, revision, created_at, updated_at) VALUES ('old', 4, 10, 30)")
             db.execute("PRAGMA user_version = 1")
 
-        self.assertEqual(migrate(self.database), 3)
+        self.assertEqual(migrate(self.database), 4)
         with closing(connect(self.database)) as db:
             self.assertEqual(db.execute("SELECT task_id, revision FROM tasks").fetchall(), [("old", 4)])
             self.assertEqual(db.execute("SELECT count(*) FROM review_drafts").fetchone(), (0,))
@@ -181,7 +181,7 @@ class SQLiteStorageTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT original FROM events").fetchall(), [("preserve",)])
             self.assertEqual(db.execute("SELECT name FROM sqlite_schema WHERE type = 'index'").fetchall(), [])
             db.execute("DROP TABLE events")
-        self.assertEqual(migrate(self.database), 3)
+        self.assertEqual(migrate(self.database), 4)
 
     def test_newer_schema_is_rejected(self) -> None:
         migrate(self.database)
@@ -202,6 +202,6 @@ class SQLiteStorageTests(unittest.TestCase):
                 database = self.temp / str(trial) / "var" / "reproagent.sqlite3"
                 barrier = Barrier(2)
                 attempts = [pool.submit(initialize, database, barrier) for _ in range(2)]
-                self.assertEqual([attempt.result(timeout=15) for attempt in attempts], [3, 3])
+                self.assertEqual([attempt.result(timeout=15) for attempt in attempts], [4, 4])
                 with closing(connect(database)) as db:
                     self.assertEqual(table_names(db), TABLES)

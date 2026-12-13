@@ -14,8 +14,9 @@ from reproagent.domain.models import (
     UtcDatetime,
     VersionRef,
 )
-
+from reproagent.domain.research_events import research_progress
 from reproagent.infrastructure.storage.events import StoredEvent
+from reproagent.domain.research_outcome import ResearchStatus
 
 from .schemas import TaskState
 
@@ -78,6 +79,17 @@ class PlanUpdated(_Envelope):
     payload: VersionPayload
 
 
+class ResearchOutcomePayload(BaseModel):
+    job_id: NonEmptyStr
+    status: ResearchStatus
+
+
+class ResearchOutcomePublished(_Envelope):
+    run_id: None = None
+    type: Literal["research.outcome"]
+    payload: ResearchOutcomePayload
+
+
 class ExecutionStageChanged(_RunEnvelope):
     type: Literal["execution.stage_changed"]
     payload: ExecutionStagePayload
@@ -86,6 +98,21 @@ class ExecutionStageChanged(_RunEnvelope):
 class LogEvent(_RunEnvelope):
     type: Literal["log"]
     payload: LogPayload
+
+
+class ResearchProgressPayload(BaseModel):
+    job_id: NonEmptyStr | None
+    stage: Literal["research"]
+    kind: Literal["tool", "source", "degraded", "empty", "lookup_failed"]
+    summary: NonEmptyStr
+    tool: Literal["search_public", "fetch_public", "read_artifact_slice", "unknown"] | None = None
+    outcome: Literal["completed", "denied", "failed"] | None = None
+
+
+class ResearchProgress(_Envelope):
+    run_id: None = None
+    type: Literal["research.progress"]
+    payload: ResearchProgressPayload
 
 
 class ReportReady(_RunEnvelope):
@@ -100,8 +127,10 @@ class TaskEvent(
             | MessageAdded
             | GoalUpdated
             | PlanUpdated
+            | ResearchOutcomePublished
             | ExecutionStageChanged
             | LogEvent
+            | ResearchProgress
             | ReportReady,
             Field(discriminator="type"),
         ]
@@ -111,10 +140,18 @@ class TaskEvent(
 
     @classmethod
     def from_stored(cls, event: StoredEvent) -> "TaskEvent":
+        kind, payload = event.type, event.payload
+        # Older workers stored research tool audits as system logs before a run existed.
+        if kind == "log" and event.run_id is None and payload.get("channel") == "system":
+            message = payload.get("message")
+            if isinstance(message, str):
+                audit = research_progress("tool_audit", message, None)
+                if audit is not None:
+                    kind, payload = "research.progress", audit
         return cls.model_validate({
             "event_id": event.event_id, "seq": event.seq, "task_id": event.task_id, "run_id": event.run_id,
             "timestamp": datetime(1970, 1, 1, tzinfo=UTC) + timedelta(milliseconds=event.timestamp),
-            "type": event.type, "payload": event.payload,
+            "type": kind, "payload": payload,
         })
 
 

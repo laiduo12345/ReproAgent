@@ -30,7 +30,8 @@ class ClaimedJob:
 
 
 class JobRepository:
-    def __init__(self, database: str | Path | None = None) -> None:
+    def __init__(self, database: str | Path | None = None, *, outbound_scope: str | None = None) -> None:
+        self._scope = outbound_scope
         self._database = resolve_database_path(database)
 
     def claim(self, worker_id: str, *, lease_ms: int) -> ClaimedJob | None:
@@ -44,13 +45,15 @@ class JobRepository:
                 UPDATE jobs
                    SET status = 'RUNNING', worker_id = ?, lease_expires_at = ?, updated_at = ?
                  WHERE job_id = (
-                    SELECT job_id FROM jobs
-                     WHERE status = 'QUEUED' AND cancel_requested_at IS NULL
-                     ORDER BY created_at, job_id LIMIT 1
+                    SELECT j.job_id FROM jobs j
+                      LEFT JOIN settings s ON s.key = 'outbound:' || j.task_id
+                     WHERE j.status = 'QUEUED' AND j.cancel_requested_at IS NULL
+                       AND json_extract(s.value_json, '$.scope') IS ?
+                     ORDER BY j.created_at, j.job_id LIMIT 1
                  )
                 RETURNING job_id, task_id, run_id, kind, payload_json, worker_id
                 """,
-                (worker_id, now + lease_ms, now),
+                (worker_id, now + lease_ms, now, self._scope),
             ).fetchone()
             if row is None:
                 return None

@@ -11,18 +11,29 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Barrier, Event, Thread
 from time import monotonic, sleep
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 from zipfile import ZipFile
 
 import httpx
 import uvicorn
 from fastapi.testclient import TestClient
+from fastmcp import Client
+from fastmcp.exceptions import ToolError
 
 from reproagent.api.main import create_app
+from reproagent.application.agents.research import ResearchAgent
 from reproagent.application.clarification import clarify_offline
 from reproagent.domain.ports import RunnerError
+from reproagent.infrastructure.agent.adapters import AgentTurn
+from reproagent.infrastructure.mcp.gateway import PolicyGuard, ToolGateway
+from reproagent.infrastructure.mcp.research import create_research_server
 from reproagent.infrastructure.search.importer import PublicDiscussionImporter
 from reproagent.infrastructure.storage.database import connect
+from reproagent.infrastructure.storage import EventRepository, LocalArtifactStore
+from reproagent.infrastructure.storage.jobs import JobRepository
+from reproagent.infrastructure.storage.task_repository import TaskRepository
+from reproagent.worker.service import Worker
+from reproagent.worker.workflow import Workflow
 
 
 _PROMPT = "目标：复现 pandas CSV 类型推断\n实际：id 列读成 float64\n预期：id 列读成 Int64"
@@ -37,7 +48,7 @@ def _goal_review(goal, task):
 
 def _run_worker(database):
     return subprocess.run(
-        [sys.executable, "-m", "reproagent.worker", "--db-path", str(database), "--once"],
+        [sys.executable, "-m", "reproagent.worker", "--mode", "stub", "--db-path", str(database), "--once"],
         capture_output=True, encoding="utf-8", errors="replace", timeout=20, check=True,
     )
 
@@ -308,6 +319,73 @@ class TaskApiTests(unittest.TestCase):
                 ["environment_setup", "baseline_reproduction", "solution_execution", "independent_verification"],
             )
             self.assertEqual(events[-2]["type"], "report.ready")
+
+    def test_research_audit_history_and_stream_survive_legacy_records(self):
+        client = self._live_client()
+        task, path = self._create(client, _PROMPT)
+        review = _goal_review(client.get(path + "/goal").json(), task)
+        self.assertEqual(client.post(path + "/goal/confirm", json=review).status_code, 200)
+        tail = client.get(path + "/events").json()["items"][-1]
+        events = EventRepository(self.database)
+        events.append(
+            event_id="old-audit", task_id=task["id"], timestamp=1, type="log",
+            payload={"channel": "system", "message": "research search_public completed"},
+        )
+        store = LocalArtifactStore(self.database)
+        source = AsyncMock()
+        source.search.return_value = [
+            {"url": "https://example.org/source?secret=synthetic-private", "excerpt": "synthetic-private"},
+            {"warning": "synthetic-private"},
+        ]
+        model = AsyncMock()
+        model.run.return_value = AgentTurn(json.dumps({
+            "candidates": [{"candidate_id": "csv", "title": "Specify dtype", "steps": ["Preserve Int64"],
+                            "evidence_ids": ["source-1"]}],
+            "environment_spec": {"base_image": "python:3.12-slim", "cpu_millicores": 1000,
+                                 "memory_bytes": 134217728},
+            "reproduction_steps": ["Inspect the input."], "proposed_scope": {},
+            "oracle": {"path": "oracle.py", "script": "assert True",
+                       "failure_assertions": ["Baseline dtype"], "acceptance_assertions": ["Int64 dtype"]},
+        }))
+        agent = ResearchAgent(model, source, store)
+
+        class ResearchWithDeniedCall:
+            async def research(inner_self, context, goal):
+                server = create_research_server(
+                    source, store, readable_artifacts=frozenset(),
+                    gateway=ToolGateway(context, PolicyGuard("research")),
+                )
+                async with Client(server) as tools:
+                    with self.assertRaises(ToolError):
+                        await tools.call_tool("fetch_public", {"url": "https://example.org/not-allowed"})
+                return await agent.research(context, goal)
+
+        workflow = Workflow(
+            research=ResearchWithDeniedCall(), execution=None, sandbox=None, verification=None,
+            reports=None, packager=None,
+        )
+        worker = Worker(JobRepository(self.database), TaskRepository(self.database), events, workflow)
+        self.assertTrue(asyncio.run(worker.run_once()))
+        response = client.get(path + "/events", params={"cursor": tail["event_id"]})
+        self.assertEqual(response.status_code, 200, response.text)
+        history = response.json()["items"]
+        progress = history[:5]
+        self.assertEqual([event["type"] for event in history],
+                         ["research.progress"] * 5 + ["plan.updated", "task.status_changed"])
+        self.assertEqual(progress[0]["event_id"], "old-audit")
+        self.assertIsNone(progress[0]["payload"]["job_id"])
+        self.assertTrue(all(event["run_id"] is None for event in progress))
+        self.assertTrue(all(event["payload"]["job_id"] for event in progress[1:]))
+        self.assertEqual([event["payload"]["outcome"] for event in progress[:3]], ["completed", "denied", "completed"])
+        self.assertEqual([event["payload"]["kind"] for event in progress[3:]], ["degraded", "source"])
+        self.assertNotIn("synthetic-private", response.text)
+        self.assertEqual(history[-1]["payload"]["waiting_reason"], "confirm_package")
+        with client.stream("GET", path + "/events/stream", params={"after_seq": tail["seq"]}) as stream:
+            lines = stream.iter_lines()
+            self.assertEqual([_next_event(lines) for _ in history[:2]], history[:2])
+        with client.stream("GET", path + "/events/stream", headers={"Last-Event-ID": history[1]["event_id"]}) as stream:
+            lines = stream.iter_lines()
+            self.assertEqual([_next_event(lines) for _ in history[2:]], history[2:])
 
     def _live_client(self):
         sock = self.enterContext(socket.socket())

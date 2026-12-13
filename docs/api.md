@@ -25,6 +25,7 @@ API 启动后可在 FastAPI 的交互式文档中查看接口结构并发起请�
 | `PATCH /api/tasks/{id}/goal` | `200 GoalCardVersion` | 更新目标草稿并生成新版本。 |
 | `POST /api/tasks/{id}/goal/confirm` | `200 ConfirmationResponse` | 提交已审阅的目标版本。 |
 | `GET /api/tasks/{id}/plan` | `200 PlanDraft` | 读取最新方案草案、候选方案、判据和执行边界。 |
+| `GET /api/tasks/{id}/research-outcome` | `200 ResearchOutcome` 或 JSON `null` | 读取最近结束的研究作业及其来源、追问、警告和重试原因。已存在任务尚无研究结果时返回 null。 |
 | `POST /api/tasks/{id}/plan/confirm` | `200 ConfirmationResponse` | 提交已审阅的草案版本和已选候选项。 |
 | `GET /api/tasks/{id}/progress` | `200 RunProgress` 或 JSON `null` | 获取最近运行的状态与当前阶段。任务尚无运行时返回 `null`。 |
 | `GET /api/tasks/{id}/runs/{run_id}/report` | `200 ReportResponse` | 读取结构化验证结果和已发布的报告、工件、复现包引用。 |
@@ -37,25 +38,33 @@ API 启动后可在 FastAPI 的交互式文档中查看接口结构并发起请�
 
 ### 任务输入
 
+真实模式下，首次 `POST /api/tasks`（含空白任务）返回 `403 outbound_consent_required`，不会建单或外发。客户端向用户显示 `detail.message`，仅在同意后携带 `X-ReproAgent-Consent: <detail.scope>` 重试本次建单。每个任务单独征求授权。模式或授权范围不匹配时，追加内容、编辑与确认会返回 `403 outbound_denied`。外发额度不足时，模型与资料调用也会被拦截。离线模式无需授权，默认禁止联网导入 URL。
+
 `POST /api/tasks` 可以带首次描述，也可以先创建空白任务，再向其发送消息。Stub 澄清支持 `目标：`、`实际：`、`预期：` 三种字段，也识别英文 `Goal:`、`Observed:`、`Expected:`。例如，首次描述可用下面的 JSON。
 
 ```json
 {"prompt":"目标：复现 pandas CSV 类型推断\n实际：id 列读成 float64\n预期：id 列读成 Int64"}
 ```
 
+建单后首次澄清失败仍返回 `201` 和已保存的任务，助手会在对话中提示继续。请沿用返回的任务编号。已有任务的澄清服务不可用时返回 `503 adapter_unavailable`，额度不足时返回 `403 outbound_denied`。消息可能已保存，请读取对话后再决定是否重试。
+
 目标卡片缺少实际现象或预期时，API 保存当前草稿，任务处于 `CREATED`，并通过助手消息提示补充。目标信息齐全时任务进入 `WAITING_USER(confirm_goal)`。客户端可用带 `expected_revision` 的 PATCH 更新 `goal`、`observed_behavior`、`expected_behavior` 中的一个或多个字段。删除仅适用于目标未确认的草稿，目标一经确认，删除请求返回 `409 confirmation_conflict`。草稿删除移除任务及其消息、版本草稿和事件，附件随之失去任务下载入口。
 
-每次上传最多 20 MiB，超限返回 `413 attachment_too_large`。每个 `TaskMessage` 包含 `attachments` 数组，上传时每条消息返回一份附件的工件引用和原始文件名。附件下载使用任务及工件编号。
+每次上传一个附件，同名只计最新版本。每个任务的实验输入合计最多 16 MiB、126 个文件，上传超出剩余字节数返回 `413 attachment_too_large`。保留名称（如 `verification.json`）等非法文件名返回 `400 invalid_workspace_input`，文件数量超限或确认时发现历史输入超限返回 `413 invalid_workspace_input`。每个 `TaskMessage` 包含 `attachments` 数组，上传时每条消息返回一份附件的工件引用和原始文件名。附件下载使用任务及工件编号。
 
 URL 导入接受公开的 GitHub Issue（含 `#issuecomment-...`）和 Stack Overflow 问题或指定回答（支持 `/a/<id>` 与问题页上的回答链接）。`TaskMessage.text` 保存平台返回的正文，Stack Overflow 返回 HTML，客户端渲染时按不可信内容处理。`source` 包含原始链接、平台和资源类型，以及平台提供的作者、标题。链接格式或所属讨论不匹配时返回 `400 unsupported_url`，平台内容无法读取时返回 `502 import_failed`。
 
 ### 确认和错误响应
 
+研究结果区分 `reviewable`（可审阅）、`not_found`（本轮无解）、`needs_input`（待补充）、`budget_exhausted`（待预算授权）和 `failed`（技术失败）。任务摘要提供最近状态 `research_status`。自动发现模式未找到来源或研究明确无解时返回 `not_found`。无解与待补充使用 `WAITING_USER(research_followup)`。无法取得有效模型结果或全部候选引用无效时，任务进入 `FAILED`。
+
+研究预算为零时不调用研究服务，指定方案也需要先授权预算。部分来源失败但仍有可执行方案时保留审阅。审阅页同时展示研究结果中的追问与警告。无可读草稿时 `/plan` 返回 404，具体原因以研究结果为准。补充后创建新一轮研究由 M2 交付。
+
 两阶段确认均提交 `reviewed`（含 `object_id`、`version`、`content_hash`）和读取任务时取得的 `expected_revision`。目标确认的 `object_id` 来自目标卡片的 `goal_id`，方案确认的 `reviewed` 对应 `PlanDraft.reference`，还需提交非空的 `selected_candidate_ids`。后端根据已审阅内容校验并固化正式方案包，返回任务详情和绑定正式版本的 `Confirmation`。按钮与明确的对话确认遵守同一版本校验，确认渠道由服务端记录。对话确认将 `reviewed` 和 `expected_revision` 放在消息端点的 `reviewed_goal` 中，并提交明确的 `text`，例如「确认目标」。消息端点仍返回 `TaskMessage`，客户端读任务详情或监听 `task.status_changed` 获取确认结果。缺少审阅上下文的确认文字会作为普通消息保存，并提示审阅当前版本。
 
 任务或所需资源不存在时，返回 HTTP 404 和 `detail.code = "not_found"`。例如，在报告发布前读取报告。确认的版本、摘要或修订号已变化时返回 HTTP 409 和 `stale_confirmation`，前端重新读取详情并请用户审阅。当前状态或选择无法完成确认时返回 HTTP 409 和 `confirmation_conflict`。业务错误采用 `{"detail":{"code":"…","message":"…"}}`。字段验证失败保留 FastAPI HTTP 422 的 `detail` 数组。
 
-下载响应通过 `Content-Disposition` 提供文件名。使用 API 返回的资源编号下载。单工件必须属于请求中的任务，复现包必须属于请求中的任务及运行。Worker 发布报告后可通过 `report.ready` 中的运行编号读取报告，再发现工件与复现包。
+下载响应通过 `Content-Disposition` 提供文件名。使用 API 返回的资源编号下载。单工件必须属于请求中的任务，复现包必须属于请求中的任务及运行。Worker 发布报告后可通过 `report.ready` 中的运行编号读取报告，再发现工件与复现包。报告 JSON 的 `attempts[].patch`、`attempts[].artifacts` 和各候选的验证证据都能按引用下载，包括未成为主裁决的候选。报告未发布、工件不属于当前任务或工件已缺失时返回 404。
 
 ### 历史分页和 SSE
 
@@ -68,10 +77,14 @@ URL 导入接受公开的 GitHub Issue（含 `#issuecomment-...`）和 Stack Ove
 | `task.status_changed` | `status`、`waiting_reason`（可选）、`revision` | 同步任务状态和修订号。 |
 | `message.added` | `message_id` | 读取当前对话消息。 |
 | `goal.updated` | `version`（`VersionRef`） | 刷新目标卡片详情。 |
+| `research.progress` | `job_id`、`stage`（`research`）、`kind`、`summary`，工具审计另有 `tool` 和 `outcome` | 研究工具审计、来源、降级、无来源及检索失败。任务级事件，`run_id` 为 null。 |
 | `plan.updated` | `version`（`VersionRef`） | 刷新方案草案详情。 |
+| `research.outcome` | `job_id`、`status` | 研究结束但没有发布可执行草稿时，读取研究结果。发布草稿时由 `plan.updated` 通知。 |
 | `execution.stage_changed` | `stage`、`status`（`RunStatus`） | 更新该运行的执行阶段。 |
 | `log` | `message`、`channel`（可选） | 追加该运行的日志片段。 |
 | `report.ready` | `report`（`ArtifactRef`） | 使用信封的 `run_id` 读取报告。 |
+
+研究进度只公开固定摘要和允许的工具名、结果枚举。工具调用期间租约过期仍保留审计记录，普通进度和草稿仅在租约有效时发布。旧版无运行编号的系统日志仅在符合研究工具审计格式时读为 `research.progress`，保留原事件编号、顺序和时间，无法回填的 `job_id` 为 null。执行日志仍要求有效运行编号。
 
 ```text
 id: evt-101

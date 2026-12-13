@@ -73,8 +73,9 @@ class TaskRepository:
              message.source.model_dump_json() if message.source else None, _at_to_millis(message.created_at)),
         )
 
-    def list_messages(self, task_id: str) -> list[TaskMessage]:
-        with closing(connect(self.path)) as db:
+    def list_messages(self, task_id: str, *, connection: sqlite3.Connection | None = None) -> list[TaskMessage]:
+        database = nullcontext(connection) if connection is not None else closing(connect(self.path))
+        with database as db:
             rows = db.execute(
                 """SELECT message_id, role, text, created_at, attachments_json, source_json
                    FROM messages WHERE task_id = ? ORDER BY seq""", (task_id,),

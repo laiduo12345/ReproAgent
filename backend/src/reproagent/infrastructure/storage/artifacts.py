@@ -14,7 +14,7 @@ from typing import BinaryIO, Literal
 from uuid import uuid4
 
 from reproagent.domain.models import ArtifactRef
-from reproagent.domain.ports import ArtifactIntegrityError, ArtifactNotFound
+from reproagent.domain.ports import ArtifactFileMissing, ArtifactIntegrityError, ArtifactNotFound
 
 from .database import connect, resolve_database_path
 
@@ -154,5 +154,7 @@ class LocalArtifactStore:
             raise ArtifactIntegrityError(f"Artifact {artifact_id!r} has an invalid indexed path.")
         try:
             return path.open("rb")
-        except (FileNotFoundError, NotADirectoryError, IsADirectoryError) as error:
+        except FileNotFoundError as error:
+            raise ArtifactFileMissing(f"Artifact {artifact_id!r} has no stored file.") from error
+        except (NotADirectoryError, IsADirectoryError) as error:
             raise ArtifactIntegrityError(f"Artifact {artifact_id!r} has no readable file.") from error

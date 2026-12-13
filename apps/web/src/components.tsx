@@ -34,6 +34,7 @@ export const waitingReasonLabels: Record<WaitingReason, string> = {
   confirm_goal: "待确认目标",
   confirm_package: "待确认方案",
   budget_exhausted: "预算已耗尽",
+  research_followup: "待处理研究结果",
   plan_change: "待确认方案变更",
   recovery_uncertain: "待确认恢复现场",
 };

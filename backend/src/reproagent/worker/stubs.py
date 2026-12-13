@@ -55,6 +55,10 @@ class FakeSandbox:
         self._workspaces[sandbox_id] = {}
         return sandbox_id
 
+    def image_digest(self, sandbox_id: str) -> str | None:
+        self._workspace(sandbox_id)
+        return None
+
     async def disable_network(self, sandbox_id):
         self._workspace(sandbox_id)
 

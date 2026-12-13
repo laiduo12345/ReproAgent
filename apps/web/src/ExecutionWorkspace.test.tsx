@@ -223,7 +223,7 @@ it("updates progress from stage events and closes on terminal status without inv
       ...stage,
       event_id: "e4",
       seq: 4,
-      payload: { stage: "baseline_reproduction", status: "FAILED" },
+      payload: { stage: "baseline_reproduction", status: "FAILED" } satisfies Schema["ExecutionStagePayload"],
     }),
   );
   await screen.findByText("运行结束 · 正在补齐日志");

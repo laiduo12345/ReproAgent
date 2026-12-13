@@ -5,7 +5,7 @@ import type { Schema } from "./api/contracts";
 import { Button, EmptyState, ErrorNotice, Skeleton, VersionTag } from "./components";
 import { PlanArtifactPanel } from "./PlanArtifactPanel";
 import { ResearchDocument } from "./ResearchDocument";
-import { useResearchReview, type PlanReview } from "./useResearchReview";
+import { useResearchProgress, useResearchReview, type PlanReview } from "./useResearchReview";
 import { useWorkspace } from "./store";
 
 function ResearchStatus({ children }: { children: ReactNode }) {
@@ -39,12 +39,14 @@ export function ResearchWorkspace({ task }: { task: Schema["TaskDetail"] }) {
     pendingReview,
     goal,
     plan,
+    outcome,
     matchingGoal,
     reviewKey,
     review,
     refreshTask,
     refresh,
   } = useResearchReview(task);
+  const activity = useResearchProgress(task.id, researching);
   const frozen = <FrozenPackage task={task} />;
 
   if (beforeGoal)
@@ -81,6 +83,18 @@ export function ResearchWorkspace({ task }: { task: Schema["TaskDetail"] }) {
         {goal.isError && (
           <ErrorNotice message={goal.error.message} retry={() => void goal.refetch()} />
         )}
+        {activity.length > 0 && (
+          <ol aria-label="最近研究活动" className="space-y-2 rounded-lg border border-border p-3 text-sm text-ink-secondary">
+            {activity.map((event) => (
+              <li key={event.event_id}>
+                <time dateTime={event.timestamp} className="mr-2 text-xs">{new Date(event.timestamp).toLocaleTimeString()}</time>
+                {event.payload.summary}
+                {event.payload.tool && ` ${event.payload.tool}`}
+                {event.payload.outcome && ` · ${{ completed: "完成", denied: "拒绝", failed: "失败" }[event.payload.outcome]}`}
+              </li>
+            ))}
+          </ol>
+        )}
         <div
           role="status"
           className="flex flex-wrap items-center gap-3 border-t border-border pt-4 text-sm text-ink-secondary"
@@ -94,7 +108,7 @@ export function ResearchWorkspace({ task }: { task: Schema["TaskDetail"] }) {
       </ResearchStatus>
     );
 
-  const readError = plan.error ?? (plan.data && goal.error);
+  const readError = outcome.error ?? plan.error ?? (plan.data && goal.error);
   if (readError) {
     return (
       <ResearchStatus>
@@ -103,7 +117,7 @@ export function ResearchWorkspace({ task }: { task: Schema["TaskDetail"] }) {
       </ResearchStatus>
     );
   }
-  if (plan.isPending || (plan.data && goal.isPending)) {
+  if (plan.isPending || (plan.data && goal.isPending) || (task.research_status && outcome.isPending)) {
     return (
       <ResearchStatus>
         {frozen}
@@ -112,7 +126,12 @@ export function ResearchWorkspace({ task }: { task: Schema["TaskDetail"] }) {
     );
   }
   if (!plan.data) {
-    const title =
+    const result = outcome.data;
+    const title = result?.status === "not_found" ? "Not found · 未找到可用方案"
+      : result?.status === "needs_input" ? "研究等待补充条件"
+      : result?.status === "budget_exhausted" ? "研究等待预算授权"
+      : result?.status === "failed" ? "研究因技术故障中止"
+      :
       task.status === "FAILED"
         ? "任务失败，未取得研究草稿"
         : pendingReview
@@ -122,10 +141,14 @@ export function ResearchWorkspace({ task }: { task: Schema["TaskDetail"] }) {
       <ResearchStatus>
         {frozen}
         <EmptyState title={title} icon={<BookOpen className="size-5" />}>
+          {result?.status === "needs_input" && <p>请保留下列问题，补充条件后再发起下一轮研究。当前版本暂不支持从此页重启。</p>}
+          {result?.status === "budget_exhausted" && <p>当前目标的研究预算包含零额度。继续研究需要先授权预算。</p>}
+          {result?.status === "failed" && <p>请检查研究服务的模型或检索配置。已确认的目标和输入仍保留。</p>}
           <Button className="mt-3" onClick={() => void refresh()}>
             刷新研究结果
           </Button>
         </EmptyState>
+        {result && <ResearchOutcomeDetails result={result} />}
       </ResearchStatus>
     );
   }
@@ -139,6 +162,7 @@ export function ResearchWorkspace({ task }: { task: Schema["TaskDetail"] }) {
       frozenVersion={task.package_version?.version}
     >
       {frozen}
+      {outcome.data && <ResearchNotices result={outcome.data} />}
       {!matchingGoal && (
         <ErrorNotice
           message="无法核对目标版本，请重新读取目标和方案。"
@@ -149,6 +173,47 @@ export function ResearchWorkspace({ task }: { task: Schema["TaskDetail"] }) {
         <p className="text-sm text-ink-secondary">当前任务不处于方案确认阶段，研究草稿仅供查看。</p>
       )}
     </ReviewLayout>
+  );
+}
+
+function ResearchNotices({ result }: { result: Schema["ResearchOutcome"] }) {
+  return (
+    <>
+      {result.questions.length > 0 && (
+        <section aria-label="研究追问" className="rounded-lg border border-border p-3 text-sm">
+          <h3 className="font-medium text-ink">研究追问</h3>
+          <ul className="mt-1 list-disc space-y-1 pl-5 text-ink-secondary">
+            {result.questions.map((question, index) => (
+              <li key={index} className="break-words">{question}</li>
+            ))}
+          </ul>
+        </section>
+      )}
+      {result.warnings.map((warning, index) => (
+        <p key={index} role="status" className="rounded-lg border border-amber-500/30 p-3 text-sm text-amber-200">
+          {warning}
+        </p>
+      ))}
+    </>
+  );
+}
+
+function ResearchOutcomeDetails({ result }: { result: Schema["ResearchOutcome"] }) {
+  return (
+    <section aria-label="本轮研究结果" className="space-y-3 text-sm text-ink-secondary">
+      <ResearchNotices result={result} />
+      {result.sources.length > 0 && <details>
+        <summary className="cursor-pointer">本轮来源（{result.sources.length}）</summary>
+        <ul className="mt-2 space-y-2">{result.sources.map((source) => (
+          <li key={source.evidence_id} className="break-words">
+            {/^https?:\/\//i.test(source.source_url)
+              ? <a href={source.source_url} target="_blank" rel="noreferrer" className="break-all text-indigo-300 underline">{source.source_url}</a>
+              : <span>{source.source_url}</span>}
+            <p>{source.excerpt}</p>
+          </li>
+        ))}</ul>
+      </details>}
+    </section>
   );
 }
 
