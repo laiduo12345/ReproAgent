@@ -1,0 +1,299 @@
+{
+  "task": "9c6d5d557dd942749f9d8f0b0f684647",
+  "entry": "/",
+  "grant": {
+    "at": 1797153175607,
+    "limit": 20,
+    "used": 9,
+    "scope_sha256": "a0544de22799104962bd053b551b90c56427eb5c5cc5e33c2c8dc00d2cea546d"
+  },
+  "goal": {
+    "confirmation_id": "ee8e763fb1f8458099becf04225ba7a6",
+    "task_id": "9c6d5d557dd942749f9d8f0b0f684647",
+    "target_kind": "goal",
+    "target": {
+      "object_id": "goal-9c6d5d557dd942749f9d8f0b0f684647",
+      "version": 1,
+      "content_hash": "b6d51da4a9bb0ad0d629866972efc391a40f52b0377a01aa5d0885b05c1870cb"
+    },
+    "confirmed_at": "2026-12-13T09:15:20.752000Z",
+    "channel": "button"
+  },
+  "reviewed_draft": {
+    "object_id": "plan-goal-9c6d5d557dd942749f9d8f0b0f684647",
+    "version": 1,
+    "content_hash": "95a4e7f3c6007bb2d4aa33c3b503a2ad75586899f5612a4ac52da1cbe53a49bb"
+  },
+  "package": {
+    "confirmation_id": "9abee7bdefb842ceb482812bfdd04202",
+    "task_id": "9c6d5d557dd942749f9d8f0b0f684647",
+    "target_kind": "package",
+    "target": {
+      "object_id": "plan-goal-9c6d5d557dd942749f9d8f0b0f684647",
+      "version": 1,
+      "content_hash": "44d2fdffdf975ee33a1470123ed501bee6282f8e40e54e374d5accf6f93469dd"
+    },
+    "confirmed_at": "2026-12-13T09:17:12.583000Z",
+    "channel": "button"
+  },
+  "conflicts": [
+    [
+      409,
+      {
+        "detail": {
+          "code": "stale_confirmation",
+          "message": "The task revision has changed."
+        }
+      }
+    ],
+    [
+      409,
+      {
+        "detail": {
+          "code": "stale_confirmation",
+          "message": "The task revision has changed."
+        }
+      }
+    ]
+  ],
+  "jobs": [
+    [
+      "research",
+      "job-ee8e763fb1f8458099becf04225ba7a6",
+      null,
+      "SUCCEEDED"
+    ],
+    [
+      "execute",
+      "job-9abee7bdefb842ceb482812bfdd04202",
+      "run-9abee7bdefb842ceb482812bfdd04202",
+      "SUCCEEDED"
+    ]
+  ],
+  "events": {
+    "reconnect_after": "44fba565e83a4e07902b21e677628c46",
+    "until_report": 41,
+    "history": 42,
+    "research_progress": 10,
+    "ordered_event_ids_sha256": "9d70cc3ecfdd3db3a10f0459d5f0b8d0a8c8c3da0023f22f17ff917b002115d0"
+  },
+  "selected": "fix-01",
+  "sources": [
+    "https://pandas.pydata.org/pandas-docs/version/2.2.3/reference/api/pandas.read_csv.html",
+    "https://pandas.pydata.org/pandas-docs/version/2.2.3/user_guide/integer_na.html"
+  ],
+  "attempts": [
+    "a3c7432589f040f08d5de6b6c3b1a664"
+  ],
+  "run": "run-9abee7bdefb842ceb482812bfdd04202",
+  "sample_sha256": {
+    "upload": "4b0a545e981b1228fe8545d873ae1ad6f5fea58e2ea5f36ebca31c0c82f596c2",
+    "frozen": "4b0a545e981b1228fe8545d873ae1ad6f5fea58e2ea5f36ebca31c0c82f596c2",
+    "baseline": "4b0a545e981b1228fe8545d873ae1ad6f5fea58e2ea5f36ebca31c0c82f596c2",
+    "zip": "4b0a545e981b1228fe8545d873ae1ad6f5fea58e2ea5f36ebca31c0c82f596c2"
+  },
+  "baseline_trigger": {
+    "label": "baseline.trigger",
+    "argv": [
+      "python",
+      "-I",
+      "-B",
+      "reproduce.py"
+    ],
+    "exit_code": 1,
+    "elapsed_ms": 729,
+    "stdout": "sample.sha256 = 4b0a545e981b1228fe8545d873ae1ad6f5fea58e2ea5f36ebca31c0c82f596c2\nid.dtype = float64\n       101.0\n         NaN\n       102.0\n         0.0\n        -7.0\n2147483647.0\n         NaN\n",
+    "stderr": "Traceback (most recent call last):\n  File \"/workspace/reproduce.py\", line 25, in <module>\n    main()\n  File \"/workspace/reproduce.py\", line 21, in main\n    raise AssertionError(f\"Expected id.dtype == Int64, got {actual_dtype}\")\nAssertionError: Expected id.dtype == Int64, got float64\n",
+    "truncated": false
+  },
+  "verdict": "VERIFIED_CONDITIONAL",
+  "report": {
+    "artifact_id": "d7327f11251c471cac463150b0e02368",
+    "sha256": "1d606544e9ddb49e62cd04026b1d1d54f6f4e9b61d66d2c69aa68cab413f07f5",
+    "size_bytes": 9593
+  },
+  "zip": {
+    "artifact_id": "403ea90af49b4e2e9881a56e0463aff8",
+    "sha256": "f66c006e18526966ef3f7e7d405c4486efce945f20c4f644d7c34f449aea2e45",
+    "size_bytes": 32440694
+  },
+  "patch": {
+    "sha256": "4a49566bdf0bb85d03bd63eff5d8991c25e241e72143eb756d16e824a945c586",
+    "size_bytes": 429
+  },
+  "oracle": "99affc07eb963452e960bc080a2fa27d49a28f7d7273f8d944071ba997538e9f",
+  "environment": {
+    "base_image": "docker.io/library/python:3.11-slim-bookworm",
+    "cpu_millicores": 1000,
+    "dependencies": [
+      "pandas==2.2.3",
+      "numpy==1.26.4",
+      "python-dateutil==2.9.0.post0",
+      "pytz==2024.2",
+      "tzdata==2024.2",
+      "six==1.16.0"
+    ],
+    "memory_bytes": 536870912,
+    "python_version": "3.11"
+  },
+  "image": "ef56ae98435cc40d8a27020b0b32a9941515acd5840f0fba34858bb34dd362d1",
+  "cross_task": [
+    404,
+    404
+  ],
+  "replay_exit": 0,
+  "replay_matches": true,
+  "before_goal": {
+    "research": 0,
+    "execution": 0,
+    "runs": 0
+  },
+  "before_package": {
+    "research": 1,
+    "execution": 0,
+    "runs": 0
+  },
+  "replay_result": {
+    "verdict": "VERIFIED_CONDITIONAL",
+    "environment_setup": {
+      "status": "PASSED",
+      "assertions": []
+    },
+    "baseline_reproduction": {
+      "status": "PASSED",
+      "assertions": [
+        {
+          "id": "F01_ORIGINAL_INPUTS",
+          "passed": true,
+          "expected": "Original reproduce.py and sample.csv SHA-256 digests",
+          "observed": "reproduce.py=b16a41937c24c006743a6a94808d574ca7d68d682eb1db76cad9e1893ea5954c, sample.csv=4b0a545e981b1228fe8545d873ae1ad6f5fea58e2ea5f36ebca31c0c82f596c2"
+        },
+        {
+          "id": "F02_NONZERO_EXIT",
+          "passed": true,
+          "expected": "Nonzero reproduction exit code",
+          "observed": "1"
+        },
+        {
+          "id": "F03_FLOAT64_OUTPUT",
+          "passed": true,
+          "expected": "id.dtype = float64",
+          "observed": "sample.sha256 = 4b0a545e981b1228fe8545d873ae1ad6f5fea58e2ea5f36ebca31c0c82f596c2\nid.dtype = float64\n       101.0\n         NaN\n       102.0\n         0.0\n        -7.0\n2147483647.0\n         NaN\n\nTraceback (most recent call last):\n  File \"/workspace/reproduce.py\", line 25, in <module>\n    main()\n  File \"/workspace/reproduce.py\", line 21, in main\n    raise AssertionError(f\"Expected …"
+        }
+      ]
+    },
+    "fix_verification": {
+      "status": "PASSED",
+      "assertions": [
+        {
+          "id": "A01_ZERO_EXIT",
+          "passed": true,
+          "expected": "0",
+          "observed": "0"
+        },
+        {
+          "id": "A02_INT64_OUTPUT",
+          "passed": true,
+          "expected": "id.dtype = Int64",
+          "observed": "sample.sha256 = 4b0a545e981b1228fe8545d873ae1ad6f5fea58e2ea5f36ebca31c0c82f596c2\nid.dtype = Int64\n       101\n      <NA>\n       102\n         0\n        -7\n2147483647\n      <NA>\n"
+        },
+        {
+          "id": "A03_NULLABLE_DTYPE",
+          "passed": true,
+          "expected": "pandas.Int64Dtype()",
+          "observed": "Int64"
+        },
+        {
+          "id": "A04_MISSING_VALUES",
+          "passed": true,
+          "expected": "pd.NA at positions [1, 6]",
+          "observed": "positions=[1, 6], values=['<NA>', '<NA>']"
+        },
+        {
+          "id": "A05_INTEGER_VALUES",
+          "passed": true,
+          "expected": "[101, 102, 0, -7, 2147483647]",
+          "observed": "[101, 102, 0, -7, 2147483647]"
+        },
+        {
+          "id": "R01_ROW_ORDER",
+          "passed": true,
+          "expected": "[(101, 'Ada'), (None, 'Grace'), (102, 'Linus'), (0, 'Zero'), (-7, 'Negative'), (2147483647, 'Max32'), (None, 'Unknown')]",
+          "observed": "[(101, 'Ada'), (None, 'Grace'), (102, 'Linus'), (0, 'Zero'), (-7, 'Negative'), (2147483647, 'Max32'), (None, 'Unknown')]"
+        },
+        {
+          "id": "R02_NAME_UNCHANGED",
+          "passed": true,
+          "expected": "object: ['Ada', 'Grace', 'Linus', 'Zero', 'Negative', 'Max32', 'Unknown']",
+          "observed": "object: ['Ada', 'Grace', 'Linus', 'Zero', 'Negative', 'Max32', 'Unknown']"
+        },
+        {
+          "id": "R03_SAMPLE_UNCHANGED",
+          "passed": true,
+          "expected": "4b0a545e981b1228fe8545d873ae1ad6f5fea58e2ea5f36ebca31c0c82f596c2",
+          "observed": "4b0a545e981b1228fe8545d873ae1ad6f5fea58e2ea5f36ebca31c0c82f596c2"
+        },
+        {
+          "id": "R04_SUMMARY_OUTPUT",
+          "passed": true,
+          "expected": "Nonempty sample summary in addition to dtype output",
+          "observed": "sample.sha256 = 4b0a545e981b1228fe8545d873ae1ad6f5fea58e2ea5f36ebca31c0c82f596c2\n       101\n      <NA>\n       102\n         0\n        -7\n2147483647\n      <NA>"
+        }
+      ]
+    }
+  },
+  "video_sha256": "8d85acc0b3cbf064411b37fc2174f4c62c6f609c86183fdaefa6e6a8fe8fca06",
+  "script_sha256": "b16a41937c24c006743a6a94808d574ca7d68d682eb1db76cad9e1893ea5954c",
+  "research_events": [
+    {
+      "seq": 13,
+      "event_id": "44fba565e83a4e07902b21e677628c46",
+      "kind": "tool"
+    },
+    {
+      "seq": 14,
+      "event_id": "6578533966f54275a1d845c519556c95",
+      "kind": "tool"
+    },
+    {
+      "seq": 15,
+      "event_id": "76cf45922e4a43b09ccafe881f452d96",
+      "kind": "tool"
+    },
+    {
+      "seq": 16,
+      "event_id": "23821499ecac488a83d9eb6e025540dd",
+      "kind": "source"
+    },
+    {
+      "seq": 17,
+      "event_id": "5f6beb1a6ab84e8e874d04e45f62ce37",
+      "kind": "source"
+    },
+    {
+      "seq": 18,
+      "event_id": "4be1114fb84d4597a3a6cec16512b14b",
+      "kind": "source"
+    },
+    {
+      "seq": 19,
+      "event_id": "30fd6a9d9659430da8004e97c6875c88",
+      "kind": "source"
+    },
+    {
+      "seq": 20,
+      "event_id": "16a5502c66114ba886aeb33c6954a179",
+      "kind": "source"
+    },
+    {
+      "seq": 21,
+      "event_id": "55e6aa1784d240bdad9e2011d5345d42",
+      "kind": "source"
+    },
+    {
+      "seq": 22,
+      "event_id": "e1b5fe477d09443c916bd1c8d7ce7797",
+      "kind": "source"
+    }
+  ]
+}

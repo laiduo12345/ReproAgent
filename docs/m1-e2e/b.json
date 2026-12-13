@@ -1,0 +1,292 @@
+{
+  "task": "ce440f2271e340d78894d7b79c923463",
+  "entry": "/tasks",
+  "grant": {
+    "at": 1797153530535,
+    "limit": 20,
+    "used": 9,
+    "scope_sha256": "a0544de22799104962bd053b551b90c56427eb5c5cc5e33c2c8dc00d2cea546d"
+  },
+  "goal": {
+    "confirmation_id": "41d2e282197b44b98697da69b3ffb02c",
+    "task_id": "ce440f2271e340d78894d7b79c923463",
+    "target_kind": "goal",
+    "target": {
+      "object_id": "goal-ce440f2271e340d78894d7b79c923463",
+      "version": 2,
+      "content_hash": "e8bdf875a6b6821d637f0e0e5a3a1f77177ebc4c4ce5755d7518285753978fca"
+    },
+    "confirmed_at": "2026-12-13T09:20:33.522000Z",
+    "channel": "button"
+  },
+  "reviewed_draft": {
+    "object_id": "plan-goal-ce440f2271e340d78894d7b79c923463",
+    "version": 2,
+    "content_hash": "7fd811d139e50b8f5c4e2e19a7644dd86427cd3b10529226854e583c29959672"
+  },
+  "package": {
+    "confirmation_id": "6d429df8d9c34cdeacdf18385f851a7b",
+    "task_id": "ce440f2271e340d78894d7b79c923463",
+    "target_kind": "package",
+    "target": {
+      "object_id": "plan-goal-ce440f2271e340d78894d7b79c923463",
+      "version": 2,
+      "content_hash": "8f04e90d6ced3f6aee6613f32d99ca685d3778ffcbded050cdff90aecabbb4ae"
+    },
+    "confirmed_at": "2026-12-13T09:22:01.487000Z",
+    "channel": "button"
+  },
+  "conflicts": [
+    [
+      409,
+      {
+        "detail": {
+          "code": "stale_confirmation",
+          "message": "The task revision has changed."
+        }
+      }
+    ],
+    [
+      409,
+      {
+        "detail": {
+          "code": "stale_confirmation",
+          "message": "The task revision has changed."
+        }
+      }
+    ]
+  ],
+  "jobs": [
+    [
+      "research",
+      "job-41d2e282197b44b98697da69b3ffb02c",
+      null,
+      "SUCCEEDED"
+    ],
+    [
+      "execute",
+      "job-6d429df8d9c34cdeacdf18385f851a7b",
+      "run-6d429df8d9c34cdeacdf18385f851a7b",
+      "SUCCEEDED"
+    ]
+  ],
+  "events": {
+    "reconnect_after": "0656f9c84d3c43f2a721acc3f1ac3b14",
+    "until_report": 44,
+    "history": 45,
+    "research_progress": 10,
+    "ordered_event_ids_sha256": "89461d7d48dccaf55b36f619112db85910e3f36ffa578f4ab6ebf1eddbdf8957"
+  },
+  "selected": "candidate-1",
+  "sources": [
+    "https://pandas.pydata.org/pandas-docs/version/2.2.3/reference/api/pandas.read_csv.html",
+    "https://pandas.pydata.org/pandas-docs/version/2.2.3/user_guide/integer_na.html"
+  ],
+  "attempts": [
+    "cf12a94431964181b4c8a1fabd636e7a"
+  ],
+  "run": "run-6d429df8d9c34cdeacdf18385f851a7b",
+  "sample_sha256": {
+    "upload": "76a5c4003e1f49a2835998a453d6f67ba28f8f594aeb839b29478bd929a2a15a",
+    "frozen": "76a5c4003e1f49a2835998a453d6f67ba28f8f594aeb839b29478bd929a2a15a",
+    "baseline": "76a5c4003e1f49a2835998a453d6f67ba28f8f594aeb839b29478bd929a2a15a",
+    "zip": "76a5c4003e1f49a2835998a453d6f67ba28f8f594aeb839b29478bd929a2a15a"
+  },
+  "baseline_trigger": {
+    "label": "baseline.trigger",
+    "argv": [
+      "python",
+      "-I",
+      "-B",
+      "reproduce.py"
+    ],
+    "exit_code": 1,
+    "elapsed_ms": 689,
+    "stdout": "sample.sha256 = 76a5c4003e1f49a2835998a453d6f67ba28f8f594aeb839b29478bd929a2a15a\nid.dtype = float64\n  27121301.0\n         NaN\n       102.0\n         0.0\n        -7.0\n2147483647.0\n         NaN\n",
+    "stderr": "Traceback (most recent call last):\n  File \"/workspace/reproduce.py\", line 25, in <module>\n    main()\n  File \"/workspace/reproduce.py\", line 21, in main\n    raise AssertionError(f\"Expected id.dtype == Int64, got {actual_dtype}\")\nAssertionError: Expected id.dtype == Int64, got float64\n",
+    "truncated": false
+  },
+  "verdict": "VERIFIED_CONDITIONAL",
+  "report": {
+    "artifact_id": "efadf6798bf94bab93906f2e3c75713b",
+    "sha256": "bbf5b92590e02adfda574aebab340344a12a12083bf34ac32840ccebb9002d07",
+    "size_bytes": 7912
+  },
+  "zip": {
+    "artifact_id": "587a0d02f13e4d10ab3bf8b88ebed6c2",
+    "sha256": "525989c95c2c965660638e6263ca3294d8e25ca33b6654226973ed93dce380c1",
+    "size_bytes": 32439058
+  },
+  "patch": {
+    "sha256": "4a49566bdf0bb85d03bd63eff5d8991c25e241e72143eb756d16e824a945c586",
+    "size_bytes": 429
+  },
+  "oracle": "b60640d5d5a6f1c783a5f52714f636db27472bd0c811bd9cfd1b5ec1935be9ae",
+  "environment": {
+    "base_image": "docker.io/library/python:3.11-slim-bookworm",
+    "cpu_millicores": 1000,
+    "dependencies": [
+      "pandas==2.2.3",
+      "numpy==1.26.4"
+    ],
+    "memory_bytes": 536870912,
+    "python_version": "3.11"
+  },
+  "image": "ef56ae98435cc40d8a27020b0b32a9941515acd5840f0fba34858bb34dd362d1",
+  "cross_task": [
+    404,
+    404
+  ],
+  "replay_exit": 0,
+  "replay_matches": true,
+  "old_goal_with_current_revision": [
+    409,
+    {
+      "detail": {
+        "code": "stale_confirmation",
+        "message": "The reviewed version is no longer current."
+      }
+    }
+  ],
+  "before_goal": {
+    "research": 0,
+    "execution": 0,
+    "runs": 0
+  },
+  "before_package": {
+    "research": 1,
+    "execution": 0,
+    "runs": 0
+  },
+  "replay_result": {
+    "verdict": "VERIFIED_CONDITIONAL",
+    "environment_setup": {
+      "status": "PASSED",
+      "assertions": []
+    },
+    "baseline_reproduction": {
+      "status": "PASSED",
+      "assertions": [
+        {
+          "id": "F01",
+          "passed": true,
+          "expected": "nonzero script exit",
+          "observed": "1"
+        },
+        {
+          "id": "F02",
+          "passed": true,
+          "expected": "id.dtype = float64",
+          "observed": "sample.sha256 = 76a5c4003e1f49a2835998a453d6f67ba28f8f594aeb839b29478bd929a2a15a\nid.dtype = float64\n  27121301.0\n         NaN\n       102.0\n         0.0\n        -7.0\n2147483647.0\n         NaN"
+        }
+      ]
+    },
+    "fix_verification": {
+      "status": "PASSED",
+      "assertions": [
+        {
+          "id": "A01",
+          "passed": true,
+          "expected": "0",
+          "observed": "0"
+        },
+        {
+          "id": "A02",
+          "passed": true,
+          "expected": "id.dtype = Int64",
+          "observed": "sample.sha256 = 76a5c4003e1f49a2835998a453d6f67ba28f8f594aeb839b29478bd929a2a15a\nid.dtype = Int64\n  27121301\n      <NA>\n       102\n         0\n        -7\n2147483647\n      <NA>"
+        },
+        {
+          "id": "A03",
+          "passed": true,
+          "expected": "Int64",
+          "observed": "Int64"
+        },
+        {
+          "id": "A04",
+          "passed": true,
+          "expected": "pandas.NA at [1, 6]",
+          "observed": "[(1, '<NA>'), (6, '<NA>')]"
+        },
+        {
+          "id": "A05",
+          "passed": true,
+          "expected": "[27121301, 102, 0, -7, 2147483647]",
+          "observed": "[27121301, 102, 0, -7, 2147483647]"
+        },
+        {
+          "id": "A06",
+          "passed": true,
+          "expected": "[(27121301, 'Ada'), (None, 'Grace'), (102, 'Linus'), (0, 'Zero'), (-7, 'Negative'), (2147483647, 'Max32'), (None, 'Unknown')]",
+          "observed": "[(27121301, 'Ada'), (None, 'Grace'), (102, 'Linus'), (0, 'Zero'), (-7, 'Negative'), (2147483647, 'Max32'), (None, 'Unknown')]"
+        },
+        {
+          "id": "R01",
+          "passed": true,
+          "expected": "('object', ['Ada', 'Grace', 'Linus', 'Zero', 'Negative', 'Max32', 'Unknown'])",
+          "observed": "('object', ['Ada', 'Grace', 'Linus', 'Zero', 'Negative', 'Max32', 'Unknown'])"
+        },
+        {
+          "id": "R02",
+          "passed": true,
+          "expected": "76a5c4003e1f49a2835998a453d6f67ba28f8f594aeb839b29478bd929a2a15a",
+          "observed": "76a5c4003e1f49a2835998a453d6f67ba28f8f594aeb839b29478bd929a2a15a"
+        }
+      ]
+    }
+  },
+  "video_sha256": "69c6405124e7bd64f2164ffc8fe5be55e288fd8c33bdab0fed97e97d9a9d0a03",
+  "script_sha256": "b16a41937c24c006743a6a94808d574ca7d68d682eb1db76cad9e1893ea5954c",
+  "research_events": [
+    {
+      "seq": 58,
+      "event_id": "0656f9c84d3c43f2a721acc3f1ac3b14",
+      "kind": "tool"
+    },
+    {
+      "seq": 59,
+      "event_id": "265685cb35034edc9213552687138bad",
+      "kind": "tool"
+    },
+    {
+      "seq": 60,
+      "event_id": "02f4d1070b6749a1ad61b27ec11169ab",
+      "kind": "tool"
+    },
+    {
+      "seq": 61,
+      "event_id": "25853247f1694f2a83d62a247fa6c747",
+      "kind": "source"
+    },
+    {
+      "seq": 62,
+      "event_id": "c3272c0eddcb40659c8d477738a8898f",
+      "kind": "source"
+    },
+    {
+      "seq": 63,
+      "event_id": "db7540b592b64065b76e27eab864cd86",
+      "kind": "source"
+    },
+    {
+      "seq": 64,
+      "event_id": "92a62a78cb5645c7860cab7de1f6aed9",
+      "kind": "source"
+    },
+    {
+      "seq": 65,
+      "event_id": "a298516f5cf94e89b9f9e0f8f71c6661",
+      "kind": "source"
+    },
+    {
+      "seq": 66,
+      "event_id": "dc42b5661dbc40d08e77ac722af84f63",
+      "kind": "source"
+    },
+    {
+      "seq": 67,
+      "event_id": "4cc58f938e13498ea2a02a94b0e72f0a",
+      "kind": "source"
+    }
+  ]
+}

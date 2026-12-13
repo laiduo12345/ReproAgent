@@ -9,7 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 from zipfile import ZipFile
 
 from fastmcp import Client
@@ -22,7 +22,7 @@ from reproagent.domain.ports import ResearchResult, SandboxError, SandboxTimeout
 from reproagent.infrastructure.mcp.execution import create_execution_server
 from reproagent.infrastructure.mcp.gateway import PolicyGuard, ToolGateway
 from reproagent.infrastructure.sandbox.docker_client import ProcessResult
-from reproagent.infrastructure.sandbox.preflight import EnvironmentUnsupported
+from reproagent.infrastructure.sandbox.preflight import EnvironmentUnsupported, HostPreflightChecker
 from reproagent.infrastructure.sandbox.provider import DockerSandboxProvider, SandboxOwner
 from reproagent.infrastructure.storage.artifacts import LocalArtifactStore
 from reproagent.infrastructure.storage.database import connect, migrate
@@ -44,6 +44,35 @@ SCOPE = ExecutionScope(writable_paths=(".",))
 
 
 class PreflightTests(unittest.IsolatedAsyncioTestCase):
+    @unittest.skipUnless(sys.platform == "linux", "Linux sandbox preflight")
+    async def test_wsl_measures_the_desktop_daemon_disk_and_fails_closed(self):
+        docker = AsyncMock()
+        info = dict(
+            OperatingSystem="Docker Desktop", DockerRootDir="/var/lib/docker", OSType="linux",
+            CgroupVersion="2", MemoryLimit=True, SwapLimit=True, CpuCfsQuota=True, PidsLimit=True,
+            SecurityOptions=["name=seccomp"], NCPU=2, MemTotal=2**30,
+        )
+        docker.json.return_value = info
+        check = HostPreflightChecker(docker, Path.cwd(), min_disk_bytes=8192)
+        with patch.dict(os.environ, WSL_DISTRO_NAME="Ubuntu"), patch("subprocess.run") as stat:
+            stat.return_value.stdout = b"2 4096\n"
+            await check.check(ENVIRONMENT)
+            self.assertIn("docker-desktop", stat.call_args.args[0])
+            stat.return_value.stdout = b"1 4096\n"
+            with self.assertRaisesRegex(EnvironmentUnsupported, "Insufficient disk"):
+                await check.check(ENVIRONMENT)
+            for output in (b"", b"-1 4096", b"2 0"):
+                stat.return_value.stdout = output
+                with self.assertRaisesRegex(EnvironmentUnsupported, "Cannot measure"):
+                    await check.check(ENVIRONMENT)
+            stat.side_effect = subprocess.TimeoutExpired("stat", 10)
+            with self.assertRaisesRegex(EnvironmentUnsupported, "Cannot measure"):
+                await check.check(ENVIRONMENT)
+            stat.reset_mock()
+            info.update(OperatingSystem="Ubuntu", DockerRootDir=str(Path.cwd()))
+            await check.check(ENVIRONMENT)
+            stat.assert_not_called()
+
     async def test_replay_inputs_match_created_container_after_host_wheel_change(self):
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         wheel = directory / "example-1.0-py3-none-any.whl"

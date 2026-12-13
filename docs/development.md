@@ -159,7 +159,11 @@ uv run --locked python -c "import asyncio, os; from reproagent.infrastructure.ag
 
 ## Docker 沙箱 PoC
 
-在 Linux 或 WSL 2 中使用 Docker CLI 和本地 Docker Engine。Docker 须支持 cgroup v2 的 CPU、内存、swap 和 PID 限额，并启用默认 seccomp。用 `docker -H unix:///var/run/docker.sock info` 确认可访问本地服务后，从 `backend/` 运行以下命令。补丁重演测试需要 Git。
+在 Linux 或 WSL 2 中使用 Docker CLI 和本地 Docker Engine。Docker 须支持 cgroup v2 的 CPU、内存、swap 和 PID 限额，并启用默认 seccomp。补丁重演测试需要 Git。
+
+WSL 2 使用 Docker Desktop 时，守护进程的数据盘与工作发行版的磁盘分开检查。默认数据根目录 `/var/lib/docker` 对应的可用空间可用 `wsl.exe --distribution docker-desktop --cd / --exec stat -f -c '%a %S' /mnt/docker-desktop-disk/data/docker` 核对（可用块数乘以块大小）。若 WSL 互操作不可用、数据盘布局不匹配或空间不足，预检会拒绝启动实验。原生 Linux 直接检查引擎报告的数据根目录。
+
+用 `docker -H unix:///var/run/docker.sock info` 确认可访问本地服务后，从 `backend/` 运行以下命令。
 
 ```sh
 uv run --locked python -m reproagent.infrastructure.sandbox.poc --pull
@@ -189,6 +193,8 @@ docker -H unix:///var/run/docker.sock ps -a --filter label=io.reproagent.sandbox
 测试检查 Docker 不可用及配额不足的错误、完整生命周期、运行中资源采样、命令输出截断、TTL 和命令超时回收、凭据隔离、离线安装、只读工件，以及独立克隆之间的文件隔离和 Git 补丁重演。真实 Worker 为每个作业建立独立的 Provider 生命周期。命令、沙箱和模型配置见上文。
 
 ## pandas CSV Int64 黄金案例
+
+真实 Web 双入口、独立负对照和下载包重演的证据见 [M1 联合验收记录](m1-e2e/README.md)。
 
 该夹具供 M1 联调使用，需要 uv 和 Git。它使用独立的 Python 3.11 环境，锁定 pandas 2.2.3 和 NumPy 1.26.4。从仓库根目录运行以下命令。
 
