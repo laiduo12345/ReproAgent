@@ -194,6 +194,8 @@ docker -H unix:///var/run/docker.sock ps -a --filter label=io.reproagent.sandbox
 
 ## pandas CSV Int64 黄金案例
 
+真实 Web 双入口、独立负对照和下载包重演的证据见 [M1 联合验收记录](m1-e2e/README.md)。
+
 该夹具供 M1 联调使用，需要 uv 和 Git。它使用独立的 Python 3.11 环境，锁定 pandas 2.2.3 和 NumPy 1.26.4。从仓库根目录运行以下命令。
 
 ```sh

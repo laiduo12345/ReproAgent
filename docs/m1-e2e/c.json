@@ -1,0 +1,216 @@
+{
+  "task": "ed993f7065a94233993d89ce1560d044",
+  "entry": "/",
+  "grant": {
+    "at": 1797153795286,
+    "limit": 20,
+    "used": 8,
+    "scope_sha256": "a0544de22799104962bd053b551b90c56427eb5c5cc5e33c2c8dc00d2cea546d"
+  },
+  "goal": {
+    "confirmation_id": "a9be70a5cbec440785141c9142c2e861",
+    "task_id": "ed993f7065a94233993d89ce1560d044",
+    "target_kind": "goal",
+    "target": {
+      "object_id": "goal-ed993f7065a94233993d89ce1560d044",
+      "version": 2,
+      "content_hash": "e6edfc99a566906dcf3d3635da38f045fefc31fb467b052fc568a5559a83666c"
+    },
+    "confirmed_at": "2026-12-13T09:24:46.330000Z",
+    "channel": "button"
+  },
+  "reviewed_draft": {
+    "object_id": "plan-goal-ed993f7065a94233993d89ce1560d044",
+    "version": 2,
+    "content_hash": "3184c93543c147c70859cd6b6f5cc2ed3df430f06078e6f598a20038f2cc24df"
+  },
+  "package": {
+    "confirmation_id": "ad53f877063e4a5bafe2f9c5660152bc",
+    "task_id": "ed993f7065a94233993d89ce1560d044",
+    "target_kind": "package",
+    "target": {
+      "object_id": "plan-goal-ed993f7065a94233993d89ce1560d044",
+      "version": 2,
+      "content_hash": "76f731737e22ee3ce4bb901cf9ec5d2fa457ab2c99c6860a129f12935a4bcdbd"
+    },
+    "confirmed_at": "2026-12-13T09:26:07.613000Z",
+    "channel": "button"
+  },
+  "conflicts": [
+    [
+      409,
+      {
+        "detail": {
+          "code": "stale_confirmation",
+          "message": "The task revision has changed."
+        }
+      }
+    ],
+    [
+      409,
+      {
+        "detail": {
+          "code": "stale_confirmation",
+          "message": "The task revision has changed."
+        }
+      }
+    ]
+  ],
+  "jobs": [
+    [
+      "research",
+      "job-a9be70a5cbec440785141c9142c2e861",
+      null,
+      "SUCCEEDED"
+    ],
+    [
+      "execute",
+      "job-ad53f877063e4a5bafe2f9c5660152bc",
+      "run-ad53f877063e4a5bafe2f9c5660152bc",
+      "SUCCEEDED"
+    ]
+  ],
+  "events": {
+    "reconnect_after": "c2d3183cbb2241ea8377c38be4348e63",
+    "until_report": 32,
+    "history": 33,
+    "research_progress": 10,
+    "ordered_event_ids_sha256": "b7fd62549622ab8ae19a9c950ea96f5e66806a6aff49ac7fe24ffd16c4db3612"
+  },
+  "selected": "fix-01",
+  "sources": [
+    "https://pandas.pydata.org/pandas-docs/version/2.2.3/reference/api/pandas.read_csv.html",
+    "https://pandas.pydata.org/pandas-docs/version/2.2.3/user_guide/integer_na.html"
+  ],
+  "attempts": [],
+  "run": "run-ad53f877063e4a5bafe2f9c5660152bc",
+  "sample_sha256": {
+    "upload": "4b0a545e981b1228fe8545d873ae1ad6f5fea58e2ea5f36ebca31c0c82f596c2",
+    "frozen": "4b0a545e981b1228fe8545d873ae1ad6f5fea58e2ea5f36ebca31c0c82f596c2",
+    "baseline": "4b0a545e981b1228fe8545d873ae1ad6f5fea58e2ea5f36ebca31c0c82f596c2",
+    "zip": "4b0a545e981b1228fe8545d873ae1ad6f5fea58e2ea5f36ebca31c0c82f596c2"
+  },
+  "baseline_trigger": {
+    "label": "baseline.trigger",
+    "argv": [
+      "python",
+      "-I",
+      "-B",
+      "reproduce.py"
+    ],
+    "exit_code": 0,
+    "elapsed_ms": 874,
+    "stdout": "sample.sha256 = 4b0a545e981b1228fe8545d873ae1ad6f5fea58e2ea5f36ebca31c0c82f596c2\nid.dtype = Int64\n       101\n      <NA>\n       102\n         0\n        -7\n2147483647\n      <NA>\n",
+    "stderr": "",
+    "truncated": false
+  },
+  "verdict": "NOT_REPRODUCED",
+  "report": {
+    "artifact_id": "daa5d191f8ac4d5bb91ca038fe6f5503",
+    "sha256": "2e2e28c6436c8afb6a32742e4afd4bb19d1c99629834dfc5e32c22ce4eb4e768",
+    "size_bytes": 3682
+  },
+  "zip": {
+    "artifact_id": "c6664bb9a14145708b1fcf2a3ca76d64",
+    "sha256": "81cb95d1afbdb464625f1bba5bd68124f22902a64413e8b1573f2b8c4a618cf9",
+    "size_bytes": 32435879
+  },
+  "patch": null,
+  "oracle": "e93bf9ac3be9f840af07a257d90b2dbd2cce3eba49ebae6e1c4d73aaf148d225",
+  "environment": {
+    "base_image": "docker.io/library/python:3.11-slim-bookworm",
+    "cpu_millicores": 1000,
+    "dependencies": [
+      "pandas==2.2.3",
+      "numpy==1.26.4"
+    ],
+    "memory_bytes": 536870912,
+    "python_version": "3.11"
+  },
+  "image": "ef56ae98435cc40d8a27020b0b32a9941515acd5840f0fba34858bb34dd362d1",
+  "cross_task": [
+    404,
+    404
+  ],
+  "replay_exit": 0,
+  "replay_matches": true,
+  "before_goal": {
+    "research": 0,
+    "execution": 0,
+    "runs": 0
+  },
+  "before_package": {
+    "research": 1,
+    "execution": 0,
+    "runs": 0
+  },
+  "replay_result": {
+    "verdict": "NOT_REPRODUCED",
+    "environment_setup": {
+      "status": "PASSED",
+      "assertions": []
+    },
+    "baseline_reproduction": {
+      "status": "FAILED",
+      "assertions": []
+    },
+    "fix_verification": {
+      "status": "NOT_RUN",
+      "assertions": []
+    }
+  },
+  "video_sha256": "66aab858f8bc59be7b72f1990c1cc6343ab7df14169ed21a4ae9b28487a3b9aa",
+  "script_sha256": "37a0e933f066f0b05223a5d9b712a7ab957ece321a5aad32f865b3d5dc55cad4",
+  "research_events": [
+    {
+      "seq": 101,
+      "event_id": "c2d3183cbb2241ea8377c38be4348e63",
+      "kind": "tool"
+    },
+    {
+      "seq": 102,
+      "event_id": "a5a319b9051c4bff96e7c4c46672569d",
+      "kind": "tool"
+    },
+    {
+      "seq": 103,
+      "event_id": "da74823de9434a658a3121966feb7e2f",
+      "kind": "tool"
+    },
+    {
+      "seq": 104,
+      "event_id": "b1aa29fbad2b4903858463275a11db7e",
+      "kind": "source"
+    },
+    {
+      "seq": 105,
+      "event_id": "054d9b79ae5a4747bd4d350878103311",
+      "kind": "source"
+    },
+    {
+      "seq": 106,
+      "event_id": "c02c15720561491e85422f75db1c2967",
+      "kind": "source"
+    },
+    {
+      "seq": 107,
+      "event_id": "52932c2e06e5476eb3a1f51d5ab23fc4",
+      "kind": "source"
+    },
+    {
+      "seq": 108,
+      "event_id": "45a524dca92d4294a34c2bc42a2bef27",
+      "kind": "source"
+    },
+    {
+      "seq": 109,
+      "event_id": "a9f8ac394abd46f69226217daa4cfd0d",
+      "kind": "source"
+    },
+    {
+      "seq": 110,
+      "event_id": "127f813c8d594402a4834a06876e81f8",
+      "kind": "source"
+    }
+  ]
+}

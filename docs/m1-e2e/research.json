@@ -1,0 +1,77 @@
+[
+  {
+    "task": "385b12202eea4f729e580f13115fc34d",
+    "status": "WAITING_USER",
+    "research": "not_found",
+    "job_id": "job-e83a64a7ac0e4297bf34f294d6d482a9",
+    "retry_reason": null,
+    "questions": [
+      "未找到可核对的资料。能否提供对应版本或官方文档链接？"
+    ],
+    "plan": 404,
+    "confirm": 409,
+    "jobs": [
+      [
+        "research",
+        "SUCCEEDED"
+      ]
+    ],
+    "runs": 0,
+    "used": 2,
+    "limit": 20,
+    "visible_after_reload": "未找到可用方案",
+    "event_id": "aeec38e2fa984710a0e5677c87ee62ba",
+    "trigger": "real"
+  },
+  {
+    "task": "d21b2dc086bc4cbaadac752c88db7891",
+    "status": "WAITING_USER",
+    "research": "needs_input",
+    "job_id": "job-7adee60d4ba349518bf189b14104beb9",
+    "retry_reason": "additional_context",
+    "questions": [
+      "请提供能够复现冲突的实际 CSV 最小样本，包含表头、有效负数、业务缺失编码及发生冲突的记录。可以脱敏，但请保留相关字段的原始编码、引号和空白字符。",
+      "请提供涉及字段的正式编码字典，明确字段名、有效负数范围、自定义缺失编码、空字段处理规则，以及同一编码是否需要结合其他字段判断。",
+      "请逐行标明样本当前的解析结果与预期结果，并确认目标字段是否必须使用 pandas 可空 Int64 类型、缺失值是否统一表示为 pd.NA。",
+      "请提供当前实际使用的读取脚本及其原始文件名，包括完整的 read_csv 参数、预处理和后续类型转换逻辑，并明确允许修改的源文件。",
+      "请提供实际运行环境，包括操作系统或基础镜像、Python 和 pandas 版本、相关依赖版本，以及 CSV 文件的字符编码和分隔符。",
+      "请提供已确认的复现命令及其参数、实际错误输出和退出码。如果当前仅出现静默误解析，请明确如何判定复现失败，以及首次非零退出命令应输出的确切文本。"
+    ],
+    "plan": 404,
+    "confirm": 409,
+    "jobs": [
+      [
+        "research",
+        "SUCCEEDED"
+      ]
+    ],
+    "runs": 0,
+    "used": 5,
+    "limit": 20,
+    "visible_after_reload": "研究等待补充条件",
+    "event_id": "6bcbbe3e169d4be08a1ace68045cf4f3",
+    "trigger": "real"
+  },
+  {
+    "task": "241d3345ef694d64b7444e380eb6554d",
+    "status": "FAILED",
+    "research": "failed",
+    "job_id": "job-1e3168eb42784eb08543dd1efe8fd64e",
+    "retry_reason": "technical_error",
+    "questions": [],
+    "plan": 404,
+    "confirm": 409,
+    "jobs": [
+      [
+        "research",
+        "FAILED"
+      ]
+    ],
+    "runs": 0,
+    "used": 4,
+    "limit": 20,
+    "visible_after_reload": "研究因技术故障中止",
+    "event_id": "1c3611c8103e449790bd58267494f787",
+    "trigger": "controlled_search_outage"
+  }
+]
