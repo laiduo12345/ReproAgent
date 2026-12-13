@@ -1,4 +1,5 @@
 import tempfile
+from dataclasses import replace
 from unittest.mock import patch
 import unittest
 from pathlib import Path
@@ -91,29 +92,33 @@ class ExecutionToolsTests(unittest.IsolatedAsyncioTestCase):
 
 class GuardTests(unittest.TestCase):
     def test_role_scope_paths_and_network_policy(self):
-        research = PolicyGuard("research")
-        research.authorize("fetch_public", {"url": "https://docs.python.org/3/"})
-        for tool, args in (
-            ("write_file", {"path": "code.py"}),
-            ("fetch_public", {"url": "http://localhost/example"}),
-            ("fetch_public", {"url": "https://example.invalid/"}),
-        ):
-            with self.subTest(tool=tool, args=args), self.assertRaises(ToolError):
-                research.authorize(tool, args)
-
         commands = [("python", "case.py"), ("sh", "case.sh"), ("printenv",), ("python", "-c", "print(1)")]
-        guard = PolicyGuard(
+        execution = PolicyGuard(
             "execution", scope=ExecutionScope(writable_paths=(".",)),
             protected_paths=("frozen_probe.py",),
             approved_commands=frozenset((".", command) for command in commands),
         )
-        guard.authorize("exec_cmd", {"argv": list(commands[0])})
+        research = replace(execution, role="research")
+        for tool, args in (
+            ("write_file", {"path": "case.py", "content": "print(1)\n"}),
+            ("exec_cmd", {"argv": list(commands[0])}),
+        ):
+            with self.subTest(tool=tool):
+                execution.authorize(tool, args)
+                with self.assertRaisesRegex(ToolError, "unavailable for this role"):
+                    research.authorize(tool, args)
+
+        research.authorize("fetch_public", {"url": "https://docs.python.org/3/"})
+        for url in ("http://localhost/example", "https://example.invalid/"):
+            with self.subTest(url=url), self.assertRaises(ToolError):
+                research.authorize("fetch_public", {"url": url})
+
         for command in commands[1:]:
             with self.subTest(command=command), self.assertRaises(ToolError):
-                guard.authorize("exec_cmd", {"argv": list(command)})
-        for path in ("../outside.txt", "tests/test_case.py", "frozen_probe.py"):
+                execution.authorize("exec_cmd", {"argv": list(command)})
+        for path in ("../outside.txt", "tests/test_case.py", "oracle/check.py", "frozen_probe.py"):
             with self.subTest(path=path), self.assertRaises(ToolError):
-                guard.authorize("write_file", {"path": path})
+                execution.authorize("write_file", {"path": path})
 
     def test_docker_workspace_helper_refuses_symlinked_parent(self):
         with tempfile.TemporaryDirectory() as folder:

@@ -15,9 +15,10 @@ from zipfile import ZipFile
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
 
+from reproagent.application.orchestrator import TaskOrchestrator
 from reproagent.domain.enums import SandboxStatus, VerificationVerdict
 from reproagent.domain.models import EnvironmentSpec, ExecutionScope
-from reproagent.domain.ports import RunContext, SandboxError, SandboxTimeout
+from reproagent.domain.ports import ResearchResult, SandboxError, SandboxTimeout
 from reproagent.infrastructure.mcp.execution import create_execution_server
 from reproagent.infrastructure.mcp.gateway import PolicyGuard, ToolGateway
 from reproagent.infrastructure.sandbox.docker_client import ProcessResult
@@ -25,6 +26,14 @@ from reproagent.infrastructure.sandbox.preflight import EnvironmentUnsupported
 from reproagent.infrastructure.sandbox.provider import DockerSandboxProvider, SandboxOwner
 from reproagent.infrastructure.storage.artifacts import LocalArtifactStore
 from reproagent.infrastructure.storage.database import connect, migrate
+from reproagent.infrastructure.storage.events import EventRepository
+from reproagent.infrastructure.storage.jobs import JobRepository
+from reproagent.infrastructure.storage.task_repository import TaskRepository
+from reproagent.worker.service import Worker
+from reproagent.worker.workflow import ResearchWork
+
+from test_domain_contracts import NOW, make_goal
+from test_task_orchestration import make_plan, review
 
 
 ENVIRONMENT = EnvironmentSpec(
@@ -114,37 +123,73 @@ class DockerSandboxTests(unittest.IsolatedAsyncioTestCase):
             await self.provider.create(unavailable, SCOPE, ttl_ms=60_000)
 
     async def test_execution_gateway_routes_scoped_tools_to_docker(self):
+        tasks = TaskRepository(self.database)
+        jobs = JobRepository(self.database)
+        events = EventRepository(self.database)
+        orchestrator = TaskOrchestrator(tasks)
+        task = tasks.get_task("t1")
+        goal = make_goal(task_id=task.task_id)
+        task = tasks.commit_transition(task.task_id, task.revision, goal, at=NOW).task
+        orchestrator.confirm_goal(task.task_id, review(task, goal))
         scope = ExecutionScope(writable_paths=("case.py", "tests"))
-        sandbox = await self.provider.create(ENVIRONMENT, scope, ttl_ms=60_000)
-        await self.provider.disable_network(sandbox)
-        audit = []
-
-        async def emit(event):
-            audit.append(event.message)
-
+        docker = self.provider
+        test = self
         command = ("python", "-I", "-B", "case.py")
-        gateway = ToolGateway(
-            RunContext(task_id="t1", run_id="run", emit_event=emit),
-            PolicyGuard("execution", scope=scope, approved_commands=frozenset({(".", command)})),
-        )
-        server = create_execution_server(self.provider, sandbox_id=sandbox, gateway=gateway)
-        async with Client(server) as client:
-            await client.call_tool("write_file", {"path": "case.py", "content": "print(1)\n"})
-            await client.call_tool("apply_patch", {"patch": (
-                "diff --git a/case.py b/case.py\n--- a/case.py\n+++ b/case.py\n"
-                "@@ -1 +1 @@\n-print(1)\n+print(2)\n"
-            )})
-            data = await client.call_tool("read_file", {"path": "case.py"})
-            self.assertEqual(data.data, "print(2)\n")
-            checked = await client.call_tool("exec_cmd", {"argv": list(command)})
-            self.assertEqual((checked.data["exit_code"], checked.data["stdout"]), (0, "2\n"))
-            with self.assertRaises(ToolError):
-                await client.call_tool("write_file", {"path": "tests/test_case.py", "content": "private"})
-        self.assertEqual(audit, [
+
+        class GatewayWorkflow:
+            async def draft_plan(self, context, goal):
+                draft = make_plan(goal, task_id=context.task_id, execution_scope=scope)
+                return ResearchWork(
+                    "reviewable", ResearchResult(evidence=draft.source_evidence, candidates=draft.candidates), draft,
+                )
+
+            async def execute(self, context, package):
+                sandbox = await docker.create(ENVIRONMENT, package.execution_scope, ttl_ms=60_000)
+                await docker.disable_network(sandbox)
+                gateway = ToolGateway(
+                    context, PolicyGuard("execution", scope=package.execution_scope,
+                                         approved_commands=frozenset({(".", command)})),
+                )
+                server = create_execution_server(docker, sandbox_id=sandbox, gateway=gateway)
+                async with Client(server) as client:
+                    await client.call_tool("write_file", {"path": "case.py", "content": "print(1)\n"})
+                    await client.call_tool("apply_patch", {"patch": (
+                        "diff --git a/case.py b/case.py\n--- a/case.py\n+++ b/case.py\n"
+                        "@@ -1 +1 @@\n-print(1)\n+print(2)\n"
+                    )})
+                    data = await client.call_tool("read_file", {"path": "case.py"})
+                    test.assertEqual(data.data, "print(2)\n")
+                    checked = await client.call_tool("exec_cmd", {"argv": list(command)})
+                    test.assertEqual((checked.data["exit_code"], checked.data["stdout"]), (0, "2\n"))
+                    with test.assertRaises(ToolError):
+                        await client.call_tool("write_file", {
+                            "path": "tests/test_case.py", "content": "synthetic-private-audit-input",
+                        })
+                    with test.assertRaises(ToolError):
+                        await client.call_tool("read_file", {"path": "../outside.txt"})
+
+        worker = Worker(jobs, tasks, events, GatewayWorkflow())
+        self.assertTrue(await worker.run_once())
+        task = tasks.get_task(task.task_id)
+        plan = tasks.get_plan_draft(task.task_id)
+        orchestrator.confirm_plan(task.task_id, review(task, plan), (plan.candidates[0].candidate_id,))
+        job = jobs.claim("gateway-acceptance", lease_ms=90_000)
+        self.assertEqual(job.kind, "execute")
+        self.assertIsNotNone(job.run_id)
+        await worker._dispatch(job, tasks.get_task(task.task_id))
+
+        audit = [event for event in events.list_after(task.task_id) if event.type == "log"]
+        self.assertTrue(all(event.run_id == job.run_id for event in audit))
+        expected = [
             "execution write_file completed", "execution apply_patch completed",
             "execution read_file completed", "execution exec_cmd completed",
-            "execution write_file denied",
-        ])
+            "execution write_file denied", "execution read_file denied",
+        ]
+        self.assertEqual([event.payload for event in audit],
+                         [{"message": message, "channel": "system"} for message in expected])
+        print(f"Docker gateway acceptance: run {job.run_id}; {len(audit)} redacted audit records")
+        for event in audit:
+            print(f"  {event.payload['message']}")
 
     async def test_lifecycle_isolation_streaming_and_resources(self):
         real_run = self.provider._docker.run
