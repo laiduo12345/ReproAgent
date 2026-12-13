@@ -13,6 +13,17 @@ class _NoRedirect(HTTPRedirectHandler):
         return None
 
 
+def validate_base_url(base_url: str) -> None:
+    url = urlsplit(base_url)
+    if (
+        url.scheme not in {"http", "https"} or not url.hostname
+        or url.username is not None or url.query or url.fragment
+    ):
+        raise ValueError("Expected an HTTP(S) API base URL")
+    if url.scheme == "http" and url.hostname not in {"localhost", "127.0.0.1", "::1"}:
+        raise ValueError("Remote model endpoints require HTTPS")
+
+
 class OpenAICompatibleModel:
     """Chat Completions transport. Function calls are returned for host dispatch."""
 
@@ -20,14 +31,7 @@ class OpenAICompatibleModel:
         self, *, base_url: str, model: str, api_key: str | None = None,
         timeout: float = 60,
     ) -> None:
-        url = urlsplit(base_url)
-        if (
-            url.scheme not in {"http", "https"} or not url.hostname
-            or url.username is not None or url.query or url.fragment
-        ):
-            raise ValueError("Expected an HTTP(S) API base URL")
-        if url.scheme == "http" and url.hostname not in {"localhost", "127.0.0.1", "::1"}:
-            raise ValueError("Remote model endpoints require HTTPS")
+        validate_base_url(base_url)
         self._endpoint = base_url.rstrip("/") + "/chat/completions"
         self._model = model
         self._api_key = api_key

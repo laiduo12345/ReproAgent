@@ -7,7 +7,6 @@ from os import getenv
 from pathlib import Path
 from sqlite3 import Connection
 from time import time_ns
-from urllib.parse import urlsplit
 
 from reproagent.domain.models import canonical_json_sha256
 from reproagent.domain.ports import RunnerError
@@ -15,7 +14,7 @@ from reproagent.infrastructure.search.public import CommunityResearch
 from reproagent.infrastructure.storage.database import connect
 
 from .adapters import AgentBackendAdapter, AgentTurn
-from .runtime import RuntimeConfigurationError
+from .runtime import MODEL_ROLES, RuntimeConfigurationError, model_configuration
 
 
 def check_task_scope(database: Path, task_id: str, expected: str | None) -> None:
@@ -50,15 +49,27 @@ class OutboundPolicy:
         kind = getenv("REPROAGENT_MODEL_BACKEND", "").strip()
         base = getenv("REPROAGENT_MODEL_BASE_URL", "").strip().rstrip("/")
         model = getenv("REPROAGENT_MODEL", "").strip()
-        destination = "Codex CLI 当前登录的服务" if kind == "codex" else urlsplit(base).netloc
+        executable = getenv("REPROAGENT_CODEX_EXECUTABLE")
+        legacy_scope = (kind, "", model, executable or None) if kind == "codex" else (kind, base, model, None)
+        research, execution = (model_configuration(role) for role in MODEL_ROLES)
+        if research.public_scope == execution.public_scope == legacy_scope:
+            destination = research.destination
+            model_scope = [kind, base, model, executable]
+            data_notice = f"本任务将向 {destination} 发送对话、附件片段、公开资料和可写文件片段，用于澄清、研究与修复。"
+        else:
+            model_scope = [{"research": research.public_scope, "execution": execution.public_scope}]
+            data_notice = (
+                f"本任务将向 {research.destination} 发送澄清与研究所需的对话、附件片段和公开资料，"
+                f"向 {execution.destination} 发送执行修复所需的候选方案、可写文件片段和检查输出。"
+            )
         notice = (
-            f"本任务将向 {destination} 发送对话、附件片段、公开资料和可写文件片段，用于澄清、研究与修复。"
-            "公开讨论链接和目标检索词可能发送给 GitHub 和 Stack Overflow，"
+            data_notice
+            + "公开讨论链接和目标检索词可能发送给 GitHub 和 Stack Overflow，"
             "并可能读取 Python、pandas、NumPy 和 OpenCV 的官方文档。"
             f"本任务最多使用 {limit} 次模型调用或资料请求，失败和重试也计数。"
             "该额度仅统计请求次数。是否允许本任务按以上范围发送数据？"
         )
-        scope = canonical_json_sha256([notice, kind, base, model, getenv("REPROAGENT_CODEX_EXECUTABLE")])
+        scope = canonical_json_sha256([notice, *model_scope])
         return cls(database, scope, notice, limit)
 
     def grant(self, db: Connection, task_id: str) -> None:

@@ -15,11 +15,11 @@ from fastapi.testclient import TestClient
 from reproagent.api.main import create_app
 from reproagent.application.agents.research import ResearchAgent
 from reproagent.domain.enums import FactLevel
-from reproagent.domain.models import GoalFact
+from reproagent.domain.models import GoalFact, canonical_json_sha256
 from reproagent.domain.ports import RunContext
 from reproagent.infrastructure.agent.adapters import AgentBackendError, AgentTurn
 from reproagent.infrastructure.agent.outbound import OutboundDenied, OutboundPolicy, TaskModel, TaskSearch
-from reproagent.infrastructure.agent.runtime import RuntimeConfigurationError
+from reproagent.infrastructure.agent.runtime import RuntimeConfigurationError, model_configuration
 from reproagent.infrastructure.storage import EventRepository
 from reproagent.infrastructure.storage.jobs import JobRepository
 from reproagent.worker.runtime import real_worker
@@ -110,6 +110,26 @@ class RealRuntimeTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeConfigurationError, "REPROAGENT_MODEL_BACKEND"):
                 real_worker(database)
         self.assertFalse(database.exists())
+
+    def test_role_overrides_preserve_legacy_consent_and_bind_endpoint_changes(self):
+        database = Path("unused.sqlite3")
+        shared = {**_CONFIG, "REPROAGENT_MODEL_API_KEY": "shared-fixture-key"}
+        with patch.dict(os.environ, shared, clear=True):
+            original = OutboundPolicy.configured(database)
+            self.assertEqual(original.scope, canonical_json_sha256([
+                original.notice, "openai-compatible", _CONFIG["REPROAGENT_MODEL_BASE_URL"],
+                _CONFIG["REPROAGENT_MODEL"], None,
+            ]))
+            with patch.dict(os.environ, {"REPROAGENT_EXECUTION_MODEL_API_KEY": "rotated-fixture-key"}):
+                self.assertEqual(OutboundPolicy.configured(database).scope, original.scope)
+            with patch.dict(os.environ, {"REPROAGENT_EXECUTION_MODEL_BASE_URL": "https://repair.example.org/v1/"}):
+                self.assertIsNone(model_configuration("execution").api_key)
+                self.assertEqual(model_configuration("research").api_key, "shared-fixture-key")
+                self.assertNotIn("shared-fixture-key", repr(model_configuration("research")))
+                changed = OutboundPolicy.configured(database)
+                self.assertNotEqual(changed.scope, original.scope)
+                self.assertIn("model.example.org", changed.notice)
+                self.assertIn("repair.example.org", changed.notice)
 
     def test_new_task_requires_consent_and_failed_clarification_keeps_the_task_id(self):
         database = Path(self.enterContext(TemporaryDirectory())) / "tasks.sqlite3"
@@ -290,7 +310,13 @@ class RealRuntimeTests(unittest.TestCase):
         for verified in (True, False):
             with self.subTest(verified=verified), TemporaryDirectory() as folder:
                 database = Path(folder) / "tasks.sqlite3"
-                model = AsyncMock()
+                configured = {
+                    **_CONFIG, "REPROAGENT_MODEL_API_KEY": "research-fixture-key",
+                    "REPROAGENT_EXECUTION_MODEL_BASE_URL": "https://repair.example.org/v2",
+                    "REPROAGENT_EXECUTION_MODEL": "execution-fixture",
+                    "REPROAGENT_EXECUTION_MODEL_API_KEY": "execution-fixture-key",
+                }
+                calls = []
                 source = AsyncMock()
                 source.search.return_value = [{"url": "https://example.org/reference", "excerpt": "Use an integer parser."}]
                 instances = []
@@ -301,7 +327,7 @@ class RealRuntimeTests(unittest.TestCase):
                     instances.append(sandbox)
                     return sandbox
 
-                async def respond(prompt):
+                def respond(prompt):
                     if "Extract goal" in prompt:
                         data = json.loads(prompt.split("Input data:\n", 1)[1])
                         message_id = data["conversation"][-1]["id"]
@@ -334,10 +360,26 @@ class RealRuntimeTests(unittest.TestCase):
                     self.assertIn("approved_candidate", prompt)
                     return AgentTurn(json.dumps({"patch": _PATCH}))
 
-                model.run.side_effect = respond
-                with (patch.dict(os.environ, _CONFIG),
-                      patch("reproagent.api.main.model_backend", return_value=model),
-                      patch("reproagent.worker.runtime.model_backend", return_value=model),
+                def complete(request, *, timeout):
+                    data = json.loads(request.data)
+                    prompt = data["messages"][0]["content"]
+                    role = "execution" if "approved_candidate" in prompt else "research"
+                    calls.append(role)
+                    endpoint, model, key = {
+                        "research": ("https://model.example.org/v1", "offline-fixture", "research-fixture-key"),
+                        "execution": ("https://repair.example.org/v2", "execution-fixture", "execution-fixture-key"),
+                    }[role]
+                    self.assertEqual(request.full_url, f"{endpoint}/chat/completions")
+                    self.assertEqual(data["model"], model)
+                    self.assertEqual(request.get_header("Authorization"), f"Bearer {key}")
+                    self.assertNotIn("fixture-key", prompt)
+                    return io.BytesIO(json.dumps({
+                        "choices": [{"message": {"content": respond(prompt).text}}],
+                    }).encode())
+
+                with (patch.dict(os.environ, configured, clear=True),
+                      patch("reproagent.infrastructure.agent.openai_compatible.build_opener",
+                            return_value=SimpleNamespace(open=complete)),
                       patch("reproagent.worker.runtime.sys", SimpleNamespace(platform="linux")),
                       patch("reproagent.worker.runtime.shutil.which", return_value="docker"),
                       patch.object(Path, "is_socket", return_value=True),
@@ -345,7 +387,11 @@ class RealRuntimeTests(unittest.TestCase):
                       patch("reproagent.worker.runtime.CommunityResearch", return_value=source),
                       TestClient(create_app(database, clarify=None)) as client):
                     worker = real_worker(database)
-                    task = client.post("/api/tasks", json={}, headers=consent(client)).json()
+                    stale = client.post("/api/tasks", json={}, headers={"X-ReproAgent-Consent": "stale"})
+                    self.assertEqual(stale.status_code, 403)
+                    accepted_scope = consent(client)
+                    self.assertEqual(calls, [])
+                    task = client.post("/api/tasks", json={}, headers=accepted_scope).json()
                     path = "/api/tasks/" + task["id"]
                     self.assertEqual(client.post(path + "/attachments", files={"file": ("sample.csv", b"id\n1\n")}).status_code, 201)
                     upload = client.post(path + "/attachments", files={"file": ("sample.csv", _SAMPLE)})
@@ -425,6 +471,11 @@ class RealRuntimeTests(unittest.TestCase):
                             self.assertEqual(zipped.read("changes.patch"), patch_bytes)
                     self.assertTrue(all(sandbox.closed for sandbox in instances))
                     self.assertEqual(instances[-1].owner.run_id, run_id)
+                    self.assertIn("research", calls)
+                    self.assertEqual(calls.count("execution"), int(verified))
+                    for path_on_disk in Path(folder).rglob("*"):
+                        if path_on_disk.is_file():
+                            self.assertNotIn(b"fixture-key", path_on_disk.read_bytes())
 
     def test_real_worker_publishes_followup_without_creating_an_execution_job(self):
         database = Path(self.enterContext(TemporaryDirectory())) / "tasks.sqlite3"

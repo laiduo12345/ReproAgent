@@ -113,6 +113,8 @@ API 和 Worker 的真实运行时默认启用，两个进程应使用相同的�
 
 - Codex CLI 模式设置 `REPROAGENT_MODEL_BACKEND=codex`。进程使用宿主机登录，找不到可执行文件时可用 `REPROAGENT_CODEX_EXECUTABLE` 指定。
 - 兼容服务模式设置 `REPROAGENT_MODEL_BACKEND=openai-compatible`、`REPROAGENT_MODEL_BASE_URL`、`REPROAGENT_MODEL` 和服务需要的 `REPROAGENT_MODEL_API_KEY`。凭据只配置在宿主进程。
+- 如需给澄清与研究、执行修复分别选用模型，使用 `REPROAGENT_RESEARCH_` 或 `REPROAGENT_EXECUTION_` 前缀加上 `MODEL_BACKEND`、`MODEL_BASE_URL`、`MODEL`、`MODEL_API_KEY` 或 `CODEX_EXECUTABLE`。未设置的字段沿用共享配置。共享 API Key 仅用于共享 API 地址，切换地址时为目标角色单独配置密钥。Codex CLI 沿用宿主机登录。
+- API 和 Worker 使用同一组配置，重启后应用。任务授权绑定两种角色所选的后端、地址和模型，变更配置时使用新任务取得授权，已有任务仍需原配置。
 - API 使用 `REPROAGENT_API_MODE=real`，运行 `uv run --locked uvicorn reproagent.api.main:app --port 8010`。Worker 运行 `uv run --locked python -m reproagent.worker --mode real`。缺少模型配置、Docker CLI、套接字或显式指定的 wheel 目录时直接报错。仍可显式选用离线模式。
 - 在网页上创建真实任务时，先核对服务、数据范围和请求上限，再决定是否授权。API 调用方见[任务输入](api.md#任务输入)。离线与真实 Worker 只领取与各自配置匹配的作业。修改模型、服务地址、CLI 配置或额度后，请恢复原配置再继续旧任务。Codex CLI 使用宿主当前登录，进程不会验证登录账号。
 - API 与 Worker 共用持久化的任务额度。模型每回合、URL 导入及文档读取各占一次，社区搜索同时访问 GitHub 和 Stack Overflow，占两次。调用前扣减，失败不退，重试另计。该额度不统计 CLI 内部 HTTP 请求、Token 或费用。
