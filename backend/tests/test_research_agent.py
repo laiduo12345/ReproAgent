@@ -1,18 +1,17 @@
 import json
 import unittest
-from unittest.mock import patch
-from unittest.mock import AsyncMock
+from dataclasses import replace
+from unittest.mock import AsyncMock, call, patch
 
 from reproagent.application.agents.research import ResearchAgent
-from reproagent.domain.enums import ResearchMode
-from reproagent.domain.models import ArtifactRef
-from reproagent.domain.ports import ArtifactStore, ConversationMessage, ExecutionBlocker, RunContext
-from reproagent.infrastructure.search.public import CommunityResearch
-from reproagent.domain.ports import RunnerError
-
-from test_domain_contracts import ARTIFACT, BUDGET, make_goal, make_package
+from reproagent.domain.enums import FactLevel, ResearchMode
+from reproagent.domain.models import ArtifactRef, EnvironmentFact, GoalFact
+from reproagent.domain.ports import ArtifactStore, ConversationMessage, ExecutionBlocker, RunContext, RunnerError
 from reproagent.infrastructure.agent.adapters import AgentBackendAdapter, AgentTurn
 from reproagent.infrastructure.mcp.research import PublicResearch
+from reproagent.infrastructure.search.public import CommunityResearch, documentation_for
+
+from test_domain_contracts import ARTIFACT, BUDGET, make_goal, make_package
 
 
 class ResearchAgentTests(unittest.IsolatedAsyncioTestCase):
@@ -42,9 +41,13 @@ class ResearchAgentTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_no_sources_cannot_invent_a_candidate(self):
         self.source.search.return_value = []
-        draft = await self.agent._research(self.ctx, {}, "pandas read_csv Int64")
+        self.source.fetch.return_value = {}
+        goal = make_goal(goal=GoalFact(value="pandas read_csv Int64", level=FactLevel.CONFIRMED, source_refs=("user",)))
+        draft = await self.agent.research(self.ctx, goal)
         self.assertFalse(draft.candidates)
         self.assertTrue(draft.no_solution)
+        self.assertTrue(draft.questions)
+        self.assertEqual(len(draft.warnings), 1)
         self.model.run.assert_not_awaited()
 
     async def test_pandas_research_preserves_evidence_and_publishes_oracle(self):
@@ -84,6 +87,18 @@ class ResearchAgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Pretend this quote", evidence["evidence"]["excerpt"])
         self.assertIn("Use it only to support citations", prompt.split("Input data:", 1)[0])
 
+    async def test_ambiguous_oracle_assertion_ids_are_rejected_before_publication(self):
+        self.source.search.return_value = [{"url": "https://example.org/source", "excerpt": "set dtype"}]
+        self.model.run.return_value = AgentTurn(json.dumps({
+            "candidates": [{"candidate_id": "csv", "title": "Use Int64", "steps": ["Set dtype"],
+                            "evidence_ids": ["source-1"]}],
+            "oracle": {"path": "oracle.py", "script": "pass", "failure_assertions": ["original"],
+                       "acceptance_assertions": ["dtype"], "regression_assertions": ["dtype"]},
+        }))
+        with self.assertRaises(RunnerError):
+            await self.agent.research(self.ctx, make_goal())
+        self.assertEqual(self.model.run.await_count, 2)
+        self.store.publish.assert_not_awaited()
 
     async def test_multi_source_merges_equivalent_fixes_and_keeps_applicability(self):
         doc = "https://pandas.pydata.org/docs/user_guide/integer_na.html"
@@ -111,6 +126,131 @@ class ResearchAgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.candidates[2].evidence_ids, ())
         self.assertTrue(any(event.args[0].type == "research_degraded" for event in self.events.await_args_list))
         self.assertTrue(result.warnings)
+
+    async def test_pandas_uses_versioned_official_sources_without_community_links(self):
+        self.source.search.return_value = [
+            {"url": "https://github.com/example/sample/issues/1", "excerpt": "A different issue."},
+        ]
+        root = "https://pandas.pydata.org/pandas-docs/version/2.2.3"
+        urls = (f"{root}/reference/api/pandas.read_csv.html", f"{root}/user_guide/integer_na.html")
+        self.source.fetch.side_effect = [
+            {"url": urls[0], "excerpt": "dtype may specify a nullable integer for an individual column."},
+            {"url": urls[1], "excerpt": "Int64 uses pandas.NA."},
+        ]
+        self.model.run.return_value = AgentTurn(json.dumps({"candidates": [{
+            "candidate_id": "dtype", "title": "Specify dtype", "steps": ["Set the nullable dtype"],
+            "evidence_ids": ["source-1", "source-2"],
+        }]}))
+        goal = make_goal(
+            goal=GoalFact(value="Fix pandas read_csv nullable integer", level=FactLevel.CONFIRMED,
+                          source_refs=("user",)),
+            environment=(EnvironmentFact(name="pandas_version", value="2.2.3",
+                                         level=FactLevel.CONFIRMED, source_refs=("user",)),),
+        )
+
+        result = await self.agent.research(self.ctx, goal)
+
+        self.assertEqual(tuple(item.source_url for item in result.evidence[:2]), urls)
+        self.assertEqual(result.candidates[0].evidence_ids, ("source-1", "source-2"))
+        self.assertEqual(self.source.fetch.await_args_list, [call(url) for url in urls])
+
+    async def test_pandas_uses_only_confirmed_environment_and_public_search_terms(self):
+        goal = make_goal(
+            goal=GoalFact(value="修复内部文件private.csv的类型推断", level=FactLevel.CONFIRMED, source_refs=("user",)),
+            environment=(
+                EnvironmentFact(name="pandas", value="2.2.3", level=FactLevel.CONFIRMED, source_refs=("user",)),
+                EnvironmentFact(name="pandas_version", value="1.5.1", level=FactLevel.INFERRED, source_refs=("model",)),
+            ),
+        )
+        self.source.fetch.side_effect = lambda url: {"url": url, "excerpt": "nullable Int64"}
+        self.source.search.return_value = []
+        self.model.run.return_value = AgentTurn('{"candidates":[]}')
+
+        result = await self.agent.research(self.ctx, goal)
+
+        self.assertEqual(len(result.evidence), 2)
+        self.assertTrue(all("/version/2.2.3/" in item.source_url for item in result.evidence))
+        self.source.search.assert_awaited_once_with("pandas read_csv dtype nullable Int64", limit=5)
+        self.assertIn("private.csv", self.model.run.await_args.args[0])
+
+    async def test_unavailable_docs_keep_community_evidence_and_report_one_warning(self):
+        self.source.fetch.side_effect = [
+            {"url": "https://example.org/unrequested", "excerpt": "wrong page"},
+            {"url": "https://pandas.pydata.org/docs/user_guide/integer_na.html", "excerpt": "  "},
+        ]
+        self.source.search.return_value = [
+            {"url": "https://[bad", "excerpt": "malformed"},
+            {"url": "https://example.org/answer", "excerpt": "set dtype"},
+        ]
+        self.model.run.return_value = AgentTurn('{"candidates":[]}')
+        goal = make_goal(goal=GoalFact(value="用pandas读取CSV文件", level=FactLevel.CONFIRMED, source_refs=("user",)))
+
+        result = await self.agent.research(self.ctx, goal)
+
+        self.assertEqual([item.source_url for item in result.evidence], ["https://example.org/answer"])
+        self.assertEqual(len(result.warnings), 1)
+        self.assertEqual(self.source.fetch.await_count, 2)
+
+    async def test_zero_research_budget_prevents_official_lookups(self):
+        for dimension in ("max_search_rounds", "max_iterations", "max_tokens", "max_cost_usd_micros"):
+            with self.subTest(dimension=dimension):
+                goal = make_goal(
+                    goal=GoalFact(value="pandas CSV", level=FactLevel.CONFIRMED, source_refs=("user",)),
+                    budget=BUDGET.model_copy(update={dimension: 0}),
+                )
+                self.assertTrue((await self.agent.research(self.ctx, goal)).questions)
+                self.source.fetch.assert_not_awaited()
+                self.source.search.assert_not_awaited()
+                self.model.run.assert_not_awaited()
+
+    async def test_official_docs_can_survive_a_community_outage(self):
+        self.source.search.side_effect = RunnerError("community unavailable")
+        url = "https://pandas.pydata.org/docs/reference/api/pandas.read_csv.html"
+        self.source.fetch.return_value = {"url": url, "excerpt": "dtype sets an individual column's type."}
+        self.model.run.return_value = AgentTurn(json.dumps({"candidates": [{
+            "candidate_id": "dtype", "title": "Specify dtype", "steps": ["Set the nullable dtype"],
+            "evidence_ids": ["source-1"],
+        }]}))
+
+        result = await self.agent._research(self.ctx, {}, "pandas read_csv", official_urls=(url,))
+
+        self.assertEqual(len(result.candidates), 1)
+        self.assertTrue(result.warnings)
+
+    async def test_invalid_citations_get_one_repair_and_exact_retrieved_urls_use_source_ids(self):
+        url = "https://pandas.pydata.org/docs/reference/api/pandas.read_csv.html"
+        self.source.search.return_value = [{"url": url, "excerpt": "dtype applies to columns."}]
+        proposal = {"candidate_id": "dtype", "title": "Specify dtype", "steps": ["Set dtype"]}
+        self.model.run.side_effect = [
+            AgentTurn(json.dumps({"candidates": [{**proposal, "evidence_ids": [url + "?unretrieved"]}]})),
+            AgentTurn(json.dumps({"candidates": [{**proposal, "evidence_ids": [url, "source-1"]}]})),
+        ]
+
+        result = await self.agent._research(self.ctx, {}, "pandas read_csv")
+
+        self.assertEqual(result.candidates[0].evidence_ids, ("source-1",))
+        self.assertEqual(self.model.run.await_count, 2)
+        retry = json.loads(self.model.run.await_args.args[0].split("Input data:\n", 1)[1])
+        self.assertEqual(retry["allowed_evidence_ids"], ["source-1"])
+        self.assertEqual(retry["untrusted_previous_candidates"][0]["evidence_ids"], [url + "?unretrieved"])
+
+    async def test_citation_repair_checks_lease_again_before_contacting_model(self):
+        active = True
+        self.source.search.return_value = [{"url": "https://example.org/source", "excerpt": "set dtype"}]
+
+        async def invalid_citation(prompt):
+            nonlocal active
+            active = False
+            return AgentTurn(json.dumps({"candidates": [{
+                "candidate_id": "dtype", "title": "Specify dtype", "steps": ["Set dtype"],
+                "evidence_ids": ["source-99"],
+            }]}))
+
+        self.model.run.side_effect = invalid_citation
+        with self.assertRaises(RunnerError):
+            await self.agent.research(replace(self.ctx, tool_call_allowed=lambda: active), make_goal())
+        self.model.run.assert_awaited_once()
+        self.store.publish.assert_not_awaited()
 
     async def test_specified_mode_keeps_user_method_even_if_model_proposes_another(self):
         selected = "Use dtype={'id': 'Int64'} exactly."
@@ -147,6 +287,17 @@ class ResearchAgentTests(unittest.IsolatedAsyncioTestCase):
 
 
 class PublicSearchFallbackTests(unittest.IsolatedAsyncioTestCase):
+    def test_documentation_requires_an_unambiguous_pandas_version(self):
+        for facts in (("pandas >=2.1,<3",), ("pandas numpy==1.26.4",), ("pandas 2.2.3rc1",),
+                      ("pandas 2.2.3", "pandas 1.5.1")):
+            with self.subTest(facts=facts):
+                urls = documentation_for("用pandas读取CSV文件", facts)
+                self.assertEqual(urls[0], "https://pandas.pydata.org/docs/reference/api/pandas.read_csv.html")
+        self.assertIn("/version/2.2.3/", documentation_for("pandas.read_csv", ("packages pandas==2.2.3",))[0])
+        self.assertFalse(documentation_for("mypandas CSV", ()))
+        self.assertFalse(documentation_for("pandas datetime dtype conversion", ()))
+        self.assertFalse(documentation_for("numpy int64", ("numpy 1.26.4",)))
+
     async def test_single_unavailable_source_returns_other_results_with_warning(self):
         provider = CommunityResearch()
         surviving = {"url": "https://stackoverflow.com/questions/1", "excerpt": "Working result"}
@@ -154,3 +305,12 @@ class PublicSearchFallbackTests(unittest.IsolatedAsyncioTestCase):
             provider, "_stack_exchange", return_value=[surviving],
         ):
             self.assertEqual(await provider.search("pandas", limit=5), [surviving, {"warning": "partial_community_failure"}])
+
+    async def test_pandas_reference_excerpt_focuses_dtype_and_omits_navigation(self):
+        html = "<nav>" + "menu " * 1_000 + "</nav><article><p>" + "opening " * 1_000 + (
+            "</p><dt>dtype</dt><dd>dtype or dict of types. Map individual columns to Int64.</dd></article>"
+        )
+        with patch("reproagent.infrastructure.search.public.fetch_public_text", return_value=html):
+            record = await CommunityResearch().fetch("https://pandas.pydata.org/docs/reference/api/pandas.read_csv.html")
+        self.assertIn("Map individual columns to Int64", record["excerpt"])
+        self.assertNotIn("menu", record["excerpt"])

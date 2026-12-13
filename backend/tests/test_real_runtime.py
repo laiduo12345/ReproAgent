@@ -12,14 +12,19 @@ from zipfile import ZipFile
 from fastapi.testclient import TestClient
 
 from reproagent.api.main import create_app
+from reproagent.application.agents.research import ResearchAgent
+from reproagent.domain.enums import FactLevel
+from reproagent.domain.models import GoalFact
+from reproagent.domain.ports import RunContext
 from reproagent.infrastructure.agent.adapters import AgentBackendError, AgentTurn
-from reproagent.infrastructure.agent.outbound import OutboundDenied, OutboundPolicy, TaskSearch
+from reproagent.infrastructure.agent.outbound import OutboundDenied, OutboundPolicy, TaskModel, TaskSearch
 from reproagent.infrastructure.agent.runtime import RuntimeConfigurationError
 from reproagent.infrastructure.storage import EventRepository
 from reproagent.infrastructure.storage.jobs import JobRepository
 from reproagent.worker.runtime import real_worker
 from reproagent.worker.stubs import FakeSandbox
 
+from test_domain_contracts import make_goal
 from test_verification import assertion_report, result
 
 
@@ -208,6 +213,37 @@ class RealRuntimeTests(unittest.TestCase):
         with TestClient(create_app(database)) as stub:
             self.assertEqual(stub.post(messages, json={"text": "offline content"}).status_code, 403)
             self.assertNotIn("offline content", stub.get(messages).text)
+
+    def test_pandas_lookups_leave_room_for_the_draft_and_charge_each_retry(self):
+        goal = make_goal(goal=GoalFact(value="pandas CSV Int64", level=FactLevel.CONFIRMED, source_refs=("user",)))
+        for limit, fetches, searches in ((2, 1, 0), (4, 2, 0), (5, 2, 1)):
+            with self.subTest(limit=limit), TemporaryDirectory() as folder:
+                database = Path(folder) / "tasks.sqlite3"
+                model = AsyncMock()
+                model.run.return_value = AgentTurn(json.dumps({"candidates": [{
+                    "candidate_id": "fix", "title": "Set dtype", "steps": ["Use Int64"], "evidence_ids": ["unknown"],
+                }]}))
+                source = AsyncMock()
+                source.fetch.side_effect = lambda url: {"url": url, "excerpt": "Set dtype"}
+                source.search.return_value = []
+                with (patch.dict(os.environ, {**_CONFIG, "REPROAGENT_REQUEST_LIMIT": str(limit)}),
+                      patch("reproagent.api.main.model_backend", return_value=model),
+                      TestClient(create_app(database, clarify=None)) as client):
+                    task_id = client.post("/api/tasks", json={}, headers=consent(client)).json()["id"]
+                    policy = OutboundPolicy.configured(database)
+                    agent = ResearchAgent(TaskModel(model, policy, task_id), TaskSearch(source, policy, task_id), AsyncMock())
+                    context = RunContext(task_id=task_id, run_id="research", emit_event=AsyncMock())
+                    if limit == 4:
+                        model.run.side_effect = [model.run.return_value, AgentTurn('{"candidates":[]}')]
+                        self.assertTrue(asyncio.run(agent.research(context, goal)).no_solution)
+                    else:
+                        with self.assertRaises(OutboundDenied):
+                            asyncio.run(agent.research(context, goal))
+                    self.assertEqual(source.fetch.await_count, fetches)
+                    self.assertEqual(source.search.await_count, searches)
+                    self.assertEqual(model.run.await_count, 2 if limit == 4 else 1)
+                    with self.assertRaises(OutboundDenied):
+                        policy.reserve(task_id)
 
     def test_real_worker_leaves_unapproved_stub_jobs_queued(self):
         database = Path(self.enterContext(TemporaryDirectory())) / "tasks.sqlite3"

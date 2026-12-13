@@ -78,7 +78,7 @@ Diff 在报告发布后读取报告 JSON 的 `attempts[].patch` 引用，再从�
 - 前端 Mock 契约验证在 `apps/web/` 运行 `npm test`。浏览器检查首页对话、表单建单、任务确认、日志分页与过滤、报告下载，以及桌面和窄屏布局。
 - 后端启动后调用健康检查，并按 API 契约核对响应。[健康检查](http://127.0.0.1:8010/api/health) · [API 契约](api.md)
 - 在 `backend/` 运行 `uv run --locked python -m unittest discover -s tests`，验证领域模型序列化和哈希校验。
-- 在 `backend/` 运行 `uv run --locked python -m unittest discover -s tests -p test_feedback_research.py`，用固定检索结果和模型回包验证补研的预算限制、多轮查询、证据引用和候选变更。
+- 在 `backend/` 运行 `uv run --locked python -m unittest discover -s tests -p test_research_agent.py`，离线验证官方文档选取、来源降级、引用修复和 Oracle 草案校验。用 `test_feedback_research.py` 替换文件名可验证补研的预算限制、多轮查询、证据引用和候选变更。
 
 本地实验数据、数据库和运行日志统一放在仓库根目录的 `var/`，该目录由 Git 忽略。
 
@@ -120,7 +120,9 @@ API 和 Worker 的真实运行时默认启用，两个进程应使用相同的�
 
 复现包记录基线的镜像摘要，依赖取自该作业冻结的 wheel 目录，宿主目录后续更新不改变打包内容。真实研究在开始处理作业时收集当前任务附件，按文件名使用最近一次上传。在方案的 Oracle 文件清单中检查文件编号和摘要，确认后基线按 `verification.json` 写入已审阅的字节。确认以来的后续上传不会替换运行输入。pandas 案例需提交实际使用的 `sample.csv` 和 `reproduce.py`，在目标中注明实际输出 `id.dtype = float64`、预期输出 `id.dtype = Int64` 及命令 `python -I -B reproduce.py`。核对首条非零退出命令中含有目标卡已确认的原始故障文本，Oracle 按 `baseline` 和 `fix` 返回相应断言 ID，退出码为 0 或 1。
 
-运行 `uv run --locked python -m unittest discover -s tests -p test_real_runtime.py` 可验证真实组件接线、替换后的上传样本、版本冻结、报告与 ZIP。正例和故障输出不匹配的对照均在隔离数据库中运行。测试替身提供模型和沙箱返回值，真实 pandas 的 Docker 裁决需要另行验收。
+pandas CSV 与可空整数问题优先读取 `read_csv` 和可空整数指南。确认的环境中有唯一明确的 pandas 版本时使用对应文档，否则使用当前文档。社区检索使用固定关键词 `pandas read_csv dtype nullable Int64`。每页文档消耗 1 次请求，两家社区来源合计 2 次。检索扣减时为起草保留至少 1 次请求空间，模型调用和重试各自按次扣减。
+
+运行 `uv run --locked python -m unittest discover -s tests -p test_real_runtime.py` 可验证真实组件接线、请求额度、替换后的上传样本、版本冻结、报告与 ZIP。正例和故障输出不匹配的对照均在隔离数据库中运行。测试替身提供模型和沙箱返回值，真实 pandas 的 Docker 裁决需要另行验收。
 
 在 `backend/` 安装锁定依赖后，可以运行以下离线单测。
 

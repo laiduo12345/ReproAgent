@@ -337,6 +337,7 @@ class TaskApiTests(unittest.TestCase):
             {"url": "https://example.org/source?secret=synthetic-private", "excerpt": "synthetic-private"},
             {"warning": "synthetic-private"},
         ]
+        source.fetch.side_effect = lambda url: {"url": url, "excerpt": "synthetic-private"}
         model = AsyncMock()
         model.run.return_value = AgentTurn(json.dumps({
             "candidates": [{"candidate_id": "csv", "title": "Specify dtype", "steps": ["Preserve Int64"],
@@ -369,15 +370,19 @@ class TaskApiTests(unittest.TestCase):
         response = client.get(path + "/events", params={"cursor": tail["event_id"]})
         self.assertEqual(response.status_code, 200, response.text)
         history = response.json()["items"]
-        progress = history[:5]
+        progress = history[:-2]
         self.assertEqual([event["type"] for event in history],
-                         ["research.progress"] * 5 + ["plan.updated", "task.status_changed"])
+                         ["research.progress"] * 9 + ["plan.updated", "task.status_changed"])
         self.assertEqual(progress[0]["event_id"], "old-audit")
         self.assertIsNone(progress[0]["payload"]["job_id"])
         self.assertTrue(all(event["run_id"] is None for event in progress))
         self.assertTrue(all(event["payload"]["job_id"] for event in progress[1:]))
-        self.assertEqual([event["payload"]["outcome"] for event in progress[:3]], ["completed", "denied", "completed"])
-        self.assertEqual([event["payload"]["kind"] for event in progress[3:]], ["degraded", "source"])
+        self.assertEqual([(event["payload"]["tool"], event["payload"]["outcome"]) for event in progress[:5]], [
+            ("search_public", "completed"), ("fetch_public", "denied"),
+            ("fetch_public", "completed"), ("fetch_public", "completed"), ("search_public", "completed"),
+        ])
+        self.assertEqual([event["payload"]["kind"] for event in progress[5:]],
+                         ["degraded", "source", "source", "source"])
         self.assertNotIn("synthetic-private", response.text)
         self.assertEqual(history[-1]["payload"]["waiting_reason"], "confirm_package")
         with client.stream("GET", path + "/events/stream", params={"after_seq": tail["seq"]}) as stream:
