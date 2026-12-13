@@ -116,13 +116,24 @@ API 和 Worker 的真实运行时默认启用，两个进程应使用相同的�
 - API 使用 `REPROAGENT_API_MODE=real`，运行 `uv run --locked uvicorn reproagent.api.main:app --port 8010`。Worker 运行 `uv run --locked python -m reproagent.worker --mode real`。缺少模型配置、Docker CLI、套接字或显式指定的 wheel 目录时直接报错。仍可显式选用离线模式。
 - 在网页上创建真实任务时，先核对服务、数据范围和请求上限，再决定是否授权。API 调用方见[任务输入](api.md#任务输入)。离线与真实 Worker 只领取与各自配置匹配的作业。修改模型、服务地址、CLI 配置或额度后，请恢复原配置再继续旧任务。Codex CLI 使用宿主当前登录，进程不会验证登录账号。
 - API 与 Worker 共用持久化的任务额度。模型每回合、URL 导入及文档读取各占一次，社区搜索同时访问 GitHub 和 Stack Overflow，占两次。调用前扣减，失败不退，重试另计。该额度不统计 CLI 内部 HTTP 请求、Token 或费用。
-- 真实外发冒烟须先完成 [#50](https://github.com/laiduo12345/ReproAgent/issues/50) 的外发告知和 [#47](https://github.com/laiduo12345/ReproAgent/issues/47) 的预算保护。本地离线装配测试使用替代模型与沙箱，无需外发。
+- M1 真实冒烟前，核对 [#50](https://github.com/laiduo12345/ReproAgent/issues/50) 的首次外发告知和 [#47](https://github.com/laiduo12345/ReproAgent/issues/47) 的请求次数保护。用隔离数据库验证拒绝授权时无外发，确认后使用匹配的范围标识，额度耗尽时停止出站请求。完整资源设置和四维账本在 M2 验收。
 
 复现包记录基线的镜像摘要，依赖取自该作业冻结的 wheel 目录，宿主目录后续更新不改变打包内容。真实研究在开始处理作业时收集当前任务附件，按文件名使用最近一次上传。在方案的 Oracle 文件清单中检查文件编号和摘要，确认后基线按 `verification.json` 写入已审阅的字节。确认以来的后续上传不会替换运行输入。pandas 案例需提交实际使用的 `sample.csv` 和 `reproduce.py`，在目标中注明实际输出 `id.dtype = float64`、预期输出 `id.dtype = Int64` 及命令 `python -I -B reproduce.py`。核对首条非零退出命令中含有目标卡已确认的原始故障文本，Oracle 按 `baseline` 和 `fix` 返回相应断言 ID，退出码为 0 或 1。
 
 pandas CSV 与可空整数问题优先读取 `read_csv` 和可空整数指南。确认的环境中有唯一明确的 pandas 版本时使用对应文档，否则使用当前文档。社区检索使用固定关键词 `pandas read_csv dtype nullable Int64`。每页文档消耗 1 次请求，两家社区来源合计 2 次。检索扣减时为起草保留至少 1 次请求空间，模型调用和重试各自按次扣减。
 
-运行 `uv run --locked python -m unittest discover -s tests -p test_real_runtime.py` 可验证真实组件接线、请求额度、替换后的上传样本、版本冻结、报告与 ZIP。正例和故障输出不匹配的对照均在隔离数据库中运行。测试替身提供模型和沙箱返回值，真实 pandas 的 Docker 裁决需要另行验收。
+从 `backend/` 运行以下离线检查。模型、公开检索和 Docker 边界使用替身，控制平面、持久化和 Worker 工作流使用项目实际实现。
+
+```sh
+uv run --locked python -m unittest discover -s tests -p test_real_runtime.py
+uv run --locked python -m unittest discover -s tests -p test_task_api.py
+uv run --locked python -m unittest discover -s tests -p test_attempt_artifacts.py
+uv run --locked python -m unittest discover -s tests -p test_research_outcomes.py
+```
+
+装配联测同时检查研究游标及草稿发布、候选补丁从报告引用下载及与 ZIP 一致、跨任务工件拒绝，以及待补充时保留确认目标而不创建执行作业。真实 HTTP SSE 的断线续传在任务 API 回归中验证。
+
+真实 Worker 验收使用新的 SQLite 路径，并在启动前从运行 Worker 的 Linux 或 WSL 终端执行 `docker -H unix:///var/run/docker.sock info`。API 和 Worker 使用同一模型、请求额度和数据库。授权后提交上文的 pandas 输入，记录任务编号、确认目标的版本及摘要、确认资料包的版本及摘要和运行编号。报告发布后，用报告索引中的编号读取报告和候选补丁，比对工件 SHA-256、ZIP 内的样本和补丁，保留 `VERIFIED_CONDITIONAL` 正例及故障输出不匹配的对照报告。把这些运行记录与 SSE 游标、代码版本和脱敏报告摘要一并交给 [#27](https://github.com/laiduo12345/ReproAgent/issues/27)。离线联测的裁决只用于回归。
 
 在 `backend/` 安装锁定依赖后，可以运行以下离线单测。
 

@@ -3,6 +3,7 @@ import io
 import json
 import os
 import unittest
+from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -360,8 +361,22 @@ class RealRuntimeTests(unittest.TestCase):
                     self.assertEqual(goal_confirm.status_code, 200, goal_confirm.text)
                     self.assertIsNone(JobRepository(database).claim("stub", lease_ms=1000))
                     self.assertIsNone(JobRepository(database, outbound_scope="other").claim("changed", lease_ms=1000))
+                    before_research = client.get(path + "/events").json()["items"][-1]
                     self.assertTrue(asyncio.run(worker.run_once()))
                     plan = client.get(path + "/plan").json()
+                    history = client.get(path + "/events", params={"cursor": before_research["event_id"]})
+                    self.assertEqual(history.status_code, 200, history.text)
+                    events = history.json()["items"]
+                    self.assertEqual([event["seq"] for event in events], sorted({event["seq"] for event in events}))
+                    progress = [event for event in events if event["type"] == "research.progress"]
+                    self.assertEqual([item["payload"]["kind"] for item in progress], ["tool", "source"])
+                    self.assertTrue(all(item["run_id"] is None for item in progress))
+                    self.assertNotIn("Use an integer parser", history.text)
+                    self.assertEqual(events[-2]["type"], "plan.updated")
+                    self.assertEqual(events[-2]["payload"]["version"], plan["reference"])
+                    outcome = client.get(path + "/research-outcome").json()
+                    self.assertEqual(outcome["status"], "reviewable")
+                    self.assertEqual({item["payload"]["job_id"] for item in progress}, {outcome["job_id"]})
                     sample = next(row["artifact"] for row in plan["verification_oracle"]["files"] if row["path"] == "sample.csv")
                     self.assertEqual(sample, {k: attachment[k] for k in ("artifact_id", "sha256", "size_bytes")})
                     # Uploading after review must not alter the frozen input.
@@ -377,14 +392,82 @@ class RealRuntimeTests(unittest.TestCase):
                     self.assertEqual(summary.status_code, 200, summary.text)
                     verdict = "VERIFIED_CONDITIONAL" if verified else "NOT_REPRODUCED"
                     self.assertEqual(summary.json()["verification"]["verdict"], verdict)
+                    report_ref = summary.json()["report"]
+                    report_response = client.get(path + "/artifacts/" + report_ref["artifact_id"])
+                    self.assertEqual(report_response.status_code, 200, report_response.text)
+                    self.assertEqual(sha256(report_response.content).hexdigest(), report_ref["sha256"])
+                    report = report_response.json()
+                    self.assertEqual(report["run_id"], run_id)
+                    self.assertEqual(report["baseline"]["package_version"], approved.json()["task"]["package_version"])
+                    patch_bytes = None
                     if verified:
                         stage_rows = EventRepository(database).list_after(task["id"])
                         stages = [item.payload["stage"] for item in stage_rows if item.type == "execution.stage_changed"]
                         self.assertEqual(stages, ["environment_setup", "baseline_reproduction", "solution_execution", "independent_verification"])
+                        patch_ref = report["attempts"][0]["patch"]
+                        patch_response = client.get(path + "/artifacts/" + patch_ref["artifact_id"])
+                        self.assertEqual(patch_response.status_code, 200, patch_response.text)
+                        patch_bytes = patch_response.content
+                        self.assertEqual(patch_bytes, _PATCH.encode())
+                        self.assertEqual(len(patch_bytes), patch_ref["size_bytes"])
+                        self.assertEqual(sha256(patch_bytes).hexdigest(), patch_ref["sha256"])
+                        other = client.post("/api/tasks", json={}, headers=consent(client)).json()["id"]
+                        self.assertEqual(client.get(f"/api/tasks/{other}/artifacts/{patch_ref['artifact_id']}").status_code, 404)
+                    else:
+                        self.assertEqual(report["attempts"], [])
                     archive = client.get(f"{path}/runs/{run_id}/reproduction-package")
+                    self.assertEqual(archive.status_code, 200, archive.text)
                     with ZipFile(io.BytesIO(archive.content)) as zipped:
                         self.assertEqual(json.loads(zipped.read("run-manifest.json"))["image_digest"], "b" * 64)
                         self.assertEqual(zipped.read("artifacts/" + sample["sha256"]), _SAMPLE)
                         self.assertEqual("changes.patch" in zipped.namelist(), verified)
+                        if patch_bytes is not None:
+                            self.assertEqual(zipped.read("changes.patch"), patch_bytes)
                     self.assertTrue(all(sandbox.closed for sandbox in instances))
                     self.assertEqual(instances[-1].owner.run_id, run_id)
+
+    def test_real_worker_publishes_followup_without_creating_an_execution_job(self):
+        database = Path(self.enterContext(TemporaryDirectory())) / "tasks.sqlite3"
+        model = AsyncMock()
+        model.run.return_value = AgentTurn('{"questions":["Which parser reads the ID column?"]}')
+        source = AsyncMock()
+        source.search.return_value = [{"url": "https://example.org/reference", "excerpt": "Inspect the input."}]
+        with (patch.dict(os.environ, _CONFIG),
+              patch("reproagent.api.main.model_backend", return_value=model),
+              patch("reproagent.worker.runtime.model_backend", return_value=model),
+              patch("reproagent.worker.runtime.sys", SimpleNamespace(platform="linux")),
+              patch("reproagent.worker.runtime.shutil.which", return_value="docker"),
+              patch.object(Path, "is_socket", return_value=True),
+              patch("reproagent.worker.runtime.DockerSandboxProvider", side_effect=FixtureSandbox),
+              patch("reproagent.worker.runtime.CommunityResearch", return_value=source),
+              TestClient(create_app(database, clarify=None)) as client):
+            worker = real_worker(database)
+            task = client.post("/api/tasks", json={}, headers=consent(client)).json()
+            path = f"/api/tasks/{task['id']}"
+            goal = client.patch(path + "/goal", json={
+                "expected_revision": task["revision"], "goal": "Reproduce the parsing error",
+                "observed_behavior": "unexpected ID", "expected_behavior": "unchanged ID",
+            }).json()
+            goal_ref = {"object_id": goal["goal_id"], "version": goal["version"], "content_hash": goal["content_hash"]}
+            confirmation = client.post(path + "/goal/confirm", json={
+                "reviewed": goal_ref, "expected_revision": client.get(path).json()["revision"],
+            })
+            self.assertEqual(confirmation.status_code, 200, confirmation.text)
+            self.assertTrue(asyncio.run(worker.run_once()))
+            outcome = client.get(path + "/research-outcome").json()
+            self.assertEqual(outcome["status"], "needs_input")
+            self.assertEqual(outcome["questions"], ["Which parser reads the ID column?"])
+            self.assertEqual(outcome["retry_reason"], "additional_context")
+            detail = client.get(path).json()
+            self.assertEqual(detail["waiting_reason"], "research_followup")
+            self.assertEqual(detail["goal_version"], goal_ref)
+            self.assertIsNone(detail["latest_run_id"])
+            self.assertEqual(client.get(path + "/plan").status_code, 404)
+            denied = client.post(path + "/plan/confirm", json={
+                "reviewed": goal_ref, "expected_revision": detail["revision"], "selected_candidate_ids": ["unreviewed"],
+            })
+            self.assertEqual(denied.status_code, 409)
+            events = client.get(path + "/events").json()["items"]
+            self.assertEqual(events[-2]["type"], "research.outcome")
+            self.assertEqual(events[-2]["payload"], {"job_id": outcome["job_id"], "status": "needs_input"})
+            self.assertFalse(asyncio.run(worker.run_once()))
