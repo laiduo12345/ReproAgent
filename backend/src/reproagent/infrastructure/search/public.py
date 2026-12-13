@@ -26,12 +26,20 @@ def is_public_documentation_url(value: object) -> bool:
 
 def documentation_for(query: str, environment: tuple[str, ...]) -> tuple[str, ...]:
     """Resolve known library topics to official reference pages before examining community links."""
-    if not re.search(r"\bpandas\b", query, re.I):
+    # ASCII token boundaries also match library names adjacent to Chinese prose.
+    if not re.search(r"\bpandas\b", " ".join((query, *environment)), re.I | re.ASCII):
         return ()
-    if not re.search(r"\b(?:read_csv|csv|int64|nullable|dtype)\b", query, re.I):
+    if not re.search(r"\b(?:read_csv|csv|int64|nullable\s+integers?)\b|可空整数", query, re.I | re.ASCII):
         return ()
-    version = next((match[1] for fact in environment
-                    if (match := re.search(r"\bpandas\b[ _a-z:=<>-]*(\d+\.\d+(?:\.\d+)?)\b", fact, re.I))), None)
+    # A range, a pre-release or a neighbouring package is not a confirmed pandas release.
+    versions = {
+        match[1] for fact in environment
+        for match in re.finditer(
+            r"\bpandas\b\s*(?:version|版本)?\s*(?:==?|[:：])?\s*v?(\d+\.\d+(?:\.\d+)?)(?=$|[\s,;，；)])",
+            fact, re.I | re.ASCII,
+        )
+    }
+    version = versions.pop() if len(versions) == 1 else None
     root = (f"https://pandas.pydata.org/pandas-docs/version/{version}"
             if version else "https://pandas.pydata.org/docs")
     return (f"{root}/reference/api/pandas.read_csv.html", f"{root}/user_guide/integer_na.html")

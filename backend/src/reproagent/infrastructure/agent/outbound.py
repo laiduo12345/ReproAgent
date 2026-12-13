@@ -67,9 +67,11 @@ class OutboundPolicy:
         db.execute("INSERT INTO settings (key, value_json, updated_at) VALUES (?, ?, ?)",
                    ("outbound:" + task_id, json.dumps(record, ensure_ascii=False), now))
 
-    def reserve(self, task_id: str, count: int = 1) -> None:
+    def reserve(self, task_id: str, count: int = 1, *, leave_for_model: bool = False) -> None:
         # Single atomic UPDATE shared by API, Worker and concurrent retries.
         # Keep failed attempts charged because a request may already have left the host.
+        # Lookups need a subsequent model turn. Check for that room without charging it twice.
+        required = count + int(leave_for_model)
         with closing(connect(self.database)) as db:
             updated = db.execute("""
                 UPDATE settings
@@ -77,7 +79,7 @@ class OutboundPolicy:
                        updated_at = ?
                  WHERE key = ? AND json_extract(value_json, '$.scope') = ?
                    AND json_extract(value_json, '$.used') + ? <= json_extract(value_json, '$.limit')
-            """, (count, time_ns() // 1_000_000, "outbound:" + task_id, self.scope, count))
+            """, (count, time_ns() // 1_000_000, "outbound:" + task_id, self.scope, required))
             if not updated.rowcount:
                 raise OutboundDenied("外发授权不匹配或本任务的请求额度不足，已停止本次调用。")
 
@@ -101,9 +103,9 @@ class TaskSearch:
 
     async def search(self, query: str, *, limit: int) -> list[dict[str, str]]:
         # CommunityResearch dispatches one request to each of two providers.
-        self.policy.reserve(self.task_id, 2)
+        self.policy.reserve(self.task_id, 2, leave_for_model=True)
         return await self.source.search(query, limit=limit)
 
     async def fetch(self, url: str) -> dict[str, str]:
-        self.policy.reserve(self.task_id)
+        self.policy.reserve(self.task_id, leave_for_model=True)
         return await self.source.fetch(url)
