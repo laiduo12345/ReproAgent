@@ -5,10 +5,14 @@ on:
     branches: [main]
     paths:
       - .github/workflows/docker-gateway.yml
+      - backend/pyproject.toml
+      - backend/uv.lock
       - backend/src/reproagent/infrastructure/mcp/**
       - backend/src/reproagent/infrastructure/sandbox/**
       - backend/src/reproagent/worker/service.py
       - backend/tests/test_docker_sandbox_provider.py
+      - backend/tests/test_mcp_tools.py
+      - backend/tests/test_task_api.py
   workflow_dispatch:
 
 permissions:
