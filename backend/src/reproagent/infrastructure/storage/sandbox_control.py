@@ -1,0 +1,176 @@
+"""SQLite hand-off between resource owners, the orchestrator and the watchdog."""
+
+from contextlib import closing
+from dataclasses import dataclass
+from pathlib import Path
+import sqlite3
+from time import time_ns
+from uuid import uuid4
+
+from .database import connect
+from .events import EventRepository
+
+
+_SANDBOXES = """
+    SELECT s.*, t.status AS task_status, j.status AS job_status, j.worker_id,
+           j.lease_expires_at, j.cancel_requested_at
+      FROM sandboxes s JOIN tasks t USING (task_id)
+      LEFT JOIN jobs j ON j.task_id = s.task_id AND j.job_id = s.job_id
+"""
+_WITHDRAWALS = """
+    SELECT j.task_id, j.job_id, j.run_id, j.cancel_requested_at
+      FROM jobs j JOIN tasks t USING (task_id)
+     WHERE j.status IN ('QUEUED', 'CANCELLED')
+       AND (j.cancel_requested_at IS NOT NULL OR t.status IN ('CANCELLING', 'CANCELLED'))
+       AND NOT EXISTS (SELECT 1 FROM sandboxes s WHERE s.task_id = j.task_id AND s.job_id = j.job_id)
+       AND NOT EXISTS (SELECT 1 FROM sandbox_cleanups c WHERE c.job_id = j.job_id AND c.sandbox_id IS NULL)
+"""
+
+
+def now_ms() -> int:
+    return time_ns() // 1_000_000
+
+
+@dataclass(frozen=True)
+class Cleanup:
+    sandbox_id: str
+    provider_ref: str | None
+    reason: str
+    retain: bool
+    action: str | None
+    requested_at: int | None
+
+
+def _reason(row: sqlite3.Row, now: int) -> str | None:
+    if row["status"] == "DESTROYED":
+        return row["requested_action"]
+    if row["step_expires_at"] is not None and row["step_expires_at"] <= now:
+        return "step_timeout"
+    if row["lease_expires_at"] is not None and row["lease_expires_at"] <= now:
+        return "lease_expired"
+    if row["job_status"] == "RUNNING" and row["lease_owner"] not in (None, row["worker_id"]):
+        return "lease_lost"
+    if row["ttl_expires_at"] <= now or row["status"] == "EXPIRED":
+        return "ttl_expired"
+    if row["cleanup_reason"] in ("stop", "cancel") and row["requested_action"] == "release":
+        return "release"
+    if row["cleanup_reason"]:
+        return row["cleanup_reason"]
+    if row["requested_action"]:
+        return row["requested_action"]
+    if row["retained_at"] is not None:
+        return None
+    if (
+        row["task_status"] in ("CANCELLING", "CANCELLED") or row["cancel_requested_at"] is not None
+        or row["job_status"] == "CANCELLED"
+    ):
+        return "cancel"
+    if row["job_status"] in ("QUEUED", "FAILED", "SUCCEEDED"):
+        return "orphaned"
+    if row["status"] == "STOPPED":
+        return "stop"
+    return None
+
+
+class SandboxControl:
+    def __init__(self, database: Path):
+        self.database = database
+        self.events = EventRepository(database)
+
+    def _audit(
+        self, db: sqlite3.Connection, row: sqlite3.Row, reason: str, outcome: str, now: int,
+        requested_at: int | None = None,
+    ) -> None:
+        queued = reason == "queue_withdrawal"
+        sandbox_id = None if queued else row["sandbox_id"]
+        db.execute("""
+            INSERT INTO sandbox_cleanups (
+                task_id, run_id, job_id, sandbox_id, reason, outcome, requested_at, recorded_at,
+                ttl_expires_at, quota
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, (
+            row["task_id"], row["run_id"], row["job_id"], sandbox_id, reason, outcome,
+            requested_at if requested_at is not None else row["cancel_requested_at"],
+            now, None if queued else row["ttl_expires_at"], None if queued else row["quota"],
+        ))
+        # System log events require a Run. Task-only actions still have a durable cleanup record.
+        if row["run_id"] is not None:
+            self.events.append(
+                connection=db, event_id=uuid4().hex, task_id=row["task_id"], run_id=row["run_id"],
+                type="log", timestamp=now,
+                payload={"channel": "system", "message": f"Sandbox {sandbox_id or 'queue'} {reason}: {outcome}"},
+            )
+
+    def due(self) -> list[str]:
+        with closing(connect(self.database)) as db:
+            db.row_factory = sqlite3.Row
+            if db.execute(_WITHDRAWALS + " LIMIT 1").fetchone():
+                db.execute("BEGIN IMMEDIATE")
+                for row in db.execute(_WITHDRAWALS).fetchall():
+                    self._audit(db, row, "queue_withdrawal", "no_container", now_ms())
+                db.execute("COMMIT")
+            now = now_ms()
+            rows = db.execute(_SANDBOXES + " WHERE s.status <> 'DESTROYED' OR s.requested_action IS NOT NULL")
+            return [row["sandbox_id"] for row in rows if _reason(row, now)]
+
+    def claim(self, sandbox_id: str, *, owner_release: bool = False) -> Cleanup | None:
+        # Persist the decision before talking to Docker. A restarted process resumes incomplete work.
+        with closing(connect(self.database)) as db:
+            db.row_factory = sqlite3.Row
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute(_SANDBOXES + " WHERE s.sandbox_id = ?", (sandbox_id,)).fetchone()
+            if row is None:
+                return None
+            reason = _reason(row, now_ms())
+            if reason is None and owner_release and row["retained_at"] is None:
+                if row["status"] != "DESTROYED" or row["provider_ref"] is None:
+                    reason = "owner_release"
+            if reason is None:
+                return None
+            retain = (
+                reason in ("stop", "cancel") and row["retention_policy"] == "retain_until_ttl"
+                and row["requested_action"] != "release" and row["status"] != "DESTROYED"
+            )
+            db.execute("UPDATE sandboxes SET cleanup_reason = ? WHERE sandbox_id = ?", (reason, sandbox_id))
+            db.execute("COMMIT")
+            return Cleanup(
+                sandbox_id, row["provider_ref"], reason, retain, row["requested_action"], row["action_requested_at"],
+            )
+
+    def complete(self, work: Cleanup, outcome: str) -> None:
+        with closing(connect(self.database)) as db:
+            db.row_factory = sqlite3.Row
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute(_SANDBOXES + " WHERE s.sandbox_id = ?", (work.sandbox_id,)).fetchone()
+            if row is None or row["cleanup_reason"] != work.reason or row["provider_ref"] != work.provider_ref:
+                return
+            now = now_ms()
+            if outcome == "retry":
+                last = db.execute(
+                    "SELECT reason, outcome FROM sandbox_cleanups WHERE sandbox_id = ? ORDER BY seq DESC LIMIT 1",
+                    (work.sandbox_id,),
+                ).fetchone()
+                if last and tuple(last) == (work.reason, outcome):
+                    return
+            else:
+                retained = outcome == "retained"
+                if retained and _reason(row, now) in ("lease_expired", "lease_lost", "step_timeout", "ttl_expired"):
+                    # The next scan must forcibly remove the stopped container, even if the worker vanished
+                    # while a manual stop was in flight. Preserve its deadlines until that scan.
+                    return
+                # Do not acknowledge a newer action submitted while the engine was busy.
+                same_request = (
+                    (row["requested_action"], row["action_requested_at"]) == (work.action, work.requested_at)
+                )
+                db.execute("""
+                    UPDATE sandboxes SET status = ?, updated_at = ?, retained_at = ?,
+                        step_expires_at = NULL, cleanup_reason = NULL,
+                        requested_action = CASE WHEN ? THEN NULL ELSE requested_action END,
+                        action_requested_at = CASE WHEN ? THEN NULL ELSE action_requested_at END
+                    WHERE sandbox_id = ?
+                """, (
+                    "STOPPED" if retained else "DESTROYED", now, now if retained else None,
+                    same_request, same_request, work.sandbox_id,
+                ))
+            self._audit(db, row, work.reason, outcome, now, work.requested_at)
+            db.execute("COMMIT")

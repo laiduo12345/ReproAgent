@@ -45,7 +45,9 @@ def real_worker(database: Path) -> Worker:
         inputs = workspace_inputs(tasks.list_messages(job.task_id)) if job.kind == "research" else ()
         model = TaskModel(backend, policy, job.task_id)
         search = TaskSearch(CommunityResearch(), policy, job.task_id)
-        owner = SandboxOwner(database=database, task_id=job.task_id, run_id=job.run_id, job_id=job.job_id)
+        owner = SandboxOwner(
+            database=database, task_id=job.task_id, run_id=job.run_id, job_id=job.job_id, worker_id=job.worker_id,
+        )
         async with DockerSandboxProvider(
             artifacts=artifacts, owner=owner, wheelhouse=wheelhouse, docker_executable=docker,
         ) as sandbox:

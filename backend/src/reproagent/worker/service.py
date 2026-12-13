@@ -35,7 +35,7 @@ class Worker:
     def __init__(
         self, jobs: JobRepository, tasks: TaskRepository, events: EventRepository,
         workflow: Workflow | Callable[[ClaimedJob], AbstractAsyncContextManager[Workflow]],
-        *, lease_ms: int = 30_000, heartbeat_ms: int = 5_000,
+        *, lease_ms: int = 9_000, heartbeat_ms: int = 2_000,
     ) -> None:
         if not 0 < heartbeat_ms < lease_ms:
             raise ValueError("Expected 0 < heartbeat_ms < lease_ms.")

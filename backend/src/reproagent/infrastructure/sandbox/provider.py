@@ -14,7 +14,7 @@ import re
 import shutil
 import sqlite3
 import tempfile
-from time import monotonic, time_ns
+from time import monotonic
 from uuid import uuid4
 
 from packaging.requirements import InvalidRequirement, Requirement
@@ -26,13 +26,14 @@ from reproagent.domain.ports import (
     ArtifactIntegrityError, ArtifactStore, CommandOutput, CommandResult, SandboxError, SandboxTimeout, SandboxUsage,
 )
 from reproagent.infrastructure.storage.database import connect
+from reproagent.infrastructure.storage.sandbox_control import SandboxControl, now_ms
 
 from .docker_client import DockerClient
 from .git_workspace import diff, patch_edits
 from .preflight import EnvironmentUnsupported, HostPreflightChecker
+from .reclaim import LABEL, reconcile
 
 
-LABEL = "io.reproagent.sandbox"
 WORKSPACE = "/workspace"
 ORACLE = "/oracle"
 PYTHON = "/usr/local/bin/python"
@@ -52,6 +53,7 @@ class SandboxOwner:
     task_id: str
     run_id: str | None = None
     job_id: str | None = None
+    worker_id: str | None = None
 
 
 @dataclass
@@ -80,10 +82,6 @@ class Snapshot:
     spec: EnvironmentSpec
     image: str
     archive: bytes
-
-
-def now_ms() -> int:
-    return time_ns() // 1_000_000
 
 
 def workspace_path(path: str, *, allow_root: bool = False) -> str:
@@ -140,6 +138,7 @@ class DockerSandboxProvider:
         self.preflight = HostPreflightChecker(self._docker, self._root)
         self._artifacts = artifacts
         self._owner = owner
+        self._control = SandboxControl(owner.database) if owner else None
         self._wheelhouse = wheelhouse.resolve() if wheelhouse else None
         self._frozen_wheels: Path | None = None
         self._wheel_lock = asyncio.Lock()
@@ -193,24 +192,56 @@ class DockerSandboxProvider:
         if owner is None:
             return
         with closing(connect(owner.database)) as database:
+            database.execute("BEGIN IMMEDIATE")
             timestamp = now_ms()
             if creating:
+                # Serialize creation with cancellation and lease revocation so the orchestrator
+                # cannot observe an empty task and then receive a sandbox from a stale owner.
+                if owner.worker_id is not None and database.execute("""
+                    SELECT 1 FROM jobs j JOIN tasks t USING (task_id)
+                     WHERE j.task_id = ? AND j.job_id = ? AND j.worker_id = ? AND j.run_id IS ?
+                       AND j.status = 'RUNNING' AND j.lease_expires_at > ? AND j.cancel_requested_at IS NULL
+                       AND t.status NOT IN ('CANCELLING', 'CANCELLED')
+                """, (owner.task_id, owner.job_id, owner.worker_id, owner.run_id, timestamp)).fetchone() is None:
+                    raise SandboxError("Sandbox creation requires the current active job lease.")
                 quota = json.dumps({
                     "cpu_millicores": sandbox.spec.cpu_millicores,
                     "memory_bytes": sandbox.spec.memory_bytes, "pids": 32,
                 })
                 database.execute(
                     """INSERT INTO sandboxes (
-                        sandbox_id, task_id, run_id, job_id, status, quota, ttl_expires_at, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        sandbox_id, task_id, run_id, job_id, status, quota, ttl_expires_at, created_at, updated_at,
+                        lease_owner
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (sandbox.id, owner.task_id, owner.run_id, owner.job_id, sandbox.status,
-                     quota, sandbox.expires_at, timestamp, timestamp),
+                     quota, sandbox.expires_at, timestamp, timestamp, owner.worker_id),
                 )
             else:
-                database.execute(
-                    "UPDATE sandboxes SET status = ?, provider_ref = ?, updated_at = ? WHERE sandbox_id = ?",
+                changed = database.execute(
+                    """UPDATE sandboxes SET status = ?, provider_ref = ?, updated_at = ?
+                       WHERE sandbox_id = ? AND status <> 'DESTROYED'
+                         AND cleanup_reason IS NULL AND retained_at IS NULL""",
                     (sandbox.status, sandbox.provider_ref, timestamp, sandbox.id),
-                )
+                ).rowcount
+                if not changed and sandbox.status not in TERMINAL:
+                    raise SandboxError("The sandbox is already under supervisor control.")
+            database.execute("COMMIT")
+
+    def _step_deadline(self, sandbox_id: str, timeout_ms: int | None) -> None:
+        try:
+            with closing(connect(self._owner.database)) as db:
+                db.execute("BEGIN IMMEDIATE")
+                deadline = now_ms() + timeout_ms if timeout_ms is not None else None
+                changed = db.execute("""
+                    UPDATE sandboxes SET step_expires_at = ?
+                     WHERE sandbox_id = ? AND status = 'ACTIVE' AND cleanup_reason IS NULL
+                       AND requested_action IS NULL
+                """, (deadline, sandbox_id)).rowcount
+                if not changed:
+                    raise SandboxError("The sandbox is stopping or has already been reclaimed.")
+                db.execute("COMMIT")
+        except sqlite3.Error as error:
+            raise SandboxError("Cannot record the sandbox command deadline.") from error
 
     async def _transition(self, sandbox: Sandbox, status: SandboxStatus, *, creating: bool = False) -> None:
         sandbox.status = status
@@ -446,9 +477,11 @@ class DockerSandboxProvider:
         sandbox = self._sandbox(sandbox_id)
         async with sandbox.operations:
             await self._activate(sandbox)
+            path_env = ("/deps/bin:" if sandbox.wheels else "") + "/usr/local/bin:/usr/bin:/bin"
+            if self._owner:
+                await asyncio.to_thread(self._step_deadline, sandbox_id, timeout_ms)
             started = monotonic()
             remaining = max(0, sandbox.expires_at - now_ms())
-            path_env = ("/deps/bin:" if sandbox.wheels else "") + "/usr/local/bin:/usr/bin:/bin"
             try:
                 result = await self._docker.run(
                     "exec", "--env", f"PATH={path_env}", sandbox.name, PYTHON,
@@ -469,8 +502,11 @@ class DockerSandboxProvider:
                 raise
             if sandbox.status is SandboxStatus.EXPIRED:
                 raise SandboxTimeout("Sandbox expired while the command was running.")
+            elapsed_ms = round((monotonic() - started) * 1000)
+            if self._owner:
+                await asyncio.to_thread(self._step_deadline, sandbox_id, None)
             return CommandResult(
-                exit_code=result.code, elapsed_ms=round((monotonic() - started) * 1000),
+                exit_code=result.code, elapsed_ms=elapsed_ms,
                 stdout=result.stdout, stderr=result.stderr, truncated=result.truncated,
             )
 
@@ -601,12 +637,16 @@ class DockerSandboxProvider:
         async with sandbox.lifecycle:
             if sandbox_id not in self._sandboxes:
                 return
-            if await self._inspect_state(sandbox) is not None:
-                await self._docker.run("rm", "--force", "--volumes", sandbox.name)
+            # The owner's finally block can overlap a manual stop or a watchdog scan.
+            if self._control:
+                await reconcile(self._docker, self._control, sandbox_id, owner_release=True)
+            else:
+                if await self._inspect_state(sandbox) is not None:
+                    await self._docker.run("rm", "--force", "--volumes", sandbox.name)
+                await self._transition(sandbox, SandboxStatus.DESTROYED)
             if sandbox.expiration is not None:
                 sandbox.expiration.cancel()
                 await asyncio.gather(sandbox.expiration, return_exceptions=True)
-            await self._transition(sandbox, SandboxStatus.DESTROYED)
             # No experiment can write to the host's Oracle directory.
             shutil.rmtree(sandbox.oracle_dir)
             self._sandboxes.pop(sandbox_id, None)
