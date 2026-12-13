@@ -49,11 +49,19 @@ Mock 与真实 API 使用相同的 `TaskEvent` 数据结构。事件流按 `afte
 
 执行工作台（UI-04）在 `/tasks/:id/execution` 使用任务框架提供的最新运行编号。没有编号时展示对应的对话、研究、失败或同步状态。进入运行后自动读取所有历史页，首屏返回即订阅 SSE。历史读取失败可从序号 0 回放。以 `event_id` 去重，按 `seq` 排序，其他运行的日志不进入本次记录。若状态查询先返回结束，继续接收尾部事件，并在需要时重新读取历史。断线时浏览器自动续传，手动重连使用最后接受的序号。
 
-真实模式下，已完成任务的总览主操作和历史侧栏都打开执行记录。直接访问 `/tasks/:id/report` 可返回执行记录。#20 完成后再恢复报告直达。Mock 保留报告页。
+已完成任务从总览和历史侧栏直接进入 `/tasks/:id/report`。执行页收到 `report.ready` 后可打开已发布的报告。报告页刷新时按任务的最新运行编号读取 `ReportResponse`，再校验并解析报告 JSON。文件缺失或校验失败时，保留主裁决、阶段、断言及现有文件摘要，其他下载可以单独重试。
 
 Diff 在报告发布后读取报告 JSON 的 `attempts[].patch` 引用，再从任务工件接口获取实际内容；可选择不同方案执行的补丁。当前 API 不提供运行中的差异快照，没有补丁时显示空态。报告与补丁预览上限均为 2 MiB，读取时核对实际大小与 SHA-256；超限保留原始下载入口。多文件 Unified Diff 的文件头与行号分别展示。运行详情只展示接口已有的运行编号、状态、阶段及事件时间，CPU/内存/Token/时限/心跳/租约均待后端提供；暂停、恢复与取消明确留至 M2。
 
-回归测试见 `apps/web/src/ExecutionWorkspace.test.tsx`。真实联测时，确认资料包后留在执行页，再运行一次离线 Worker。核对日志与阶段变化，刷新并检查总览、历史侧栏与原报告链接。Stub 运行不产出补丁。真实研究事件读取与跨候选补丁下载分别依赖 #75 和 #76，联合验收归 #27。Mock 工件仅用于核对界面和校验逻辑。
+报告页（UI-05）按 `attempt_id` 关联逐次验证，按 `candidate_id` 读取对应方案。核对基线与任务的冻结资料包引用后，用方案草案的对象编号、版本和目标引用匹配来源。冻结会改变内容摘要。切换尝试时，顶部主裁决和整次运行的 ZIP 保持不变。回归测试见 `apps/web/src/ReportWorkspace.test.tsx` 与 `ExecutionWorkspace.test.tsx`。
+
+**双入口离线联调。** 按[本地启动](#本地启动)运行普通 Web 和离线 FastAPI。API 与 [Worker](#启动离线-worker) 使用同一隔离数据库。分别从 `/` 对话和 `/tasks` 传统表单新建 pandas CSV 任务，说明实际为 float64，预期为 Int64。每个入口独立完成以下检查。
+
+1. 刷新对话页核对目标，确认目标并进入研究页。运行一次离线 Worker，刷新核对待审方案，勾选并冻结资料包。
+2. 在执行页刷新并记录运行编号。再运行一次离线 Worker，观察 SSE 阶段、日志、`report.ready` 和终态。确认刷新及跨页返回后任务、版本和运行记录一致。
+3. 记录入口、任务编号、冻结版本、运行编号和 Worker 模式。核对网页与报告 JSON 的主裁决。下载单工件、报告和 ZIP，核对字节数与 SHA-256。检查离线包中 `manifest.json` 的任务与运行编号，并逐字节比对包内和单独下载的 `report.json`。
+
+离线 Worker 固定返回 `INCONCLUSIVE`，不产出真实补丁。五态、多候选和异常工件使用测试样例覆盖。真实模型、Docker 与干净环境重演由 [#27](https://github.com/laiduo12345/ReproAgent/issues/27) 联合验收。
 
 任务总览（UI-01）在 Mock 和真实 API 模式下均读取 `/api/dashboard/summary` 与 `/api/tasks`。统计不受列表筛选影响；编号/名称搜索与状态筛选交由 API 处理，支持手动刷新及 15 秒轮询。统计和列表分别显示加载/失败状态，可独立重试。窄屏将任务行排为卡片，保留状态和审阅入口。该页面的回归测试位于 `apps/web/src/Dashboard.test.tsx`；任务详情与后续阶段按各自 Issue 继续实现。
 
@@ -70,6 +78,7 @@ Diff 在报告发布后读取报告 JSON 的 `attempts[].patch` 引用，再从�
 - 前端 Mock 契约验证在 `apps/web/` 运行 `npm test`。浏览器检查首页对话、表单建单、任务确认、日志分页与过滤、报告下载，以及桌面和窄屏布局。
 - 后端启动后调用健康检查，并按 API 契约核对响应。[健康检查](http://127.0.0.1:8010/api/health) · [API 契约](api.md)
 - 在 `backend/` 运行 `uv run --locked python -m unittest discover -s tests`，验证领域模型序列化和哈希校验。
+- 在 `backend/` 运行 `uv run --locked python -m unittest discover -s tests -p test_feedback_research.py`，用固定检索结果和模型回包验证补研的预算限制、多轮查询、证据引用和候选变更。
 
 本地实验数据、数据库和运行日志统一放在仓库根目录的 `var/`，该目录由 Git 忽略。
 

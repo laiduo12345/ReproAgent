@@ -163,6 +163,13 @@ class BudgetLimits(_FrozenModel):
     max_tokens: NonNegativeInt
     max_cost_usd_micros: NonNegativeInt | None = None
 
+    @property
+    def research_round_limit(self) -> int:
+        """Static ceiling before applying the task's remaining allowance."""
+        if not self.max_iterations or not self.max_tokens or self.max_cost_usd_micros == 0:
+            return 0
+        return self.max_search_rounds
+
 
 class BudgetUsage(_FrozenModel):
     search_rounds: NonNegativeInt = 0

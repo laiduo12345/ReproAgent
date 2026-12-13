@@ -1,5 +1,5 @@
 import type { Schema } from "../api/contracts";
-import { sampleReport } from "./pandas";
+import { sampleReport, sampleVersion } from "./pandas";
 
 const patches: Record<string, string> = {
   "read-int64": [
@@ -35,24 +35,50 @@ export async function buildReport(taskId: string, runId: string, selected = Obje
       sha256: Array.from(new Uint8Array(hash), (b) => b.toString(16).padStart(2, "0")).join(""),
     };
   }
+  const baseline = {
+    task_id: taskId, run_id: runId, baseline_id: runId + "-baseline",
+    package_version: sampleVersion(taskId, "package"),
+    artifacts: [await publish("baseline.log", "id.dtype = float64")],
+  };
   const attempts = await Promise.all(
     selected.map(async (candidate_id, index) => ({
       attempt_id: runId + "-attempt" + (index ? "-" + (index + 1) : ""),
       candidate_id,
       run_id: runId,
+      baseline_id: baseline.baseline_id,
+      artifacts: [await publish(candidate_id + ".log", "Applied " + candidate_id)],
       patch: await publish(candidate_id + ".patch", patches[candidate_id]),
     })),
   );
+  const verifications = await Promise.all(attempts.map(async (attempt, i) => {
+    const evidence = await publish(attempt.candidate_id + ".txt", i ? "No result" : "id.dtype = Int64");
+    const result = sampleReport(runId, evidence).verification;
+    result.attempt_id = attempt.attempt_id;
+    result.verification_id = attempt.attempt_id + "-verification";
+    if (i) {
+      result.verdict = "INCONCLUSIVE";
+      result.fix_verification = { status: "INCONCLUSIVE", assertions: [], artifacts: [evidence] };
+      result.unverified_boundaries = ["未取得此方案的断言结果。"];
+    } else {
+      result.fix_verification.assertions[0].evidence = evidence;
+    }
+    return result;
+  }));
   const report = await publish(
     "report.json",
     JSON.stringify({
       schema_version: 1,
       task_id: taskId,
       run_id: runId,
+      baseline,
+      baseline_logs: baseline.artifacts,
+      primary_verification_id: verifications[0].verification_id,
+      verifications,
       attempts,
     }),
   );
   const response = sampleReport(runId, report);
+  response.verification = verifications[0];
   response.artifacts = [report, ...attempts.map((a) => a.patch)];
   return { response, files };
 }

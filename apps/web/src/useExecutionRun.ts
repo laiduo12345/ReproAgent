@@ -1,7 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
-import { readArtifactText } from "./api/artifacts";
-import { reportAttempts } from "./api/execution-artifacts";
+import { reportQuery, reportFileQuery } from "./api/execution-artifacts";
 import { api, ApiRequestError } from "./api/client";
 import type { Schema } from "./api/contracts";
 import { isTerminal, useRunEvents } from "./useRunEvents";
@@ -40,25 +39,14 @@ export function useExecutionRun(task: Schema["TaskDetail"], runId: string) {
 
   const published = stream.events.some((event) => event.type === "report.ready");
   const report = useQuery({
-    queryKey: ["report", id, runId],
+    ...reportQuery(id, runId),
     enabled: terminal || published,
-    retry: false,
-    queryFn: async () => {
-      const data = await api.report(id, runId);
-      if (data.run_id !== runId) throw new Error("报告与当前运行不匹配。");
-      return data;
-    },
   });
   const unpublished = report.error instanceof ApiRequestError && report.error.status === 404;
   const artifact = report.data?.report;
   const attempts = useQuery({
-    queryKey: ["run-attempts", id, runId, artifact?.artifact_id, artifact?.sha256],
-    enabled: !!artifact,
-    queryFn: async ({ signal }) => {
-      if (!artifact) throw new Error("报告尚未发布。");
-      return reportAttempts(await readArtifactText(id, artifact, signal), id, runId);
-    },
-    retry: false,
+    ...reportFileQuery(id, runId, artifact),
+    select: (file) => file.attempts,
   });
   const noPatch =
     attempts.isSuccess && attempts.data.every((item) => !item.artifact && !item.error);

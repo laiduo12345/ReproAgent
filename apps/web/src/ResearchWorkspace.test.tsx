@@ -22,6 +22,10 @@ const server = setupServer(
   http.get("*/api/health", () => HttpResponse.json({ status: "ok" })),
   http.get("*/api/tasks", () => HttpResponse.json([task])),
   http.get("*/api/tasks/review-18/messages", () => HttpResponse.json([])),
+  http.get("*/api/tasks/review-18/events", () => HttpResponse.json({ items: [], next_cursor: null })),
+  http.get("*/api/tasks/review-18/progress", () =>
+    HttpResponse.json({ run_id: "run-18", status: "RUNNING", stage: "environment_setup" }),
+  ),
   http.get("*/api/tasks/review-18", () => HttpResponse.json(task)),
   http.get("*/api/tasks/review-18/plan", () =>
     plan ? HttpResponse.json(plan) : new HttpResponse(null, { status: 404 }),

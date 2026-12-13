@@ -19,7 +19,7 @@ export function sampleVersion(
   kind: "goal" | "plan" | "package",
 ): Schema["VersionRef"] {
   return {
-    object_id: `${id}-${kind}`,
+    object_id: `${id}-${kind === "package" ? "plan" : kind}`,
     version: 1,
     content_hash: { goal: "a", plan: "b", package: "c" }[kind].repeat(64),
   };

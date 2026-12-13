@@ -113,7 +113,8 @@ describe("M0 OpenAPI mock contract", () => {
     }));
     expect(result.task).toMatchObject({ status: "EXECUTING", revision: 4, goal_version: reviewed });
     expect(result.confirmation).toMatchObject({ target_kind: "package", target: result.task.package_version });
-    expect(result.task.package_version?.object_id).not.toBe(plan.reference.object_id);
+    expect(result.task.package_version?.object_id).toBe(plan.reference.object_id);
+    expect(result.task.package_version?.content_hash).not.toBe(plan.reference.content_hash);
     expect(await get(`${path}/progress`)).toMatchObject({ run_id: result.task.latest_run_id, status: "RUNNING" });
     expect((await advance(id, 4, "pause")).status).toBe(200);
     expect((await advance(id, 4, "resume")).status).toBe(409);

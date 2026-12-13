@@ -6,7 +6,7 @@
 2. 一个 PR 聚焦一个目标，目标分支为 `main`。按模板填写改动、关联 Issue 和验证结果。有对应 Issue 时，完成该事项用 `Closes #123`，仅关联用 `Refs #123`。
 3. 当前 PR 的 `Verify` 检查通过，并获得一名协作者批准后，使用 GitHub 的 **Create a merge commit** 合并。更新分支后，以最新提交的 CI 结果为准。
 
-`Verify` 检查分支名、PR 标题和新增普通提交的首行，同时安装锁定依赖、构建 Web、运行前端测试并校验后端健康检查契约。模板见 [PR 模板](../.github/PULL_REQUEST_TEMPLATE.md)，本地验证见 [开发指南](development.md)。
+`Verify` 检查分支名、PR 标题和新增普通提交的首行，安装锁定依赖，构建 Web 并运行前端测试。后端检查覆盖健康检查、任务 API、事件契约、Worker、反馈补研、验证器和存储。模板见 [PR 模板](../.github/PULL_REQUEST_TEMPLATE.md)，本地验证见 [开发指南](development.md)。
 
 ## 提交信息与 PR 标题
 
