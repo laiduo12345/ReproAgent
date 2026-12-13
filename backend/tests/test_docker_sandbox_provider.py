@@ -28,6 +28,7 @@ from reproagent.infrastructure.storage.artifacts import LocalArtifactStore
 from reproagent.infrastructure.storage.database import connect, migrate
 from reproagent.infrastructure.storage.events import EventRepository
 from reproagent.infrastructure.storage.jobs import JobRepository
+from reproagent.infrastructure.storage.quota import configure_capacity
 from reproagent.infrastructure.storage.task_repository import TaskRepository
 from reproagent.worker.service import Worker
 from reproagent.worker.workflow import ResearchWork
@@ -161,7 +162,6 @@ class DockerSandboxTests(unittest.IsolatedAsyncioTestCase):
         task = tasks.commit_transition(task.task_id, task.revision, goal, at=NOW).task
         orchestrator.confirm_goal(task.task_id, review(task, goal))
         scope = ExecutionScope(writable_paths=("case.py", "tests"))
-        docker = self.provider
         test = self
         command = ("python", "-I", "-B", "case.py")
 
@@ -205,7 +205,9 @@ class DockerSandboxTests(unittest.IsolatedAsyncioTestCase):
         job = jobs.claim("gateway-acceptance", lease_ms=90_000)
         self.assertEqual(job.kind, "execute")
         self.assertIsNotNone(job.run_id)
-        await worker._dispatch(job, tasks.get_task(task.task_id))
+        owner = SandboxOwner(self.database, task.task_id, job.run_id, job.job_id)
+        async with DockerSandboxProvider(owner=owner) as docker:
+            await worker._dispatch(job, tasks.get_task(task.task_id))
 
         audit = [event for event in events.list_after(task.task_id) if event.type == "log"]
         self.assertTrue(all(event.run_id == job.run_id for event in audit))
@@ -232,6 +234,9 @@ class DockerSandboxTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(self.provider._docker, "run", inspect_creating):
             sandbox = await self.provider.create(ENVIRONMENT, SCOPE, ttl_ms=60_000)
         self.assertEqual(await self.provider.status(sandbox), SandboxStatus.READY)
+        async with DockerSandboxProvider(owner=SandboxOwner(self.database, "t1")) as competitor:
+            with self.assertRaisesRegex(SandboxError, "slot"):
+                await competitor.create(ENVIRONMENT, SCOPE, ttl_ms=60_000)
         self.assertEqual(self.stored_state(sandbox)[0], "READY")
         container_id = self.stored_state(sandbox)[1]
         self.assertTrue(container_id)
@@ -319,6 +324,7 @@ print(json.dumps({
         )
 
     async def test_snapshot_clones_readonly_artifacts_and_replayable_binary_patch(self):
+        configure_capacity(self.database, 3)
         baseline = await self.provider.create(ENVIRONMENT, SCOPE, ttl_ms=60_000)
         originals = {"app.py": b"print(1)\n", "removed.txt": b"gone\n", "binary.dat": b"\x00\xbb"}
         for path, data in originals.items():

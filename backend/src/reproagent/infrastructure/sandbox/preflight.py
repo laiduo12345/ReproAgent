@@ -18,6 +18,13 @@ class EnvironmentUnsupported(SandboxError):
     verdict = VerificationVerdict.ENVIRONMENT_UNSUPPORTED
 
 
+def host_resources() -> tuple[int, int]:
+    """Local CPU millicores and available memory bytes on Linux/WSL."""
+    meminfo = Path("/proc/meminfo").read_text().splitlines()
+    available = next(int(line.split()[1]) * 1024 for line in meminfo if line.startswith("MemAvailable:"))
+    return len(os.sched_getaffinity(0)) * 1000, available
+
+
 def _docker_free_bytes(root: Path, operating_system: str) -> int:
     # Docker Desktop's daemon and the WSL client have different mount namespaces.
     # Even an existing /var/lib/docker in the client may belong to a different engine.
@@ -57,12 +64,11 @@ class HostPreflightChecker:
             raise EnvironmentUnsupported(f"Docker cannot enforce required limits: {missing}.")
         if not any("name=seccomp" in option for option in info.get("SecurityOptions", ())):
             raise EnvironmentUnsupported("Docker must provide a seccomp profile.")
-        if min(info["NCPU"], len(os.sched_getaffinity(0))) * 1000 < environment.cpu_millicores:
+        cpu, available = host_resources()
+        if min(info["NCPU"] * 1000, cpu) < environment.cpu_millicores:
             raise EnvironmentUnsupported("Available CPU capacity is lower than the requested quota.")
         if environment.memory_bytes < 6 * 1024**2:
             raise EnvironmentUnsupported("Docker requires a memory quota of at least 6 MiB.")
-        meminfo = Path("/proc/meminfo").read_text().splitlines()
-        available = next(int(line.split()[1]) * 1024 for line in meminfo if line.startswith("MemAvailable:"))
         if min(available, info["MemTotal"]) < environment.memory_bytes:
             raise EnvironmentUnsupported("Available memory is lower than the requested quota.")
         docker_root = Path(info["DockerRootDir"])

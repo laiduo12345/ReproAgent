@@ -264,6 +264,8 @@ class VerificationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(stage.status, VerificationStageStatus.PASSED)
         self.assertEqual([item.assertion_id for item in verification.fix_verification.assertions], ["fixed", "preserved"])
         self.assertIn(("clone", "candidate-snapshot", ExecutionScope()), self.sandbox.calls)
+        self.assertLess(self.sandbox.calls.index(("destroy", "candidate")),
+                        self.sandbox.calls.index(("clone", "candidate-snapshot", ExecutionScope())))
         self.assertIn(("readonly", "clean-verifier", "oracle.py"), self.sandbox.calls)
         self.assertEqual(self.sandbox.calls.count(("exec", "clean-verifier", "fix")), 1)
         self.assertEqual(self.sandbox.calls[-1], ("destroy", "clean-verifier"))

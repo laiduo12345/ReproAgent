@@ -192,6 +192,36 @@ docker -H unix:///var/run/docker.sock ps -a --filter label=io.reproagent.sandbox
 
 测试检查 Docker 不可用及配额不足的错误、完整生命周期、运行中资源采样、命令输出截断、TTL 和命令超时回收、凭据隔离、离线安装、只读工件，以及独立克隆之间的文件隔离和 Git 补丁重演。真实 Worker 为每个作业建立独立的 Provider 生命周期。命令、沙箱和模型配置见上文。
 
+### 单机配额与多候选验收
+
+API 启动时读取 `REPROAGENT_SANDBOX_CAPACITY`（正整数，默认 1）。同一主机的 API 和所有 Worker 应使用同一个 SQLite 文件。单个 Worker 串行执行，启动多个 Worker 时共享该上限。真实 Worker 在允许并发前检查已确认方案的合计 CPU 和内存申请量。单项无法运行的环境由 Docker 体检给出原因。Worker 日志按作业编号区分排队时间 `queue_wait_ms`、镜像拉取时间 `download_ms` 和依赖准备时间 `setup_ms`。
+
+真实 Worker 默认将离线 wheel 的安装结果缓存在数据库同级的 `sandbox-cache/`。用 `REPROAGENT_SANDBOX_CACHE_DIR` 指定 Worker 独占的本地目录，设为空字符串可关闭。直接构造 Provider 时传入 `cache_dir` 才开启。缓存键包含镜像 ID、Python 版本、依赖要求及每个冻结 wheel 的文件名和 SHA-256。安装成功后、装入工作区前，用镜像内的 `tar` 流式导出 `/deps`，单条最多 224 MiB，保留最近写入的 4 条。命中后核验摘要，在新容器的私有 tmpfs 内解包。缓存目录不会挂进容器。镜像缺少 `tar` 时仍可从离线 wheel 安装。
+
+按 [pandas 黄金案例](#pandas-csv-int64-黄金案例)的锁文件准备 CPython 3.11 的 Linux wheel，在仓库根目录执行下列命令。`--output` 使用尚未创建的目录。
+
+```sh
+uv run --locked --project backend python tests/e2e_cases/case_pandas_csv_dtype/verify_isolation.py \
+  --wheelhouse /absolute/path/to/wheels --output var/pandas-isolation
+```
+
+[验收脚本](../tests/e2e_cases/case_pandas_csv_dtype/verify_isolation.py)固定研究方案和模型补丁，走两阶段确认、两个 Worker、执行工具、独立验证和任务下载接口。每次创建沙箱时在同一事务内记录活动数量。两个任务以相反顺序各运行两个候选，检查起始工作区与基线一致、依赖标记互不可见、跨任务读取返回 404、报告与 ZIP 内补丁及原始证据逐字节一致。输出目录保留 `tasks.sqlite3`、`artifacts/`、`setup-ms.json` 和 `evidence.json`。
+
+2026-12-13 在 WSL 2 Ubuntu 22.04、Docker Engine 29.1.3 实测。每个容器限 1 CPU、384 MiB，使用同一份离线 wheel 和本地 `python:3.11-slim-bookworm` 镜像（ID 前缀 `ef56ae98435c`，下载耗时 0 ms）。每组使用新的 Provider，从创建前计时至首次列目录返回，包含体检、冻结 wheel、启动和依赖准备。之后另行检查 pandas 可导入。
+
+| 依赖缓存 | 关闭 | 首次写入 | 第二次命中 |
+| --- | ---: | ---: | ---: |
+| 环境准备耗时 | 12,315 ms | 11,198 ms | 1,454 ms |
+
+本次命中比关闭缓存少用 88.2%。两个执行作业中第二个排队 21,892 ms，10 个沙箱的并发峰值为 1，最终全部销毁。下表记录两次运行的标识和补丁 SHA-256 前缀。主裁决均来自 `Int64`，ZIP 的 `changes.patch` 对应这一方案。
+
+| 基线 | 顺序 | 候选 | 尝试 | 沙箱 | 补丁摘要 | 裁决 |
+| --- | ---: | --- | --- | --- | --- | --- |
+| a7d001a6 | 1 | Int64 | cb68d35e | 89eee8ef | 629401fb | VERIFIED_CONDITIONAL |
+| a7d001a6 | 2 | Float64 | 627a3d72 | 9e749c44 | abff5fb7 | REPRODUCED_UNRESOLVED |
+| db228007 | 1 | Float64 | b0860165 | 655da14a | abff5fb7 | REPRODUCED_UNRESOLVED |
+| db228007 | 2 | Int64 | 17147a28 | 0abd620f | 629401fb | VERIFIED_CONDITIONAL |
+
 ## pandas CSV Int64 黄金案例
 
 真实 Web 双入口、独立负对照和下载包重演的证据见 [M1 联合验收记录](m1-e2e/README.md)。

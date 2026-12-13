@@ -101,6 +101,8 @@ flowchart LR
 
 ### 契约 D：执行调度、验证与带外守护（Part 2 ↔ Part 4）
 
+- API 启动时将单机并发上限写入 SQLite 的 `settings` 表（键名 `sandbox_capacity`，默认 1）。Worker 在领取作业的同一写事务内为 `execute` 保留名额，跨 Worker 和外发授权范围合计。容量已满或并行任务合计超出主机资源时，后续执行作业保持 `QUEUED`。研究作业可独立领取。过期租约等待恢复处理，存活的孤儿容器仍占名额。
+- 同批候选按确认顺序从冻结的基线快照克隆，分别记录 `attempt_id`、`sandbox_id`、补丁摘要及验证结果。`verify_attempt` 从本次分配的容器重新取工作区快照，销毁候选容器后再启动独立验证容器。每个容器使用私有的可写工作区和依赖目录，缓存只包含执行用户代码前的离线安装产物。
 - `VerificationRunner.run_baseline` 在无法进入修复阶段时返回终止裁决，此时可以没有 `SolutionAttempt`。`verify_attempt` 产出环境准备、基线复现、修复验证三个阶段的结果及适用边界。
 - 供 M1 验证器执行的方案包须在 `reproduction_steps` 中逐项提供命令。验证器按 POSIX 引号规则拆分参数并直接执行，在首个非零退出命令的标准输出或标准错误中逐字匹配 `observed_behavior`，再运行已确认的故障断言。
 - 冻结包仅含一个 Python 文件时，该文件即为 Oracle 入口。多文件包须在根目录提供 `verification.json`，例如 `{"schema_version":1,"script":"checks.py","inputs":["sample.csv"]}`。路径相对包根目录，`inputs` 中的冻结文件在复现前复制到基线工作区。验证器以只读方式挂载 Oracle，并在每次执行入口前后复核文件摘要。

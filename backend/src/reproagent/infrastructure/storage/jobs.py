@@ -1,6 +1,7 @@
 
 """Atomically claim jobs and fence writes with the worker's SQLite lease."""
 
+import logging
 import sqlite3
 from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
@@ -13,6 +14,10 @@ from reproagent.domain.enums import RunStatus, VerificationVerdict
 from reproagent.domain.models import canonical_json_bytes
 
 from .database import connect, resolve_database_path
+from .quota import USAGE, fits_host
+
+
+LOG = logging.getLogger(__name__)
 
 
 class LeaseLost(RuntimeError):
@@ -30,15 +35,24 @@ class ClaimedJob:
 
 
 class JobRepository:
-    def __init__(self, database: str | Path | None = None, *, outbound_scope: str | None = None) -> None:
+    def __init__(
+        self, database: str | Path | None = None, *, outbound_scope: str | None = None,
+        host_resources: Callable[[], tuple[int, int]] | None = None,
+    ) -> None:
         self._scope = outbound_scope
+        self._host_resources = host_resources
         self._database = resolve_database_path(database)
 
     def claim(self, worker_id: str, *, lease_ms: int) -> ClaimedJob | None:
-        """Claim the oldest queued job. Expired running jobs remain for recovery."""
+        """Atomically reserve an execution slot or claim eligible non-sandbox work."""
 
         with closing(connect(self._database)) as db:
             db.execute("BEGIN IMMEDIATE")
+            used, capacity = db.execute(USAGE).fetchone()
+            admit = used < capacity
+            # Let Docker preflight classify an individually unsupported job on an idle host.
+            if admit and used and self._host_resources is not None:
+                admit = fits_host(db, self._scope, self._host_resources())
             now = time_ns() // 1_000_000
             row = db.execute(
                 """
@@ -49,15 +63,16 @@ class JobRepository:
                       LEFT JOIN settings s ON s.key = 'outbound:' || j.task_id
                      WHERE j.status = 'QUEUED' AND j.cancel_requested_at IS NULL
                        AND json_extract(s.value_json, '$.scope') IS ?
+                       AND (j.kind != 'execute' OR ?)
                      ORDER BY j.created_at, j.job_id LIMIT 1
                  )
-                RETURNING job_id, task_id, run_id, kind, payload_json, worker_id
+                RETURNING job_id, task_id, run_id, kind, payload_json, worker_id, created_at
                 """,
-                (worker_id, now + lease_ms, now, self._scope),
+                (worker_id, now + lease_ms, now, self._scope, admit),
             ).fetchone()
             if row is None:
                 return None
-            job = ClaimedJob(*row)
+            job = ClaimedJob(*row[:-1])
             if job.kind == "execute":
                 db.execute(
                     """UPDATE runs SET status = 'RUNNING', updated_at = ?
@@ -65,6 +80,7 @@ class JobRepository:
                     (now, job.run_id),
                 )
             db.execute("COMMIT")
+            LOG.info("Job=%s queue_wait_ms=%d", job.job_id, max(0, now - row[-1]))
             return job
 
     def renew(self, job: ClaimedJob, *, lease_ms: int) -> None:

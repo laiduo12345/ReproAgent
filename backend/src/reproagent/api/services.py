@@ -19,16 +19,15 @@ class ApiServices:
     artifacts: LocalArtifactStore
     events: EventRepository
     importer: PublicDiscussionImporter | None
-    sandbox_capacity: int
     outbound: OutboundPolicy | None
 
     @classmethod
-    def build(cls, path: Path, *, importer: PublicDiscussionImporter | None, clarify, sandbox_capacity: int,
+    def build(cls, path: Path, *, importer: PublicDiscussionImporter | None, clarify,
               outbound: OutboundPolicy | None = None):
         tasks = TaskRepository(path)
         events = EventRepository(path)
         return cls(
             tasks=tasks, queries=TaskQueries(path), commands=TaskCommands(path, tasks, events, clarify),
             artifacts=LocalArtifactStore(path), events=events, importer=importer,
-            sandbox_capacity=sandbox_capacity, outbound=outbound,
+            outbound=outbound,
         )

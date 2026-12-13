@@ -89,10 +89,10 @@ def _error(status_code: int, code: str, message: str) -> HTTPException:
 
 @router.get("/dashboard/summary")
 def get_dashboard_summary(services: Services) -> DashboardSummary:
-    waiting, executing, queued, used = services.queries.dashboard()
+    waiting, executing, queued, used, capacity = services.queries.dashboard()
     return DashboardSummary(
         waiting_confirmation=waiting, executing=executing, queued=queued,
-        sandbox_usage=SandboxUsage(used=used, capacity=services.sandbox_capacity),
+        sandbox_usage=SandboxUsage(used=used, capacity=capacity),
     )
 
 

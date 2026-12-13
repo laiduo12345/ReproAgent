@@ -26,10 +26,12 @@ from reproagent.domain.ports import (
     ArtifactIntegrityError, ArtifactStore, CommandOutput, CommandResult, SandboxError, SandboxTimeout, SandboxUsage,
 )
 from reproagent.infrastructure.storage.database import connect
+from reproagent.infrastructure.storage.quota import can_create
 
 from .docker_client import DockerClient
 from .git_workspace import diff, patch_edits
 from .preflight import EnvironmentUnsupported, HostPreflightChecker
+from .wheel_cache import WheelCache, wheel_fingerprint
 
 
 LABEL = "io.reproagent.sandbox"
@@ -129,7 +131,7 @@ def wheel_requirements(dependencies: tuple[str, ...]) -> tuple[str, ...]:
 class DockerSandboxProvider:
     def __init__(
         self, *, artifacts: ArtifactStore | None = None, owner: SandboxOwner | None = None,
-        wheelhouse: Path | None = None, state_dir: Path | None = None,
+        wheelhouse: Path | None = None, state_dir: Path | None = None, cache_dir: Path | None = None,
         docker_executable: str | None = None, output_limit: int = 64 * 1024,
     ) -> None:
         if output_limit <= 0:
@@ -141,6 +143,8 @@ class DockerSandboxProvider:
         self._artifacts = artifacts
         self._owner = owner
         self._wheelhouse = wheelhouse.resolve() if wheelhouse else None
+        self._cache_dir = cache_dir
+        self._cache: WheelCache | None = None
         self._frozen_wheels: Path | None = None
         self._wheel_lock = asyncio.Lock()
         self._output_limit = output_limit
@@ -193,8 +197,12 @@ class DockerSandboxProvider:
         if owner is None:
             return
         with closing(connect(owner.database)) as database:
+            if creating:
+                database.execute("BEGIN IMMEDIATE")
             timestamp = now_ms()
             if creating:
+                if not can_create(database, owner.job_id, timestamp):
+                    raise SandboxError("No available sandbox slot or valid execution lease.")
                 quota = json.dumps({
                     "cpu_millicores": sandbox.spec.cpu_millicores,
                     "memory_bytes": sandbox.spec.memory_bytes, "pids": 32,
@@ -206,6 +214,7 @@ class DockerSandboxProvider:
                     (sandbox.id, owner.task_id, owner.run_id, owner.job_id, sandbox.status,
                      quota, sandbox.expires_at, timestamp, timestamp),
                 )
+                database.execute("COMMIT")
             else:
                 database.execute(
                     "UPDATE sandboxes SET status = ?, provider_ref = ?, updated_at = ? WHERE sandbox_id = ?",
@@ -224,14 +233,19 @@ class DockerSandboxProvider:
         image = environment.base_image
         host = registry(image)
         inspect_args = ("image", "inspect", "--format", "{{json .}}", image)
+        started = monotonic()
         inspect = await self._docker.run(*inspect_args, check=False)
+        cached = not inspect.code
+        download_ms = 0
         if inspect.code:
             if host not in scope.setup_network_hosts:
                 raise EnvironmentUnsupported(
                     f"The image is not cached and pulling from {host} is not authorized."
                 )
             try:
+                pull_started = monotonic()
                 await self._docker.run("pull", image, timeout=300)
+                download_ms = round((monotonic() - pull_started) * 1000)
                 inspect = await self._docker.run(*inspect_args)
             except (SandboxError, TimeoutError) as error:
                 raise EnvironmentUnsupported(f"Cannot prepare the Docker image: {error}") from error
@@ -241,6 +255,9 @@ class DockerSandboxProvider:
         image_id = metadata["Id"]
         if not re.fullmatch(r"sha256:[a-f0-9]{64}", image_id):
             raise EnvironmentUnsupported("Docker did not resolve the base image to a local digest.")
+        LOG.info("Job=%s image=%s cache=%s download_ms=%d setup_ms=%d",
+                 self._owner.job_id if self._owner else None, image_id, "hit" if cached else "miss",
+                 download_ms, round((monotonic() - started) * 1000))
         return image_id
 
     async def create(self, environment: EnvironmentSpec, scope: ExecutionScope, *, ttl_ms: int) -> str:
@@ -264,6 +281,8 @@ class DockerSandboxProvider:
                 copied = target / entry.name
                 shutil.copyfile(entry, copied)
                 copied.chmod(0o444)
+            if self._cache_dir is not None:
+                self._cache = WheelCache(self._cache_dir, wheel_fingerprint(target))
         except OSError as error:
             shutil.rmtree(target)
             raise EnvironmentUnsupported("Cannot copy the offline wheel files.") from error
@@ -415,19 +434,36 @@ class DockerSandboxProvider:
                 raise EnvironmentUnsupported(f"Image Python {version} does not match {declared}.")
         if sandbox.wheels:
             try:
-                await self._docker.run(
-                    "exec", sandbox.name, PYTHON, "-I", "-m", "venv", "--without-pip", "/deps",
-                )
-                await self._docker.run(
-                    "exec", sandbox.name, PYTHON, "-I", "-m", "pip", "--isolated",
-                    "--disable-pip-version-check", "--python", "/deps/bin/python", "install",
-                    "--no-index", "--no-cache-dir", "--only-binary=:all:", "--find-links=/wheels",
-                    *wheel_requirements(sandbox.spec.dependencies), timeout=120,
-                )
+                started = monotonic()
+                state = await self._prepare_dependencies(sandbox)
+                LOG.info("Job=%s sandbox=%s dependency_cache=%s setup_ms=%d",
+                         self._owner.job_id if self._owner else None, sandbox.id, state,
+                         round((monotonic() - started) * 1000))
             except SandboxError as error:
                 raise EnvironmentUnsupported(f"Cannot prepare the offline Python dependencies: {error}") from error
         if sandbox.baseline:
             await self._helper(sandbox, "restore", data=sandbox.baseline)
+
+    async def _prepare_dependencies(self, sandbox: Sandbox) -> str:
+        requirements = wheel_requirements(sandbox.spec.dependencies)
+        cache = self._cache
+        if cache:
+            key = cache.key(sandbox.image, sandbox.spec.python_version, requirements)
+            if await cache.restore(self._docker, sandbox.name, key):
+                return "hit"
+        await self._docker.run(
+            "exec", sandbox.name, PYTHON, "-I", "-m", "venv", "--without-pip", "/deps",
+        )
+        await self._docker.run(
+            "exec", sandbox.name, PYTHON, "-I", "-m", "pip", "--isolated",
+            "--disable-pip-version-check", "--python", "/deps/bin/python", "install",
+            "--no-index", "--no-cache-dir", "--only-binary=:all:", "--find-links=/wheels",
+            *requirements, timeout=120,
+        )
+        if cache:
+            await cache.store(self._docker, sandbox.name, key)
+            return "miss"
+        return "disabled"
 
     async def _helper(self, sandbox: Sandbox, *args: str, data: bytes | None = None, **kwargs):
         interactive = ("-i",) if data is not None else ()
