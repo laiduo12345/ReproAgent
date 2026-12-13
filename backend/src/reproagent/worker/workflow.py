@@ -77,9 +77,7 @@ class Workflow:
         self.packager = packager
 
     async def draft_plan(self, context: RunContext, goal: GoalCardVersion) -> ResearchWork:
-        budget = goal.budget
-        if (not budget.max_iterations or not budget.max_tokens or budget.max_cost_usd_micros == 0
-                or not budget.max_search_rounds):
+        if not goal.budget.research_round_limit:
             return ResearchWork("budget_exhausted", ResearchResult(evidence=(), candidates=()))
         result = await self.research.research(context, goal)
         if not result.candidates and result.no_solution:
