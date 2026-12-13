@@ -392,7 +392,7 @@ it("directs an unconfirmed task back to research without fetching a run", async 
   expect(Stream.instances).toHaveLength(0);
 });
 
-it("keeps the report deep link and makes the real history sidebar open execution", async () => {
+it("opens the published report from history and links back to the execution logs", async () => {
   task.status = "COMPLETED";
   progress.status = "FINISHED";
   mount("report");
@@ -400,11 +400,14 @@ it("keeps the report deep link and makes the real history sidebar open execution
   expect(back.getAttribute("href")).toBe("/tasks/task-19/execution");
   await waitFor(() =>
     expect(document.querySelector("aside a[title]")?.getAttribute("href")).toBe(
-      back.getAttribute("href"),
+      "/tasks/task-19/report",
     ),
   );
   await userEvent.click(back);
   await screen.findByText("fifth line");
+  expect((await screen.findByRole("link", { name: "查看报告" })).getAttribute("href")).toBe(
+    "/tasks/task-19/report",
+  );
   expect(Stream.instances).toHaveLength(0);
 });
 

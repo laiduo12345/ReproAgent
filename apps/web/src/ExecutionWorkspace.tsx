@@ -2,7 +2,6 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { FileDiff, FileText, PanelRight, RefreshCw, Terminal } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
-import { isMock } from "./api/client";
 import type { Schema } from "./api/contracts";
 import { Button, EmptyState, ErrorNotice } from "./components";
 import { ExecutionTerminal } from "./ExecutionTerminal";
@@ -222,7 +221,7 @@ function RunWorkspace({ task, runId }: { task: Task; runId: string }) {
             </div>
             <div className="flex flex-wrap items-center gap-2">
               <Connection run={run} />
-              {report.data && isMock && (
+              {report.data && (
                 <Link
                   className="flex items-center gap-1 text-xs text-indigo-300 hover:underline"
                   to={"/tasks/" + encodeURIComponent(task.id) + "/report"}

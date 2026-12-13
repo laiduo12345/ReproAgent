@@ -1,4 +1,3 @@
-import { isMock } from "./client";
 import type { Schema } from "./contracts";
 
 function showResearchResult(task: Schema["TaskSummary"]) {
@@ -22,14 +21,12 @@ export function taskStage(task: Schema["TaskSummary"]) {
           : "chat";
 }
 
-// Keep the stage marker independent of the temporary real-mode entry point.
 export function taskPath(task: Schema["TaskSummary"]) {
-  const stage = task.status === "COMPLETED" && !isMock ? "execution" : taskStage(task);
-  return `/tasks/${encodeURIComponent(task.id)}/${stage}`;
+  return `/tasks/${encodeURIComponent(task.id)}/${taskStage(task)}`;
 }
 
 export function taskActionLabel(task: Schema["TaskSummary"]) {
-  if (task.status === "COMPLETED") return isMock ? "查看报告" : "查看执行记录";
+  if (task.status === "COMPLETED") return "查看报告";
   if (task.waiting_reason === "confirm_goal") return "审阅目标";
   if (task.waiting_reason === "confirm_package") return "审阅方案";
   if (showResearchResult(task)) return "查看研究结果";
