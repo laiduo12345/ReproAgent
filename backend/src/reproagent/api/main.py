@@ -72,7 +72,7 @@ def create_app(
         if chosen_clarify is None:
             mode = getenv("REPROAGENT_API_MODE", "real")
             if mode == "real":
-                backend = model_backend()
+                backend = model_backend("research")
                 policy = OutboundPolicy.configured(path)
                 artifacts = LocalArtifactStore(path)
 

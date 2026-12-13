@@ -1,6 +1,7 @@
 import asyncio
 import io
 import json
+import os
 import sys
 import time
 import unittest
@@ -42,6 +43,8 @@ def fake_codex_server():
     assert request["method"] == "turn/start"
     assert request["params"]["threadId"] == "thread-1"
     prompt = request["params"]["input"][0]["text"]
+    if prompt == "check environment":
+        assert all("fixture-key" not in value for value in os.environ.values())
     if prompt == "rpc error":
         send(id=request["id"], error={"code": -32602, "message": "ignored"})
         return
@@ -130,6 +133,16 @@ class CodexAdapterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await client.run("approve")).text, "mock reply")
         self.assertEqual(events, ["item/started", "item/completed", "item/completed"])
         self.assertEqual(approvals, [("item/commandExecution/requestApproval", "turn-1")])
+
+    async def test_codex_child_does_not_inherit_compatible_model_keys(self):
+        values = {
+            "REPROAGENT_MODEL_API_KEY": "shared-fixture-key",
+            "REPROAGENT_RESEARCH_MODEL_API_KEY": "research-fixture-key",
+            "REPROAGENT_EXECUTION_MODEL_API_KEY": "execution-fixture-key",
+        }
+        with patch.dict(os.environ, values):
+            client = CodexAppServerClient(executable=sys.executable, model="test-model")
+            self.assertEqual((await client.run("check environment")).text, "mock reply")
 
     async def test_default_denies_and_finishes(self):
         client = CodexAppServerClient(executable=sys.executable, model="test-model")

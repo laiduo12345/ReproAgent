@@ -5,6 +5,7 @@ import sys
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from itertools import count
+from os import environ
 from pathlib import Path
 from platform import machine
 from typing import Literal
@@ -80,6 +81,10 @@ class CodexAppServerClient:
                 executable, "app-server", "--listen", "stdio://",
                 "-c", "shell_environment_policy.inherit=none",
                 cwd=self._cwd,
+                env={name: value for name, value in environ.items() if name.upper() not in {
+                    "REPROAGENT_MODEL_API_KEY", "REPROAGENT_RESEARCH_MODEL_API_KEY",
+                    "REPROAGENT_EXECUTION_MODEL_API_KEY",
+                }},
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.DEVNULL,

@@ -25,7 +25,8 @@ from .workflow import Workflow
 
 
 def real_worker(database: Path) -> Worker:
-    backend = model_backend()
+    research_backend = model_backend("research")
+    execution_backend = model_backend("execution")
     policy = OutboundPolicy.configured(database)
     if sys.platform != "linux":
         raise RuntimeConfigurationError("Real sandbox execution requires Linux or WSL 2.")
@@ -43,15 +44,16 @@ def real_worker(database: Path) -> Worker:
     @asynccontextmanager
     async def workflow_for_job(job):
         inputs = workspace_inputs(tasks.list_messages(job.task_id)) if job.kind == "research" else ()
-        model = TaskModel(backend, policy, job.task_id)
         search = TaskSearch(CommunityResearch(), policy, job.task_id)
         owner = SandboxOwner(database=database, task_id=job.task_id, run_id=job.run_id, job_id=job.job_id)
         async with DockerSandboxProvider(
             artifacts=artifacts, owner=owner, wheelhouse=wheelhouse, docker_executable=docker,
         ) as sandbox:
             yield Workflow(
-                research=ResearchAgent(model, search, artifacts, inputs=inputs),
-                execution=ExecutionAgent(model, sandbox, artifacts),
+                research=ResearchAgent(
+                    TaskModel(research_backend, policy, job.task_id), search, artifacts, inputs=inputs,
+                ),
+                execution=ExecutionAgent(TaskModel(execution_backend, policy, job.task_id), sandbox, artifacts),
                 sandbox=sandbox, verification=IndependentVerifier(sandbox, artifacts),
                 reports=ReportBuilder(artifacts),
                 packager=ReproductionPackager(artifacts, wheelhouse=sandbox.frozen_wheelhouse),
