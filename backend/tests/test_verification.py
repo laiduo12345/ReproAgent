@@ -3,12 +3,16 @@
 import json
 from datetime import UTC, datetime
 from io import BytesIO
+import os
 from pathlib import Path
+import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 from zipfile import ZipFile
 
 from reproagent.application.verification import IndependentVerifier, ReportBuilder, ReproductionPackager
+from reproagent.application.verification.replay import oracle_argv
 from reproagent.application.verification.report import chunks
 from reproagent.domain.enums import RunStatus, VerificationStageStatus, VerificationVerdict
 from reproagent.domain.models import (
@@ -50,7 +54,7 @@ class FakeSandbox:
 
     async def exec_cmd(self, sandbox_id, argv, *, timeout_ms):
         self.calls.append(("exec", sandbox_id, argv[-1]))
-        if argv[:4] == ("python", "-I", "-B", "-c"):
+        if argv[:4] == ("python", "-I", "-B", "-c") and argv[-2] == "/oracle":
             if self.fail_mount_after_fix and self.fix_has_run:
                 return result(code=1)
             refs = self.mounted[sandbox_id]
@@ -87,6 +91,24 @@ class FakeSandbox:
 
 
 class VerificationTests(unittest.IsolatedAsyncioTestCase):
+    @unittest.skipUnless(sys.platform == "linux", "Oracle execution uses Linux containers")
+    def test_oracle_passes_its_openblas_limit_to_child_processes(self):
+        with TemporaryDirectory() as directory:
+            script = Path(directory) / "oracle.py"
+            script.write_text(
+                "import os, subprocess, sys\n"
+                "print(sys.argv[1], os.environ['OPENBLAS_NUM_THREADS'], flush=True)\n"
+                "child = [sys.executable, '-I', '-B', '-c', \"import os; print(os.environ['OPENBLAS_NUM_THREADS'])\"]\n"
+                "subprocess.run(child, check=True)\n",
+                encoding="utf-8",
+            )
+            command = oracle_argv(str(script), "fix")
+            result = subprocess.run(
+                (sys.executable, *command[1:]), env={**os.environ, "OPENBLAS_NUM_THREADS": "24"},
+                check=True, capture_output=True, text=True, timeout=10,
+            )
+        self.assertEqual(result.stdout.splitlines(), ["fix 1", "1"])
+
     async def asyncSetUp(self):
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
