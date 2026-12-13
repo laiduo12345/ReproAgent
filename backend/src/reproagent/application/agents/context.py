@@ -1,3 +1,4 @@
+from collections.abc import Sequence
 from dataclasses import dataclass
 from io import BytesIO
 from typing import BinaryIO
@@ -18,6 +19,14 @@ class ContextBuilder:
             raise ValueError("Context threshold must be at least 16 bytes")
         self._artifacts = artifacts
         self._threshold = threshold
+
+    async def retain_prior_checks(self, prior: Sequence[str], *, latest: str) -> ContextOutput:
+        history = "\n\n".join(prior)
+        if not history or len(history.encode()) + len(latest.encode()) <= self._threshold:
+            return ContextOutput(history)
+
+        stored = await self.retain(history.encode(), always_publish=True)
+        return ContextOutput("", stored.artifact)
 
     async def retain(
         self, data: bytes, *, media_type: str = "text/plain", always_publish: bool = False,
