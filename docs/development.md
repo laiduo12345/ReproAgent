@@ -159,7 +159,11 @@ uv run --locked python -c "import asyncio, os; from reproagent.infrastructure.ag
 
 ## Docker 沙箱 PoC
 
-在 Linux 或 WSL 2 中使用 Docker CLI 和本地 Docker Engine。Docker 须支持 cgroup v2 的 CPU、内存、swap 和 PID 限额，并启用默认 seccomp。用 `docker -H unix:///var/run/docker.sock info` 确认可访问本地服务后，从 `backend/` 运行以下命令。补丁重演测试需要 Git。
+在 Linux 或 WSL 2 中使用 Docker CLI 和本地 Docker Engine。Docker 须支持 cgroup v2 的 CPU、内存、swap 和 PID 限额，并启用默认 seccomp。补丁重演测试需要 Git。
+
+WSL 2 使用 Docker Desktop 时，守护进程的数据盘与工作发行版的磁盘分开检查。默认数据根目录 `/var/lib/docker` 对应的可用空间可用 `wsl.exe --distribution docker-desktop --cd / --exec stat -f -c '%a %S' /mnt/docker-desktop-disk/data/docker` 核对（可用块数乘以块大小）。若 WSL 互操作不可用、数据盘布局不匹配或空间不足，预检会拒绝启动实验。原生 Linux 直接检查引擎报告的数据根目录。
+
+用 `docker -H unix:///var/run/docker.sock info` 确认可访问本地服务后，从 `backend/` 运行以下命令。
 
 ```sh
 uv run --locked python -m reproagent.infrastructure.sandbox.poc --pull

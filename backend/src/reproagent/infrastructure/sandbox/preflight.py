@@ -1,8 +1,10 @@
 """Check local Linux/Docker prerequisites before provisioning an experiment."""
 
+import asyncio
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 
 from reproagent.domain.enums import VerificationVerdict
@@ -14,6 +16,24 @@ from .docker_client import DockerClient
 
 class EnvironmentUnsupported(SandboxError):
     verdict = VerificationVerdict.ENVIRONMENT_UNSUPPORTED
+
+
+def _docker_free_bytes(root: Path, operating_system: str) -> int:
+    # Docker Desktop's daemon and the WSL client have different mount namespaces.
+    # Even an existing /var/lib/docker in the client may belong to a different engine.
+    if not (operating_system == "Docker Desktop" and os.getenv("WSL_DISTRO_NAME")):
+        return shutil.disk_usage(root).free
+    if root != Path("/var/lib/docker"):
+        raise EnvironmentUnsupported("Unknown Docker Desktop data root.")
+    result = subprocess.run(
+        ["wsl.exe", "--distribution", "docker-desktop", "--cd", "/", "--exec",
+         "stat", "-f", "-c", "%a %S", "/mnt/docker-desktop-disk/data/docker"],
+        capture_output=True, check=True, timeout=10,
+    )
+    blocks, size = result.stdout.split()
+    if not blocks.isdigit() or not size.isdigit() or not int(size):
+        raise ValueError("Invalid Docker Desktop filesystem statistics.")
+    return int(blocks) * int(size)
 
 
 class HostPreflightChecker:
@@ -47,8 +67,9 @@ class HostPreflightChecker:
             raise EnvironmentUnsupported("Available memory is lower than the requested quota.")
         docker_root = Path(info["DockerRootDir"])
         try:
-            free = min(shutil.disk_usage(self.state_dir).free, shutil.disk_usage(docker_root).free)
-        except OSError as error:
+            docker_free = await asyncio.to_thread(_docker_free_bytes, docker_root, info.get("OperatingSystem", ""))
+            free = min(shutil.disk_usage(self.state_dir).free, docker_free)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
             raise EnvironmentUnsupported(
                 "Cannot measure free space in the sandbox state directory or Docker data root."
             ) from error
