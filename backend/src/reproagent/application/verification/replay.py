@@ -35,6 +35,17 @@ for name, expected in json.loads(sys.argv[1]).items():
 """
 
 
+def oracle_argv(script: str, phase: str) -> tuple[str, ...]:
+    # The Oracle may import NumPy and start another Python interpreter. Its OpenBLAS
+    # thread pools share the container's PID limit, so cap them throughout this process tree.
+    launch = (
+        "import os, sys\n"
+        "os.environ['OPENBLAS_NUM_THREADS'] = '1'\n"
+        "os.execv(sys.executable, [sys.executable, '-I', '-B', *sys.argv[1:]])"
+    )
+    return "python", "-I", "-B", "-c", launch, script, phase
+
+
 def result_signature(result):
     return {
         "verdict": result["verdict"],
@@ -190,7 +201,7 @@ def oracle_configuration(root, private, manifest, plan):
 
 def run_oracle(execute, script, digests, phase, assertion_ids, remaining):
     execute(PYTHON, "-I", "-B", "-c", VERIFY_MOUNT, digests, timeout=remaining())
-    result = execute("python", "-I", "-B", f"/oracle/{script}", phase, timeout=remaining(), check=False)
+    result = execute(*oracle_argv(f"/oracle/{script}", phase), timeout=remaining(), check=False)
     execute(PYTHON, "-I", "-B", "-c", VERIFY_MOUNT, digests, timeout=remaining())
     assertions = json.loads(result.stdout)["assertions"]
     if (

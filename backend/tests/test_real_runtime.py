@@ -73,7 +73,7 @@ class FixtureSandbox(FakeSandbox):
         return _PATCH.encode()
 
     async def exec_cmd(self, sandbox_id, argv, *, timeout_ms, cwd=".", on_output=None):
-        if argv[:4] == ("python", "-I", "-B", "-c"):
+        if argv[:4] == ("python", "-I", "-B", "-c") and argv[-2] == "/oracle":
             return result(json.dumps(self.mounted[sandbox_id]).encode())
         files = self._workspace(sandbox_id)
         if files["sample.csv"] != _SAMPLE:

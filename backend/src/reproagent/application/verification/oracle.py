@@ -13,6 +13,7 @@ from reproagent.domain.models import (
 from reproagent.domain.ports import ArtifactIntegrityError, ArtifactStore, SandboxProvider
 
 from .evidence import Deadline, publish_command
+from .replay import oracle_argv
 
 
 ORACLE_ROOT = "/oracle"
@@ -160,7 +161,7 @@ class OracleFreezer:
         deadline: Deadline, evidence: list[ArtifactRef],
     ) -> tuple[AssertionResult, ...]:
         await self.check_mount(sandbox_id, frozen, deadline)
-        argv = ("python", "-I", "-B", f"{ORACLE_ROOT}/{frozen.script}", phase)
+        argv = oracle_argv(f"{ORACLE_ROOT}/{frozen.script}", phase)
         result = await self._sandbox.exec_cmd(sandbox_id, argv, timeout_ms=deadline.remaining_ms())
         log = await publish_command(self._artifacts, f"oracle.{phase}", argv, result)
         evidence.append(log)
