@@ -79,6 +79,36 @@ class ExecutionAgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("artifact_id=artifact-1", compact.text)
         self.assertEqual(self.published, [(output, "text/plain")])
 
+    async def test_repair_compacts_old_checks_and_preserves_frozen_objective_and_recent_failure(self):
+        self.mock_model.run.return_value = AgentTurn(json.dumps({"patch": PATCH}))
+        first = b"first assertion failed " + b"a" * 5000
+        second = b"second assertion failed " + b"b" * 5000
+        self.sandbox.exec_cmd.side_effect = [
+            CommandResult(exit_code=1, elapsed_ms=1, stdout=first, stderr=b""),
+            CommandResult(exit_code=2, elapsed_ms=1, stdout=second, stderr=b""),
+            CommandResult(exit_code=0, elapsed_ms=1, stdout=b"ok", stderr=b""),
+        ]
+        agent = ExecutionAgent(self.mock_model, self.sandbox, self.store, checks=(("python", "check.py"),))
+        package = make_package(budget=self.package.budget.model_copy(update={"max_iterations": 3}))
+        outcome = await agent.run_attempt(self.ctx, package, self.attempt)
+        self.assertIsNone(outcome.blocker)
+        self.assertEqual(outcome.attempt.status, RunStatus.FINISHED)
+        prompts = [json.loads(call.args[0].split("\n", 1)[1]) for call in self.mock_model.run.await_args_list]
+        initial, retry, compacted = prompts
+        self.assertEqual(initial["approved_objective"], compacted["approved_objective"])
+        self.assertEqual(compacted["approved_objective"]["acceptance_assertions"], ["large ID is unchanged"])
+        self.assertEqual(compacted["approved_objective"]["regression_assertions"], ["null remains null"])
+        self.assertEqual(compacted["writable_paths"], ["src"])
+        self.assertEqual(compacted["repair_round"], 3)
+        self.assertIn(first.decode(), retry["untrusted_recent_check_output"])
+        self.assertIn(second.decode(), compacted["untrusted_recent_check_output"])
+        self.assertEqual(compacted["untrusted_prior_check_output"], "")
+        self.assertNotIn(first.decode(), json.dumps(compacted))
+        ref, = outcome.attempt.artifacts
+        self.assertEqual(compacted["attempt_artifacts"], [ref.model_dump(mode="json")])
+        self.assertIn(first, self.published[0][0])
+        self.assertEqual(sha256(self.published[0][0]).hexdigest(), ref.sha256)
+
     async def test_streamed_command_output_is_published_before_preview_truncation(self):
         self.mock_model.run.return_value = AgentTurn(json.dumps({"patch": PATCH}))
         full_log = b"head" + b"x" * 10_000 + b"tail"

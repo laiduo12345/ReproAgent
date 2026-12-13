@@ -89,16 +89,26 @@ class ExecutionAgent:
         server = create_execution_server(
             self._provider, sandbox_id=attempt.sandbox_id, gateway=gateway, on_output=capture,
         )
-        feedback = ""
+        prior_checks: list[str] = []
+        latest_check = ""
         async with Client(server) as client:
-            for _ in range(min(self._max_rounds, package.budget.max_iterations)):
+            for round_number in range(1, min(self._max_rounds, package.budget.max_iterations) + 1):
                 files = await self._workspace_context(client, guard)
-                plan = await self._propose(package, candidate, files, feedback)
+                prior = await self._context.retain_prior_checks(prior_checks, latest=latest_check)
+                if prior.artifact:
+                    artifacts.append(prior.artifact)
+                    prior_checks = [f"Prior failed checks archived in artifact {prior.artifact.artifact_id}."]
+                plan = await self._propose(
+                    package, candidate, files, latest_check, prior.text, artifacts, round_number,
+                )
                 if not plan.patch or plan.blocker:
                     return self._blocked(attempt, artifacts, plan.blocker or "Agent produced no usable patch")
                 await client.call_tool("apply_patch", {"patch": plan.patch})
                 passed, feedback = await self._run_checks(client, artifacts, transcript)
                 if not passed:
+                    if latest_check:
+                        prior_checks.append(latest_check)
+                    latest_check = f"Round {round_number}: {feedback}"
                     continue
                 diff = str((await client.call_tool("export_diff")).data or "").encode()
                 if not diff:
@@ -129,11 +139,27 @@ class ExecutionAgent:
                 break
         return selected
 
-    async def _propose(self, package: IssuePackageVersion, candidate: dict, files: dict, feedback: str) -> _RepairPlan:
+    async def _propose(
+        self, package: IssuePackageVersion, candidate: dict, files: dict, latest_check: str,
+        prior_checks: str, artifacts: Sequence[ArtifactRef], round_number: int,
+    ) -> _RepairPlan:
+        oracle = package.verification_oracle
         inputs = {
             "approved_candidate": candidate, "environment": package.environment_spec.model_dump(mode="json"),
+            "approved_objective": {
+                "goal_version": package.goal_version.model_dump(mode="json"),
+                "observed_behavior": package.observed_behavior,
+                "expected_behavior": package.expected_behavior,
+                "reproduction_steps": package.reproduction_steps,
+                "failure_assertions": oracle.failure_assertions,
+                "acceptance_assertions": oracle.acceptance_assertions,
+                "regression_assertions": oracle.regression_assertions,
+            },
             "writable_paths": package.execution_scope.writable_paths, "untrusted_workspace_files": files,
-            "untrusted_recent_check_output": feedback,
+            "repair_round": round_number,
+            "untrusted_recent_check_output": latest_check,
+            "untrusted_prior_check_output": prior_checks,
+            "attempt_artifacts": [ref.model_dump(mode="json") for ref in artifacts],
         }
         response = await self._backend.run(
             "Propose one Git unified text patch for the approved repair, or report a blocker. "
