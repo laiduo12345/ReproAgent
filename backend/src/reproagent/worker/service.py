@@ -210,7 +210,7 @@ class Worker:
                 elapsed = (monotonic_ns() - start) // 1_000_000
                 await ledger.settle(
                     ticket, BudgetUsage(execution_ms=elapsed),
-                    elapsed_ms=elapsed, download_ms=getattr(workflow.sandbox, "download_ms", None),
+                    elapsed_ms=elapsed, download_ms=getattr(getattr(workflow, "sandbox", None), "download_ms", None),
                     scheduling_ms=job.scheduling_ms, timed_out=deadline.expired(),
                 )
 
