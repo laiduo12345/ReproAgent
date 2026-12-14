@@ -48,7 +48,7 @@ export function taskDestinations() {
 }
 
 const root = "*/api/mock/settings";
-const modelPath = root + "/models/:role";
+const modelPath = "*/api/settings/models/:role";
 const conflict = () => HttpResponse.json({ detail: { message: "设置已更新，请重新读取后再提交。" } }, { status: 409 });
 const invalid = () => HttpResponse.json({ detail: { message: "配置无效，请核对参数。" } }, { status: 422 });
 const isRole = (role: unknown): role is Role => role === "research" || role === "execution";
@@ -65,6 +65,7 @@ async function updateModel(role: unknown, request: Request, test: boolean) {
   if (!isRole(role)) return invalid();
   const current = models[role];
   const input = await request.json() as ModelUpdate;
+  if ("api_key" in input) return invalid();
   if (input.expected_revision !== current.revision) return conflict();
   const { provider, endpoint, model, credential } = input;
   if (provider !== "codex" && provider !== "openai-compatible") return invalid();

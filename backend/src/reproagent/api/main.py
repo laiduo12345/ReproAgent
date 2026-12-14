@@ -14,6 +14,7 @@ from reproagent.domain.ports import ArtifactNotFound, RunnerError
 from reproagent.domain.state_machine import NotFound, TransitionError
 from reproagent.infrastructure.agent.outbound import OutboundDenied, OutboundPolicy, TaskModel
 from reproagent.infrastructure.agent.runtime import RuntimeConfigurationError, model_backend
+from reproagent.infrastructure.agent.settings import CredentialUnavailable, runtime_roles
 from reproagent.infrastructure.search.importer import PublicDiscussionImporter
 from reproagent.infrastructure.search.public import CommunityResearch
 from reproagent.infrastructure.storage import LocalArtifactStore
@@ -21,6 +22,7 @@ from reproagent.infrastructure.storage.database import migrate, resolve_database
 from reproagent.infrastructure.storage.quota import configure_capacity
 
 from .sandboxes import router as sandbox_router
+from .model_settings import ProbeTokens, router as model_router
 from .services import ApiServices
 from .tasks import router as task_router
 
@@ -69,32 +71,34 @@ def create_app(
     @asynccontextmanager
     async def lifespan(application: FastAPI):
         path = resolve_database_path(database if database is not None else getenv("REPROAGENT_DB_PATH"))
-        policy = None
-        chosen_clarify = clarify
-        if chosen_clarify is None:
-            mode = getenv("REPROAGENT_API_MODE", "real")
-            if mode == "real":
-                backend = model_backend("research")
-                policy = OutboundPolicy.configured(path)
-                artifacts = LocalArtifactStore(path)
+        mode = getenv("REPROAGENT_API_MODE", "real") if clarify is None else "stub"
+        if mode not in {"real", "stub"}:
+            raise RuntimeConfigurationError("REPROAGENT_API_MODE must be real or stub.")
 
-                async def clarify_task(context, messages, *, goal):
-                    model = TaskModel(backend, policy, context.task_id)
-                    agent = ResearchAgent(model, CommunityResearch(), artifacts)
-                    return await agent.clarify(context, messages, goal=goal)
+        def services():
+            if mode == "stub":
+                return ApiServices.build(path, importer=importer, clarify=clarify or clarify_offline)
+            roles = runtime_roles(path)
+            policy = OutboundPolicy.configured(path, roles)
 
-                chosen_clarify = clarify_task
-            elif mode == "stub":
-                chosen_clarify = clarify_offline
-            else:
-                raise RuntimeConfigurationError("REPROAGENT_API_MODE must be real or stub.")
+            async def clarify_task(context, messages, *, goal):
+                backend = model_backend("research", config=roles[0].resolved())
+                model = TaskModel(backend, policy, context.task_id)
+                agent = ResearchAgent(model, CommunityResearch(), LocalArtifactStore(path))
+                return await agent.clarify(context, messages, goal=goal)
+
+            return ApiServices.build(path, importer=importer or PublicDiscussionImporter(),
+                                     clarify=clarify_task, outbound=policy)
+
+        if mode == "real":
+            roles = runtime_roles(path)
+            model_backend("research", config=roles[0].resolved())
+            OutboundPolicy.configured(path, roles)
         migrate(path)
         capacity = sandbox_capacity if sandbox_capacity is not None else int(getenv("REPROAGENT_SANDBOX_CAPACITY", "1"))
         configure_capacity(path, capacity)
-        application.state.services = ApiServices.build(
-            path, importer=PublicDiscussionImporter() if policy and importer is None else importer,
-            clarify=chosen_clarify, outbound=policy,
-        )
+        application.state.services = services
+        application.state.probes = ProbeTokens()
         yield
 
     application = FastAPI(title="ReproAgent", lifespan=lifespan)
@@ -105,6 +109,14 @@ def create_app(
     application.get("/api/health")(health)
     application.include_router(task_router)
     application.include_router(sandbox_router)
+    application.include_router(model_router)
+
+    @application.exception_handler(CredentialUnavailable)
+    async def missing_credential(request, error):
+        return JSONResponse(status_code=503, content={
+            "detail": {"code": "credential_unavailable", "message": str(error)},
+        })
+
     return application
 
 

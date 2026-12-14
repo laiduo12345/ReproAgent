@@ -1,18 +1,13 @@
-import { withConsent, type AskConsent } from "./client";
+import { fetchOk, withConsent, type AskConsent } from "./client";
 import type { Schema } from "./contracts";
 import { mockResource } from "./resources";
 
 export type Role = "research" | "execution";
-export type ModelFields = {
-  provider: "codex" | "openai-compatible";
-  endpoint: string;
-  model: string;
-};
-export type ModelSettings = ModelFields & { revision: number; masked_key: string | null };
-export type ModelUpdate = ModelFields & {
-  expected_revision: number;
-  credential: "keep" | "replace" | "clear";
-};
+export type ModelSettings = Schema["ModelSettings"];
+export type ModelFields = Pick<ModelSettings, "provider" | "endpoint" | "model">;
+export type ModelUpdate = Schema["ModelUpdate"];
+export type ProbeResult = Schema["ModelDiagnostic"]["result"];
+// Diagnostics simulated by the offline examples.
 export type Diagnostic = "connected" | "auth_failed" | "login_expired" | "unreachable" | "model_not_found";
 export type Defaults = { revision: number; budget: Schema["BudgetLimits"] };
 
@@ -36,13 +31,17 @@ function json(body: unknown, scope?: string): RequestInit {
   };
 }
 
+async function modelRequest<T>(path: string, init: RequestInit): Promise<T> {
+  return (await fetchOk("/api/settings/models/" + path, { ...init, redirect: "error" })).json();
+}
+
 export const settings = {
   model: (role: Role, signal?: AbortSignal) =>
-    mockResource<ModelSettings>("settings/models/" + role, { signal }),
+    modelRequest<ModelSettings>(role, { signal }),
   saveModel: (role: Role, body: ModelUpdate) =>
-    mockResource<ModelSettings>("settings/models/" + role, json(body)),
+    modelRequest<ModelSettings>(role, json(body)),
   test: (role: Role, body: ModelUpdate, ask: AskConsent, signal: AbortSignal) =>
-    withConsent((scope) => mockResource<{ result: Diagnostic }>("settings/models/" + role + "/test", {
+    withConsent((scope) => modelRequest<Schema["ModelDiagnostic"]>(role + "/test", {
       ...json(body, scope), method: "POST", signal,
     }), ask, "已取消连接测试，未发送探测请求。"),
   defaults: (signal?: AbortSignal) => mockResource<Defaults>("settings/defaults", { signal }),

@@ -5,7 +5,7 @@ from http.client import HTTPException
 from typing import Literal
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 from .adapters import AgentBackendError, AgentTurn, JSON, reported_token_count
 
@@ -75,7 +75,10 @@ class OpenAICompatibleModel:
             headers["Authorization"] = f"Bearer {self._api_key}"
         request = Request(self._endpoint, json.dumps(payload).encode(), headers)
         try:
-            with build_opener(_NoRedirect()).open(request, timeout=self._timeout) as response:
+            # A loopback probe must never forward its bearer token through the host's HTTP proxy.
+            local = urlsplit(self._endpoint).hostname in {"localhost", "127.0.0.1", "::1"}
+            opener = build_opener(_NoRedirect(), ProxyHandler({}) if local else ProxyHandler())
+            with opener.open(request, timeout=self._timeout) as response:
                 body = json.load(response)
         except HTTPError as exc:
             try:

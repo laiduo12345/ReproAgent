@@ -68,8 +68,8 @@ def model_configuration(role: ModelRole | None = None) -> ModelConfiguration:
     return ModelConfiguration(kind, base_url, model, None, api_key)
 
 
-def model_backend(role: ModelRole | None = None) -> AgentBackendAdapter:
-    config = model_configuration(role)
+def model_backend(role: ModelRole | None = None, *, config: ModelConfiguration | None = None) -> AgentBackendAdapter:
+    config = config or model_configuration(role)
     if config.kind == "codex":
         executable = which(config.executable or "codex")
         if not executable:

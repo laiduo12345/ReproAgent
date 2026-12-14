@@ -17,7 +17,7 @@ vi.mock("./api/client", async (original) => ({
 const server = useMockServer();
 beforeEach(resetModels);
 const role = "research";
-const testUrl = "*/api/mock/settings/models/research/test";
+const testUrl = "*/api/settings/models/research/test";
 const form = async () => within(await screen.findByRole("group", { name: "研究模型" }));
 const change = (input: HTMLElement, value: string) => fireEvent.change(input, { target: { value } });
 
@@ -89,7 +89,7 @@ it.each([
 it("rejects test replay and a changed draft, without accepting a task's grant", async () => {
   const saved = await settings.model(role);
   const draft = { expected_revision: saved.revision, provider: "codex", endpoint: "", model: "demo", credential: "clear" };
-  const post = (scope?: string, model = "demo") => fetch("/api/mock/settings/models/research/test", {
+  const post = (scope?: string, model = "demo") => fetch("/api/settings/models/research/test", {
     method: "POST", headers: { "Content-Type": "application/json", ...(scope && { "X-ReproAgent-Consent": scope }) },
     body: JSON.stringify({ ...draft, model }),
   });

@@ -52,6 +52,10 @@ def _windows_codex_executable(executable: str) -> str:
     raise AgentBackendError("Could not find a native Codex executable on Windows; pass the path to codex.exe")
 
 
+class LoginRequired(AgentBackendError):
+    pass
+
+
 class CodexAppServerClient:
     """One ephemeral, read-only Codex thread per invocation over stdio."""
 
@@ -62,6 +66,7 @@ class CodexAppServerClient:
         model: str | None = None,
         cwd: str | None = None,
         timeout: float = 120,
+        check_login: bool = False,
         on_item: ItemHandler | None = None,
         on_approval: ApprovalHandler | None = None,
     ) -> None:
@@ -69,6 +74,7 @@ class CodexAppServerClient:
         self._model = model
         self._cwd = cwd
         self._timeout = timeout
+        self._check_login = check_login
         self._on_item = on_item
         self._on_approval = on_approval
 
@@ -117,6 +123,10 @@ class CodexAppServerClient:
             "clientInfo": {"name": "reproagent", "version": "0.1.0"},
         })
         await connection.send({"method": "initialized"})
+        if self._check_login:
+            account = await connection.request("account/read", {"refreshToken": False})
+            if account.get("requiresOpenaiAuth") and not account.get("account"):
+                raise LoginRequired("Codex CLI login required")
         settings: JSON = {
             "ephemeral": True,
             "sandbox": "read-only",

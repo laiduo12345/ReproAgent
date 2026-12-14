@@ -36,7 +36,8 @@ class ClaimedJob:
 
 class JobRepository:
     def __init__(
-        self, database: str | Path | None = None, *, outbound_scope: str | None = None,
+        self, database: str | Path | None = None, *,
+        outbound_scope: str | Callable[[sqlite3.Connection], str] | None = None,
         host_resources: Callable[[], HostResources] | None = None,
     ) -> None:
         self._scope = outbound_scope
@@ -47,24 +48,27 @@ class JobRepository:
         """Atomically reserve an execution slot or claim eligible non-sandbox work."""
 
         with closing(connect(self._database)) as db:
+            scope = self._scope(db) if callable(self._scope) else self._scope
             limits = None
             if self._host_resources is not None and db.execute("""
                 SELECT 1 FROM jobs j LEFT JOIN settings s ON s.key = 'outbound:' || j.task_id
                  WHERE j.status = 'QUEUED' AND j.kind = 'execute' AND j.cancel_requested_at IS NULL
                    AND json_extract(s.value_json, '$.scope') IS ? LIMIT 1
-            """, (self._scope,)).fetchone():
+            """, (scope,)).fetchone():
                 # Skip slow daemon probes while the pool is full. This read is
                 # advisory only. The claim below rechecks under the write lock.
                 used, capacity = db.execute(USAGE, {"now": time_ns() // 1_000_000}).fetchone()
                 if used < capacity:
                     limits = self._host_resources()
             db.execute("BEGIN IMMEDIATE")
+            if callable(self._scope) and self._scope(db) != scope:
+                return None
             now = time_ns() // 1_000_000
             used, capacity = db.execute(USAGE, {"now": now}).fetchone()
             admit = used < capacity
             if admit and self._host_resources is not None:
                 # A job enqueued during the probe waits for the next measured poll.
-                admit = limits is not None and fits_host(db, self._scope, limits, now, idle=not used)
+                admit = limits is not None and fits_host(db, scope, limits, now, idle=not used)
             row = db.execute(
                 """
                 UPDATE jobs
@@ -79,7 +83,7 @@ class JobRepository:
                  )
                 RETURNING job_id, task_id, run_id, kind, payload_json, worker_id, created_at
                 """,
-                (worker_id, now + lease_ms, now, self._scope, admit),
+                (worker_id, now + lease_ms, now, scope, admit),
             ).fetchone()
             if row is None:
                 return None

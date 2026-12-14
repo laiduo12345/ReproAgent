@@ -12,7 +12,8 @@ from reproagent.application.workspace_inputs import workspace_inputs
 from reproagent.application.verification.packager import ReproductionPackager
 from reproagent.application.verification.report import ReportBuilder
 from reproagent.application.verification.runner import IndependentVerifier
-from reproagent.infrastructure.agent.outbound import OutboundPolicy, TaskModel, TaskSearch
+from reproagent.infrastructure.agent.outbound import OutboundPolicy, TaskModel, TaskSearch, check_task_scope
+from reproagent.infrastructure.agent.settings import read_role, runtime_roles
 from reproagent.infrastructure.agent.runtime import RuntimeConfigurationError, model_backend
 from reproagent.infrastructure.sandbox.preflight import host_resources
 from reproagent.infrastructure.sandbox.provider import DockerSandboxProvider, SandboxOwner
@@ -26,9 +27,19 @@ from .workflow import Workflow
 
 
 def real_worker(database: Path) -> Worker:
-    research_backend = model_backend("research")
-    execution_backend = model_backend("execution")
-    policy = OutboundPolicy.configured(database)
+    def clients():
+        roles = runtime_roles(database)
+        return (
+            model_backend("research", config=roles[0].resolved()),
+            model_backend("execution", config=roles[1].resolved()),
+            OutboundPolicy.configured(database, roles),
+        )
+
+    def current_scope(db):
+        roles = read_role(db, "research"), read_role(db, "execution")
+        return OutboundPolicy.configured(database, roles).scope
+
+    clients()  # Fail fast at startup, then refresh for each job.
     if sys.platform != "linux":
         raise RuntimeConfigurationError("Real sandbox execution requires Linux or WSL 2.")
     docker = shutil.which("docker")
@@ -46,6 +57,8 @@ def real_worker(database: Path) -> Worker:
 
     @asynccontextmanager
     async def workflow_for_job(job):
+        research_backend, execution_backend, policy = clients()
+        check_task_scope(database, job.task_id, policy.scope)
         inputs = workspace_inputs(tasks.list_messages(job.task_id)) if job.kind == "research" else ()
         search = TaskSearch(CommunityResearch(), policy, job.task_id)
         owner = SandboxOwner(
@@ -64,5 +77,5 @@ def real_worker(database: Path) -> Worker:
                 packager=ReproductionPackager(artifacts, wheelhouse=sandbox.frozen_wheelhouse),
             )
 
-    jobs = JobRepository(database, outbound_scope=policy.scope, host_resources=host_resources)
+    jobs = JobRepository(database, outbound_scope=current_scope, host_resources=host_resources)
     return Worker(jobs, tasks, EventRepository(database), workflow_for_job)

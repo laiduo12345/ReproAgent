@@ -14,7 +14,15 @@ from reproagent.infrastructure.search.public import CommunityResearch
 from reproagent.infrastructure.storage.database import connect
 
 from .adapters import AgentBackendAdapter, AgentBackendError, AgentTurn
-from .runtime import MODEL_ROLES, RuntimeConfigurationError, model_configuration
+from .runtime import RuntimeConfigurationError
+from .settings import RoleSettings, runtime_roles
+
+
+# Fence stale in-flight clients, including a credential-only rotation.
+_CURRENT = """
+    COALESCE((SELECT json_extract(value_json, '$.revision') FROM settings WHERE key='model:research'), 1) = ?
+    AND COALESCE((SELECT json_extract(value_json, '$.revision') FROM settings WHERE key='model:execution'), 1) = ?
+"""
 
 
 def check_task_scope(database: Path, task_id: str, expected: str | None) -> None:
@@ -36,9 +44,10 @@ class OutboundPolicy:
     scope: str
     notice: str
     limit: int
+    revisions: tuple[int, int] = (1, 1)
 
     @classmethod
-    def configured(cls, database: Path) -> "OutboundPolicy":
+    def configured(cls, database: Path, roles: tuple[RoleSettings, RoleSettings] | None = None) -> "OutboundPolicy":
         # Called after model_backend() has validated the adapter configuration.
         try:
             limit = int(getenv("REPROAGENT_REQUEST_LIMIT", ""))
@@ -51,7 +60,8 @@ class OutboundPolicy:
         model = getenv("REPROAGENT_MODEL", "").strip()
         executable = getenv("REPROAGENT_CODEX_EXECUTABLE")
         legacy_scope = (kind, "", model, executable or None) if kind == "codex" else (kind, base, model, None)
-        research, execution = (model_configuration(role) for role in MODEL_ROLES)
+        roles = roles or runtime_roles(database)
+        research, execution = (role.config for role in roles)
         if research.public_scope == execution.public_scope == legacy_scope:
             destination = research.destination
             model_scope = [kind, base, model, executable]
@@ -70,9 +80,11 @@ class OutboundPolicy:
             "该额度仅统计请求次数。是否允许本任务按以上范围发送数据？"
         )
         scope = canonical_json_sha256([notice, *model_scope])
-        return cls(database, scope, notice, limit)
+        return cls(database, scope, notice, limit, (roles[0].revision, roles[1].revision))
 
     def grant(self, db: Connection, task_id: str) -> None:
+        if not db.execute("SELECT 1 WHERE " + _CURRENT, self.revisions).fetchone():
+            raise OutboundDenied("模型配置已变化，请重新确认。")
         now = time_ns() // 1_000_000
         record = {"scope": self.scope, "notice": self.notice, "at": now, "limit": self.limit, "used": 0}
         db.execute("INSERT INTO settings (key, value_json, updated_at) VALUES (?, ?, ?)",
@@ -90,7 +102,8 @@ class OutboundPolicy:
                        updated_at = ?
                  WHERE key = ? AND json_extract(value_json, '$.scope') = ?
                    AND json_extract(value_json, '$.used') + ? <= json_extract(value_json, '$.limit')
-            """, (count, time_ns() // 1_000_000, "outbound:" + task_id, self.scope, required))
+                   AND """ + _CURRENT, (count, time_ns() // 1_000_000, "outbound:" + task_id, self.scope,
+                                        required, *self.revisions))
             if not updated.rowcount:
                 raise OutboundDenied("外发授权不匹配或本任务的请求额度不足，已停止本次调用。")
 

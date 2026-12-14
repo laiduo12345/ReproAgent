@@ -59,7 +59,7 @@ router = APIRouter(prefix="/api", tags=["Task lifecycle"])
 
 
 def _services(request: Request) -> ApiServices:
-    return request.app.state.services
+    return request.app.state.services()
 
 
 Services = Annotated[ApiServices, Depends(_services)]
