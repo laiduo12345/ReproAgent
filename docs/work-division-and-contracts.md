@@ -117,7 +117,9 @@ flowchart LR
 | `sandboxes` | `task_id` 标记归属，已关联时记录 `run_id`、`job_id`、`lease_owner`，容器创建后记录 `provider_ref`。Worker 记录 `step_expires_at` 和 `ttl_expires_at`。配额 `quota` 为 JSON 对象，包含 `cpu_millicores`、`memory_bytes` 和 `pids`。API 同时写入 `requested_action`（`stop` 或 `release`）和 `action_requested_at`。 |
 | `sandbox_cleanups` | 记录任务、运行、作业、沙箱、原因、结果、请求及处置时间、TTL 和配额。关联运行时在同一事务追加系统日志。排队撤销且没有沙箱时记录 `queue_withdrawal / no_container`。 |
 
-根据[第 5 版迁移](../backend/src/reproagent/infrastructure/storage/migrations/0005_sandbox_supervision.sql)，Supervisor 和 Provider 先持久化 `cleanup_reason`，在事务外核验 Docker 身份和物理状态，再提交处置结果并清除对应请求。失败保留待办并记录 `retry`。默认 `destroy_on_stop` 在手动停止或取消时确认负载停止并销毁容器。显式 `retain_until_ttl` 可保留已停止的容器，确认标记为 `STOPPED` 且 `retained_at` 非空。释放、TTL 到期、失联和命令超时强制销毁。确认容器消失后写入 `DESTROYED`。编排器根据物理确认结果完成任务取消和断点恢复。
+[第 6 版迁移](../backend/src/reproagent/infrastructure/storage/migrations/0006_cleanup_claims.sql)为 v4、v5 升级的未销毁沙箱按任务、作业和运行匹配 `RUNNING` 作业，补齐缺失的 `lease_owner`。无法匹配的作业关联记录按失联或孤儿处理，未绑定作业的手动沙箱沿用取消、手动操作和 TTL 规则。
+
+Supervisor 和 Provider 在写事务中领取清理，记录 `cleanup_reason`、`cleanup_token` 与 `cleanup_expires_at`，在事务外核验 Docker 身份和物理状态。清理租约为 4 秒，每 2 秒续期，过期可接管，只有当前令牌能提交结果。失败保留待办并记录 `retry`。默认 `destroy_on_stop` 在手动停止或取消时确认负载停止并销毁容器。显式 `retain_until_ttl` 可保留已停止的容器，确认标记为 `STOPPED` 且 `retained_at` 非空。释放、TTL 到期、失联和命令超时强制销毁。确认容器消失后写入 `DESTROYED`。编排器根据物理确认结果完成任务取消和断点恢复。
 
 ### 契约 E：全局共享领域契约（全体，Part 2 维护）
 

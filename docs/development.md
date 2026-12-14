@@ -180,7 +180,9 @@ REPROAGENT_DOCKER_TESTS=1 uv run --locked python -m unittest discover -s tests -
 uv run --locked python -m reproagent.supervisor
 ```
 
-进程每轮扫描后等待 0.5 秒，失败时保留请求并在 1 秒后重试。收到 Ctrl+C 或 SIGTERM 后完成当前轮再退出。加 `--once` 可只扫描一轮，有处置失败时返回非零退出码。Worker 默认租约 9 秒，每 2 秒续租一次。命令截止时间独立记录，即使心跳持续续租也会回收超时容器。
+进程每 0.5 秒扫描待办，清理操作独立执行。同一沙箱同时只有一个清理持有者，四个并发名额中为失联、超时及孤儿容器预留一个。清理失败后保留请求，后续扫描重试。收到 Ctrl+C 或 SIGTERM 后等待已派发的清理完成。加 `--once` 可只扫描一轮，有处置失败时返回非零退出码。Worker 默认租约 9 秒，每 2 秒续租一次。命令截止时间独立记录，即使心跳持续续租也会回收超时容器。
+
+取消发生在 Docker 创建过程中时，首次查无容器会记录 `awaiting_create`，并在 30 秒创建窗口内按名称复查。超过窗口后仍会按标签和名称核对没有容器 ID 的销毁记录。迟到的容器必须匹配本库的沙箱记录并通过不可变 ID 和标签校验，才会被回收。
 
 手动停止、释放和取消使用[契约 D](work-division-and-contracts.md#契约-d执行调度验证与带外守护part-2--part-4)中的控制字段。可查询 `sandbox_cleanups` 的 `reason`、`outcome`、`recorded_at` 和归属字段排查回收过程。已关联运行的操作会追加 `log` 系统事件。遇到 `retry`，检查 Docker Engine 是否可用以及容器 ID 和归属标签是否匹配。
 

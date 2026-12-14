@@ -11,6 +11,14 @@ from .database import connect
 from .events import EventRepository
 
 
+CLAIM_MS = 4_000
+URGENT = {"lease_expired", "lease_lost", "step_timeout", "ttl_expired", "orphaned"}
+
+
+class CleanupBusy(Exception):
+    """Another process currently owns the Docker operation."""
+
+
 _SANDBOXES = """
     SELECT s.*, t.status AS task_status, j.status AS job_status, j.worker_id,
            j.lease_expires_at, j.cancel_requested_at
@@ -39,6 +47,7 @@ class Cleanup:
     retain: bool
     action: str | None
     requested_at: int | None
+    token: str
 
 
 def _reason(row: sqlite3.Row, now: int) -> str | None:
@@ -48,7 +57,7 @@ def _reason(row: sqlite3.Row, now: int) -> str | None:
         return "step_timeout"
     if row["lease_expires_at"] is not None and row["lease_expires_at"] <= now:
         return "lease_expired"
-    if row["job_status"] == "RUNNING" and row["lease_owner"] not in (None, row["worker_id"]):
+    if row["job_status"] == "RUNNING" and row["lease_owner"] != row["worker_id"]:
         return "lease_lost"
     if row["ttl_expires_at"] <= now or row["status"] == "EXPIRED":
         return "ttl_expired"
@@ -102,6 +111,9 @@ class SandboxControl:
             )
 
     def due(self) -> list[str]:
+        return [sandbox_id for sandbox_id, _ in self.pending()]
+
+    def pending(self) -> list[tuple[str, bool]]:
         with closing(connect(self.database)) as db:
             db.row_factory = sqlite3.Row
             if db.execute(_WITHDRAWALS + " LIMIT 1").fetchone():
@@ -110,8 +122,27 @@ class SandboxControl:
                     self._audit(db, row, "queue_withdrawal", "no_container", now_ms())
                 db.execute("COMMIT")
             now = now_ms()
-            rows = db.execute(_SANDBOXES + " WHERE s.status <> 'DESTROYED' OR s.requested_action IS NOT NULL")
-            return [row["sandbox_id"] for row in rows if _reason(row, now)]
+            rows = db.execute(_SANDBOXES + """
+                WHERE (s.status <> 'DESTROYED' OR s.requested_action IS NOT NULL)
+                  AND (s.cleanup_expires_at IS NULL OR s.cleanup_expires_at <= ?)
+                ORDER BY s.updated_at
+            """, (now,))
+            return [(row["sandbox_id"], reason in URGENT) for row in rows if (reason := _reason(row, now))]
+
+    def unconfirmed(self) -> set[str]:
+        with closing(connect(self.database)) as db:
+            return {sid for sid, in db.execute(
+                "SELECT sandbox_id FROM sandboxes WHERE status = 'DESTROYED' AND provider_ref IS NULL"
+            )}
+
+    def rediscover(self, sandbox_id: str, container_id: str) -> None:
+        # A late Docker create can outlive even the CLI's timeout. Pin its ID
+        # before re-enqueuing so the ordinary identity checks still apply.
+        with closing(connect(self.database)) as db:
+            db.execute("""
+                UPDATE sandboxes SET provider_ref = ?, status = 'CREATING', cleanup_reason = 'orphaned'
+                 WHERE sandbox_id = ? AND provider_ref IS NULL AND status = 'DESTROYED' AND cleanup_token IS NULL
+            """, (container_id, sandbox_id))
 
     def claim(self, sandbox_id: str, *, owner_release: bool = False) -> Cleanup | None:
         # Persist the decision before talking to Docker. A restarted process resumes incomplete work.
@@ -121,7 +152,12 @@ class SandboxControl:
             row = db.execute(_SANDBOXES + " WHERE s.sandbox_id = ?", (sandbox_id,)).fetchone()
             if row is None:
                 return None
-            reason = _reason(row, now_ms())
+            now = now_ms()
+            if row["cleanup_expires_at"] is not None and row["cleanup_expires_at"] > now:
+                if owner_release:
+                    raise CleanupBusy
+                return None
+            reason = _reason(row, now)
             if reason is None and owner_release and row["retained_at"] is None:
                 if row["status"] != "DESTROYED" or row["provider_ref"] is None:
                     reason = "owner_release"
@@ -131,32 +167,53 @@ class SandboxControl:
                 reason in ("stop", "cancel") and row["retention_policy"] == "retain_until_ttl"
                 and row["requested_action"] != "release" and row["status"] != "DESTROYED"
             )
-            db.execute("UPDATE sandboxes SET cleanup_reason = ? WHERE sandbox_id = ?", (reason, sandbox_id))
+            token = uuid4().hex
+            db.execute("""
+                UPDATE sandboxes SET cleanup_reason = ?, cleanup_token = ?, cleanup_expires_at = ?
+                 WHERE sandbox_id = ?
+            """, (reason, token, now + CLAIM_MS, sandbox_id))
             db.execute("COMMIT")
             return Cleanup(
-                sandbox_id, row["provider_ref"], reason, retain, row["requested_action"], row["action_requested_at"],
+                sandbox_id, row["provider_ref"], reason, retain, row["requested_action"], row["action_requested_at"], token,
             )
+
+    def renew(self, work: Cleanup) -> bool:
+        with closing(connect(self.database)) as db:
+            return db.execute("""
+                UPDATE sandboxes SET cleanup_expires_at = ? WHERE sandbox_id = ? AND cleanup_token = ?
+            """, (now_ms() + CLAIM_MS, work.sandbox_id, work.token)).rowcount == 1
 
     def complete(self, work: Cleanup, outcome: str) -> None:
         with closing(connect(self.database)) as db:
             db.row_factory = sqlite3.Row
             db.execute("BEGIN IMMEDIATE")
             row = db.execute(_SANDBOXES + " WHERE s.sandbox_id = ?", (work.sandbox_id,)).fetchone()
-            if row is None or row["cleanup_reason"] != work.reason or row["provider_ref"] != work.provider_ref:
+            if row is None or row["cleanup_token"] != work.token:
                 return
             now = now_ms()
-            if outcome == "retry":
+            db.execute("""
+                UPDATE sandboxes SET cleanup_token = NULL, cleanup_expires_at = NULL, updated_at = ?
+                 WHERE sandbox_id = ?
+            """, (now, work.sandbox_id))
+            if (outcome == "absent" and row["status"] == "CREATING" and work.provider_ref is None
+                    and now < row["created_at"] + 30_000):
+                # Docker create may not have returned yet. Keep scanning by name
+                # for its entire CLI timeout, even when the Worker has died.
+                outcome = "awaiting_create"
+            if outcome in ("retry", "awaiting_create"):
                 last = db.execute(
                     "SELECT reason, outcome FROM sandbox_cleanups WHERE sandbox_id = ? ORDER BY seq DESC LIMIT 1",
                     (work.sandbox_id,),
                 ).fetchone()
                 if last and tuple(last) == (work.reason, outcome):
+                    db.execute("COMMIT")
                     return
             else:
                 retained = outcome == "retained"
                 if retained and _reason(row, now) in ("lease_expired", "lease_lost", "step_timeout", "ttl_expired"):
                     # The next scan must forcibly remove the stopped container, even if the worker vanished
                     # while a manual stop was in flight. Preserve its deadlines until that scan.
+                    db.execute("COMMIT")
                     return
                 # Do not acknowledge a newer action submitted while the engine was busy.
                 same_request = (

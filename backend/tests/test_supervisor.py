@@ -127,6 +127,48 @@ class ControlTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls[1].args, ("rm", "--force", "--volumes", CONTAINER))
         self.assertEqual(self.records(), [("ttl_expired", "destroyed")])
 
+    async def test_expired_cleanup_can_be_taken_over_without_stale_completion(self):
+        self.active()
+        first = self.service.control.claim("box", owner_release=True)
+        self.assertEqual(self.service.control.due(), [])
+        self.assertIsNone(self.service.control.claim("box"))
+        self.db.execute("UPDATE sandboxes SET cleanup_expires_at = 0")
+        second = self.service.control.claim("box")
+        self.assertFalse(self.service.control.renew(first))
+        self.service.control.complete(first, "destroyed")
+        self.assertEqual(self.records(), [])
+        self.service.control.complete(second, "absent")
+        self.assertEqual(self.records(), [("owner_release", "absent")])
+
+    async def test_removal_in_progress_is_rechecked_without_a_second_rm(self):
+        self.active()
+        self.db.execute("UPDATE sandboxes SET requested_action='release',action_requested_at=1")
+        self.docker.run.side_effect = [
+            ProcessResult(0, f"{CONTAINER} box running".encode(), b"", False),
+            ProcessResult(1, b"", b"removal is already in progress", False),
+            ProcessResult(0, f"{CONTAINER} box removing".encode(), b"", False),
+            ProcessResult(1, b"", b"No such container", False),
+        ]
+        self.assertTrue(await self.service.scan())
+        self.assertEqual(self.records(), [("release", "destroyed")])
+
+    async def test_late_create_after_cli_timeout_reopened_only_for_matching_label_and_name(self):
+        self.active()
+        self.db.execute("UPDATE sandboxes SET status='CREATING', provider_ref=NULL, ttl_expires_at=1")
+        absent = ProcessResult(1, b"", b"No such container", False)
+        self.docker.run.side_effect = [
+            absent, ProcessResult(0, f"{CONTAINER} other box".encode(), b"", False),
+            ProcessResult(0, f"{CONTAINER} reproagent-sandbox-box box".encode(), b"", False),
+            ProcessResult(0, f"{CONTAINER} box created".encode(), b"", False),
+            ProcessResult(0, b"", b"", False), absent,
+        ]
+        await self.service.scan()
+        await self.service.scan()
+        self.assertEqual(self.records(), [("ttl_expired", "absent")])
+        await self.service.scan()
+        self.assertEqual(self.records()[-1], ("ttl_expired", "destroyed"))
+        self.assertEqual(self.service.control.unconfirmed(), set())
+
     async def test_cancel_retains_only_after_confirmed_stop_then_lost_lease_forces_removal(self):
         self.active()
         self.db.execute("UPDATE jobs SET cancel_requested_at = 10")
@@ -177,12 +219,29 @@ class ControlTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.records(), [("stop", "retained"), ("release", "absent")])
 
 
-async def worker_process(database: Path, hang: bool):
+async def worker_process(database: Path, mode: str):
     """Use the normal Worker claim and heartbeat with a deterministic long-running command."""
     @asynccontextmanager
     async def workflow(job):
         owner = SandboxOwner(database, job.task_id, job.run_id, job.job_id, job.worker_id)
         async with DockerSandboxProvider(owner=owner, state_dir=database.parent) as provider:
+            hang = mode == "hang"
+            if mode == "create":
+                run = provider._docker.run
+
+                async def delay_create(*args, **kwargs):
+                    if args[0] != "create":
+                        return await run(*args, **kwargs)
+                    (database.parent / "creating").touch()
+                    while not (database.parent / "allow").exists():
+                        await asyncio.sleep(0.05)
+                    result = await run(*args, **kwargs)
+                    (database.parent / "created").write_bytes(result.stdout)
+                    await asyncio.sleep(60)
+                    return result
+
+                provider._docker.run = delay_create
+
             class LongStep:
                 async def execute(self, context, package):
                     sandbox = await provider.create(IMAGE, ExecutionScope(), ttl_ms=90_000)
@@ -279,6 +338,81 @@ class SupervisorDockerTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.to_thread(subprocess.run, [*self.command, "--once"], timeout=10, check=True)
         self.assertEqual(self.db.execute("SELECT count(*) FROM sandbox_cleanups").fetchone(), (4,))
 
+    async def test_owner_release_overlaps_supervisor_without_duplicate_removal(self):
+        owner = SandboxOwner(self.path, "task-1")
+        async with DockerSandboxProvider(owner=owner) as provider:
+            sid = await provider.create(IMAGE, ExecutionScope(), ttl_ms=60_000)
+            container, = self.db.execute("SELECT provider_ref FROM sandboxes").fetchone()
+            started, resume = asyncio.Event(), asyncio.Event()
+            run = provider._docker.run
+
+            async def hold_removal(*args, **kwargs):
+                if args[0] == "rm":
+                    started.set()
+                    await resume.wait()
+                return await run(*args, **kwargs)
+
+            provider._docker.run = hold_removal
+            release = asyncio.create_task(provider.destroy(sid))
+            try:
+                await asyncio.wait_for(started.wait(), 5)
+                self.assertTrue(await ResourceSupervisor(self.path, self.client).scan())
+                self.assertEqual(self.state(sid), "READY")
+            finally:
+                resume.set()
+                await release
+            await self.assert_removed(container)
+            self.assertEqual(self.db.execute("SELECT reason, outcome FROM sandbox_cleanups").fetchall(),
+                             [("owner_release", "destroyed")])
+
+    async def test_slow_manual_stop_does_not_delay_another_tasks_lease_expiry(self):
+        self.stop_process(self.service)
+        self.db.execute("INSERT INTO settings VALUES ('sandbox_capacity','2',0)")
+        self.tasks.create_task("slow", at=NOW)
+        self.db.execute("""
+            INSERT INTO jobs (task_id, job_id, operation_id, kind, created_at, updated_at)
+            VALUES ('task-1','job','op','execute',0,0)
+        """)
+        jobs = JobRepository(self.path)
+        job = jobs.claim("worker", lease_ms=60_000)
+        owner = SandboxOwner(self.path, job.task_id, None, job.job_id, job.worker_id)
+        async with (DockerSandboxProvider(owner=owner) as target,
+                    DockerSandboxProvider(owner=SandboxOwner(self.path, "slow")) as other):
+            sid = await target.create(IMAGE, ExecutionScope(), ttl_ms=60_000)
+            slow = await other.create(IMAGE, ExecutionScope(), ttl_ms=60_000)
+            await target.exec_cmd(sid, ("python", "-V"), timeout_ms=5000)
+            await other.exec_cmd(slow, ("python", "-V"), timeout_ms=5000)
+            ids = dict(self.db.execute("SELECT sandbox_id,provider_ref FROM sandboxes"))
+            real_run = self.client.run
+
+            async def delayed(*args, **kwargs):
+                if args[-1] == ids[slow]:
+                    await asyncio.sleep(1.45)
+                return await real_run(*args, **kwargs)
+
+            self.client.run = delayed
+            stop = asyncio.Event()
+            supervisor = ResourceSupervisor(self.path, self.client)
+            self.db.execute("UPDATE jobs SET lease_expires_at=?", (now_ms() + 9_000,))
+            start = time.monotonic()
+            serving = asyncio.create_task(supervisor.serve(stop))
+            try:
+                await asyncio.sleep(8)
+                self.db.execute("UPDATE sandboxes SET requested_action='stop',action_requested_at=? WHERE sandbox_id=?",
+                                (now_ms(), slow))
+                async with asyncio.timeout(7):
+                    while self.state(sid) != "DESTROYED":
+                        await asyncio.sleep(0.05)
+                elapsed = time.monotonic() - start
+                self.assertLess(elapsed, 15)
+                self.assertNotEqual(self.state(slow), "DESTROYED")
+                await self.assert_removed(ids[sid])
+                print(f"Interleaved Docker cleanup: expired job removed in {elapsed:.3f}s.", flush=True)
+            finally:
+                stop.set()
+                await serving
+            self.assertEqual(self.state(slow), "DESTROYED")
+
     async def test_default_cancellation_confirms_absence(self):
         async with DockerSandboxProvider(owner=SandboxOwner(self.path, "task-1")) as provider:
             sandbox = await provider.create(IMAGE, ExecutionScope(), ttl_ms=60_000)
@@ -290,7 +424,7 @@ class SupervisorDockerTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.db.execute("SELECT reason, outcome FROM sandbox_cleanups").fetchone(),
                              ("cancel", "destroyed"))
 
-    async def run_failure(self, mode):
+    def start_worker(self, mode):
         goal = make_goal()
         task = self.tasks.commit_transition("task-1", 0, goal, at=NOW).task
         orchestrator = TaskOrchestrator(self.tasks)
@@ -303,6 +437,25 @@ class SupervisorDockerTests(unittest.IsolatedAsyncioTestCase):
         orchestrator.confirm_plan(task.task_id, review(task, plan), ("a",))
         worker = subprocess.Popen([sys.executable, __file__, mode, str(self.path)], stdout=self.log, stderr=self.log)
         self.addCleanup(self.stop_process, worker)
+        return worker
+
+    async def test_cancel_before_create_then_kill_worker_before_container_id_is_recorded(self):
+        worker = self.start_worker("create")
+        await self.wait_for(lambda: (self.root / "creating").exists(), timeout=30)
+        self.db.execute("UPDATE tasks SET status='CANCELLING'")
+        await self.wait_for(lambda: self.db.execute(
+            "SELECT 1 FROM sandbox_cleanups WHERE outcome='awaiting_create'"
+        ).fetchone())
+        self.assertEqual(self.db.execute("SELECT status, provider_ref FROM sandboxes").fetchone(), ("CREATING", None))
+        (self.root / "allow").touch()
+        await self.wait_for(lambda: (self.root / "created").exists())
+        worker.kill()
+        self.assertEqual(worker.wait(timeout=5), -signal.SIGKILL)
+        await self.wait_for(lambda: self.db.execute("SELECT status FROM sandboxes").fetchone()[0] == "DESTROYED")
+        await self.assert_removed((self.root / "created").read_text().strip())
+
+    async def run_failure(self, mode):
+        worker = self.start_worker(mode)
 
         def running():
             self.assertIsNone(worker.poll(), (self.root / "supervisor.log").read_text())
@@ -339,4 +492,4 @@ class SupervisorDockerTests(unittest.IsolatedAsyncioTestCase):
 
 
 if __name__ == "__main__":
-    asyncio.run(worker_process(Path(sys.argv[2]), sys.argv[1] == "hang"))
+    asyncio.run(worker_process(Path(sys.argv[2]), sys.argv[1]))

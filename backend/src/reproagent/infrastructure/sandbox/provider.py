@@ -192,15 +192,17 @@ class DockerSandboxProvider:
         if owner is None:
             return
         with closing(connect(owner.database)) as database:
-            database.execute("BEGIN IMMEDIATE")
+            if creating:
+                database.execute("BEGIN IMMEDIATE")
             timestamp = now_ms()
             if creating:
                 # Serialize creation with cancellation and lease revocation so the orchestrator
                 # cannot observe an empty task and then receive a sandbox from a stale owner.
-                if owner.worker_id is not None and database.execute("""
+                if owner.job_id is not None and database.execute("""
                     SELECT 1 FROM jobs j JOIN tasks t USING (task_id)
                      WHERE j.task_id = ? AND j.job_id = ? AND j.worker_id = ? AND j.run_id IS ?
-                       AND j.status = 'RUNNING' AND j.lease_expires_at > ? AND j.cancel_requested_at IS NULL
+                       AND j.kind = 'execute' AND j.status = 'RUNNING' AND j.lease_expires_at > ?
+                       AND j.cancel_requested_at IS NULL
                        AND t.status NOT IN ('CANCELLING', 'CANCELLED')
                 """, (owner.task_id, owner.job_id, owner.worker_id, owner.run_id, timestamp)).fetchone() is None:
                     raise SandboxError("Sandbox creation requires the current active job lease.")
@@ -216,6 +218,7 @@ class DockerSandboxProvider:
                     (sandbox.id, owner.task_id, owner.run_id, owner.job_id, sandbox.status,
                      quota, sandbox.expires_at, timestamp, timestamp, owner.worker_id),
                 )
+                database.execute("COMMIT")
             else:
                 changed = database.execute(
                     """UPDATE sandboxes SET status = ?, provider_ref = ?, updated_at = ?
@@ -225,7 +228,6 @@ class DockerSandboxProvider:
                 ).rowcount
                 if not changed and sandbox.status not in TERMINAL:
                     raise SandboxError("The sandbox is already under supervisor control.")
-            database.execute("COMMIT")
 
     def _step_deadline(self, sandbox_id: str, timeout_ms: int | None) -> None:
         try:
