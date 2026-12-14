@@ -1,0 +1,87 @@
+import type { Schema, TaskEvent, TaskStatus } from "./api/contracts";
+
+export function isTerminal(status: TaskStatus) {
+  return status === "COMPLETED" || status === "CANCELLED" || status === "FAILED";
+}
+
+export function isCurrentEnd(event: TaskEvent, task: Schema["TaskDetail"]) {
+  return event.type === "task.status_changed" &&
+    isTerminal(event.payload.status) &&
+    event.payload.revision >= task.revision &&
+    (event.run_id == null || event.run_id === task.latest_run_id);
+}
+
+// Validate both network paths before advancing a cursor or rendering a payload.
+export function checkEvent(event: TaskEvent, taskId: string): TaskEvent {
+  if (
+    event?.task_id !== taskId || !event.event_id || typeof event.event_id !== "string" ||
+    !Number.isSafeInteger(event.seq) || event.seq < 1 ||
+    typeof event.timestamp !== "string" || !Number.isFinite(Date.parse(event.timestamp)) ||
+    !event.payload || typeof event.payload !== "object" ||
+    (event.run_id != null && typeof event.run_id !== "string")
+  ) throw new Error("无效的任务事件");
+
+  switch (event.type) {
+    case "research.progress":
+      if (event.run_id == null && typeof event.payload.summary === "string" &&
+          (event.payload.job_id === null || typeof event.payload.job_id === "string") &&
+          event.payload.stage === "research" &&
+          ["source", "degraded", "empty", "lookup_failed", "tool"].includes(event.payload.kind) &&
+          (event.payload.tool == null || ["search_public", "fetch_public", "read_artifact_slice", "unknown"].includes(event.payload.tool)) &&
+          (event.payload.outcome == null || ["completed", "denied", "failed"].includes(event.payload.outcome))) return event;
+      break;
+    case "research.outcome":
+      if (event.run_id == null && typeof event.payload.job_id === "string") return event;
+      break;
+    case "log":
+      if (event.run_id && typeof event.payload.message === "string") return event;
+      break;
+    case "execution.stage_changed":
+    case "report.ready":
+      if (event.run_id) return event;
+      break;
+    case "task.status_changed":
+      if (Number.isSafeInteger(event.payload.revision)) return event;
+      break;
+    case "goal.updated":
+    case "plan.updated":
+      if (event.payload.version && Number.isSafeInteger(event.payload.version.version)) return event;
+      break;
+    case "message.added":
+      if (typeof event.payload.message_id === "string") return event;
+  }
+  throw new Error("无效的任务事件内容");
+}
+
+// Keep a stable index for the lifetime of one task. History can arrive after a
+// newer live event. Sequence gaps across tasks never imply missing events.
+export class TaskEventBuffer {
+  private readonly seen = new Set<string>();
+  private pending: TaskEvent[] = [];
+  private rows: TaskEvent[] = [];
+
+  add(event: TaskEvent) {
+    if (this.seen.has(event.event_id)) return false;
+    this.seen.add(event.event_id);
+    this.pending.push(event);
+    return true;
+  }
+
+  flush() {
+    if (!this.pending.length) return this.rows;
+    const batch = this.pending.sort((a, b) => a.seq - b.seq);
+    this.pending = [];
+    if (!this.rows.length || this.rows.at(-1)!.seq < batch[0].seq) {
+      this.rows = this.rows.concat(batch);
+    } else {
+      const merged: TaskEvent[] = [];
+      let index = 0;
+      for (const row of this.rows) {
+        while (index < batch.length && batch[index].seq < row.seq) merged.push(batch[index++]);
+        merged.push(row);
+      }
+      this.rows = merged.concat(batch.slice(index));
+    }
+    return this.rows;
+  }
+}
