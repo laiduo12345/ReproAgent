@@ -212,6 +212,27 @@ class RealRuntimeTests(unittest.TestCase):
             self.assertEqual(response.status_code, 403)
             importer.assert_not_called()
 
+    def test_task_model_measures_backend_duration_after_authorization(self):
+        backend = AsyncMock()
+        policy = unittest.mock.Mock()
+        call = TaskModel(backend, policy, "task-1")
+        policy.reserve.side_effect = OutboundDenied("missing grant")
+        with patch("reproagent.infrastructure.agent.outbound.perf_counter_ns") as clock:
+            with self.assertRaises(OutboundDenied):
+                asyncio.run(call.run("test"))
+            clock.assert_not_called()
+        backend.run.assert_not_awaited()
+
+        policy.reserve.side_effect = None
+        backend.run.side_effect = [AgentTurn("result", total_tokens=23), AgentBackendError("failure", total_tokens=7)]
+        with patch("reproagent.infrastructure.agent.outbound.perf_counter_ns",
+                   side_effect=[1_000, 4_001_000, 5_000_000, 12_000_000]):
+            turn = asyncio.run(call.run("test"))
+            self.assertEqual((turn.total_tokens, turn.elapsed_ms), (23, 4))
+            with self.assertRaises(AgentBackendError) as failed:
+                asyncio.run(call.run("test"))
+            self.assertEqual((failed.exception.total_tokens, failed.exception.elapsed_ms), (7, 7))
+
     def test_budget_is_persistent_and_shared_with_search_and_retries(self):
         database = Path(self.enterContext(TemporaryDirectory())) / "tasks.sqlite3"
         model = AsyncMock()

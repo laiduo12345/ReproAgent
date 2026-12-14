@@ -10,7 +10,7 @@ from pathlib import Path
 from platform import machine
 from typing import Literal
 
-from .adapters import AgentBackendError, AgentTurn, JSON
+from .adapters import AgentBackendError, AgentTurn, JSON, reported_token_count
 
 ApprovalDecision = Literal["accept", "decline", "cancel"]
 ApprovalHandler = Callable[[str, JSON], Awaitable[ApprovalDecision]]
@@ -153,11 +153,21 @@ class CodexAppServerClient:
         params = message.get("params", {})
         if params.get("threadId") != connection.thread_id:
             return None
+        if method == "thread/tokenUsage/updated" and params.get("turnId") == connection.turn_id:
+            # Each call creates an ephemeral thread with exactly one turn. Cumulative
+            # totals also include earlier provider requests within that same turn.
+            usage = params.get("tokenUsage")
+            total = usage.get("total") if isinstance(usage, dict) else None
+            if isinstance(total, dict):
+                count = reported_token_count(total.get("totalTokens"))
+                if count is not None:
+                    connection.total_tokens = count
+            return None
         if method == "turn/completed" and params["turn"]["id"] == connection.turn_id:
             status = params["turn"]["status"]
             if status != "completed":
-                raise AgentBackendError(f"Codex turn ended with status {status}")
-            return AgentTurn("\n".join(final_messages or messages))
+                raise AgentBackendError(f"Codex turn ended with status {status}", total_tokens=connection.total_tokens)
+            return AgentTurn("\n".join(final_messages or messages), total_tokens=connection.total_tokens)
         if method.startswith("item/") and params.get("turnId") == connection.turn_id:
             if self._on_item:
                 self._on_item(method, params)
@@ -182,6 +192,7 @@ class _Connection:
         self._ids = count(1)
         self.thread_id: str | None = None
         self.turn_id: str | None = None
+        self.total_tokens: int | None = None
 
     async def send(self, message: JSON) -> None:
         self._writer.write(json.dumps(message).encode() + b"\n")

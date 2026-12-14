@@ -5,7 +5,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from .adapters import AgentBackendError, AgentTurn, JSON
+from .adapters import AgentBackendError, AgentTurn, JSON, reported_token_count
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -61,13 +61,15 @@ class OpenAICompatibleModel:
         except (ValueError, UnicodeError):
             raise AgentBackendError("Model endpoint returned invalid JSON") from None
 
+        usage = body.get("usage") if isinstance(body, dict) else None
+        count = reported_token_count(usage.get("total_tokens")) if isinstance(usage, dict) else None
         try:
             choice = body["choices"][0]
             message = choice["message"]
             text = message.get("content")
             tool_calls = message.get("tool_calls") or []
         except (AttributeError, IndexError, KeyError, TypeError):
-            raise AgentBackendError("Missing message in model response") from None
+            raise AgentBackendError("Missing message in model response", total_tokens=count) from None
 
         if (
             choice.get("finish_reason") in {"length", "content_filter"}
@@ -76,5 +78,5 @@ class OpenAICompatibleModel:
             or not all(isinstance(call, dict) for call in tool_calls)
             or (text is None and not tool_calls)
         ):
-            raise AgentBackendError("Model response did not contain a complete turn")
-        return AgentTurn(text, tuple(tool_calls))
+            raise AgentBackendError("Model response did not contain a complete turn", total_tokens=count)
+        return AgentTurn(text, tuple(tool_calls), total_tokens=count)
