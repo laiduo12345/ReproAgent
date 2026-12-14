@@ -1,11 +1,35 @@
 import asyncio
 import json
 from collections.abc import Sequence
+from http.client import HTTPException
+from typing import Literal
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from .adapters import AgentBackendError, AgentTurn, JSON
+
+
+ConnectionFailure = Literal["auth_failed", "unreachable", "model_not_found", "provider_error"]
+
+
+class ModelConnectionError(AgentBackendError):
+    def __init__(self, reason: ConnectionFailure, message: str) -> None:
+        super().__init__(message)
+        self.reason = reason
+
+
+def _http_failure(error: HTTPError) -> ConnectionFailure:
+    if error.code in {401, 403}:
+        return "auth_failed"
+    if error.code in {400, 404}:
+        try:
+            payload = json.loads(error.read(4096))
+            if payload["error"]["code"] == "model_not_found":
+                return "model_not_found"
+        except (KeyError, TypeError, ValueError, OSError, HTTPException):
+            pass
+    return "provider_error"
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -54,10 +78,13 @@ class OpenAICompatibleModel:
             with build_opener(_NoRedirect()).open(request, timeout=self._timeout) as response:
                 body = json.load(response)
         except HTTPError as exc:
-            exc.close()
-            raise AgentBackendError(f"Model endpoint returned HTTP {exc.code}") from None
-        except (URLError, OSError):
-            raise AgentBackendError("Model endpoint connection failed") from None
+            try:
+                reason = _http_failure(exc)
+            finally:
+                exc.close()
+            raise ModelConnectionError(reason, f"Model endpoint returned HTTP {exc.code}") from None
+        except (URLError, OSError, HTTPException):
+            raise ModelConnectionError("unreachable", "Model endpoint connection failed") from None
         except (ValueError, UnicodeError):
             raise AgentBackendError("Model endpoint returned invalid JSON") from None
 

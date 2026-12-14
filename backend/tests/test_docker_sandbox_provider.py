@@ -256,6 +256,31 @@ class DockerSandboxTests(unittest.IsolatedAsyncioTestCase):
         for event in audit:
             print(f"  {event.payload['message']}")
 
+    async def test_role_model_keys_are_absent_from_docker_environment(self):
+        keys = {
+            "REPROAGENT_MODEL_API_KEY": "docker-shared-key-fixture",
+            "REPROAGENT_RESEARCH_MODEL_API_KEY": "docker-research-key-fixture",
+            "REPROAGENT_EXECUTION_MODEL_API_KEY": "docker-execution-key-fixture",
+        }
+        with patch.dict(os.environ, keys):
+            sandbox = await self.provider.create(ENVIRONMENT, SCOPE, ttl_ms=60_000)
+            container_id = self.stored_state(sandbox)[1]
+            inspected = await self.provider._docker.run(
+                "container", "inspect", "--format", "{{json .Config.Env}}", container_id,
+            )
+            entries = json.loads(inspected.stdout)
+            self.assertFalse(any(entry.split("=", 1)[0] in keys for entry in entries))
+            self.assertFalse(any(value in entry for value in keys.values() for entry in entries))
+
+            evidence = await self.run_python(sandbox, f"""
+import os
+names = {tuple(keys)!r}
+print(any(name in os.environ for name in names))
+""", timeout_ms=5_000)
+            self.assertEqual(evidence.exit_code, 0)
+            self.assertEqual(evidence.stdout.strip(), b"False")
+        print("Docker credential isolation: shared, Research and Execution model keys absent.")
+
     async def test_lifecycle_isolation_streaming_and_resources(self):
         real_run = self.provider._docker.run
 
