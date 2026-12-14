@@ -23,7 +23,8 @@ from fastmcp.exceptions import ToolError
 from reproagent.api.main import create_app
 from reproagent.application.agents.research import ResearchAgent
 from reproagent.application.clarification import clarify_offline
-from reproagent.domain.ports import RunnerError
+from reproagent.domain.models import GoalCardVersion, GoalFact, canonical_json_sha256
+from reproagent.domain.ports import ClarificationResult, FactUpdate, RunnerError
 from reproagent.infrastructure.agent.adapters import AgentTurn
 from reproagent.infrastructure.mcp.gateway import PolicyGuard, ToolGateway
 from reproagent.infrastructure.mcp.research import create_research_server
@@ -171,6 +172,113 @@ class TaskApiTests(unittest.TestCase):
         self.assertEqual(client.patch(path + "/goal", json={
             "expected_revision": client.get(path).json()["revision"], "expected_behavior": "new",
         }).status_code, 409)
+
+    def test_extended_goal_patch_preserves_evidence_order_and_unknowns(self):
+        async def clarify(context, messages, *, goal):
+            source = messages[-1].message_id
+            return ClarificationResult(fact_updates=tuple(
+                FactUpdate(field_path=field, fact=GoalFact(value=value, level="inferred", source_refs=(source,)))
+                for field, value in (
+                    ("goal", "CSV"), ("environment.python", "3.12"), ("reproduction_steps", "读取"),
+                    ("observed_behavior", "float64"), ("expected_behavior", "Int64"),
+                )
+            ))
+
+        client = self._app_client(clarify=clarify)
+        task, path = self._create(client, _PROMPT)
+        original = client.get(path + "/goal").json()
+        self.assertNotIn("independent_acceptance", original)
+        legacy = {k: v for k, v in original.items() if k not in {"created_at", "content_hash"}}
+        self.assertEqual(original["content_hash"], canonical_json_sha256(legacy))
+        budget = {**original["budget"], "max_tokens": 0, "max_cost_usd_micros": 0}
+        update = {
+            "expected_revision": task["revision"], "goal": "CSV", "research_mode": "specified",
+            "specified_solution": "  使用 dtype  ", "budget": budget,
+            "environment": [{"name": "python", "value": "3.12"}, {"name": "pandas", "value": None}],
+            "reproduction_steps": ["准备数据", "读取", "读取"], "constraints": [None, "禁止联网"],
+            "acceptance_criteria": ["保留空值", "输出 Int64"],
+        }
+        response = client.patch(path + "/goal", json=update)
+        self.assertEqual(response.status_code, 200, response.text)
+        edited = response.json()
+        self.assertEqual(edited, client.get(path + "/goal").json())
+        self.assertTrue(GoalCardVersion.model_validate(edited).has_valid_digest())
+        self.assertEqual(edited["version"], original["version"] + 1)
+        self.assertEqual(edited["budget"], budget)
+        self.assertEqual(edited["specified_solution"], "使用 dtype")
+        self.assertEqual(edited["goal"], original["goal"])
+        self.assertEqual(edited["environment"][0], original["environment"][0])
+        self.assertEqual(edited["environment"][1]["level"], "unknown")
+        self.assertEqual(edited["constraints"][0]["level"], "unknown")
+        self.assertEqual(edited["reproduction_steps"][1], original["reproduction_steps"][0])
+        message = client.get(path + "/messages").json()[-1]
+        self.assertIn("保留空值", message["text"])
+        for fact in [edited["reproduction_steps"][2], edited["constraints"][1], *edited["acceptance_criteria"]]:
+            self.assertEqual(fact["source_refs"], [message["message_id"]])
+            self.assertEqual(fact["level"], "confirmed")
+        self.assertEqual(client.patch(path + "/goal", json=update).status_code, 409)
+        changed = client.patch(path + "/goal", json={
+            "expected_revision": task["revision"] + 1, "expected_behavior": "新的预期",
+            "research_mode": "auto_discover", "constraints": [], "environment": [],
+        }).json()
+        self.assertIsNone(changed["specified_solution"])
+        self.assertEqual(changed["acceptance_criteria"], edited["acceptance_criteria"])
+        self.assertEqual(changed["constraints"], [])
+        self.assertEqual(changed["environment"], [])
+        self.assertEqual(changed["budget"], budget)
+        review = _goal_review(changed, client.get(path).json())
+        self.assertEqual(client.post(path + "/goal/confirm", json=review).status_code, 200)
+        self.assertEqual(client.patch(path + "/goal", json={
+            "expected_revision": client.get(path).json()["revision"], "budget": original["budget"],
+        }).status_code, 409)
+        self.assertEqual(client.get(path + "/goal").json(), changed)
+
+    def test_explicit_criteria_remain_independent_even_when_equal_to_the_initial_expectation(self):
+        client = self._app_client()
+        task, path = self._create(client)
+        first = client.patch(path + "/goal", json={
+            "expected_revision": task["revision"], "expected_behavior": "Int64",
+            "acceptance_criteria": ["Int64"], "observed_behavior": "float64",
+        }).json()
+        self.assertEqual(first["acceptance_criteria"], [first["expected_behavior"]])
+        self.assertEqual(client.post(path + "/messages", json={"text": "预期：不丢精度"}).status_code, 201)
+        later = client.get(path + "/goal").json()
+        self.assertEqual(later["expected_behavior"]["value"], "不丢精度")
+        self.assertEqual(later["acceptance_criteria"], first["acceptance_criteria"])
+
+    def test_invalid_or_racing_goal_edits_do_not_leave_partial_writes(self):
+        client = self._app_client()
+        task, path = self._create(client, _PROMPT)
+        revision = {"expected_revision": task["revision"]}
+        original = client.get(path + "/goal").json()
+        messages = client.get(path + "/messages").json()
+        events = client.get(path + "/events").json()["items"]
+        for invalid in (
+            {}, {"acceptance_criteria": []}, {"research_mode": "specified"},
+            {"research_mode": "auto_discover", "specified_solution": "x"},
+            {"research_mode": "specified", "specified_solution": " "},
+            {"constraints": [{"value": "fake", "level": "confirmed", "source_refs": ["other"]}]},
+            {"environment": [{"name": "py", "value": "3"}, {"name": " py ", "value": None}]},
+            {"budget": {**original["budget"], "max_execution_ms": 0}},
+        ):
+            with self.subTest(invalid=invalid):
+                self.assertEqual(client.patch(path + "/goal", json={**revision, **invalid}).status_code, 422)
+        self.assertEqual(client.get(path + "/goal").json(), original)
+        self.assertEqual(client.get(path + "/messages").json(), messages)
+        self.assertEqual(client.get(path + "/events").json()["items"], events)
+        barrier = Barrier(2)
+
+        def edit(fields):
+            barrier.wait(timeout=5)
+            return client.patch(path + "/goal", json={**revision, **fields})
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            edits = list(pool.map(edit, [{"budget": original["budget"]}, {"research_mode": "auto_discover"}]))
+        self.assertEqual(sorted(r.status_code for r in edits), [200, 409])
+        self.assertEqual(len(client.get(path + "/messages").json()), len(messages) + 1)
+        self.assertEqual(client.get(path).json()["revision"], task["revision"] + 1)
+        emitted = client.get(path + "/events").json()["items"][len(events):]
+        self.assertEqual([e["type"] for e in emitted], ["message.added", "goal.updated", "task.status_changed"])
 
     def test_later_input_preserves_earlier_facts_when_clarification_overlaps(self):
         started = Event()

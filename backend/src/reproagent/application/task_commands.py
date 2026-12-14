@@ -1,5 +1,6 @@
 """User input and review commands, with event writes in the same SQLite transaction."""
 
+from collections import defaultdict, deque
 from collections.abc import Awaitable, Callable
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime
@@ -108,27 +109,23 @@ class TaskCommands:
         await self._clarify(task, sent=message, result=result)
 
     def edit_goal(
-        self, task_id: str, expected_revision: int, fields: dict[str, str],
+        self, task_id: str, expected_revision: int, fields: dict,
     ) -> GoalCardVersion:
         with self._transaction() as tx:
             task = self.tasks.get_task(task_id, connection=tx.db)
             if task.revision != expected_revision:
                 raise StaleConfirmation("The task revision has changed.")
-            if not can_edit_goal(task):
+            if task.goal_version is not None or not can_edit_goal(task):
                 raise ConfirmationConflict("The goal can only be edited before it is confirmed.")
             at = datetime.now(UTC)
+            current = self.tasks.get_goal_draft(task_id, connection=tx.db)
             message = TaskMessage(
                 message_id=uuid4().hex, role="user", created_at=at,
-                text="\n".join(
-                    f"{label}: {fields[field]}" for label, field in (
-                        ("目标", "goal"), ("实际", "observed_behavior"), ("预期", "expected_behavior"),
-                    ) if field in fields
-                ),
+                text=_edit_summary(fields),
             )
+            updates = _edited_fields(current, fields, message.message_id)
+            draft = _next_goal(task_id, current, updates, at)
             tx.add_message(task_id, message)
-            current = self.tasks.get_goal_draft(task_id, connection=tx.db)
-            facts = {key: _user_fact(value, message.message_id) for key, value in fields.items()}
-            draft = _next_goal(task_id, current, facts, at)
             tx.commit_transition(task_id, expected_revision, draft, at=at)
         return draft
 
@@ -239,6 +236,72 @@ class _TaskWrite:
         )
 
 
+_LIST_LABELS = {"reproduction_steps": "复现步骤", "constraints": "约束", "acceptance_criteria": "验收项"}
+
+
+def _edit_summary(fields: dict) -> str:
+    lines = []
+    for field, label in (("goal", "目标"), ("observed_behavior", "实际"), ("expected_behavior", "预期")):
+        if field in fields:
+            lines.append(f"{label} · {fields[field]}")
+    if "environment" in fields:
+        items = [f"{item['name']}={item['value'] or '待澄清'}" for item in fields["environment"]]
+        lines.append("环境 · " + ("、".join(items) or "已清空"))
+    for field, label in _LIST_LABELS.items():
+        if field in fields:
+            lines.append(f"{label} · " + ("、".join(value or "待澄清" for value in fields[field]) or "已清空"))
+    if "research_mode" in fields:
+        lines.append("研究模式 · " + ("指定方法 " + fields["specified_solution"] if "specified_solution" in fields else "自动发现"))
+    if "budget" in fields:
+        limits = fields["budget"]
+        cost = limits["max_cost_usd_micros"]
+        lines.append(
+            f"预算 · 搜索 {limits['max_search_rounds']} 轮，迭代 {limits['max_iterations']} 次，"
+            f"执行 {limits['max_execution_ms']} ms，沙箱 TTL {limits['sandbox_ttl_ms']} ms，"
+            f"{limits['max_tokens']} Token，费用上限 {str(cost) + ' 微美元' if cost is not None else '未设置'}"
+        )
+    return "\n".join(lines)
+
+
+def _edited_fields(current: GoalCardVersion | None, fields: dict, message_id: str) -> dict:
+    def edit(value: str | None, previous: GoalFact | None = None) -> GoalFact:
+        if previous is not None and previous.value == value:
+            return previous
+        if value is None:
+            return GoalFact(value=None, level=FactLevel.UNKNOWN, source_refs=(message_id,))
+        return _user_fact(value, message_id)
+
+    updates = {}
+    for field in _GOAL_FIELDS:
+        if field in fields:
+            updates[field] = edit(fields[field], getattr(current, field, None))
+    if "environment" in fields:
+        previous = {item.name: item for item in current.environment} if current else {}
+        environment = []
+        for item in fields["environment"]:
+            name, value = item["name"], item["value"]
+            if name in previous and previous[name].value == value:
+                environment.append(previous[name])
+            else:
+                environment.append(EnvironmentFact(name=name, **edit(value).model_dump()))
+        updates["environment"] = tuple(environment)
+    for field in _LIST_LABELS:
+        if field not in fields:
+            continue
+        # Each retained occurrence keeps its own evidence even when the list is reordered.
+        by_value = defaultdict(deque)
+        for old in getattr(current, field, ()):
+            by_value[old.value].append(old)
+        updates[field] = tuple(
+            by_value[value].popleft() if by_value[value] else edit(value) for value in fields[field]
+        )
+    if "research_mode" in fields:
+        updates.update(research_mode=fields["research_mode"], specified_solution=fields.get("specified_solution"))
+    if "budget" in fields:
+        updates["budget"] = fields["budget"]
+    return updates
+
+
 def _goal_updates(updates: tuple[FactUpdate, ...], current: GoalCardVersion | None) -> dict:
     """Keep model evidence and the user's ordering, including repeated list fields."""
     facts = {}
@@ -271,8 +334,13 @@ def _next_goal(
     else:
         values = current.model_dump(exclude={"content_hash"})
     values.update(updates)
-    if ("expected_behavior" in updates and "acceptance_criteria" not in updates
-            and (current is None or current.acceptance_criteria == (current.expected_behavior,))):
+    if "acceptance_criteria" in updates:
+        values["independent_acceptance"] = True
+    elif "expected_behavior" in updates and (
+        current is None or (
+            not current.independent_acceptance and current.acceptance_criteria == (current.expected_behavior,)
+        )
+    ):
         values["acceptance_criteria"] = (updates["expected_behavior"],)
     values.update(version=(current.version + 1 if current else 1), created_at=at)
     return GoalCardVersion.freeze(**values)

@@ -246,9 +246,9 @@ def get_goal(id: str, services: Services) -> GoalCardVersion:
 
 @router.patch("/tasks/{id}/goal", responses={403: OUTBOUND_DENIED, 404: NOT_FOUND, 409: CONFIRMATION_CONFLICT})
 def edit_goal(id: str, body: GoalUpdateRequest, services: WritableServices) -> GoalCardVersion:
-    return services.commands.edit_goal(
-        id, body.expected_revision, body.model_dump(exclude={"expected_revision"}, exclude_none=True),
-    )
+    # Keep explicit unknowns inside replacement lists, including environment values.
+    fields = body.model_dump(exclude={"expected_revision"})
+    return services.commands.edit_goal(id, body.expected_revision, {k: v for k, v in fields.items() if v is not None})
 
 
 @router.post("/tasks/{id}/goal/confirm", responses={400: INVALID_INPUT, 403: OUTBOUND_DENIED, 404: NOT_FOUND, 409: CONFIRMATION_CONFLICT, 413: INPUT_LIMIT})

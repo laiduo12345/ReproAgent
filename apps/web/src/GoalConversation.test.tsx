@@ -436,6 +436,19 @@ it("reads and refreshes the task grant without replaying a write or showing stal
   expect(creates).toEqual([]);
 });
 
+it("sends the extended goal contract with explicit unknowns and zero limits intact", async () => {
+  const change: Schema["GoalUpdateRequest"] = {
+    expected_revision: task.revision,
+    environment: [{ name: "pandas", value: null }],
+    reproduction_steps: ["读取 CSV", null], constraints: [],
+    acceptance_criteria: ["保留空值", "类型为 Int64"],
+    research_mode: "specified", specified_solution: "显式指定 dtype",
+    budget: { ...goal!.budget, max_tokens: 0, max_cost_usd_micros: 0 },
+  };
+  await api.updateGoal(task.id, change);
+  expect(goalPatches).toEqual([change]);
+});
+
 it("confirms the displayed version through explicit conversation phrase", async () => {
   mountApp(["/tasks/t17/chat"]);
   await ready();
