@@ -4,6 +4,7 @@ import { X } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { api, isMock } from "./api/client";
 import { Button, ErrorNotice } from "./components";
+import { useOutboundConsent } from "./OutboundConsent";
 import { GoalConversation } from "./GoalConversation";
 
 export function HomeChat() {
@@ -23,7 +24,9 @@ export function ManualOrchestratorModal({
   const [researchMode, setResearchMode] = useState("多方案自动探索");
   const client = useQueryClient();
   const navigate = useNavigate();
+  const { ask, consentDialog } = useOutboundConsent("任务", open);
   const create = useMutation({
+    retry: false,
     mutationFn: () =>
       api.createTask({
         prompt: [
@@ -34,7 +37,7 @@ export function ManualOrchestratorModal({
         ]
           .filter(Boolean)
           .join("\n"),
-      }),
+      }, ask),
     onSuccess: (task) => {
       void client.invalidateQueries({ queryKey: ["tasks"] });
       void client.invalidateQueries({ queryKey: ["dashboard"] });
@@ -68,6 +71,7 @@ export function ManualOrchestratorModal({
         className="w-full max-w-lg overflow-hidden rounded-2xl border border-[#283146] bg-[#11151E] shadow-[0_24px_60px_rgba(0,0,0,0.65)]"
         onClick={(e) => e.stopPropagation()}
       >
+        {consentDialog}
         <header className="flex items-center justify-between border-b border-[#1C2230] px-5 py-4">
           <div>
             <h2

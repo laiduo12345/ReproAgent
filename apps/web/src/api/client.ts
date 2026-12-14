@@ -44,24 +44,35 @@ export const artifactUrl = (id: string, artifactId: string) =>
 const runUrl = (id: string, runId: string) =>
   `${taskUrl(id)}/runs/${encodeURIComponent(runId)}`;
 
-async function createTask(body: Schema["TaskCreateRequest"]) {
-  const init = post(body);
+export type AskConsent = (message: string) => Promise<boolean>;
+
+// Only opt in for operations that guarantee a challenge has no side effects.
+export async function withConsent<T>(
+  send: (scope?: string) => Promise<T>,
+  ask: AskConsent,
+  cancelled: string,
+): Promise<T> {
   try {
-    return await request<Schema["TaskDetail"]>("/api/tasks", init);
+    return await send();
   } catch (error) {
-    if (
-      !(error instanceof ApiRequestError) || error.status !== 403 ||
-      error.detail?.code !== "outbound_consent_required" ||
-      !error.detail.message || !error.detail.scope
-    ) throw error;
-    if (!window.confirm(error.detail.message)) {
-      throw new Error("已取消外发授权，未创建任务。");
-    }
-    // Consent only applies to this submission. A changed scope requires a new user action.
-    const headers = new Headers(init.headers);
-    headers.set("X-ReproAgent-Consent", error.detail.scope);
-    return request<Schema["TaskDetail"]>("/api/tasks", { ...init, headers });
+    if (!(error instanceof ApiRequestError) || error.status !== 403 ||
+        error.detail?.code !== "outbound_consent_required") throw error;
+    const { message, scope } = error.detail;
+    if (typeof message !== "string" || !message.trim() ||
+        typeof scope !== "string" || !/^[!-~]+$/.test(scope)) throw error;
+    if (!(await ask(message))) throw new Error(cancelled);
+    // A changed scope on retry must be reviewed on a new submission.
+    return send(scope);
   }
+}
+
+function createTask(body: Schema["TaskCreateRequest"], ask: AskConsent) {
+  const init = post(body);
+  return withConsent((scope) => {
+    const headers = new Headers(init.headers);
+    if (scope) headers.set("X-ReproAgent-Consent", scope);
+    return request<Schema["TaskDetail"]>("/api/tasks", { ...init, headers });
+  }, ask, "已取消外发授权，未创建任务。");
 }
 
 async function download(path: string, fallbackName: string) {

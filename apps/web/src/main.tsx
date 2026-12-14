@@ -7,7 +7,7 @@ import "./styles.css";
 async function start() {
   if (import.meta.env.VITE_API_MODE === "mock") {
     const { worker } = await import("./mocks/browser");
-    await worker.start({ onUnhandledFrame: "bypass" });
+    await worker.start({ quiet: true, onUnhandledFrame: "bypass" });
   }
   createRoot(document.getElementById("root")!).render(
     <StrictMode>

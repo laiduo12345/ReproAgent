@@ -30,9 +30,21 @@ PowerShell 中使用 `$env:REPROAGENT_API_MODE = "stub"`，再运行 uvicorn 命
 
 在 `/` 对话首页或 `/tasks` 传统表单创建演示任务，都会出现在左侧历史会话与 `/tasks`。首页发起对话后无缝跳转至 `/tasks/:id/chat`，也可以直接打开 `/tasks/demo-flow/chat`，通过顶部紧凑四阶段切换条与目标/方案确认按钮完成全流程。确认资料包后，执行页自动接收演示事件并结束运行。报告页可下载验证报告和复现 ZIP。Mock 任务记录保存在当前页面内存，刷新后重新初始化。
 
+在两个入口分别用合成文本、公开 URL 或样本文件建单。首次 `POST /api/tasks` 收到 `403 outbound_consent_required` 后应弹出授权说明。按 Esc 返回编辑，不会重试、上传或导入。同意后仅本次建单重试带授权头。任务顶栏的“外发授权”显示演示记录，预置离线任务没有记录。演示模式关闭 MSW 请求日志，不要输入真实敏感信息。
+
 在 `/tasks/demo-4/execution` 检查自动接收、筛选、暂停跟随和复制。打开 `/tasks/demo-8/execution`，切换两次尝试并核对不同补丁。打开 `/tasks/demo-9/execution`，确认失败任务仍能回看日志，报告未发布时可重新查询。打开 `/tasks/waiting-0/execution` 可检查返回研究页的入口。
 
 TanStack Query 管理请求和缓存，Zustand 保存任务列表的搜索和筛选条件。MSW 按 [API 契约](api.md#任务生命周期) 提供任务、两阶段确认、进度、报告、下载和事件端点，覆盖全部任务状态与五种等待原因。演示版草稿生成和执行控制使用 `/api/mock/tasks/:id/advance`。页面布局和组件见 [DESIGN.md](../apps/web/DESIGN.md)。
+
+### UI-06 待联调接口
+
+下表仅描述 [#50](https://github.com/laiduo12345/ReproAgent/issues/50) 的 MSW 演示约定。普通模式不调用这些地址。待 [#46](https://github.com/laiduo12345/ReproAgent/issues/46) 发布契约后，换用生成类型和正式地址，以真实服务验证持久化与副作用。
+
+| 演示请求 | 接入时需要核对 |
+| --- | --- |
+| `GET /api/mock/tasks/:id/consent` | 授权时间、脱敏告知、范围标识、次数和上限，区分离线、有效、范围变更和额度耗尽。按任务查询，刷新后由服务端恢复。 |
+
+### 契约生成
 
 从 `apps/web/` 运行以下命令，经后端离线导出任务生命周期与健康检查契约，再从快照生成 TypeScript。提交时一起更新 `openapi.json` 和 `src/api/generated.ts`。
 

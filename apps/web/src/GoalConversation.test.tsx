@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { installTestDialog } from "./mocks/dialog-test";
 import { TaskEventProvider } from "./TaskEventProvider";
 import {
   afterAll,
@@ -171,6 +172,7 @@ const server = setupServer(
 );
 
 beforeAll(() => {
+  installTestDialog();
   server.listen({ onUnhandledFrame: "error" });
   const intercepted = globalThis.fetch;
   vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) =>
@@ -320,11 +322,12 @@ function requireConsent() {
 
 it("asks before retrying chat creation and sends the approved scope only once", async () => {
   const scopes = requireConsent();
-  const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
   mountApp(["/"]);
   await userEvent.type(screen.getByLabelText("补充问题"), "修复类型{Enter}");
+  await screen.findByText(consent.message);
+  expect(scopes).toEqual([null]);
+  await userEvent.click(screen.getByRole("button", { name: "同意并创建任务" }));
   await ready();
-  expect(confirm).toHaveBeenCalledExactlyOnceWith(consent.message);
   expect(scopes).toEqual([null, consent.scope]);
   expect(creates).toEqual([{ prompt: "修复类型" }, { prompt: "修复类型" }]);
   expect(screen.getByTestId("path").textContent).toBe("/tasks/t17/chat");
@@ -332,7 +335,6 @@ it("asks before retrying chat creation and sends the approved scope only once", 
 
 it("keeps the manual form and sends no second request when consent is declined", async () => {
   const scopes = requireConsent();
-  const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
   server.use(
     http.get("*/api/dashboard/summary", () => HttpResponse.json({
       waiting_confirmation: 1, executing: 0, queued: 0, sandbox_usage: { used: 0, capacity: 1 },
@@ -344,8 +346,9 @@ it("keeps the manual form and sends no second request when consent is declined",
   const title = screen.getByLabelText("任务标题") as HTMLInputElement;
   await user.type(title, "修复类型");
   await user.click(screen.getByRole("button", { name: "提交草稿" }));
+  await screen.findByText(consent.message);
+  await user.keyboard("{Escape}");
   await screen.findByText("已取消外发授权，未创建任务。");
-  expect(confirm).toHaveBeenCalledExactlyOnceWith(consent.message);
   expect(scopes).toEqual([null]);
   expect(title.value).toBe("修复类型");
   expect(screen.getByTestId("path").textContent).toBe("/tasks");
@@ -353,30 +356,68 @@ it("keeps the manual form and sends no second request when consent is declined",
 
 it("stops after a rejected retry and never reuses consent for a new task", async () => {
   const scopes: (string | null)[] = [];
-  const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(true).mockReturnValue(false);
+  const confirm = vi.fn().mockResolvedValueOnce(true).mockResolvedValue(false);
   server.use(
     http.post("*/api/tasks", ({ request }) => {
       scopes.push(request.headers.get("X-ReproAgent-Consent"));
       return HttpResponse.json({ detail: consent }, { status: 403 });
     }),
   );
-  await expect(api.createTask({})).rejects.toMatchObject({ status: 403 });
+  await expect(api.createTask({}, confirm)).rejects.toMatchObject({ status: 403 });
   expect(confirm).toHaveBeenCalledOnce();
-  await expect(api.createTask({})).rejects.toThrow(/已取消/);
+  await expect(api.createTask({}, confirm)).rejects.toThrow(/已取消/);
   expect(scopes).toEqual([null, consent.scope, null]);
 });
 
-it.each([{ ...consent, scope: null }, { ...consent, code: "outbound_denied" }])(
+it.each([{ ...consent, scope: null }, { ...consent, scope: " " }, { ...consent, message: "" }, { ...consent, code: "outbound_denied" }])(
   "does not ask for consent on a 403 without a valid challenge",
   async (detail) => {
-    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const confirm = vi.fn().mockResolvedValue(false);
     server.use(
       http.post("*/api/tasks", () => HttpResponse.json({ detail }, { status: 403 })),
     );
-    await expect(api.createTask({})).rejects.toMatchObject({ status: 403 });
+    await expect(api.createTask({}, confirm)).rejects.toMatchObject({ status: 403 });
     expect(confirm).not.toHaveBeenCalled();
   },
 );
+
+it.each(["url", "file"])("keeps %s staged when consent for empty creation is declined", async (kind) => {
+  const scopes = requireConsent();
+  const user = userEvent.setup();
+  mountApp(["/"]);
+  const url = "https://github.com/pandas-dev/pandas/issues/1";
+  if (kind === "url") {
+    await user.click(screen.getByRole("button", { name: "导入 URL" }));
+    await user.type(screen.getByRole("textbox", { name: /导入公开/ }), url);
+    await user.click(screen.getByRole("button", { name: "导入" }));
+  } else {
+    await user.upload(screen.getByLabelText("上传附件"), new File(["id"], "sample.csv"));
+    await user.click(screen.getByRole("button", { name: "发送" }));
+  }
+  await user.click(await screen.findByRole("button", { name: "取消并返回" }));
+  await screen.findByText("已取消外发授权，未创建任务。");
+  expect(creates).toEqual([{}]);
+  expect(scopes).toEqual([null]);
+  expect([...imports, ...uploads]).toEqual([]);
+  expect(kind === "url" ? screen.getByDisplayValue(url) : screen.getByText("sample.csv")).toBeTruthy();
+});
+
+it("discards pending consent when the originating conversation unmounts", async () => {
+  const scopes = requireConsent();
+  const { client, view } = mountApp(["/"]);
+  await userEvent.type(screen.getByLabelText("补充问题"), "取消{Enter}");
+  await screen.findByText(consent.message);
+  view.unmount();
+  await waitFor(() => expect(client.isMutating()).toBe(0));
+  expect(scopes).toEqual([null]);
+});
+
+it("keeps real authorization history unavailable until the API supports it", async () => {
+  mountApp(["/tasks/t17/chat"]);
+  await ready();
+  await userEvent.click(screen.getByRole("button", { name: "外发授权" }));
+  await screen.findByText(/尚未提供授权记录查询/);
+});
 
 it("confirms the displayed version through explicit conversation phrase", async () => {
   mountApp(["/tasks/t17/chat"]);

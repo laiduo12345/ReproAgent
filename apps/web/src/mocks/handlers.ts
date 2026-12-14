@@ -1,3 +1,4 @@
+import { consentFor, policy } from "./consent";
 import { http, HttpResponse } from "msw";
 import type { Schema } from "../api/contracts";
 import { demoActions, type DemoAction } from "../api/demo";
@@ -102,7 +103,26 @@ export const handlers = [
     if (!input || (input.prompt != null && !isText(input.prompt))) {
       return invalid("body", "prompt", "请提供任务描述或空对象");
     }
-    return HttpResponse.json(createTask(input), { status: 201 });
+    const current = policy();
+    if (request.headers.get("X-ReproAgent-Consent") !== current.scope) {
+      return HttpResponse.json<Schema["ApiError"]>({ detail: {
+        code: "outbound_consent_required", message: current.notice, scope: current.scope,
+      } }, { status: 403 });
+    }
+    return HttpResponse.json(createTask(input, {
+      ...current, at: new Date().toISOString(), used: input.prompt ? 1 : 0,
+    }), { status: 201 });
+  }),
+  http.get("*/api/mock/tasks/:id/consent", ({ params }) => {
+    const current = taskFor(String(params.id));
+    return current ? HttpResponse.json(consentFor(current.grant)) : notFound();
+  }),
+  http.post("*/api/tasks/:id/*", ({ params }) => {
+    const record = consentFor(taskFor(String(params.id))?.grant);
+    if (record.state === "mismatch" || record.state === "exhausted") {
+      return error(403, "outbound_denied", record.state === "mismatch"
+        ? "外发范围已变更，请恢复原配置或新建任务重新授权。" : "外发请求额度已耗尽。");
+    }
   }),
   http.get(task, ({ params }) => {
     const current = taskFor(String(params.id));
@@ -130,6 +150,7 @@ export const handlers = [
       if (result === "stale_confirmation") return error(409, result, "版本或任务状态已更新，请重新审阅");
       if (result === "confirmation_conflict") return error(409, result, "当前阶段无法确认目标");
     }
+    if (current.grant) current.grant.used++;
     return HttpResponse.json(addMessage(current, "user", input.text), { status: 201 });
   }),
   http.post(`${task}/attachments`, async ({ params, request }) => {
@@ -139,6 +160,7 @@ export const handlers = [
     const file = form.get("file");
     const text = form.get("text");
     if (!(file instanceof File)) return invalid("body", "file", "请提供上传文件");
+    if (current.grant) current.grant.used++;
     const caption = typeof text === "string" && text.trim() ? text.trim() : file.name;
     const message = addMessage(current, "user", caption, {
       attachments: [{
@@ -157,6 +179,7 @@ export const handlers = [
     if (!isText(input?.url) || !/^https?:\/\//.test(input.url)) {
       return error(400, "unsupported_url", "请输入有效的公开 GitHub 或 Stack Overflow 链接");
     }
+    if (current.grant) current.grant.used++;
     const platform = input.url.includes("stackoverflow.com") ? "stackoverflow" : "github";
     const message = addMessage(current, "user", `已导入公开讨论内容（Mock 演示）：${input.url}`, {
       source: {

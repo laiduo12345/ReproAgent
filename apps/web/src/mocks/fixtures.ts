@@ -1,3 +1,4 @@
+import type { Grant } from "../OutboundConsent";
 import type { Schema, TaskEvent, TaskStatus } from "../api/contracts";
 import { demoFlowId, isDemoFlow, type DemoAction } from "../api/demo";
 import { createdAt, prompt, sampleGoal, samplePlan, sampleVersion } from "./pandas";
@@ -12,6 +13,7 @@ type EventInput = {
 }[TaskEvent["type"]];
 
 type MockTask = {
+  grant?: Grant;
   detail: Schema["TaskDetail"];
   messages: Schema["TaskMessage"][];
   events: TaskEvent[];
@@ -138,10 +140,11 @@ export function dashboardSummary(): Schema["DashboardSummary"] {
 }
 
 let taskCount = 0;
-export function createTask(body: Schema["TaskCreateRequest"]) {
+export function createTask(body: Schema["TaskCreateRequest"], grant: Grant) {
   const id = `demo-new-${++taskCount}`;
   const title = body.prompt?.trim().split(/\r?\n/, 1)[0] ?? "pandas CSV Int64 演示任务";
   const task = newTask(id, title, new Date().toISOString());
+  task.grant = grant;
   if (body.prompt) addMessage(task, "user", body.prompt);
   tasks.set(id, task);
   return task.detail;
