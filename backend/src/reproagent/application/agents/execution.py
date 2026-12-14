@@ -91,8 +91,13 @@ class ExecutionAgent:
         )
         prior_checks: list[str] = []
         latest_check = ""
+        round_limit = self._max_rounds
+        if context.charge_iteration is None:
+            round_limit = min(round_limit, package.budget.max_iterations)
         async with Client(server) as client:
-            for round_number in range(1, min(self._max_rounds, package.budget.max_iterations) + 1):
+            for round_number in range(1, round_limit + 1):
+                if context.charge_iteration is not None:
+                    await context.charge_iteration(attempt.candidate_id, round_number)
                 files = await self._workspace_context(client, guard)
                 prior = await self._context.retain_prior_checks(prior_checks, latest=latest_check)
                 if prior.artifact:

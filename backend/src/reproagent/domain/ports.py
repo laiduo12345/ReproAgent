@@ -85,6 +85,7 @@ class RunContext:
     previous_plan: PlanDraft | None = None
     keep_candidate_ids: tuple[str, ...] = ()
     remaining_searches: int | None = None
+    charge_iteration: Callable[[str, int], Awaitable[None]] | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

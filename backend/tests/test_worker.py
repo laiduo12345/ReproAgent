@@ -23,11 +23,13 @@ from reproagent.api.events import TaskEvent
 from reproagent.application.agents.research import ResearchAgent
 from reproagent.application.orchestrator import TaskOrchestrator
 from reproagent.domain.enums import TaskStatus, WaitingReason
+from reproagent.domain.models import BudgetUsage
 from reproagent.domain.ports import RunnerError
 from reproagent.domain.state_machine import FinishTask
 from reproagent.infrastructure.mcp.gateway import PolicyGuard, ToolGateway
 from reproagent.infrastructure.mcp.research import PublicResearch, create_research_server
 from reproagent.infrastructure.storage import EventRepository, LocalArtifactStore, connect, migrate
+from reproagent.infrastructure.storage.budget_ledger import BudgetOperationReplay, SQLiteBudgetLedger, job_operation
 from reproagent.infrastructure.storage.jobs import JobRepository, LeaseLost
 from reproagent.infrastructure.storage.task_repository import TaskRepository
 from reproagent.worker.service import Worker
@@ -256,6 +258,61 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(interrupted.is_set())
         self.assertEqual(self.query("SELECT status FROM jobs"), [("RUNNING",)])
         self.assertEqual(self.tasks.get_task(task.task_id), task)
+
+    async def test_expired_metered_job_keeps_unsettled_charge_and_waits_for_recovery(self):
+        task = self.enqueue_research()
+        job = self.jobs.claim("interrupted", lease_ms=30_000)
+        ledger = SQLiteBudgetLedger(self.database)
+        operation = job_operation(job, "model:1")
+        ticket = await ledger.reserve(task_id=task.task_id, run_id=None, operation_id=operation,
+                                      estimate=BudgetUsage(tokens=5), job=job)
+        with self.assertRaises(BudgetOperationReplay):
+            await ledger.reserve(task_id=task.task_id, run_id=None, operation_id=operation,
+                                 estimate=BudgetUsage(tokens=5), job=job)
+        with closing(connect(self.database)) as db:
+            db.execute("UPDATE jobs SET lease_expires_at=0 WHERE job_id=?", (job.job_id,))
+        with self.assertRaises(LeaseLost):
+            await ledger.reserve(task_id=task.task_id, run_id=None, operation_id=operation,
+                                 estimate=BudgetUsage(tokens=5), job=job)
+
+        self.workflow.research = AsyncMock()
+        self.assertFalse(await self.make_worker().run_once())
+        self.workflow.research.research.assert_not_called()
+        stopped = self.tasks.get_task(task.task_id)
+        self.assertEqual((stopped.status, stopped.waiting_reason), (TaskStatus.WAITING_USER, WaitingReason.RECOVERY_UNCERTAIN))
+        self.assertEqual(self.query("SELECT status FROM jobs"), [("FAILED",)])
+        charge, = ledger.read(task.task_id).charges
+        self.assertEqual((charge.reservation_id, charge.status), (ticket, "reserved"))
+        await ledger.settle(ticket, BudgetUsage(tokens=8))
+        self.assertEqual(ledger.read(task.task_id).used.tokens, 8)
+
+    async def test_second_round_cannot_consume_model_when_task_iteration_budget_is_spent(self):
+        task = self.enqueue_research()
+        worker = self.make_worker()
+        await worker.run_once()
+        task = self.tasks.get_task(task.task_id)
+        plan = self.tasks.get_plan_draft(task.task_id)
+        self.orchestrator.confirm_plan(task.task_id, review(task, plan), ("stub-candidate",))
+        ledger = SQLiteBudgetLedger(self.database)
+        limit = ledger.read(task.task_id).limits.max_iterations
+        old = await ledger.reserve(task_id=task.task_id, run_id=None, operation_id="previous-rounds",
+                                   estimate=BudgetUsage(iterations=limit - 1))
+        await ledger.settle(old, BudgetUsage(iterations=limit - 1))
+        model = AsyncMock()
+
+        class RetryingRunner:
+            async def run_attempt(self, context, package, attempt):
+                for round_number in (1, 2):
+                    await context.charge_iteration(attempt.candidate_id, round_number)
+                    await model()
+
+        self.workflow.execution = RetryingRunner()
+        self.assertTrue(await worker.run_once())
+        model.assert_awaited_once()
+        result = self.tasks.get_task(task.task_id)
+        self.assertEqual((result.status, result.waiting_reason), (TaskStatus.WAITING_USER, WaitingReason.BUDGET_EXHAUSTED))
+        self.assertEqual(ledger.read(task.task_id).used.iterations, limit)
+        self.assertEqual(self.sandbox._workspaces, {})
 
     def test_stub_module_processes_both_confirmed_jobs_and_publishes_report(self):
         review_task, goal = self.create_review()

@@ -149,7 +149,9 @@ URL 导入接受公开的 GitHub Issue（含 `#issuecomment-...`）和 Stack Ove
 
 以一笔模型结算为例，响应片段为 `{"category":"model","status":"settled","measurement":"actual","amounts":{"tokens":27,"cost_usd_micros":null,"search_rounds":0,"iterations":0,"execution_ms":0}}`。reserved 为未结算，estimated 表示含估算并由 estimate_basis 解释。无报价时模型费用为 null，不能当免费。金额为微美元，时间均为毫秒，reserved_at 与 settled_at 为 Unix 毫秒。计算记录分列 download_ms、scheduling_ms 和 elapsed_ms，后者是工作流墙钟耗时，不要与其内部模型耗时相加。
 
-任务目标草稿可调整预算，确认后沿用冻结目标和明确批准的追加，不按每个 Run 重置。授权中的外发次数另行限制。Worker 超限后转入 WAITING_USER/budget_exhausted，停止发出新请求。草稿澄清不足时可先编辑目标预算。
+任务目标草稿可调整预算，确认后沿用冻结目标和明确批准的追加，不按每个 Run 重置。授权中的外发次数另行限制。Worker 在候选的每轮修复开始前计入一次迭代，全部候选以及同一任务的重跑共用余额。超限时转入 WAITING_USER/budget_exhausted，停止发出新请求。草稿澄清不足时可先编辑目标预算。
+
+如果 Worker 租约过期，已有绑定作业编号的预算记录且尚无可发布检查点，任务转入 WAITING_USER/recovery_uncertain。已结算项和未结算预留留在原账单，等待人工核对。迟到的实际用量仍可对原预留结算；未结算预留存在时，审批重试保持阻塞。
 
 ### 运行历史与归档证据
 

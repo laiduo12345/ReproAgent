@@ -1,9 +1,10 @@
 import json
 import unittest
+from dataclasses import replace
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, call
 
 from test_domain_contracts import make_package
 from reproagent.application.agents.context import ContextBuilder
@@ -90,7 +91,10 @@ class ExecutionAgentTests(unittest.IsolatedAsyncioTestCase):
         ]
         agent = ExecutionAgent(self.mock_model, self.sandbox, self.store, checks=(("python", "check.py"),))
         package = make_package(budget=self.package.budget.model_copy(update={"max_iterations": 3}))
-        outcome = await agent.run_attempt(self.ctx, package, self.attempt)
+        charge = AsyncMock()
+        context = replace(self.ctx, charge_iteration=charge)
+        outcome = await agent.run_attempt(context, package, self.attempt)
+        self.assertEqual(charge.await_args_list, [call("a", 1), call("a", 2), call("a", 3)])
         self.assertIsNone(outcome.blocker)
         self.assertEqual(outcome.attempt.status, RunStatus.FINISHED)
         prompts = [json.loads(call.args[0].split("\n", 1)[1]) for call in self.mock_model.run.await_args_list]

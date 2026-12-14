@@ -16,10 +16,26 @@ from reproagent.domain.state_machine import NotFound
 from .budget_defaults import initial_budget
 from .database import connect
 from .events import EventRepository
-from .jobs import LeaseLost
+from .jobs import ClaimedJob, LeaseLost
 
 
 Category = Literal["model", "search", "compute"]
+
+
+class BudgetOperationReplay(RuntimeError):
+    """The job already started this operation and its effects cannot be safely repeated."""
+
+
+def job_operation(job: ClaimedJob, operation: str) -> str:
+    return f"job:{job.job_id}:{operation}"
+
+
+def has_job_charges(db: Connection, job: ClaimedJob) -> bool:
+    prefix = job_operation(job, "")
+    return db.execute("""
+        SELECT 1 FROM budget_ledger WHERE task_id=? AND run_id IS ?
+          AND (substr(operation_id,1,?)=? OR operation_id=?) LIMIT 1
+    """, (job.task_id, job.run_id, len(prefix), prefix, "execution:" + job.job_id)).fetchone() is not None
 
 
 class Amounts(BaseModel):
@@ -133,28 +149,31 @@ class SQLiteBudgetLedger:
             return _snapshot(db, task_id, run_id)
 
     async def reserve(self, *, task_id: str, run_id: str | None, operation_id: str, estimate: BudgetUsage,
-                      category: Category = "compute", cost_known: bool = True, job=None) -> str:
+                      category: Category = "compute", cost_known: bool = True,
+                      job: ClaimedJob | None = None) -> str:
         with closing(connect(self.path)) as db:
             db.execute("BEGIN IMMEDIATE")
-            old = db.execute("""
-                SELECT reservation_id,estimate_json,category FROM budget_ledger
-                WHERE task_id=? AND run_id IS ? AND operation_id=?
-            """, (task_id, run_id, operation_id)).fetchone()
-            if old:
-                if BudgetUsage.model_validate_json(old[1]) != estimate or old[2] != category:
-                    raise ValueError("Different estimate for the same budget operation.")
-                return old[0]
-            budget = _snapshot(db, task_id, run_id)
             now = time_ns() // 1_000_000
-            blocked = db.execute("SELECT json_extract(value_json, '$.dimension') FROM settings WHERE key=?",
-                                 ("budget_stop:" + task_id,)).fetchone()
-            if blocked:
-                raise BudgetExceeded(blocked[0])
             if job and not db.execute("""
                 SELECT 1 FROM jobs WHERE job_id=? AND task_id=? AND run_id IS ? AND worker_id=?
                 AND status='RUNNING' AND lease_expires_at>? AND cancel_requested_at IS NULL
             """, (job.job_id, task_id, run_id, job.worker_id, now)).fetchone():
                 raise LeaseLost(job.job_id)
+            old = db.execute("""
+                SELECT reservation_id,estimate_json,category,cost_known FROM budget_ledger
+                WHERE task_id=? AND run_id IS ? AND operation_id=?
+            """, (task_id, run_id, operation_id)).fetchone()
+            if old:
+                if job:
+                    raise BudgetOperationReplay(operation_id)
+                if (BudgetUsage.model_validate_json(old[1]), old[2], bool(old[3])) != (estimate, category, cost_known):
+                    raise ValueError("Different estimate for the same budget operation.")
+                return old[0]
+            budget = _snapshot(db, task_id, run_id)
+            blocked = db.execute("SELECT json_extract(value_json, '$.dimension') FROM settings WHERE key=?",
+                                 ("budget_stop:" + task_id,)).fetchone()
+            if blocked:
+                raise BudgetExceeded(blocked[0])
             for key, amount in estimate.model_dump().items():
                 left = getattr(budget.remaining, key)
                 unpriced = (key == "cost_usd_micros" and budget.limits.max_cost_usd_micros is not None

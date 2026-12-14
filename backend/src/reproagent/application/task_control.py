@@ -154,7 +154,7 @@ def _discard_pending_output(db, task_id):
     """, (task_id,))
 
 
-def _uncertain(path, db, task_id, now):
+def park_uncertain(path, db, task_id, now):
     _discard_pending_output(db, task_id)
     db.execute("""
         UPDATE jobs SET status='FAILED',worker_id=NULL,lease_expires_at=NULL,updated_at=?
@@ -165,6 +165,28 @@ def _uncertain(path, db, task_id, now):
     """, (now, task_id))
     db.execute("DELETE FROM settings WHERE key=?", ("control:" + task_id,))
     change_status(path, db, task_id, "WAITING_USER", now, reason="recovery_uncertain")
+
+
+def reconcile_budget_leases(path: Path) -> None:
+    """Hold expired jobs with budget evidence until their effects can be reconciled."""
+    sql = """
+        SELECT DISTINCT j.task_id FROM jobs j JOIN tasks t ON t.task_id=j.task_id
+        WHERE j.status='RUNNING' AND j.lease_expires_at<=?
+          AND t.status IN ('RESEARCHING','EXECUTING')
+          AND NOT EXISTS (SELECT 1 FROM settings WHERE key='checkpoint:' || j.job_id)
+          AND EXISTS (
+              SELECT 1 FROM budget_ledger b WHERE b.task_id=j.task_id AND b.run_id IS j.run_id
+                AND (instr(b.operation_id,'job:' || j.job_id || ':')=1 OR b.operation_id='execution:' || j.job_id)
+          )
+    """
+    with closing(connect(path)) as db:
+        if not db.execute(sql, (time_ns() // 1_000_000,)).fetchone():
+            return
+        db.execute("BEGIN IMMEDIATE")
+        now = time_ns() // 1_000_000
+        for (task_id,) in db.execute(sql, (now,)).fetchall():
+            park_uncertain(path, db, task_id, now)
+        db.execute("COMMIT")
 
 
 def finish_cancellation(path, db, task_id, now, *, acknowledged=None):
@@ -203,7 +225,7 @@ def reconcile(path, *, acknowledged=None, task_id=None):
                 row = _job(db, key)
                 record = setting(db, "control:" + key)
                 if status in _ACTIVE and row and row[0] == record["job_id"]:
-                    _uncertain(path, db, key, params["now"])
+                    park_uncertain(path, db, key, params["now"])
                 else:
                     # Another transition (e.g. a budget stop) already retired the job.
                     db.execute("DELETE FROM settings WHERE key=?", ("control:" + key,))
@@ -260,7 +282,7 @@ async def control_task(path: Path, task_id: str, action: Action, command: TaskCo
             if row[3] == "QUEUED":
                 _park(path, db, task, row, now, setting(db, "checkpoint:" + row[0]))
             elif row[5] <= now:
-                _uncertain(path, db, task_id, now)
+                park_uncertain(path, db, task_id, now)
             else:
                 put(db, key, {"pending_action": "pause", "resume_stage": task.status, "job_id": row[0]}, now)
         else:
@@ -271,7 +293,7 @@ async def control_task(path: Path, task_id: str, action: Action, command: TaskCo
             if (not verified or not point or not row or point["expires_at"] <= now
                     or verified != point["sha256"] or row[3] != "QUEUED"
                     or verified != _digest(task_id, record["resume_stage"], row, setting(db, "checkpoint:" + row[0]))):
-                _uncertain(path, db, task_id, now)
+                park_uncertain(path, db, task_id, now)
             else:
                 db.execute("DELETE FROM settings WHERE key=?", (key,))
                 change_status(path, db, task_id, record["resume_stage"], now, run_id=row[2])

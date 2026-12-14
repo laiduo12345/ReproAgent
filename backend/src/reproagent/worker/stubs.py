@@ -166,6 +166,8 @@ class FakeAgentRunner:
         )
 
     async def run_attempt(self, context, package, attempt):
+        if context.charge_iteration is not None:
+            await context.charge_iteration(attempt.candidate_id, 1)
         await context.emit_event(RunnerEvent(type="stub", message="Simulating a solution attempt."))
         await self._sandbox.exec_cmd(
             attempt.sandbox_id, ("stub-attempt",), timeout_ms=package.budget.max_execution_ms,
