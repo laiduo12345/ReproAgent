@@ -84,7 +84,7 @@ Diff 在报告发布后读取报告 JSON 的 `attempts[].patch` 引用，再从�
 
 ## 初始化或升级 SQLite
 
-在 `backend/` 执行迁移命令。首次执行会创建仓库根目录下的 `var/reproagent.sqlite3`，重复执行会应用尚未安装的迁移并保留已有数据。API 和 Worker 启动时也会自动应用迁移。导出 OpenAPI 不打开数据库。
+在 `backend/` 执行迁移命令。首次执行会创建仓库根目录下的 `var/reproagent.sqlite3`，重复执行会应用尚未安装的迁移并保留已有数据。API、Worker 和 Resource Supervisor 启动时也会自动应用迁移。导出 OpenAPI 不打开数据库。
 
 ```sh
 uv run --locked python -m reproagent.infrastructure.storage migrate
@@ -174,6 +174,33 @@ REPROAGENT_DOCKER_TESTS=1 uv run --locked python -m unittest discover -s tests -
 
 首次运行用 `--pull` 拉取官方 Python 镜像，已有镜像时可省略。实验容器全程断网。运行结果与清理状态保存在 `var/sandbox-poc/<run_id>/result.json`，通过运行检查后会在同目录导出 `changes.patch`。
 
+## 启动 Resource Supervisor
+
+在 Linux 或 WSL 2 的独立终端进入 `backend/`，使用与 Worker 相同的 SQLite 数据库和本地 Docker Engine。默认数据库为仓库根目录的 `var/reproagent.sqlite3`。`--db-path` 优先于环境变量 `REPROAGENT_DB_PATH`。
+
+```sh
+uv run --locked python -m reproagent.supervisor
+```
+
+进程每 0.5 秒扫描待办，最多并发清理四个沙箱。普通清理最多占用三个名额，为失联、超时及孤儿容器保留一个名额。若有取消、手动停止或释放等普通请求等待且尚无普通清理在执行，下一批会为它们分配一个可用名额。清理失败后保留请求，紧急程度不变时跳过一轮再重试。
+
+收到 Ctrl+C 或 SIGTERM 后等待已派发的清理完成。加 `--once` 可只扫描一轮，有处置失败时返回非零退出码。Worker 默认租约 9 秒，每 2 秒续租一次。命令截止时间独立记录，即使心跳持续续租也会回收超时容器。
+
+取消发生在 Docker 创建过程中时，首次查无容器会记录 `awaiting_create`，并在 30 秒创建窗口内按名称复查。超过窗口后仍会按标签和名称核对没有容器 ID 的销毁记录。若原清理进程退出，Supervisor 在清理令牌过期后接管。找到容器并核验归属后，先记录不可变 ID，再按该 ID 清理和复查。已确认删除且有 ID 的记录不再触发迟到容器扫描。
+
+手动停止、释放和取消使用[契约 D](work-division-and-contracts.md#契约-d执行调度验证与带外守护part-2--part-4)中的控制字段。可查询 `sandbox_cleanups` 的 `reason`、`outcome`、`recorded_at` 和归属字段排查回收过程。已关联运行的操作会追加 `log` 系统事件。遇到 `retry`，检查 Docker Engine 是否可用以及容器 ID 和归属标签是否匹配。
+
+离线测试和真实 Docker 验收均使用临时数据库。在 [Docker 沙箱运行时](#docker-沙箱运行时)所述环境准备好 Python 3.12 镜像后，从 `backend/` 运行以下命令。
+
+```sh
+uv run --locked python -m unittest discover -s tests -p test_supervisor.py -v
+REPROAGENT_DOCKER_TESTS=1 uv run --locked python -m unittest discover -s tests -p test_supervisor.py -v
+```
+
+真实用例启动独立 Supervisor，验证默认取消、手动停止和保留、释放、TTL 到期与重复扫描。故障用例用 Worker 的真实作业领取和续租流程运行固定长命令。分别向测试 Worker 发送 SIGKILL、阻塞事件循环并保持续租，核对 Docker 实际状态和审计行，打印实测回收时间。强杀后回收超过 15 秒时测试失败。
+
+在 Ubuntu 22.04（WSL 2、Python 3.12.13、Docker Engine 29.1.3）验收时，从发送 SIGKILL 到确认容器销毁耗时 8.573 秒。设置 4 秒单步时限且保持心跳时，从收到命令就绪信号到确认销毁耗时 4.059 秒。两类用例均核实对应容器已消失。手动停止后 Docker 确认负载停止，后续主动释放和 TTL 到期各有销毁审计，重启并重复扫描未新增清理记录。
+
 ## Docker 沙箱运行时
 
 `DockerSandboxProvider` 实现 [SandboxProvider 端口](../backend/src/reproagent/domain/ports.py#L229)。运行需要 Linux 或 WSL 2、Python 3.12+、Git，以及可访问本地 Docker socket 的 Docker Engine。主机体检核对 cgroup v2、默认 seccomp、资源控制、可用 CPU、内存及 Docker 数据目录和实验临时目录的磁盘空间。体检不通过时抛出带具体原因的 `EnvironmentUnsupported`，其裁决值为 `ENVIRONMENT_UNSUPPORTED`。
@@ -181,7 +208,7 @@ REPROAGENT_DOCKER_TESTS=1 uv run --locked python -m unittest discover -s tests -
 - 镜像须为 Linux Python 镜像，提供 `/usr/local/bin/python`，且不声明额外可写卷。若镜像未缓存，控制平面仅在 `setup_network_hosts` 批准相应仓库后拉取。用镜像 ID 创建容器和克隆，容器全程使用 `--network=none`。Docker 守护进程的镜像源及传输端点由宿主机配置管理。Oracle 在验证和 ZIP 重演时以 `OPENBLAS_NUM_THREADS=1` 启动，Oracle 启动的子进程继承这个值，避免数值库的线程池触达容器的 32 个进程和线程上限。
 - 声明 Python 依赖时，向 Provider 传入仅包含所需 wheel 的 `wheelhouse`。运行时复制一份只读输入，通过 `pip --no-index` 在容器内安装。实验可写工作区为 16 MiB tmpfs，快照保留常规文件和目录及文件可执行位。快照由同一 Provider 持有，完成使用后可调用 `release_snapshot`，退出 Provider 的异步上下文时会统一释放。
 - 在首条命令前调用 `mount_readonly(sandbox_id, path, artifact)`。Provider 从 `ArtifactStore` 核验文件摘要和大小后，将文件呈现在容器内的 `/oracle/<path>`。调用者可使用 `sample_resources` 取得活动容器的 CPU 毫核数和内存字节数。
-- 用 `SandboxOwner` 绑定实际任务和可选的运行、作业 ID 后，Provider 会同步生命周期、配额、TTL 和容器引用至 SQLite。运行进程内按 TTL 停止容器，命令超时也会停止容器。退出异步上下文会销毁剩余容器，Worker 崩溃后的跨进程回收由 Resource Supervisor 负责。
+- 用 `SandboxOwner` 绑定任务与可选的运行、作业和租约持有者后，Provider 会同步生命周期、配额、TTL、单步截止时间和容器引用至 SQLite。退出异步上下文时按策略清理。显式保留且已确认停止的容器由 [Resource Supervisor](#启动-resource-supervisor) 到期回收。
 
 在 `backend/` 中准备验收镜像并执行真实 Docker 测试：
 

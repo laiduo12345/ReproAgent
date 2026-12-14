@@ -8,7 +8,9 @@ Web 使用 React Router、TanStack Query、Zustand 和 Tailwind CSS v4，提供�
 
 `backend/src/reproagent/infrastructure/sandbox/` 实现 `SandboxProvider` 的 Docker 适配器，负责环境体检、非特权断网容器、命令输出、资源采样、工作区快照克隆及只读工件。沙箱运行于本地 Linux Docker Engine。适配器可按任务写入共享的 SQLite 沙箱状态。验证命令见[开发指南](development.md#docker-沙箱运行时)。
 
-控制平面提供任务 REST、工件下载和 SSE，使用 SQLite 保存对话、审阅版本和事件。SSE 与历史查询读取同一事件仓储，支持心跳和游标续传。控制平面在两次确认事务中分别入队研究和执行作业。独立 Worker 进程通过 SQLite 租约领取作业，后台线程续租，完成时在同一事务更新任务、作业、运行结果与相关事件。Worker 通过领域端口调用 Agent、沙箱、验证器、报告生成器及复现包打包器。当前命令行入口装配离线 Stub。启动与验证方式见[开发指南](development.md#启动离线-worker)。
+控制平面提供任务 REST、工件下载和 SSE，使用 SQLite 保存对话、审阅版本和事件。SSE 与历史查询读取同一事件仓储，支持心跳和游标续传。控制平面在两次确认事务中分别入队研究和执行作业。独立 Worker 进程通过 SQLite 租约领取作业，后台线程续租，完成时在同一事务更新任务、作业、运行结果与相关事件。Worker 通过领域端口调用 Agent、沙箱、验证器、报告生成器及复现包打包器。
+
+[Resource Supervisor](development.md#启动-resource-supervisor) 独立轮询同一 SQLite WAL 数据库，处理取消、手动停止或释放、租约失效、单步超时和 TTL 到期。它通过本机 Docker Engine 核验容器归属与实际运行状态，回写沙箱状态并追加清理审计。任务终态和断点恢复由编排器负责。
 
 ## 模块职责
 

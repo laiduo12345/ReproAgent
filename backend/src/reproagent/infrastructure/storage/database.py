@@ -9,7 +9,7 @@ from time import monotonic, sleep
 
 _BUSY_TIMEOUT_MS = 5000
 _MIGRATIONS = ("0001_initial.sql", "0002_review_drafts.sql", "0003_message_sources.sql",
-               "0004_research_outcomes.sql")
+               "0004_research_outcomes.sql", "0005_sandbox_supervision.sql", "0006_cleanup_claims.sql")
 
 
 def resolve_database_path(path: str | Path | None = None) -> Path:

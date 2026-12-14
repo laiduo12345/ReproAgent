@@ -57,7 +57,7 @@
 交付独立 `Resource Supervisor` 看门狗进程与单机配额/缓存机制，建立覆盖 3 类黄金案例与 3 类破坏性场景的自动化回归套件。
 
 ### 实施清单
-- [ ] **Resource Supervisor 独立看门狗进程（`supervisor`）**：实现独立运行进程（`uv run python -m reproagent.supervisor`），周期轮询 SQLite `jobs` 与 `sandboxes` 表：
+- [x] **Resource Supervisor 独立看门狗进程（`supervisor`）**：独立进程周期轮询 SQLite `jobs` 与 `sandboxes` 表，见[启动与验收](../development.md#启动-resource-supervisor)。
   - 响应任务 `CANCELLING` 与 UI-06 手动停止/释放指令，按用户选择的释放或保留策略物理强杀容器并回写状态（FR-22/25）；
   - 检测 `lease_expires_at` 过期（Worker 崩溃/假死）或容器运行超时，带外强杀孤儿容器并释放资源（ADR-06）；
   - 按配置 TTL 自动清理过期沙箱与临时容器并留存清理日志，同时确保历史报告元数据不受影响（SRS 7.3/7.6）。

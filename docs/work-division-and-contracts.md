@@ -116,7 +116,14 @@ flowchart LR
 | 对象 | 字段含义与写入方 |
 |---|---|
 | `jobs` | 编排器以 `QUEUED` 入队。Worker 领取时将状态改为 `RUNNING` 并同时写入 `worker_id` 和 `lease_expires_at`，续租只推进同一持有者的截止时间。Supervisor 扫描过期租约。重新排队或进入 `SUCCEEDED`、`FAILED`、`CANCELLED` 时同时清除两个租约字段。编排器通过 `cancel_requested_at` 记录已请求取消，等待运行中的作业退出。 |
-| `sandboxes` | `task_id` 标记归属，已关联时记录 `run_id`、`job_id`，容器创建后记录 `provider_ref`。沙箱提供者与 Supervisor 写入 `SandboxStatus`。按沙箱分配的 `quota` 保存 JSON 对象，CPU 用 `cpu_millicores`，内存用 `memory_bytes`。Supervisor 按 `ttl_expires_at` 扫描到期沙箱。默认 `destroy_on_stop` 在停止后销毁，`retain_until_ttl` 保留至 TTL。API 可用 `requested_action` 和 `action_requested_at` 一起记录 `stop` 或 `release`，Supervisor 处理后清除请求。 |
+| `sandboxes` | `task_id` 标记归属，已关联时记录 `run_id`、`job_id`、`lease_owner`，容器创建后记录 `provider_ref`。Worker 记录 `step_expires_at` 和 `ttl_expires_at`。配额 `quota` 为 JSON 对象，包含 `cpu_millicores`、`memory_bytes` 和 `pids`。API 同时写入 `requested_action`（`stop` 或 `release`）和 `action_requested_at`。 |
+| `sandbox_cleanups` | 记录任务、运行、作业、沙箱、原因、结果、请求及处置时间、TTL 和配额。关联运行时在同一事务追加系统日志。排队撤销且没有沙箱时记录 `queue_withdrawal / no_container`。 |
+
+[第 6 版迁移](../backend/src/reproagent/infrastructure/storage/migrations/0006_cleanup_claims.sql)为 v4、v5 升级的未销毁沙箱按任务、作业和运行匹配 `RUNNING` 作业，补齐缺失的 `lease_owner`。无法匹配的作业关联记录按失联或孤儿处理，未绑定作业的手动沙箱沿用取消、手动操作和 TTL 规则。
+
+Supervisor 和 Provider 在写事务中领取清理，记录 `cleanup_reason`、`cleanup_token` 与 `cleanup_expires_at`，在事务外核验 Docker 身份和物理状态。清理租约为 4 秒，每 2 秒续期，过期可接管，只有当前令牌能提交结果。按名称核验容器后，持有者先补写 `provider_ref` 再清理。若已标记 `DESTROYED` 的沙箱出现迟到容器，Supervisor 仅在无持有者或租约过期时清除旧令牌，并在同一事务中记录容器 ID、恢复 `CREATING` 状态并重新安排清理。
+
+失败保留待办并记录 `retry`。默认 `destroy_on_stop` 在手动停止或取消时确认负载停止并销毁容器。显式 `retain_until_ttl` 可保留已停止的容器，确认标记为 `STOPPED` 且 `retained_at` 非空。释放、TTL 到期、失联和命令超时强制销毁。确认容器消失后写入 `DESTROYED`。编排器根据物理确认结果完成任务取消和断点恢复。
 
 ### 契约 E：全局共享领域契约（全体，Part 2 维护）
 
@@ -126,7 +133,7 @@ flowchart LR
 - 方案确认一次提交已审阅草稿的版本号、摘要及选择。后端按已确认的目标校验草稿，冻结已审阅的 Oracle 引用及正式方案包。`Confirmation` 绑定正式版本的任务、类型、对象 ID、版本号与摘要。
 - [TaskRepository.commit_transition](../backend/src/reproagent/infrastructure/storage/task_repository.py) 在同一 SQLite 事务写入已确认版本、`Confirmation`、递增的任务修订号和首条 `QUEUED` 作业。Worker 按 `jobs.kind` 分派。`research` 从载荷 `goal_version` 读取准确的 `VersionRef`。`execute` 从载荷 `package_version` 读取准确的 `VersionRef`，并使用同事务创建的 `run_id`。两类作业的 `operation_id` 均为作业类型、冒号与正式版本摘要的拼接。发布审阅草稿也递增修订号，确认只读取当前持久化的草稿。
 - Worker 持有有效租约时才能写入作业结果。方案草稿或任务终态、运行结果与对应的 `plan.updated`、`report.ready`、`task.status_changed` 事件和作业终态在同一 SQLite 事务提交，实验工件通过 ArtifactStore 提前发布。研究作业没有 `run_id`，调用 `ResearchRunner` 时以 `job_id` 作为上下文关联标识。
-- Worker 仅领取 `QUEUED` 作业。进程异常退出留下的过期租约由后续 Supervisor 和恢复流程处理。
+- Worker 仅领取 `QUEUED` 作业，默认租约 9 秒，每 2 秒续租。Supervisor 按租约回收失联进程的容器，保留作业与运行记录供恢复流程处理。
 - 破坏性字段变更须独立提交 PR，并由至少 1 名下游模块成员 Review 后合并。
 
 ---
