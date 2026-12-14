@@ -68,6 +68,19 @@ class TaskCreateRequest(BaseModel):
     prompt: UserText | None = None
 
 
+class OfflineConsent(BaseModel):
+    state: Literal["offline"]
+
+
+class OutboundGrant(BaseModel):
+    state: Literal["active", "mismatch", "exhausted"]
+    scope: NonEmptyStr
+    notice: NonEmptyStr
+    at: UtcDatetime
+    used: NonNegativeInt
+    limit: NonNegativeInt
+
+
 class ConfirmationRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

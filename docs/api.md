@@ -16,6 +16,7 @@ API 启动后可在 FastAPI 的交互式文档中查看接口结构并发起请�
 | `GET /api/tasks` | `200 TaskSummary[]` | 按可选的 `search` 和 `status` 查询列表。`search` 匹配任务编号或展示名。 |
 | `POST /api/tasks` | `201 TaskDetail` | 创建任务。JSON 请求体可带首次描述 `prompt`，也可提交 `{}` 创建空白任务。 |
 | `GET /api/tasks/{id}` | `200 TaskDetail` | 获取任务状态、修订号、已确认版本和最新运行编号。 |
+| `GET /api/tasks/{id}/consent` | `200 OfflineConsent 或 OutboundGrant` | 读取首次外发告知、确认时间和当前请求计数。 |
 | `DELETE /api/tasks/{id}` | `204` | 删除尚未确认目标的任务草稿。 |
 | `GET /api/tasks/{id}/messages` | `200 TaskMessage[]` | 读取当前对话消息。 |
 | `POST /api/tasks/{id}/messages` | `201 TaskMessage` | 提交文本消息，JSON 请求体包含 `text`，对话确认另带审阅上下文。 |
@@ -37,6 +38,16 @@ API 启动后可在 FastAPI 的交互式文档中查看接口结构并发起请�
 `TaskSummary.id` 对应领域的 `task_id`。接口以目标摘要提供 `title`，缺少摘要时使用任务编号。`WAITING_USER` 需要 `waiting_reason`，其它任务状态可省略该字段或返回 `null`。Dashboard 按任务去重，`waiting_confirmation` 统计等待确认目标或方案的任务，`executing` 统计有 `PROVISIONING` 或 `RUNNING` 运行的任务，`queued` 统计有排队作业的任务。
 
 `sandbox_usage.capacity` 是本机共享的沙箱容量，默认值为 1。`used` 统计已占用的名额，包含租约有效的执行作业在容器交接期间保留的名额，以及尚未清理的活动沙箱。同一执行作业和它当前的沙箱只计一次。无活动容器的预留在租约过期后自动释放，仍存活的孤儿容器继续计数。研究作业无需占用沙箱名额。
+
+### 外发授权回读
+
+查询 `GET /api/tasks/{id}/consent` 不触发外发或扣减。任务不存在或已删除返回 404。离线任务返回 `{"state":"offline"}`。有记录时返回建单时的告知、范围标识、UTC 确认时间、已用次数和上限，例如
+
+```json
+{"state":"active","scope":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","notice":"允许向测试服务发送对话用于澄清，最多 20 次请求。","at":"2026-12-14T07:00:00Z","used":1,"limit":20}
+```
+
+当前配置与原范围不符时优先返回 `mismatch`，仍可查看原告知。范围一致时，次数用完返回 `exhausted`，否则返回 `active`。单次操作可消耗多次请求，是否放行由服务端在调用前检查。请求次数与 Token 和费用分开计算。
 
 ### 任务输入
 

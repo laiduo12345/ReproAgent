@@ -97,6 +97,8 @@ export const api = {
     return request<Schema["TaskSummary"][]>(query ? `/api/tasks?${query}` : "/api/tasks");
   },
   createTask,
+  consent: (id: string, signal: AbortSignal) =>
+    request<Schema["OfflineConsent"] | Schema["OutboundGrant"]>(`${taskUrl(id)}/consent`, { signal }),
   task: (id: string) => request<Schema["TaskDetail"]>(taskUrl(id)),
   deleteTask: async (id: string) => {
     await fetchOk(taskUrl(id), { method: "DELETE" });

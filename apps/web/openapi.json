@@ -1170,6 +1170,20 @@
         "title": "MessagePayload",
         "type": "object"
       },
+      "OfflineConsent": {
+        "properties": {
+          "state": {
+            "const": "offline",
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "title": "OfflineConsent",
+        "type": "object"
+      },
       "OracleFile": {
         "additionalProperties": false,
         "properties": {
@@ -1233,6 +1247,54 @@
           "acceptance_assertions"
         ],
         "title": "OracleSpec",
+        "type": "object"
+      },
+      "OutboundGrant": {
+        "properties": {
+          "at": {
+            "format": "date-time",
+            "title": "At",
+            "type": "string"
+          },
+          "limit": {
+            "minimum": 0.0,
+            "title": "Limit",
+            "type": "integer"
+          },
+          "notice": {
+            "minLength": 1,
+            "title": "Notice",
+            "type": "string"
+          },
+          "scope": {
+            "minLength": 1,
+            "title": "Scope",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "active",
+              "mismatch",
+              "exhausted"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "used": {
+            "minimum": 0.0,
+            "title": "Used",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "state",
+          "scope",
+          "notice",
+          "at",
+          "used",
+          "limit"
+        ],
+        "title": "OutboundGrant",
         "type": "object"
       },
       "PlanConfirmationRequest": {
@@ -2929,6 +2991,66 @@
           }
         },
         "summary": "Upload Attachment",
+        "tags": [
+          "Task lifecycle"
+        ]
+      }
+    },
+    "/api/tasks/{id}/consent": {
+      "get": {
+        "operationId": "get_consent_api_tasks__id__consent_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/OfflineConsent"
+                    },
+                    {
+                      "$ref": "#/components/schemas/OutboundGrant"
+                    }
+                  ],
+                  "title": "Response Get Consent Api Tasks  Id  Consent Get"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Task or requested resource not found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Consent",
         "tags": [
           "Task lifecycle"
         ]

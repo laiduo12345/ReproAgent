@@ -412,11 +412,28 @@ it("discards pending consent when the originating conversation unmounts", async 
   expect(scopes).toEqual([null]);
 });
 
-it("keeps real authorization history unavailable until the API supports it", async () => {
+it("reads and refreshes the task grant without replaying a write or showing stale consent", async () => {
+  let reads = 0;
+  server.use(http.get("*/api/tasks/t17/consent", () => {
+    reads++;
+    if (reads === 3) return new HttpResponse(null, { status: 503 });
+    return HttpResponse.json<Schema["OutboundGrant"]>({
+      state: reads === 1 ? "active" : "exhausted", scope: "original",
+      notice: "仅允许发送用于澄清的对话", used: reads, limit: 2, at: task.created_at,
+    });
+  }));
   mountApp(["/tasks/t17/chat"]);
   await ready();
+  expect(reads).toBe(0);
   await userEvent.click(screen.getByRole("button", { name: "外发授权" }));
-  await screen.findByText(/尚未提供授权记录查询/);
+  await screen.findByText("授权范围有效");
+  expect(screen.getByText("1 / 2")).toBeTruthy();
+  await userEvent.click(screen.getByText("刷新记录"));
+  await screen.findByText(/请求额度已耗尽/);
+  await userEvent.click(screen.getByText("刷新记录"));
+  await screen.findByText("未能读取授权记录。");
+  expect(screen.queryByText(/请求额度已耗尽/)).toBeNull();
+  expect(creates).toEqual([]);
 });
 
 it("confirms the displayed version through explicit conversation phrase", async () => {
