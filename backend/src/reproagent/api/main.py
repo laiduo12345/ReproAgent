@@ -12,6 +12,7 @@ from reproagent.application.clarification import clarify_offline
 from reproagent.application.workspace_inputs import WorkspaceInputError, WorkspaceLimitExceeded
 from reproagent.domain.ports import ArtifactNotFound, RunnerError
 from reproagent.domain.state_machine import NotFound, TransitionError
+from reproagent.infrastructure.agent.metering import MeteredModel
 from reproagent.infrastructure.agent.outbound import OutboundDenied, OutboundPolicy, TaskModel
 from reproagent.infrastructure.agent.runtime import RuntimeConfigurationError, model_backend
 from reproagent.infrastructure.agent.settings import CredentialUnavailable, runtime_roles
@@ -21,6 +22,7 @@ from reproagent.infrastructure.storage import LocalArtifactStore
 from reproagent.infrastructure.storage.database import migrate, resolve_database_path
 from reproagent.infrastructure.storage.quota import configure_capacity
 
+from .budget import router as task_budget_router
 from .budget_defaults import router as budget_router
 from .sandboxes import router as sandbox_router
 from .model_settings import ProbeTokens, router as model_router
@@ -28,6 +30,7 @@ from .controls import router as controls_router
 from .services import ApiServices
 from .tasks import router as task_router
 from .runs import router as run_router
+from .approvals import router as approval_router
 
 
 class HealthResponse(BaseModel):
@@ -86,7 +89,7 @@ def create_app(
 
             async def clarify_task(context, messages, *, goal):
                 backend = model_backend("research", config=roles[0].resolved())
-                model = TaskModel(backend, policy, context.task_id)
+                model = MeteredModel(TaskModel(backend, policy, context.task_id))
                 agent = ResearchAgent(model, CommunityResearch(), LocalArtifactStore(path))
                 return await agent.clarify(context, messages, goal=goal)
 
@@ -110,9 +113,11 @@ def create_app(
     application.add_exception_handler(WorkspaceInputError, invalid_workspace)
     application.add_exception_handler(RunnerError, adapter_failed)
     application.get("/api/health")(health)
+    application.include_router(task_budget_router)
     application.include_router(budget_router)
     application.include_router(task_router)
     application.include_router(run_router)
+    application.include_router(approval_router)
     application.include_router(sandbox_router)
     application.include_router(model_router)
     application.include_router(controls_router)

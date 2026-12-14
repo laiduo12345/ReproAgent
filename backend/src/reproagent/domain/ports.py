@@ -79,6 +79,7 @@ class RunContext:
     run_id: str
     emit_event: Callable[[RunnerEvent], Awaitable[None]]
     tool_call_allowed: Callable[[], bool] | None = None
+    approved_budget: BudgetLimits | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -157,7 +158,7 @@ class ExecutionRunner(Protocol):
 
 class BudgetLedger(Protocol):
     async def reserve(
-        self, *, task_id: str, run_id: str, operation_id: str, estimate: BudgetUsage
+        self, *, task_id: str, run_id: str | None, operation_id: str, estimate: BudgetUsage
     ) -> str:
         """Return a reservation ID, reusing it for retries of the same operation."""
         ...

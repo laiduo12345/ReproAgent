@@ -90,10 +90,10 @@ flowchart LR
 
 - `ResearchRunner` 的 `clarify`、`research`、`research_blocker` 分别返回事实更新、研究草案和补充研究结果。`ExecutionRunner.run_attempt` 接收正式方案包与已分配工作区的单次尝试，返回尝试结果及可选的阻塞证据。
 - 双模型配置按角色独立存储在 settings，密钥只在宿主机凭据库或环境变量中。API 与 Worker 共用配置版本和授权范围，领取作业时核对范围，外发前拦截旧版本客户端。连接测试另行取得一次性授权，不复用任务授权。
-- 当前真实模式在建单时记录外发范围与每任务请求上限，API 和 Worker 在每次模型回合、导入或资料请求前共用 SQLite 原子扣减。真实 Worker 仅领取已授权且范围匹配的作业。完整的四维预算与结算仍在规划中。
+- 当前真实模式在建单时记录外发范围与每任务请求上限，API 和 Worker 在每次模型回合、导入或资料请求前共用 SQLite 原子扣减。真实 Worker 仅领取已授权且范围匹配的作业。任务预算账本与请求次数分开核算，Run 之前的预留使用空 run_id。按任务、运行及 operation_id 去重，未结算预留占用额度。
 - `BudgetLedger.reserve` 按操作 ID 预留预算，`settle` 按预留 ID 结算，预算耗尽时抛出 `BudgetExceeded`。时间统一用毫秒，金额用美元百万分之一整数。
 - `ArtifactStore.publish` 接收字节流并返回带 SHA-256 与大小的 `ArtifactRef`。`read_slice` 采用从零开始、终点不含的区间，单位为字节或行。完整文件可通过 `iter_bytes` 流式读取，也可用 `verify_integrity` 核对工件摘要。
-- `ApprovalBridge.request_approval` 通过稳定的请求 ID 获取人工决定，由编排器管理挂起与恢复。超出已确认方案的预算或执行边界时，编排器仍需固化并确认新版本。
+- `ApprovalBridge.request_approval` 通过稳定的请求 ID 获取人工决定。SQLiteApprovalBridge 将审批与任务、作业上下文及版本绑定，按命令 ID 保存重试结果。预算与不确定恢复决议使用同一审批入口。超出已确认方案的预算或执行边界时，编排器仍需固化并确认新版本。
 
 ### 契约 C：工具网关与沙箱运行时（Part 3 ↔ Part 4）
 

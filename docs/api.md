@@ -107,6 +107,16 @@ URL 导入接受公开的 GitHub Issue（含 `#issuecomment-...`）和 Stack Ove
 - 显式验收项返回 `independent_acceptance: true`，此后修改预期不会连带替换验收。旧版自动生成的验收仍跟随预期。指定模式与非空核心方法一起提交，切回 `auto_discover` 自动清除方法。预算整组提交，时长使用毫秒，费用使用微美元，零额度与未设置费用上限含义不同。
 - 成功返回 200 和新版目标卡，任务修订号递增，确认前重新读取任务。无有效改动字段、非法组合或越界值返回 422。旧修订返回 `409 stale_confirmation`，冻结后尝试编辑返回 `409 confirmation_conflict`。冲突后重新读取并审阅。
 
+### 人工审批与追加预算
+
+`GET /api/tasks/{id}/approvals` 返回待决、已决、过期和已失效的记录。包含 request_id、source、revision、reason、到期时间（Unix 毫秒或 null）、冻结版本、证据、范围差异、预算及 allowed_actions。研究阶段桥接请求沿用作业上下文编号。客户端按允许动作展示按钮，关闭弹窗不提交。
+
+向 `POST /api/tasks/{id}/approvals/{request_id}/decision` 提交 `{"command_id":"decision-01","expected_revision":4,"action":"deny","reason":"不再追加预算"}`，成功返回 200，示例片段为 `{"status":"resolved","decision":"deny","allowed_actions":[]}`。同一意图重试使用相同标识和内容。不同内容复用标识返回 409 idempotency_conflict，旧版本、已处理、过期、动作越界分别为 stale_revision、approval_resolved、approval_expired、invalid_transition。跨任务返回 404。涉及继续执行的决议必须匹配外发范围，范围变化返回 403。
+
+- budget_exhausted 允许 extend 或 deny。extend 另传完整的 limits 新总上限，不能缩减、改变费用限制方式或沙箱 TTL。新授权只应用于此任务，保留用量，重新开始已确认阶段。执行重试保留旧 Run 并另建 Run。仍有活动负载或未结算预留时拒绝启动。拒绝追加会停止任务，状态记为 FAILED。
+- recovery_uncertain 允许 retry 或 abandon。重试沿用已确认版本，会产生新的消耗。放弃终止任务。
+- Codex 桥接请求仅允许在当前授权内 allow 或 deny。涉及变更执行范围或预算时转为 plan_change，只允许 request_revision 或 deny。换版复制新草稿并回到目标或资料包确认，决议本身不授权变更。
+
 ### 确认和错误响应
 
 研究结果区分 `reviewable`（可审阅）、`not_found`（本轮无解）、`needs_input`（待补充）、`budget_exhausted`（待预算授权）和 `failed`（技术失败）。任务摘要提供最近状态 `research_status`。自动发现模式未找到来源或研究明确无解时返回 `not_found`。无解与待补充使用 `WAITING_USER(research_followup)`。无法取得有效模型结果或全部候选引用无效时，任务进入 `FAILED`。
@@ -118,6 +128,14 @@ URL 导入接受公开的 GitHub Issue（含 `#issuecomment-...`）和 Stack Ove
 任务或所需资源不存在时，返回 HTTP 404 和 `detail.code = "not_found"`。例如，在报告发布前读取报告。确认的版本、摘要或修订号已变化时返回 HTTP 409 和 `stale_confirmation`，前端重新读取详情并请用户审阅。当前状态或选择无法完成确认时返回 HTTP 409 和 `confirmation_conflict`。业务错误采用 `{"detail":{"code":"…","message":"…"}}`。字段验证失败保留 FastAPI HTTP 422 的 `detail` 数组。
 
 下载响应通过 `Content-Disposition` 提供文件名。使用 API 返回的资源编号下载。单工件必须属于请求中的任务，复现包必须属于请求中的任务及运行。Worker 发布报告后可通过 `report.ready` 中的运行编号读取报告，再发现工件与复现包。报告 JSON 的 `attempts[].patch`、`attempts[].artifacts` 和各候选的验证证据都能按引用下载，包括未成为主裁决的候选。报告未发布、工件不属于当前任务或工件已缺失时返回 404。
+
+### 任务预算和账单
+
+`GET /api/tasks/{id}/budget` 返回任务总上限 limits、已用 used、未结算预留 reserved、剩余 remaining、耗尽维度 exhausted 及逐笔 charges。可用 `?run_id=run-01` 只筛选明细，任务总额始终包含澄清、研究和历次运行。任务或所属运行不存在返回 404，例如 `{"detail":{"code":"not_found","message":"The run does not belong to this task."}}`。运行前的 run_id 为 null。
+
+以一笔模型结算为例，响应片段为 `{"category":"model","status":"settled","measurement":"actual","amounts":{"tokens":27,"cost_usd_micros":null,"search_rounds":0,"iterations":0,"execution_ms":0}}`。reserved 为未结算，estimated 表示含估算并由 estimate_basis 解释。无报价时模型费用为 null，不能当免费。金额为微美元，时间均为毫秒，reserved_at 与 settled_at 为 Unix 毫秒。计算记录分列 download_ms、scheduling_ms 和 elapsed_ms，后者是工作流墙钟耗时，不要与其内部模型耗时相加。
+
+任务目标草稿可调整预算，确认后沿用冻结目标和明确批准的追加，不按每个 Run 重置。授权中的外发次数另行限制。Worker 超限后转入 WAITING_USER/budget_exhausted，停止发出新请求。草稿澄清不足时可先编辑目标预算。
 
 ### 运行历史与归档证据
 

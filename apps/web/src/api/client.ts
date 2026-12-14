@@ -97,6 +97,10 @@ export const api = {
     return request<Schema["TaskSummary"][]>(query ? `/api/tasks?${query}` : "/api/tasks");
   },
   createTask,
+  approvals: (id: string, signal?: AbortSignal) =>
+    request<Schema["Approval"][]>(`${taskUrl(id)}/approvals`, { signal }),
+  decide: (id: string, requestId: string, body: Schema["DecisionInput"]) =>
+    request<Schema["Approval"]>(`${taskUrl(id)}/approvals/${encodeURIComponent(requestId)}/decision`, post(body)),
   consent: (id: string, signal: AbortSignal) =>
     request<Schema["OfflineConsent"] | Schema["OutboundGrant"]>(`${taskUrl(id)}/consent`, { signal }),
   task: (id: string) => request<Schema["TaskDetail"]>(taskUrl(id)),
@@ -132,6 +136,8 @@ export const api = {
   confirmPlan: (id: string, body: Schema["PlanConfirmationRequest"]) =>
     request<Schema["ConfirmationResponse"]>(`${taskUrl(id)}/plan/confirm`, post(body)),
   progress: (id: string) => request<Schema["RunProgress"] | null>(`${taskUrl(id)}/progress`),
+  budget: (id: string, runId?: string, signal?: AbortSignal) =>
+    request<Schema["TaskBudget"]>(`${taskUrl(id)}/budget` + (runId ? "?run_id=" + encodeURIComponent(runId) : ""), { signal }),
   runs: (id: string, signal?: AbortSignal) =>
     request<Schema["RunSummary"][]>(`${taskUrl(id)}/runs`, { signal }),
   run: (id: string, runId: string, signal?: AbortSignal) =>

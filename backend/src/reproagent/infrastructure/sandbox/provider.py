@@ -140,6 +140,7 @@ class DockerSandboxProvider:
         self._docker = DockerClient(self._root, docker_executable)
         self.preflight = HostPreflightChecker(self._docker, self._root)
         self._artifacts = artifacts
+        self.download_ms = 0
         self._owner = owner
         self._control = SandboxControl(owner.database) if owner else None
         self._wheelhouse = wheelhouse.resolve() if wheelhouse else None
@@ -277,6 +278,7 @@ class DockerSandboxProvider:
                 pull_started = monotonic()
                 await self._docker.run("pull", image, timeout=300)
                 download_ms = round((monotonic() - pull_started) * 1000)
+                self.download_ms += download_ms
                 inspect = await self._docker.run(*inspect_args)
             except (SandboxError, TimeoutError) as error:
                 raise EnvironmentUnsupported(f"Cannot prepare the Docker image: {error}") from error

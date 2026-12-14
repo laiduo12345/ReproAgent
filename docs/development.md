@@ -36,6 +36,10 @@ PowerShell 中使用 `$env:REPROAGENT_API_MODE = "stub"`，再运行 uvicorn 命
 
 TanStack Query 管理请求和缓存，Zustand 保存任务列表的搜索和筛选条件。MSW 按 [API 契约](api.md#任务生命周期) 提供任务、两阶段确认、进度、报告、下载和事件端点，覆盖全部任务状态与五种等待原因。演示版草稿生成和执行控制使用 `/api/mock/tasks/:id/advance`。页面布局和组件见 [DESIGN.md](../apps/web/DESIGN.md)。
 
+### 审批联调
+
+将目标 Token 上限设为 0，确认后运行离线 Worker，打开顶栏“人工审批”，提高额度、填写理由并提交，再运行一次 Worker 核对进入资料包确认。使用两个标签页复查相反决议只有一条成功。运行 test_approval_api.py 覆盖重启、过期与换版。SQLiteApprovalBridge 供受信任的 Worker 进程调用，浏览器只读请求并提交决议。Codex 真实 RPC 生产端联调归 #56。
+
 ### 查询首次外发授权
 
 普通模式进入任务，打开顶栏“外发授权”并刷新。核对 [授权记录](api.md#外发授权回读)与建单告知、请求次数一致。重启服务后记录应保留，修改模型配置后旧任务应显示原告知及范围变更。离线任务显示无记录，读取失败可重试。
@@ -351,6 +355,12 @@ python3 "$replay_dir/replay.py"
 ```
 
 在 WSL 2、Docker Engine 29.1.3 下，两轮均复现了两种原始故障。NumPy 回退补丁、OpenCV 升级补丁和 GBK 修复补丁的 SHA-256 前八位分别为 `5eee69e7`、`5d4f9383` 和 `8b40539c`，两轮一致。四份 ZIP 重演的主裁决均为 `VERIFIED_CONDITIONAL`。
+
+### 任务账单联调
+
+数据库升级到 v8，保留已有预留与结算并允许尚无 Run 的记录。启动 API、Worker 后在任务顶栏打开“任务预算”，核对目标上限、实际消耗、预留与筛选前后的总额。MSW 提供空账单。使用 test_budget_ledger.py 验证并发、冲突、重启、耗尽与未知费用。
+
+模型服务提供总 Token 时按实结算，否则按 UTF-8 字节估算。若有明确的费用上限，API 与 Worker 需设置相同的 `REPROAGENT_MODEL_USD_MICROS_PER_1K_TOKENS` 非负整数费率，只有确认免费时才填 0。无报价时拒绝有限金额下的模型预留。估算不能保证单次返回量，超额仍完整记录。检索与本机计算仅统计轮次、耗时及迭代，不引入第三方价格。未结算记录保留预留，人工核实后再结算。
 
 ### 运行历史联调
 

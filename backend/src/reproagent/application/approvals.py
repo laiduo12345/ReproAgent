@@ -1,0 +1,300 @@
+"""Durable task decisions. A human decision is never a goal or plan confirmation."""
+
+import asyncio
+from contextlib import closing
+import json
+from pathlib import Path
+from time import time_ns
+from typing import Literal
+from uuid import uuid4
+
+from pydantic import BaseModel, Field, model_validator
+
+from reproagent.domain.models import (
+    ArtifactRef, BudgetLimits, ExecutionScope, GoalCardVersion, PlanDraft, VersionRef, canonical_json_sha256,
+)
+from reproagent.domain.ports import ApprovalDecision, ApprovalRequest, ApprovalUnavailable, RunContext
+from reproagent.domain.state_machine import NotFound
+from reproagent.infrastructure.agent.outbound import OutboundDenied
+from reproagent.infrastructure.storage.database import connect
+from reproagent.infrastructure.storage.task_repository import TaskRepository, _write_draft
+
+from .commands import CommandConflict, TaskCommand, change_status, check_revision, perform, put, setting
+
+
+Action = Literal["allow", "deny", "extend", "retry", "abandon", "request_revision"]
+Source = Literal["codex", "budget_exhausted", "recovery_uncertain", "plan_change"]
+_ACTIONS = {
+    "codex": ["allow", "deny"], "budget_exhausted": ["extend", "deny"],
+    "recovery_uncertain": ["retry", "abandon"], "plan_change": ["request_revision", "deny"],
+}
+
+
+class DecisionInput(TaskCommand):
+    action: Action
+    reason: str = Field(min_length=1, max_length=1000, pattern=r"\S")
+    limits: BudgetLimits | None = None
+
+    @model_validator(mode="after")
+    def validate_limits(self):
+        if (self.action == "extend") != (self.limits is not None):
+            raise ValueError("Only extend requires new absolute limits.")
+        if self.limits and any(n is not None and n > 2**53 - 1 for n in self.limits.model_dump().values()):
+            raise ValueError("Limits exceed the supported range.")
+        return self
+
+
+class Approval(BaseModel):
+    task_id: str
+    request_id: str
+    source: Source
+    revision: int
+    status: Literal["pending", "resolved", "expired", "superseded"]
+    reason: str
+    created_at: int
+    expires_at: int | None = None
+    run_id: str | None = None
+    goal_version: VersionRef | None = None
+    package_version: VersionRef | None = None
+    current_budget: BudgetLimits | None = None
+    requested_budget: BudgetLimits | None = None
+    requested_scope: ExecutionScope | None = None
+    artifacts: list[ArtifactRef] = []
+    allowed_actions: list[Action]
+    decision: Action | None = None
+    decision_reason: str | None = None
+    decided_at: int | None = None
+    approved_limits: BudgetLimits | None = None
+    resumed_run_id: str | None = None
+
+
+def _key(task_id, request_id):
+    return "approval:" + canonical_json_sha256([task_id, request_id])
+
+
+def _limits(db, task_id):
+    extra = setting(db, "budget_extension:" + task_id)
+    if extra:
+        return BudgetLimits.model_validate(extra["limits"])
+    row = db.execute("""
+        SELECT json_extract(g.snapshot_json,'$.budget') FROM tasks t JOIN goal_versions g
+        ON (g.task_id,g.goal_id,g.version)=(t.task_id,t.goal_id,t.goal_version)
+        WHERE t.task_id=?
+    """, (task_id,)).fetchone()
+    return BudgetLimits.model_validate_json(row[0]) if row else None
+
+
+def _live(db, task_id, run_id, now):
+    return db.execute("""
+        SELECT 1 FROM jobs WHERE task_id=? AND coalesce(run_id,job_id)=?
+           AND status='RUNNING' AND cancel_requested_at IS NULL AND lease_expires_at>?
+    """, (task_id, run_id, now)).fetchone()
+
+
+def _current(item, task, now, db):
+    if item.status != "pending":
+        return item
+    if item.expires_at is not None and now >= item.expires_at:
+        item.status = "expired"
+    elif item.revision != task.revision or not _live(db, task.task_id, item.run_id, now):
+        item.status = "superseded"
+    if item.status != "pending":
+        item.allowed_actions = []
+    return item
+
+
+def _waiting(db, task):
+    source = task.waiting_reason
+    if source not in ("budget_exhausted", "recovery_uncertain", "plan_change"):
+        return None
+    stop = setting(db, "budget_stop:" + task.task_id) or {}
+    reason = {
+        "budget_exhausted": "预算不足，请核对新上限。超限维度为 " + stop.get("dimension", "研究预算"),
+        "recovery_uncertain": "原断点无法安全续接。重试将从已确认版本重新开始该阶段，可能产生新费用。",
+        "plan_change": "变更超出已确认范围，需要建立新版本并重新确认。",
+    }[source]
+    latest = db.execute("SELECT run_id FROM runs WHERE task_id=? ORDER BY created_at DESC,rowid DESC LIMIT 1",
+                        (task.task_id,)).fetchone()
+    return Approval(
+        task_id=task.task_id, request_id=f"{source.value}-{task.revision}", source=source, status="pending",
+        revision=task.revision, reason=reason, created_at=int(task.updated_at.timestamp() * 1000),
+        allowed_actions=_ACTIONS[source], current_budget=_limits(db, task.task_id),
+        goal_version=task.goal_version, package_version=task.package_version, run_id=latest[0] if latest else None,
+    )
+
+
+def _require_scope(db, task_id, expected):
+    grant = setting(db, "outbound:" + task_id)
+    if (grant["scope"] if grant else None) != expected:
+        raise OutboundDenied("外发配置已变化，无法恢复或批准请求。")
+
+
+def _check_extension(previous, proposed, dimension):
+    if not previous or previous.sandbox_ttl_ms != proposed.sandbox_ttl_ms:
+        raise CommandConflict("invalid_transition", "追加预算不能改变沙箱保留时间。")
+    increased = set()
+    for key, amount in previous.model_dump().items():
+        new = getattr(proposed, key)
+        if new == amount:
+            continue
+        if new is None or amount is None or new < amount:
+            raise CommandConflict("invalid_transition", "不能调低上限或改变计费限制方式。")
+        increased.add(key)
+    if not proposed.research_round_limit or not increased or (dimension and "max_" + dimension not in increased):
+        raise CommandConflict("invalid_transition", "请提高耗尽维度的上限并确保各项额度可用。")
+
+
+def _restart(path, db, task, item, command, now):
+    task_id = task.task_id
+    if db.execute("""
+        SELECT 1 FROM jobs WHERE task_id=? AND status IN ('RUNNING','QUEUED')
+        UNION ALL SELECT 1 FROM sandboxes WHERE task_id=? AND status NOT IN ('DESTROYED','STOPPED')
+        UNION ALL SELECT 1 FROM budget_ledger WHERE task_id=? AND settled_at IS NULL
+    """, (task_id, task_id, task_id)).fetchone():
+        raise CommandConflict("invalid_transition", "请先核实活动负载和未结算预留。")
+    stop = setting(db, "budget_stop:" + task_id) or {}
+    if command.action == "extend":
+        _check_extension(item.current_budget, command.limits, stop.get("dimension"))
+        put(db, "budget_extension:" + task_id, {"limits": command.limits.model_dump()}, now)
+        db.execute("DELETE FROM settings WHERE key=?", ("budget_stop:" + task_id,))
+        item.approved_limits = command.limits
+    stage = stop.get("stage") or ("EXECUTING" if task.package_version else "RESEARCHING")
+    execution = stage == "EXECUTING"
+    version = task.package_version if execution else task.goal_version
+    if not version:
+        raise CommandConflict("invalid_transition", "没有可重试的已确认版本。")
+    run_id = None
+    if execution:
+        run_id = "run-" + uuid4().hex
+        db.execute("""
+            INSERT INTO runs(run_id,task_id,kind,package_id,package_version,created_at,updated_at)
+            VALUES (?,?,'execute',?,?,?,?)
+        """, (run_id, task_id, version.object_id, version.version, now, now))
+    payload = {"package_version" if execution else "goal_version": version.model_dump(),
+               "approval_request_id": item.request_id, "source_run_id": item.run_id}
+    if item.approved_limits or item.current_budget:
+        payload["approved_budget"] = (item.approved_limits or item.current_budget).model_dump()
+    db.execute("""
+        INSERT INTO jobs(job_id,task_id,run_id,operation_id,kind,payload_json,created_at,updated_at)
+        VALUES (?,?,?,?,?,?,?,?)
+    """, ("job-" + uuid4().hex, task_id, run_id, "approval:" + item.request_id,
+          "execute" if execution else "research", json.dumps(payload), now, now))
+    item.resumed_run_id = run_id
+    change_status(path, db, task_id, stage, now, run_id=run_id)
+
+
+def _revise(path, db, task, item, now):
+    # Never apply proposed scope changes silently. Reopen a new reviewable copy.
+    kind, model = ("plan", PlanDraft) if task.package_version else ("goal", GoalCardVersion)
+    row = db.execute("SELECT snapshot_json FROM review_drafts WHERE task_id=? AND kind=?",
+                     (task.task_id, kind)).fetchone()
+    if not row:
+        raise CommandConflict("invalid_transition", "原草稿不可用，不能自动换版。")
+    original = model.model_validate_json(row[0])
+    fields = original.model_dump(exclude={"content_hash"})
+    fields["version"] += 1
+    if kind == "plan" and item.requested_scope is not None:
+        fields["execution_scope"] = item.requested_scope.model_dump()
+    draft = model.freeze(**fields)
+    _write_draft(db, draft)
+    db.execute("""
+        UPDATE jobs SET status='CANCELLED',cancel_requested_at=?,worker_id=NULL,lease_expires_at=NULL,updated_at=?
+        WHERE task_id=? AND status IN ('QUEUED','RUNNING')
+    """, (now, now, task.task_id))
+    db.execute("""
+        UPDATE runs SET status='CANCELLED',updated_at=? WHERE task_id=? AND status IN ('QUEUED','PROVISIONING','RUNNING')
+    """, (now, task.task_id))
+    change_status(path, db, task.task_id, "WAITING_USER", now,
+                  reason="confirm_package" if kind == "plan" else "confirm_goal")
+
+
+class SQLiteApprovalBridge:
+    def __init__(self, path: Path, *, lifetime_ms: int = 120_000):
+        self.path = path
+        self.lifetime_ms = lifetime_ms
+
+    def list(self, task_id: str) -> list[Approval]:
+        with closing(connect(self.path)) as db:
+            db.execute("BEGIN")
+            task = TaskRepository(self.path).get_task(task_id, connection=db)
+            now = time_ns() // 1_000_000
+            rows = db.execute("""
+                SELECT value_json FROM settings WHERE key GLOB 'approval:*'
+                 AND json_extract(value_json,'$.task_id')=? ORDER BY updated_at DESC,rowid DESC
+            """, (task_id,))
+            items = [_current(Approval.model_validate_json(row[0]), task, now, db) for row in rows]
+            waiting = _waiting(db, task)
+            if waiting and not any(item.request_id == waiting.request_id for item in items):
+                items.insert(0, waiting)
+            return items
+
+    def decide(self, task_id, request_id, command: DecisionInput, *, scope=None):
+        def apply(db, task, now):
+            key = _key(task_id, request_id)
+            saved = setting(db, key)
+            item = _current(Approval.model_validate(saved), task, now, db) if saved else _waiting(db, task)
+            if not item or item.request_id != request_id:
+                raise NotFound("该任务没有此审批请求。")
+            if item.status == "expired":
+                raise CommandConflict("approval_expired", "请求已过期。")
+            if item.status == "resolved":
+                raise CommandConflict("approval_resolved", "该审批已处理。")
+            check_revision(task, command)
+            if item.status != "pending" or command.action not in item.allowed_actions:
+                raise CommandConflict("invalid_transition", "当前请求不允许此操作。")
+            if command.action in ("allow", "extend", "retry"):
+                _require_scope(db, task_id, scope)
+            if command.action in ("extend", "retry"):
+                _restart(self.path, db, task, item, command, now)
+            elif command.action == "request_revision":
+                _revise(self.path, db, task, item, now)
+            elif not saved:
+                # No failure or refusal may implicitly approve a modified plan.
+                change_status(self.path, db, task_id, "FAILED", now, run_id=item.run_id)
+            item.status, item.allowed_actions = "resolved", []
+            item.decision, item.decision_reason, item.decided_at = command.action, command.reason, now
+            result = item.model_dump(mode="json")
+            put(db, key, result, now)
+            return result
+        return perform(self.path, task_id, "decision", command, apply, target=request_id)
+
+    def register(self, context: RunContext, request: ApprovalRequest) -> Approval:
+        with closing(connect(self.path)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            task = TaskRepository(self.path).get_task(context.task_id, connection=db)
+            now = time_ns() // 1_000_000
+            key = _key(task.task_id, request.request_id)
+            existing = setting(db, key)
+            if existing:
+                item = Approval.model_validate(existing)
+                if (item.reason, item.requested_scope, item.requested_budget, item.artifacts, item.run_id) != (
+                    request.description, request.requested_scope, request.requested_budget, list(request.artifacts),
+                    context.run_id,
+                ):
+                    raise ApprovalUnavailable("The request ID is already bound to another request.")
+                if (item.revision != task.revision or not _live(db, task.task_id, item.run_id, now)
+                        or (item.expires_at is not None and now >= item.expires_at)):
+                    raise ApprovalUnavailable("The request is no longer active.")
+                return _current(item, task, now, db)
+            if task.status not in ("RESEARCHING", "EXECUTING") or not _live(db, task.task_id, context.run_id, now):
+                raise ApprovalUnavailable("An active job is required.")
+            source = "plan_change" if request.requested_scope or request.requested_budget else "codex"
+            item = Approval(
+                task_id=task.task_id, request_id=request.request_id, revision=task.revision, source=source,
+                status="pending", reason=request.description, allowed_actions=_ACTIONS[source],
+                goal_version=task.goal_version, package_version=task.package_version, run_id=context.run_id,
+                created_at=now, expires_at=now + self.lifetime_ms, requested_scope=request.requested_scope,
+                requested_budget=request.requested_budget, artifacts=list(request.artifacts),
+            )
+            put(db, key, item.model_dump(mode="json"), now)
+            db.execute("COMMIT")
+            return item
+
+    async def request_approval(self, context: RunContext, request: ApprovalRequest) -> ApprovalDecision:
+        while True:
+            if context.tool_call_allowed and not context.tool_call_allowed():
+                raise ApprovalUnavailable("The job no longer owns its authorization.")
+            item = await asyncio.to_thread(self.register, context, request)
+            if item.status != "pending":
+                return ApprovalDecision(approved=item.decision == "allow", detail=item.decision_reason or item.status)
+            await asyncio.sleep(0.25)
