@@ -590,6 +590,64 @@
         "title": "BudgetLimits",
         "type": "object"
       },
+      "BudgetReconciliation": {
+        "properties": {
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "reconciled_at": {
+            "title": "Reconciled At",
+            "type": "integer"
+          },
+          "worker_settled_at": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Worker Settled At"
+          }
+        },
+        "required": [
+          "reason",
+          "reconciled_at"
+        ],
+        "title": "BudgetReconciliation",
+        "type": "object"
+      },
+      "BudgetReconciliationCommand": {
+        "additionalProperties": false,
+        "properties": {
+          "command_id": {
+            "pattern": "^[a-zA-Z0-9_-]{1,96}$",
+            "title": "Command Id",
+            "type": "string"
+          },
+          "expected_revision": {
+            "minimum": 0.0,
+            "title": "Expected Revision",
+            "type": "integer"
+          },
+          "reason": {
+            "maxLength": 1000,
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "command_id",
+          "expected_revision",
+          "reason"
+        ],
+        "title": "BudgetReconciliationCommand",
+        "type": "object"
+      },
       "CancelCommand": {
         "additionalProperties": false,
         "properties": {
@@ -739,6 +797,16 @@
           "operation_id": {
             "title": "Operation Id",
             "type": "string"
+          },
+          "reconciliation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BudgetReconciliation"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "reservation_id": {
             "title": "Reservation Id",
@@ -5966,6 +6034,84 @@
           }
         },
         "summary": "Get Budget"
+      }
+    },
+    "/api/tasks/{id}/budget/reservations/{reservation_id}/reconciliation": {
+      "post": {
+        "operationId": "reconcile_budget_api_tasks__id__budget_reservations__reservation_id__reconciliation_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "reservation_id",
+            "required": true,
+            "schema": {
+              "title": "Reservation Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BudgetReconciliationCommand"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Charge"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Task or requested resource not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Reconcile Budget"
       }
     },
     "/api/tasks/{id}/cancel": {

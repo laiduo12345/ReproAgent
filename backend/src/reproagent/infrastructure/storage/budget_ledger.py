@@ -22,6 +22,10 @@ from .jobs import ClaimedJob, LeaseLost
 Category = Literal["model", "search", "compute"]
 
 
+class BudgetReconciliationConflict(RuntimeError):
+    """The reservation cannot be settled at the recorded estimate."""
+
+
 class BudgetOperationReplay(RuntimeError):
     """The job already started this operation and its effects cannot be safely repeated."""
 
@@ -46,6 +50,12 @@ class Amounts(BaseModel):
     cost_usd_micros: int | None
 
 
+class BudgetReconciliation(BaseModel):
+    reason: str
+    reconciled_at: int
+    worker_settled_at: int | None = None
+
+
 class Charge(BaseModel):
     reservation_id: str
     operation_id: str
@@ -60,6 +70,7 @@ class Charge(BaseModel):
     elapsed_ms: int | None
     download_ms: int | None
     scheduling_ms: int | None
+    reconciliation: BudgetReconciliation | None = None
 
 
 class TaskBudget(BaseModel):
@@ -106,10 +117,11 @@ def _snapshot(db: Connection, task_id: str, run_id: str | None) -> TaskBudget:
     charges = []
     for row in db.execute("""
         SELECT reservation_id,operation_id,run_id,category,estimate_basis,coalesce(usage_json,estimate_json),
-               reserved_at,settled_at,cost_known,elapsed_ms,download_ms,scheduling_ms
-          FROM budget_ledger WHERE task_id=? ORDER BY reserved_at,rowid
+               reserved_at,settled_at,cost_known,elapsed_ms,download_ms,scheduling_ms,r.value_json
+          FROM budget_ledger b LEFT JOIN settings r ON r.key='budget-reconciliation:' || b.reservation_id
+         WHERE task_id=? ORDER BY reserved_at,b.rowid
     """, (task_id,)):
-        rid, op, run, category, basis, raw, start, end, known, elapsed, download, scheduling = row
+        rid, op, run, category, basis, raw, start, end, known, elapsed, download, scheduling, reconciliation = row
         usage = BudgetUsage.model_validate_json(raw).model_dump()
         if not known:
             usage["cost_usd_micros"] = None
@@ -119,6 +131,7 @@ def _snapshot(db: Connection, task_id: str, run_id: str | None) -> TaskBudget:
             measurement="estimated" if basis or end is None else "actual", estimate_basis=basis,
             amounts=Amounts(**usage), reserved_at=start, settled_at=end, elapsed_ms=elapsed,
             download_ms=download, scheduling_ms=scheduling,
+            reconciliation=BudgetReconciliation.model_validate_json(reconciliation) if reconciliation else None,
         ))
     used, reserved = _sum(charges, "settled"), _sum(charges, "reserved")
     remaining, exhausted = {}, []
@@ -191,32 +204,66 @@ class SQLiteBudgetLedger:
             db.execute("COMMIT")
             return reservation
 
+    def reconcile_estimate(self, db: Connection, task_id: str, reservation_id: str, *, reason: str, now: int) -> Charge:
+        row = db.execute("""
+            SELECT b.settled_at, j.status
+              FROM budget_ledger b LEFT JOIN jobs j ON j.task_id=b.task_id AND j.run_id IS b.run_id
+               AND (instr(b.operation_id,'job:' || j.job_id || ':')=1 OR b.operation_id='execution:' || j.job_id)
+             WHERE b.task_id=? AND b.reservation_id=?
+        """, (task_id, reservation_id)).fetchone()
+        if row is None:
+            raise NotFound("Unknown budget reservation for this task.")
+        settled, job_status = row
+        if settled is not None:
+            raise BudgetReconciliationConflict("这笔预算预留已经结算。")
+        if job_status not in ("FAILED", "CANCELLED") or db.execute("""
+            SELECT 1 FROM jobs WHERE task_id=? AND status IN ('QUEUED','RUNNING')
+            UNION ALL SELECT 1 FROM sandboxes WHERE task_id=? AND status NOT IN ('DESTROYED','STOPPED')
+        """, (task_id, task_id)).fetchone():
+            raise BudgetReconciliationConflict("只能核销已停止的 Worker 作业，请先核实活动作业和沙箱。")
+        db.execute("""
+            UPDATE budget_ledger SET usage_json=estimate_json,estimate_basis=?,settled_at=? WHERE reservation_id=?
+        """, ("人工核销，沿用原预留", now, reservation_id))
+        record = BudgetReconciliation(reason=reason, reconciled_at=now)
+        db.execute("INSERT INTO settings(key,value_json,updated_at) VALUES (?,?,?)",
+                   ("budget-reconciliation:" + reservation_id, record.model_dump_json(), now))
+        return next(charge for charge in _snapshot(db, task_id, None).charges if charge.reservation_id == reservation_id)
+
     async def settle(self, reservation_id: str, usage: BudgetUsage, *, estimate_basis: str | None = None,
                      elapsed_ms: int | None = None, download_ms: int | None = None,
                      scheduling_ms: int | None = None, timed_out: bool = False) -> None:
         with closing(connect(self.path)) as db:
             db.execute("BEGIN IMMEDIATE")
-            row = db.execute("SELECT task_id,usage_json,estimate_basis FROM budget_ledger WHERE reservation_id=?",
-                             (reservation_id,)).fetchone()
+            reconciliation_key = "budget-reconciliation:" + reservation_id
+            row = db.execute("""
+                SELECT task_id,usage_json,estimate_basis,r.value_json FROM budget_ledger
+                  LEFT JOIN settings r ON r.key=? WHERE reservation_id=?
+            """, (reconciliation_key, reservation_id)).fetchone()
             if not row:
                 raise NotFound("Unknown budget reservation.")
-            if row[1] is not None:
-                if BudgetUsage.model_validate_json(row[1]) != usage or row[2] != estimate_basis:
+            task_id, previous_usage, previous_basis, raw = row
+            reconciliation = BudgetReconciliation.model_validate_json(raw) if raw else None
+            awaiting_worker = reconciliation is not None and reconciliation.worker_settled_at is None
+            if previous_usage is not None and not awaiting_worker:
+                if BudgetUsage.model_validate_json(previous_usage) != usage or previous_basis != estimate_basis:
                     raise ValueError("Conflicting budget settlement.")
                 return
             now = time_ns() // 1_000_000
+            if awaiting_worker:
+                db.execute("UPDATE settings SET value_json=json_set(value_json,'$.worker_settled_at',?),updated_at=? WHERE key=?",
+                           (now, now, reconciliation_key))
             db.execute("""
                 UPDATE budget_ledger SET usage_json=?,estimate_basis=?,settled_at=?,elapsed_ms=?,
                        download_ms=?,scheduling_ms=? WHERE reservation_id=?
             """, (usage.model_dump_json(), estimate_basis, now, elapsed_ms, download_ms, scheduling_ms, reservation_id))
             # Keep a provider overrun in full. It cannot be erased by rejecting the bill.
-            budget = _snapshot(db, row[0], None)
+            budget = _snapshot(db, task_id, None)
             if timed_out:
-                self._stop(db, row[0], "execution_ms", now)
+                self._stop(db, task_id, "execution_ms", now)
             for key, amount in usage.model_dump().items():
                 limit = getattr(budget.limits, "max_" + key)
                 if amount and limit is not None and (getattr(budget.used, key) or 0) > limit:
-                    self._stop(db, row[0], key, now)
+                    self._stop(db, task_id, key, now)
                     break
             db.execute("COMMIT")
 

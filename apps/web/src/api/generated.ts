@@ -263,6 +263,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/tasks/{id}/budget/reservations/{reservation_id}/reconciliation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Reconcile Budget */
+        post: operations["reconcile_budget_api_tasks__id__budget_reservations__reservation_id__reconciliation_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/tasks/{id}/cancel": {
         parameters: {
             query?: never;
@@ -796,6 +813,24 @@ export interface components {
             /** Sandbox Ttl Ms */
             sandbox_ttl_ms: number;
         };
+        /** BudgetReconciliation */
+        BudgetReconciliation: {
+            /** Reason */
+            reason: string;
+            /** Reconciled At */
+            reconciled_at: number;
+            /** Worker Settled At */
+            worker_settled_at?: number | null;
+        };
+        /** BudgetReconciliationCommand */
+        BudgetReconciliationCommand: {
+            /** Command Id */
+            command_id: string;
+            /** Expected Revision */
+            expected_revision: number;
+            /** Reason */
+            reason: string;
+        };
         /** CancelCommand */
         CancelCommand: {
             /** Command Id */
@@ -851,6 +886,7 @@ export interface components {
             measurement: "actual" | "estimated";
             /** Operation Id */
             operation_id: string;
+            reconciliation?: components["schemas"]["BudgetReconciliation"] | null;
             /** Reservation Id */
             reservation_id: string;
             /** Reserved At */
@@ -2950,6 +2986,60 @@ export interface operations {
             };
             /** @description Task or requested resource not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    reconcile_budget_api_tasks__id__budget_reservations__reservation_id__reconciliation_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                reservation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BudgetReconciliationCommand"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Charge"];
+                };
+            };
+            /** @description Task or requested resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Conflict */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
