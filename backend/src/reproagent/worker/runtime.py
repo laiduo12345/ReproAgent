@@ -12,6 +12,7 @@ from reproagent.application.workspace_inputs import workspace_inputs
 from reproagent.application.verification.packager import ReproductionPackager
 from reproagent.application.verification.report import ReportBuilder
 from reproagent.application.verification.runner import IndependentVerifier
+from reproagent.infrastructure.agent.metering import MeteredModel, MeteredSearch
 from reproagent.infrastructure.agent.outbound import OutboundPolicy, TaskModel, TaskSearch, check_task_scope
 from reproagent.infrastructure.agent.settings import read_role, runtime_roles
 from reproagent.infrastructure.agent.runtime import RuntimeConfigurationError, model_backend
@@ -60,7 +61,7 @@ def real_worker(database: Path) -> Worker:
         research_backend, execution_backend, policy = clients()
         check_task_scope(database, job.task_id, policy.scope)
         inputs = workspace_inputs(tasks.list_messages(job.task_id)) if job.kind == "research" else ()
-        search = TaskSearch(CommunityResearch(), policy, job.task_id)
+        search = MeteredSearch(TaskSearch(CommunityResearch(), policy, job.task_id), job)
         owner = SandboxOwner(
             database=database, task_id=job.task_id, run_id=job.run_id, job_id=job.job_id, worker_id=job.worker_id,
         )
@@ -69,9 +70,9 @@ def real_worker(database: Path) -> Worker:
         ) as sandbox:
             yield Workflow(
                 research=ResearchAgent(
-                    TaskModel(research_backend, policy, job.task_id), search, artifacts, inputs=inputs,
+                    MeteredModel(TaskModel(research_backend, policy, job.task_id), job), search, artifacts, inputs=inputs,
                 ),
-                execution=ExecutionAgent(TaskModel(execution_backend, policy, job.task_id), sandbox, artifacts),
+                execution=ExecutionAgent(MeteredModel(TaskModel(execution_backend, policy, job.task_id), job), sandbox, artifacts),
                 sandbox=sandbox, verification=IndependentVerifier(sandbox, artifacts),
                 reports=ReportBuilder(artifacts),
                 packager=ReproductionPackager(artifacts, wheelhouse=sandbox.frozen_wheelhouse),

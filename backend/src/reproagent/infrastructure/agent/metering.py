@@ -1,0 +1,94 @@
+"""Meter real model and retrieval operations. Never persist prompts or provider bodies."""
+
+from dataclasses import dataclass
+from os import getenv
+from time import monotonic_ns
+from uuid import uuid4
+
+from reproagent.domain.models import BudgetUsage
+from reproagent.domain.ports import BudgetExceeded
+from reproagent.infrastructure.storage.budget_ledger import SQLiteBudgetLedger
+from reproagent.infrastructure.storage.jobs import ClaimedJob
+
+from .adapters import AgentBackendError, AgentTurn
+from .outbound import OutboundDenied, TaskModel, TaskSearch
+
+
+def _tokens(text: str) -> int:
+    return (len(text.encode()) + 3) // 4
+
+
+@dataclass(frozen=True)
+class MeteredModel:
+    model: TaskModel
+    job: ClaimedJob | None = None
+
+    async def run(self, prompt: str) -> AgentTurn:
+        ledger = SQLiteBudgetLedger(self.model.policy.database)
+        rate = getenv("REPROAGENT_MODEL_USD_MICROS_PER_1K_TOKENS")
+        price = int(rate) if rate and rate.isdecimal() else None
+
+        def usage(tokens):
+            return BudgetUsage(tokens=tokens, cost_usd_micros=(tokens * (price or 0) + 999) // 1000)
+
+        estimate = _tokens(prompt) + 1
+        try:
+            reservation = await ledger.reserve(
+                task_id=self.model.task_id, run_id=self.job.run_id if self.job else None, job=self.job,
+                operation_id="model:" + uuid4().hex, estimate=usage(estimate), category="model",
+                cost_known=price is not None,
+            )
+        except BudgetExceeded as error:
+            if self.job:
+                raise
+            raise OutboundDenied("澄清预算不足或缺少费用估价，请核对任务预算和宿主费率。") from error
+        started = monotonic_ns()
+        tokens, fallback = None, estimate
+        try:
+            turn = await self.model.run(prompt)
+            tokens = turn.total_tokens
+            fallback = _tokens(prompt) + _tokens(turn.text or "")
+            return turn
+        except AgentBackendError as error:
+            tokens = error.total_tokens
+            raise
+        except OutboundDenied:
+            tokens = 0
+            raise
+        finally:
+            basis = []
+            if tokens is None:
+                basis.append("按 UTF-8 每 4 字节约 1 Token 估算，失败时沿用预留")
+            if price is not None:
+                basis.append(f"宿主费率 {price} 微美元/千 Token")
+            await ledger.settle(reservation, usage(fallback if tokens is None else tokens),
+                                elapsed_ms=(monotonic_ns() - started) // 1_000_000,
+                                estimate_basis="；".join(basis) or None)
+
+
+@dataclass(frozen=True)
+class MeteredSearch:
+    source: TaskSearch
+    job: ClaimedJob
+
+    async def search(self, query: str, *, limit: int):
+        return await self._measure(True, lambda: self.source.search(query, limit=limit))
+
+    async def fetch(self, url: str):
+        return await self._measure(False, lambda: self.source.fetch(url))
+
+    async def _measure(self, search, call):
+        ledger = SQLiteBudgetLedger(self.source.policy.database)
+        usage = BudgetUsage(search_rounds=int(search))
+        reservation = await ledger.reserve(
+            task_id=self.job.task_id, run_id=self.job.run_id, job=self.job,
+            operation_id=("search:" if search else "fetch:") + uuid4().hex, estimate=usage, category="search",
+        )
+        start = monotonic_ns()
+        try:
+            return await call()
+        except OutboundDenied:
+            usage = BudgetUsage()
+            raise
+        finally:
+            await ledger.settle(reservation, usage, elapsed_ms=(monotonic_ns() - start) // 1_000_000)

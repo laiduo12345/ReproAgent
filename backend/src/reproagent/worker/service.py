@@ -9,17 +9,18 @@ from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager, nullcontext
 from datetime import UTC, datetime, timedelta
 from threading import Event, Thread
-from time import time_ns
+from time import monotonic_ns, time_ns
 from uuid import uuid4
 
 from pydantic import ValidationError
 
 from reproagent.domain import research_events
 from reproagent.domain.enums import ExecutionStage, RunStatus, TaskStatus
-from reproagent.domain.models import PlanDraft, Task, VersionRef
-from reproagent.domain.ports import RunContext, RunnerError, RunnerEvent
+from reproagent.domain.models import BudgetUsage, PlanDraft, Task, VersionRef
+from reproagent.domain.ports import BudgetExceeded, RunContext, RunnerError, RunnerEvent
 from reproagent.domain.research_outcome import ResearchOutcome
 from reproagent.domain.state_machine import FinishTask, TransitionError
+from reproagent.infrastructure.storage.budget_ledger import SQLiteBudgetLedger
 from reproagent.infrastructure.storage.events import EventRepository
 from reproagent.infrastructure.storage.jobs import ClaimedJob, JobRepository, LeaseLost
 from reproagent.infrastructure.storage.task_repository import TaskRepository
@@ -95,6 +96,9 @@ class Worker:
 
         try:
             result = await self._dispatch(job, task)
+        except BudgetExceeded:
+            # Admission already parked the task and retired the lease atomically.
+            return
         except LeaseLost:
             raise
         except asyncio.CancelledError:
@@ -128,7 +132,14 @@ class Worker:
             except LeaseLost:
                 return False
 
+        ledger = SQLiteBudgetLedger(self.tasks.path)
+
         async def emit(event: RunnerEvent) -> None:
+            if job.kind == "execute" and event.type == ExecutionStage.SOLUTION_EXECUTION:
+                usage = BudgetUsage(iterations=1)
+                ticket = await ledger.reserve(task_id=job.task_id, run_id=job.run_id, job=job,
+                                              operation_id="iteration:" + uuid4().hex, estimate=usage)
+                await ledger.settle(ticket, usage)
             if job.kind == "research":
                 progress = research_events.research_progress(event.type, event.message, job.job_id)
                 if progress is None:
@@ -173,13 +184,35 @@ class Worker:
                 if reference != task.goal_version:
                     raise RunnerError("The research job does not refer to the task's confirmed goal.")
                 goal = self.tasks.get_goal_version(job.task_id, reference)
-                return await workflow.draft_plan(context, goal)
+                limits = ledger.read(task.task_id).limits
+                return await workflow.draft_plan(context, goal.model_copy(update={"budget": limits}))
 
             reference = VersionRef.model_validate(payload["package_version"])
             if reference != task.package_version or job.run_id is None:
                 raise RunnerError("The execution job does not refer to a run and the confirmed package.")
             package = self.tasks.get_package_version(job.task_id, reference)
-            return await workflow.execute(context, package)
+            budget = ledger.read(task.task_id)
+            allowance = max(1, budget.remaining.execution_ms)
+            ticket = await ledger.reserve(
+                task_id=job.task_id, run_id=job.run_id, job=job, operation_id="execution:" + job.job_id,
+                estimate=BudgetUsage(execution_ms=allowance),
+            )
+            start = monotonic_ns()
+            deadline = asyncio.timeout(allowance / 1000)
+            try:
+                async with deadline:
+                    return await workflow.execute(context, package)
+            except TimeoutError:
+                if not deadline.expired():
+                    raise
+                raise BudgetExceeded("execution_ms") from None
+            finally:
+                elapsed = (monotonic_ns() - start) // 1_000_000
+                await ledger.settle(
+                    ticket, BudgetUsage(execution_ms=elapsed),
+                    elapsed_ms=elapsed, download_ms=getattr(workflow.sandbox, "download_ms", None),
+                    scheduling_ms=job.scheduling_ms, timed_out=deadline.expired(),
+                )
 
     def _finish(
         self, job: ClaimedJob, task: Task, change: PlanDraft | FinishTask,
