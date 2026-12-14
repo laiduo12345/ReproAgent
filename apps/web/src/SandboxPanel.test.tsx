@@ -14,9 +14,13 @@ vi.mock("./api/client", async (original) => ({
 }));
 const server = useMockServer();
 const id = "sb-demo-4";
-beforeEach(() => registerSandbox({ id: "demo-4", title: "活动实验" }));
+beforeEach(() => {
+  registerSandbox({ id: "demo-4", title: "活动实验" });
+  registerSandbox({ id: "demo-8", title: "保留实验" }, "STOPPED");
+  registerSandbox({ id: "demo-9", title: "过期实验" }, "EXPIRED");
+});
 
-it("shows the real acknowledgement before stop, freezes runtime and refreshes occupancy", async () => {
+it("shows the acknowledgement before stop, freezes runtime and refreshes occupancy", async () => {
   const user = userEvent.setup();
   const { client } = mountResource(<SandboxPanel />);
   client.setQueryDefaults(["dashboard"], { gcTime: Infinity });
