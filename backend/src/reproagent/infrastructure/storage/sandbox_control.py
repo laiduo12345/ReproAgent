@@ -5,7 +5,10 @@ from dataclasses import dataclass
 from pathlib import Path
 import sqlite3
 from time import time_ns
+from typing import Literal
 from uuid import uuid4
+
+from reproagent.domain.state_machine import NotFound, TransitionError
 
 from .database import connect
 from .events import EventRepository
@@ -17,6 +20,25 @@ URGENT = {"lease_expired", "lease_lost", "step_timeout", "ttl_expired", "orphane
 
 class CleanupBusy(Exception):
     """Another process currently owns the Docker operation."""
+
+
+class SandboxConflict(TransitionError):
+    code = "sandbox_conflict"
+
+
+_DETAILS = """
+    SELECT s.sandbox_id, s.task_id, s.run_id, s.status, s.quota, s.retention_policy,
+           s.started_at, s.stopped_at, s.ttl_expires_at, s.requested_action, s.action_requested_at,
+           s.sampled_at, s.cpu_millicores, s.memory_bytes, c.reason, c.outcome,
+           coalesce(json_extract(d.snapshot_json, '$.goal.value'),
+                    json_extract(g.snapshot_json, '$.goal.value'), t.task_id) AS task_title
+    FROM sandboxes s JOIN tasks t USING (task_id)
+    LEFT JOIN review_drafts d ON d.task_id = t.task_id AND d.kind = 'goal'
+    LEFT JOIN goal_versions g ON (g.task_id, g.goal_id, g.version) = (t.task_id, t.goal_id, t.goal_version)
+    LEFT JOIN sandbox_cleanups c ON c.seq = (
+        SELECT seq FROM sandbox_cleanups WHERE sandbox_id = s.sandbox_id ORDER BY seq DESC LIMIT 1
+    )
+"""
 
 
 _SANDBOXES = """
@@ -85,6 +107,43 @@ class SandboxControl:
     def __init__(self, database: Path):
         self.database = database
         self.events = EventRepository(database)
+
+    def details(self) -> list[sqlite3.Row]:
+        with closing(connect(self.database)) as db:
+            db.row_factory = sqlite3.Row
+            return db.execute(_DETAILS + " ORDER BY s.created_at DESC, s.sandbox_id").fetchall()
+
+    def request(
+        self, sandbox_id: str, action: Literal["stop", "release"], retention: str | None = None,
+    ) -> sqlite3.Row:
+        with closing(connect(self.database)) as db:
+            db.row_factory = sqlite3.Row
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute(_SANDBOXES + " WHERE s.sandbox_id = ?", (sandbox_id,)).fetchone()
+            if row is None:
+                raise NotFound("The sandbox does not exist.")
+            now = now_ms()
+            allowed = row["status"] in ("READY", "ACTIVE") or (
+                action == "release" and row["status"] == "STOPPED"
+            )
+            if (not allowed or row["requested_action"] or row["cleanup_token"] or row["cleanup_reason"]
+                    or _reason(row, now) not in (None, "stop")):
+                raise SandboxConflict("沙箱状态已变化或正在清理，请刷新后核对。")
+            db.execute("""
+                UPDATE sandboxes SET requested_action = ?, action_requested_at = ?,
+                    retention_policy = coalesce(?, retention_policy), updated_at = ?
+                WHERE sandbox_id = ?
+            """, (action, now, retention, now, sandbox_id))
+            result = db.execute(_DETAILS + " WHERE s.sandbox_id = ?", (sandbox_id,)).fetchone()
+            db.execute("COMMIT")
+            return result
+
+    def record_usage(self, sandbox_id: str, cpu: int, memory: int) -> bool:
+        with closing(connect(self.database)) as db:
+            return db.execute("""
+                UPDATE sandboxes SET sampled_at = ?, cpu_millicores = ?, memory_bytes = ?
+                WHERE sandbox_id = ? AND status = 'ACTIVE' AND requested_action IS NULL AND cleanup_reason IS NULL
+            """, (now_ms(), cpu, memory, sandbox_id)).rowcount == 1
 
     def _audit(
         self, db: sqlite3.Connection, row: sqlite3.Row, reason: str, outcome: str, now: int,

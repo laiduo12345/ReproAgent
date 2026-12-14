@@ -14,7 +14,7 @@ export function SettingsWorkspace() {
           资源与模型
         </h1>
         <p className="mt-1 text-[13px] text-[#8B94A8]">
-          {isMock ? "MSW 演示 · 仅使用测试数据，请勿输入真实密钥。刷新页面后重置。" : "管理本地沙箱与模型连接。设置接口尚未接入，当前无法操作。"}
+          {isMock ? "MSW 演示 · 仅使用测试数据，请勿输入真实密钥。刷新页面后重置。" : "可查看、停止和释放本地沙箱。模型连接和默认配额仍需在宿主机配置。"}
         </p>
       </header>
 

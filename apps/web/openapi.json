@@ -19,6 +19,7 @@
             "enum": [
               "outbound_consent_required",
               "outbound_denied",
+              "sandbox_conflict",
               "not_found",
               "stale_confirmation",
               "confirmation_conflict",
@@ -1602,6 +1603,12 @@
         "title": "PlanUpdated",
         "type": "object"
       },
+      "ReleaseSandboxRequest": {
+        "additionalProperties": false,
+        "properties": {},
+        "title": "ReleaseSandboxRequest",
+        "type": "object"
+      },
       "ReportReady": {
         "properties": {
           "event_id": {
@@ -2014,6 +2021,240 @@
         "title": "RunStatus",
         "type": "string"
       },
+      "SandboxDetail": {
+        "properties": {
+          "action_requested_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Action Requested At"
+          },
+          "cleanup": {
+            "anyOf": [
+              {
+                "enum": [
+                  "retry",
+                  "ttl_expired",
+                  "released",
+                  "stopped",
+                  "destroyed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cleanup"
+          },
+          "cleanup_outcome": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cleanup Outcome"
+          },
+          "cleanup_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cleanup Reason"
+          },
+          "quota": {
+            "$ref": "#/components/schemas/SandboxResources"
+          },
+          "requested_action": {
+            "anyOf": [
+              {
+                "enum": [
+                  "stop",
+                  "release"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requested Action"
+          },
+          "retention_policy": {
+            "enum": [
+              "destroy_on_stop",
+              "retain_until_ttl"
+            ],
+            "title": "Retention Policy",
+            "type": "string"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          },
+          "sampled_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sampled At"
+          },
+          "sandbox_id": {
+            "title": "Sandbox Id",
+            "type": "string"
+          },
+          "started_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
+          },
+          "status": {
+            "$ref": "#/components/schemas/SandboxStatus"
+          },
+          "stopped_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stopped At"
+          },
+          "task_id": {
+            "title": "Task Id",
+            "type": "string"
+          },
+          "task_title": {
+            "title": "Task Title",
+            "type": "string"
+          },
+          "ttl_expires_at": {
+            "format": "date-time",
+            "title": "Ttl Expires At",
+            "type": "string"
+          },
+          "usage": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SandboxResources"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "sandbox_id",
+          "task_id",
+          "task_title",
+          "run_id",
+          "status",
+          "quota",
+          "usage",
+          "sampled_at",
+          "started_at",
+          "stopped_at",
+          "ttl_expires_at",
+          "retention_policy",
+          "requested_action",
+          "action_requested_at",
+          "cleanup",
+          "cleanup_reason",
+          "cleanup_outcome"
+        ],
+        "title": "SandboxDetail",
+        "type": "object"
+      },
+      "SandboxResources": {
+        "properties": {
+          "cpu_millicores": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cpu Millicores"
+          },
+          "memory_bytes": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Memory Bytes"
+          },
+          "pids": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pids"
+          }
+        },
+        "title": "SandboxResources",
+        "type": "object"
+      },
+      "SandboxStatus": {
+        "enum": [
+          "CREATING",
+          "READY",
+          "ACTIVE",
+          "STOPPED",
+          "EXPIRED",
+          "DESTROYED"
+        ],
+        "title": "SandboxStatus",
+        "type": "string"
+      },
       "SandboxUsage": {
         "properties": {
           "capacity": {
@@ -2087,6 +2328,22 @@
           "excerpt"
         ],
         "title": "SourceEvidence",
+        "type": "object"
+      },
+      "StopSandboxRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "retention_policy": {
+            "default": "destroy_on_stop",
+            "enum": [
+              "destroy_on_stop",
+              "retain_until_ttl"
+            ],
+            "title": "Retention Policy",
+            "type": "string"
+          }
+        },
+        "title": "StopSandboxRequest",
         "type": "object"
       },
       "TaskCreateRequest": {
@@ -2732,6 +2989,175 @@
           }
         },
         "summary": "Health"
+      }
+    },
+    "/api/sandboxes": {
+      "get": {
+        "operationId": "list_sandboxes_api_sandboxes_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/SandboxDetail"
+                  },
+                  "title": "Response List Sandboxes Api Sandboxes Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List Sandboxes",
+        "tags": [
+          "Sandboxes"
+        ]
+      }
+    },
+    "/api/sandboxes/{id}/release": {
+      "post": {
+        "operationId": "release_sandbox_api_sandboxes__id__release_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReleaseSandboxRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SandboxDetail"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Task or requested resource not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Sandbox state or cleanup conflicts"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Release Sandbox",
+        "tags": [
+          "Sandboxes"
+        ]
+      }
+    },
+    "/api/sandboxes/{id}/stop": {
+      "post": {
+        "operationId": "stop_sandbox_api_sandboxes__id__stop_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StopSandboxRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SandboxDetail"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Task or requested resource not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Sandbox state or cleanup conflicts"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Stop Sandbox",
+        "tags": [
+          "Sandboxes"
+        ]
       }
     },
     "/api/tasks": {

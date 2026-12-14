@@ -54,15 +54,15 @@ it("destroys on default stop and forces cleanup after TTL even if retained", asy
   expect(snapshot(Date.now() + 1500)[0].status).toBe("DESTROYED");
   registerSandbox({ id: "demo-4", title: "实验" }, "STOPPED");
   const { ttl_expires_at } = snapshot()[0];
-  expect(snapshot(ttl_expires_at)[0].status).toBe("EXPIRED");
-  expect(snapshot(ttl_expires_at + 31_000)[0]).toMatchObject({ status: "DESTROYED", cleanup: "ttl_expired" });
+  expect(snapshot(Date.parse(ttl_expires_at))[0].status).toBe("EXPIRED");
+  expect(snapshot(Date.parse(ttl_expires_at) + 31_000)[0]).toMatchObject({ status: "DESTROYED", cleanup: "ttl_expired" });
 });
 
 it("keeps the last status on read failure and blocks actions until refresh", async () => {
   const user = userEvent.setup();
   mountResource(<SandboxPanel />);
   const row = within((await screen.findByText(id)).closest("tr")!);
-  server.use(http.get("*/api/mock/sandboxes", () => HttpResponse.error(), { once: true }));
+  server.use(http.get("*/api/sandboxes", () => HttpResponse.error(), { once: true }));
   await user.click(screen.getByRole("button", { name: "刷新" }));
   await screen.findByRole("alert");
   expect(row.getByText("活动中")).toBeTruthy();

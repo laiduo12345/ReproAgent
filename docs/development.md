@@ -60,6 +60,12 @@ TanStack Query 管理请求和缓存，Zustand 保存任务列表的搜索和筛
 
 在 `apps/web/` 执行 `npm test -- src/GoalConversation.test.tsx src/SandboxPanel.test.tsx src/ModelPanel.test.tsx src/BudgetPanel.test.tsx src/SettingsWorkspace.test.tsx src/mocks/handlers.test.ts` 可回归相关交互和模拟接口。
 
+### 本地沙箱联调
+
+普通模式和 MSW 共用[沙箱接口](api.md#本地沙箱)。在 Linux 或 WSL 2 启动共用 SQLite 的 API、Worker 和独立 Supervisor。首次启动应用迁移 7，请同步更新三个进程。打开 `/settings`，在专用测试任务上分别核对默认销毁、停止保留再释放和到期回收。核对待办期间的操作锁定、停止后固定的运行时长，以及 `sandbox_cleanups` 与实际容器状态。作业租约有效时，Dashboard 可能仍为后续容器预留名额。
+
+在 `backend/` 使用可用的 Docker 环境运行 `REPROAGENT_DOCKER_TESTS=1 uv run --locked python -m unittest discover -s tests -p test_supervisor.py -v`。测试使用临时数据库、独立 Supervisor 和专用容器，通过 HTTP 接口提交停止和释放，检查采样、保留、销毁与审计。
+
 ### 契约生成
 
 从 `apps/web/` 运行以下命令，经后端离线导出任务生命周期与健康检查契约，再从快照生成 TypeScript。提交时一起更新 `openapi.json` 和 `src/api/generated.ts`。
