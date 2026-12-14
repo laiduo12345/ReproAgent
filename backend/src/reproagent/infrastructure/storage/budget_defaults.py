@@ -1,0 +1,58 @@
+"""Versioned host defaults and the allowance selected when each task was created."""
+
+from contextlib import closing
+from pathlib import Path
+from sqlite3 import Connection
+from time import time_ns
+
+from pydantic import BaseModel
+
+from reproagent.domain.models import BudgetLimits, PositiveInt
+from reproagent.domain.state_machine import TransitionError
+
+from .database import connect
+
+
+class BudgetRevisionConflict(TransitionError):
+    code = "budget_revision_conflict"
+
+
+class BudgetDefaults(BaseModel, frozen=True):
+    revision: PositiveInt
+    budget: BudgetLimits
+
+
+_ORIGINAL = BudgetDefaults(revision=1, budget=BudgetLimits(
+    max_search_rounds=3, max_iterations=2, max_execution_ms=120_000,
+    sandbox_ttl_ms=300_000, max_tokens=20_000,
+))
+
+
+def read_defaults(db: Connection) -> BudgetDefaults:
+    row = db.execute("SELECT value_json FROM settings WHERE key = 'budget_defaults'").fetchone()
+    return BudgetDefaults.model_validate_json(row[0]) if row else _ORIGINAL
+
+
+def save_defaults(database: Path, revision: int, budget: BudgetLimits) -> BudgetDefaults:
+    with closing(connect(database)) as db:
+        db.execute("BEGIN IMMEDIATE")
+        if read_defaults(db).revision != revision:
+            raise BudgetRevisionConflict("默认配额已更新，请重新读取后核对。")
+        updated = BudgetDefaults(revision=revision + 1, budget=budget)
+        db.execute("""
+            INSERT INTO settings (key, value_json, updated_at) VALUES ('budget_defaults', ?, ?)
+            ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json, updated_at=excluded.updated_at
+        """, (updated.model_dump_json(), time_ns() // 1_000_000))
+        db.execute("COMMIT")
+        return updated
+
+
+def freeze_task_defaults(db: Connection, task_id: str, created_at: int) -> None:
+    db.execute("INSERT INTO settings (key, value_json, updated_at) VALUES (?, ?, ?)",
+               ("budget:" + task_id, read_defaults(db).model_dump_json(), created_at))
+
+
+def initial_budget(db: Connection, task_id: str) -> BudgetLimits:
+    row = db.execute("SELECT value_json FROM settings WHERE key = ?", ("budget:" + task_id,)).fetchone()
+    # A pre-upgrade empty task was created before host defaults could be changed.
+    return BudgetDefaults.model_validate_json(row[0]).budget if row else _ORIGINAL.budget

@@ -129,6 +129,18 @@ data: {"event_id":"evt-101","seq":101,"task_id":"task-1","type":"plan.updated","
 
 SSE 的 `id` 等于 `event_id`，客户端可通过标准 `message` 事件接收 JSON。自动重连时优先采用 `Last-Event-ID`，也可用 `after_seq` 请求同一任务内 `seq` 严格大于给定值的事件。游标无法在该任务下解析时返回 HTTP 400 和 `invalid_cursor`。无游标时从该任务最早的事件开始。服务端空闲约 15 秒发送 SSE 注释心跳。历史分页与 SSE 可覆盖同一事件，客户端合并后按 `seq` 排序，按 `event_id` 去重。`seq` 在单个任务内可能跳号。
 
+## 新任务默认配额
+
+`GET /api/settings/defaults` 返回 `revision`（初始为 1）和完整的 `budget`。用当前修订号提交 `PUT /api/settings/defaults`，成功返回 200 和递增后的版本。例如
+
+```json
+{"expected_revision":1,"budget":{"max_search_rounds":3,"max_iterations":2,"max_execution_ms":120000,"sandbox_ttl_ms":300000,"max_tokens":20000,"max_cost_usd_micros":null}}
+```
+
+执行时限和 TTL 为正整数毫秒，搜索轮次、迭代和 Token 上限允许为零。费用用非负整数微美元，`null` 表示未设置，0 表示没有额度。超出 Web 安全整数范围或非法值返回 422。并发写入旧版本返回 `409 budget_revision_conflict`，请重新读取后再编辑。
+
+创建任务时保存当时的默认值，包括空白任务。后续自动澄清或手工首次建卡均沿用该值，升级前没有快照的空任务保留原默认值。修改默认配额不改变既有任务、冻结版本、外发次数或已发生的消耗。
+
 ## 本地沙箱
 
 | 请求 | 响应 | 行为 |
