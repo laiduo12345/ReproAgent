@@ -1,0 +1,155 @@
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+from unittest.mock import AsyncMock
+
+from fastapi.testclient import TestClient
+
+from reproagent.api.main import create_app
+from reproagent.domain.models import BudgetUsage, GoalCardVersion
+from reproagent.domain.ports import ResearchResult
+from reproagent.infrastructure.storage.budget_ledger import SQLiteBudgetLedger
+from reproagent.infrastructure.storage.database import connect
+from reproagent.worker.__main__ import stub_worker
+
+
+class ResearchReviewTests(TestCase):
+    def setUp(self):
+        self.db = Path(self.enterContext(TemporaryDirectory())) / "db"
+        self.client = self.enterContext(TestClient(create_app(self.db)))
+        task = self.client.post("/api/tasks", json={"prompt": "目标：整数转换\n实际：浮点\n预期：整数"}).json()
+        self.task = task["id"]
+        self.url = "/api/tasks/" + self.task
+        self.feedback = self.url + "/research/feedback"
+        self.goal = self.confirm_goal()
+
+    def get(self, path=""):
+        response = self.client.get(self.url + path)
+        self.assertEqual(response.status_code, 200, response.text)
+        return response.json()
+
+    def confirm_goal(self):
+        goal = GoalCardVersion.model_validate(self.get("/goal"))
+        result = self.client.post(self.url + "/goal/confirm", json={
+            "expected_revision": self.get()["revision"], "reviewed": goal.reference().model_dump(),
+        })
+        self.assertEqual(result.status_code, 200, result.text)
+        return goal.reference().model_dump()
+
+    def work(self):
+        self.assertTrue(asyncio.run(stub_worker(self.db).run_once()))
+
+    def plan_command(self):
+        self.work()
+        draft = self.get("/plan")
+        return dict(expected_revision=self.get()["revision"], command_id="attempt-a", goal_version=self.goal,
+                    draft_version=draft["reference"], feedback="保留第一项，再找兼容的方案",
+                    keep_candidate_ids=[draft["candidates"][0]["candidate_id"]])
+
+    def confirm(self, intent):
+        return self.client.post(self.url + "/plan/confirm", json={
+            "expected_revision": intent["expected_revision"], "reviewed": intent["draft_version"],
+            "selected_candidate_ids": intent["keep_candidate_ids"],
+        })
+
+    def test_archive_retry_and_frozen_run(self):
+        body = self.plan_command()
+        self.assertEqual(self.client.post(self.url + "/messages", json={"text": "仅留言"}).status_code, 201)
+        self.assertFalse(asyncio.run(stub_worker(self.db).run_once()))
+        first = self.client.post(self.feedback, json=body)
+        self.assertEqual(first.status_code, 200, first.text)
+        self.assertEqual(self.client.get(self.url + "/plan").status_code, 404)
+        self.assertFalse(self.get("/research/versions")["drafts"][0]["confirmable"])
+        self.assertEqual(self.confirm(body).status_code, 409)
+        self.assertEqual(self.get("/runs"), [])
+        with TestClient(create_app(self.db)) as restarted:
+            self.assertEqual(restarted.post(self.feedback, json=body).json(), first.json())
+        self.assertEqual(self.client.post(self.feedback, json={**body, "feedback": "不同意图"}).status_code, 409)
+        worker = stub_worker(self.db)
+        agent = worker.workflow.research
+        agent.research = AsyncMock(wraps=agent.research)
+        self.assertTrue(asyncio.run(worker.run_once()))
+        context = agent.research.await_args.args[0]
+        self.assertEqual(context.research_feedback, body["feedback"])
+        self.assertEqual(context.previous_plan.reference().model_dump(), body["draft_version"])
+        self.assertFalse(asyncio.run(worker.run_once()))
+        newer = self.get("/plan")
+        self.assertEqual(newer["goal_version"], self.goal)
+        self.assertEqual(newer["reference"]["version"], body["draft_version"]["version"] + 1)
+        current = {**body, "draft_version": newer["reference"], "expected_revision": self.get()["revision"]}
+        confirmed = self.confirm(current)
+        self.assertEqual(confirmed.status_code, 200, confirmed.text)
+        history = self.get("/research/versions")
+        self.assertEqual([d["confirmable"] for d in history["drafts"]], [False, False])
+        frozen, = history["packages"]
+        self.assertEqual(frozen["package"]["selected_candidate_ids"], body["keep_candidate_ids"])
+        self.assertEqual(frozen["package"]["execution_scope"], newer["execution_scope"])
+        self.assertEqual(frozen["run_ids"], [confirmed.json()["task"]["latest_run_id"]])
+        self.assertEqual(self.client.post(self.feedback, json={**current, "command_id":"late"}).status_code, 409)
+
+    def test_followup_without_previous_draft_and_bad_target(self):
+        worker = stub_worker(self.db)
+        worker.workflow.research.research = AsyncMock(return_value=ResearchResult(
+            evidence=(), candidates=(), questions=("版本？",)))
+        asyncio.run(worker.run_once())
+        body = dict(command_id="answer", goal_version=self.goal, expected_revision=self.get()["revision"],
+                    research_job_id=self.get("/research-outcome")["job_id"], feedback="使用 pandas 1.5")
+        for change in ({"research_job_id":"other"}, {"keep_candidate_ids":["missing"]}):
+            self.assertEqual(self.client.post(self.feedback, json={**body, **change}).status_code, 409)
+        self.assertEqual(self.client.post(self.feedback, json=body).json()["status"], "RESEARCHING")
+        self.work()
+        self.assertEqual(self.get()["waiting_reason"], "confirm_package")
+
+    def test_confirmation_and_feedback_are_mutually_exclusive(self):
+        body = self.plan_command()
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            submitted = pool.submit(self.client.post, self.feedback, json=body)
+            result = self.confirm(body)
+        self.assertEqual(sorted([submitted.result().status_code, result.status_code]), [200,409])
+        with closing(connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM jobs WHERE status='QUEUED'").fetchone(), (1,))
+        self.assertEqual(len(self.get("/runs")), int(result.status_code == 200))
+
+    def test_budget_pause_and_approval_keep_intent_and_usage(self):
+        body = self.plan_command()
+        ledger = SQLiteBudgetLedger(self.db)
+        limits = self.get("/budget")["limits"]
+        usage = BudgetUsage(search_rounds=limits["max_search_rounds"])
+        ticket = asyncio.run(ledger.reserve(task_id=self.task, run_id=None, operation_id="prior", estimate=usage))
+        asyncio.run(ledger.settle(ticket, usage))
+        response = self.client.post(self.feedback, json=body).json()
+        self.assertEqual(response["waiting_reason"], "budget_exhausted")
+        self.assertFalse(asyncio.run(stub_worker(self.db).run_once()))
+        item, = self.get("/approvals")
+        limits["max_search_rounds"] += 1
+        decision = self.client.post(self.url + "/approvals/" + item["request_id"] + "/decision", json={
+            "action":"extend", "expected_revision":item["revision"], "limits":limits,
+            "reason":"同意追加一轮", "command_id":"increase",
+        })
+        self.assertEqual(decision.status_code, 200, decision.text)
+        worker = stub_worker(self.db)
+        runner = worker.workflow.research
+        runner.research = AsyncMock(wraps=runner.research)
+        asyncio.run(worker.run_once())
+        self.assertEqual(runner.research.await_args.args[0].remaining_searches, 1)
+        self.assertEqual(runner.research.await_args.args[0].research_feedback, body["feedback"])
+        self.assertEqual(self.get("/budget")["used"]["search_rounds"], usage.search_rounds)
+
+    def test_explicit_change_requires_reconfirmation_and_preserves_old_goal(self):
+        body = self.plan_command()
+        response = self.client.post(self.feedback, json={**body, "action":"revise_goal"})
+        self.assertEqual(response.json()["waiting_reason"], "confirm_goal")
+        self.assertFalse(asyncio.run(stub_worker(self.db).run_once()))
+        edit = self.client.patch(self.url + "/goal", json={
+            "expected_revision":response.json()["revision"], "expected_behavior":"始终为整数",
+        })
+        self.assertEqual(edit.status_code, 200, edit.text)
+        new_goal = self.confirm_goal()
+        self.work()
+        self.assertEqual(self.get("/plan")["goal_version"], new_goal)
+        new, old = self.get("/research/versions")["goals"]
+        self.assertEqual(old["content_hash"], self.goal["content_hash"])
+        self.assertEqual(new["expected_behavior"]["value"], "始终为整数")

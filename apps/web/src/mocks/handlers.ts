@@ -20,6 +20,8 @@ import {
   listTasks,
   nextLiveEvent,
   planFor,
+  reviewMock,
+  versionsMock,
   reportFor,
   runFor,
   taskFor,
@@ -217,6 +219,16 @@ export const handlers = [
     return goal ? HttpResponse.json(goal) : notFound();
   }),
   confirmRoute("goal"),
+  http.get(`${task}/research/versions`, ({ params }) => {
+    const current = taskFor(String(params.id));
+    return current ? HttpResponse.json(versionsMock(current)) : notFound();
+  }),
+  http.post(`${task}/research/feedback`, async ({ params, request }) => {
+    const current = taskFor(String(params.id));
+    if (!current) return notFound();
+    const result = reviewMock(current, await request.json() as Schema["ResearchFeedback"]);
+    return result ? HttpResponse.json(result) : error(409, "stale_revision", "请重新审阅。");
+  }),
   http.get(`${task}/research-outcome`, ({ params }) =>
     taskFor(String(params.id)) ? HttpResponse.json(null) : notFound()),
   http.get(`${task}/plan`, ({ params }) => {

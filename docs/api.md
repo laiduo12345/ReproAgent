@@ -121,13 +121,26 @@ URL 导入接受公开的 GitHub Issue（含 `#issuecomment-...`）和 Stack Ove
 
 研究结果区分 `reviewable`（可审阅）、`not_found`（本轮无解）、`needs_input`（待补充）、`budget_exhausted`（待预算授权）和 `failed`（技术失败）。任务摘要提供最近状态 `research_status`。自动发现模式未找到来源或研究明确无解时返回 `not_found`。无解与待补充使用 `WAITING_USER(research_followup)`。无法取得有效模型结果或全部候选引用无效时，任务进入 `FAILED`。
 
-研究预算为零时不调用研究服务，指定方案也需要先授权预算。部分来源失败但仍有可执行方案时保留审阅。审阅页同时展示研究结果中的追问与警告。无可读草稿时 `/plan` 返回 404，具体原因以研究结果为准。补充后创建新一轮研究由 M2 交付。
+研究预算为零时不调用研究服务，指定方案也需要先授权预算。部分来源失败但仍有可执行方案时保留审阅。审阅页同时展示研究结果中的追问与警告。无可读草稿时 `/plan` 返回 404，具体原因以研究结果为准。使用下文的补研命令追加条件。
 
 两阶段确认均提交 `reviewed`（含 `object_id`、`version`、`content_hash`）和读取任务时取得的 `expected_revision`。目标确认的 `object_id` 来自目标卡片的 `goal_id`，方案确认的 `reviewed` 对应 `PlanDraft.reference`，还需提交非空的 `selected_candidate_ids`。后端根据已审阅内容校验并固化正式方案包，返回任务详情和绑定正式版本的 `Confirmation`。按钮与明确的对话确认遵守同一版本校验，确认渠道由服务端记录。对话确认将 `reviewed` 和 `expected_revision` 放在消息端点的 `reviewed_goal` 中，并提交明确的 `text`，例如「确认目标」。消息端点仍返回 `TaskMessage`，客户端读任务详情或监听 `task.status_changed` 获取确认结果。缺少审阅上下文的确认文字会作为普通消息保存，并提示审阅当前版本。
 
 任务或所需资源不存在时，返回 HTTP 404 和 `detail.code = "not_found"`。例如，在报告发布前读取报告。确认的版本、摘要或修订号已变化时返回 HTTP 409 和 `stale_confirmation`，前端重新读取详情并请用户审阅。当前状态或选择无法完成确认时返回 HTTP 409 和 `confirmation_conflict`。业务错误采用 `{"detail":{"code":"…","message":"…"}}`。字段验证失败保留 FastAPI HTTP 422 的 `detail` 数组。
 
 下载响应通过 `Content-Disposition` 提供文件名。使用 API 返回的资源编号下载。单工件必须属于请求中的任务，复现包必须属于请求中的任务及运行。Worker 发布报告后可通过 `report.ready` 中的运行编号读取报告，再发现工件与复现包。报告 JSON 的 `attempts[].patch`、`attempts[].artifacts` 和各候选的验证证据都能按引用下载，包括未成为主裁决的候选。报告未发布、工件不属于当前任务或工件已缺失时返回 404。
+
+### 主动补研与版本回读
+
+`POST /api/tasks/{id}/research/feedback` 是用户主动补研的唯一入口。普通消息不会启动作业，执行阻塞回流由 #49 单独处理。下例中的版本引用需原样取自当前任务和草稿。
+
+```json
+{"command_id":"feedback-1","expected_revision":4,"goal_version":{"object_id":"goal-a","version":1,"content_hash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"draft_version":{"object_id":"plan-goal-a","version":1,"content_hash":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},"feedback":"保留第一项，再找兼容 pandas 1.5 的方案","keep_candidate_ids":["a"]}
+```
+
+- 审阅中传 `draft_version`，无稿追问时改传最近 `research-outcome.job_id` 作为 `research_job_id`。200 回执示例为 `{"task_id":"a","revision":5,"status":"RESEARCHING","waiting_reason":null,"job_id":"job-1"}`。不够预算时进入 `WAITING_USER(budget_exhausted)` 并保留补研意图，批准追加后再入队。
+- 受理后旧稿失去确认资格，发布前 `/plan` 返回 404。每个命令仅执行一次，异参重试返回 409 `idempotency_conflict`。过期修订返回 409，例如 `{"detail":{"code":"stale_revision","message":"任务已变化，请刷新后重新核对。"}}`。外发范围变化返回 403。保留候选不等于授权执行。
+- 要修改目标、指定方法或验收语义，使用同一命令并传 `"action":"revise_goal"`。创建新目标草稿并保存反馈到对话，返回 `WAITING_USER(confirm_goal)`，需编辑并重新确认。该路径不扩大预算。
+- `GET /api/tasks/{id}/research/versions` 返回当前修订、已确认的 `goals`、带 `confirmable` 的历史 `drafts` 和正式 `packages`。每项包含 `package` 的真实勾选、判据和执行权限及其关联 `run_ids`，按版本倒序。未找到任务返回 404。
 
 ### 任务预算和账单
 

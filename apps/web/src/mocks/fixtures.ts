@@ -25,6 +25,8 @@ type MockTask = {
   sampleLogs: number;
   resumeStage?: "RESEARCHING" | "EXECUTING";
   selected?: string[];
+  draftHistory?: Schema["PlanDraft"][];
+  updatedGoal?: Schema["GoalCardVersion"];
 };
 
 export function mockControls(task: MockTask): Schema["Controls"] {
@@ -208,7 +210,7 @@ export function addMessage(
 export function goalFor(task: MockTask) {
   const { id, status } = task.detail;
   if (status === "CREATED") return;
-  const goal = sampleGoal(id, task.messages[0]?.message_id);
+  const goal = task.updatedGoal ?? sampleGoal(id, task.messages[0]?.message_id);
   return task.budget ? { ...goal, budget: task.budget } : goal;
 }
 
@@ -216,7 +218,44 @@ export function planFor(task: MockTask) {
   const { id, waiting_reason, latest_run_id } = task.detail;
   if (waiting_reason !== "confirm_package" && !latest_run_id) return;
   const plan = samplePlan(id);
+  if (task.detail.goal_version) plan.goal_version = task.detail.goal_version;
+  if (task.draftHistory?.length) {
+    plan.reference.version += task.draftHistory.length;
+    plan.reference.content_hash = plan.reference.version.toString(16).padStart(64, "0");
+  }
   return task.budget ? { ...plan, budget: task.budget } : plan;
+}
+
+export function reviewMock(task: MockTask, command: Schema["ResearchFeedback"]) {
+  const plan = planFor(task);
+  if (!plan || task.detail.waiting_reason !== "confirm_package" || command.expected_revision !== task.detail.revision ||
+      command.draft_version?.content_hash !== plan.reference.content_hash) return;
+  (task.draftHistory ??= []).unshift(plan);
+  if (command.action === "revise_goal") {
+    const goal = goalFor(task)!;
+    task.updatedGoal = { ...goal, version: goal.version + 1, content_hash: (goal.version + 1).toString(16).padStart(64, "0") };
+    transition(task, "WAITING_USER", "confirm_goal");
+  } else {
+    transition(task, "RESEARCHING");
+    transition(task, "WAITING_USER", "confirm_package");
+    appendEvent(task, { type: "plan.updated", payload: { version: planFor(task)!.reference } });
+  }
+  return { task_id: task.detail.id, revision: task.detail.revision, status: task.detail.status,
+    waiting_reason: task.detail.waiting_reason, job_id: null };
+}
+
+export function versionsMock(task: MockTask) {
+  const goal = goalFor(task);
+  const plan = planFor(task);
+  const { revision, waiting_reason, package_version: ref, latest_run_id: run } = task.detail;
+  const drafts = (task.draftHistory ?? []).map(draft => ({ draft, confirmable: false }));
+  if (plan) drafts.unshift({ draft: plan, confirmable: waiting_reason === "confirm_package" });
+  const packages = ref && plan ? [{ package: { ...plan, ...ref, package_id: ref.object_id,
+    task_id: task.detail.id, created_at: task.detail.updated_at, schema_version: 1,
+    selected_candidate_ids: task.selected ?? plan.candidates.map(c => c.candidate_id),
+    verification_oracle: { ...plan.verification_oracle, oracle_id: "sample", bundle_hash: ref.content_hash, schema_version: 1 },
+  }, run_ids: run ? [run] : [] }] : [];
+  return { revision, goals: goal ? [goal] : [], drafts, packages };
 }
 
 export function reportFor(task: MockTask) {
@@ -325,7 +364,9 @@ export function confirm(
   body: Schema["ConfirmationRequest"] | Schema["PlanConfirmationRequest"],
 ): Schema["ConfirmationResponse"] | "stale_confirmation" | "confirmation_conflict" {
   const id = task.detail.id;
-  const ref = sampleVersion(id, kind);
+  const ref = kind === "plan" ? (planFor(task)?.reference ?? sampleVersion(id, kind)) :
+    task.updatedGoal ? { object_id: task.updatedGoal.goal_id, version: task.updatedGoal.version, content_hash: task.updatedGoal.content_hash }
+      : sampleVersion(id, kind);
   const { reviewed, expected_revision } = body;
   if (expected_revision !== task.detail.revision || reviewed.object_id !== ref.object_id ||
       reviewed.version !== ref.version || reviewed.content_hash !== ref.content_hash) {
@@ -346,7 +387,7 @@ export function confirm(
         body.selected_candidate_ids.some((id) => !candidates.some((candidate) => candidate.candidate_id === id))) {
       return "confirmation_conflict";
     }
-    target = sampleVersion(id, "package");
+    target = { ...sampleVersion(id, "package"), version: ref.version };
     task.detail.package_version = target;
     task.selected = body.selected_candidate_ids;
     task.detail.latest_run_id = `${id}-run-1`;

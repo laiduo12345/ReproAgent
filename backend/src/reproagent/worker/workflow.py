@@ -81,6 +81,8 @@ class Workflow:
         if not limits.research_round_limit:
             return ResearchWork("budget_exhausted", ResearchResult(evidence=(), candidates=()))
         result = await self.research.research(context, goal)
+        if result.budget_exhausted:
+            return ResearchWork("budget_exhausted", result)
         if not result.candidates and result.no_solution:
             return ResearchWork("not_found", result)
         if (

@@ -227,6 +227,8 @@ def _load_version[V: (GoalCardVersion, IssuePackageVersion)](
 
 def _write_draft(db: sqlite3.Connection, draft: ReviewDraft) -> None:
     reference = draft.reference()
+    if isinstance(draft, PlanDraft):
+        db.execute("INSERT INTO plan_history VALUES (?,?,?)", (draft.task_id, draft.version, draft.model_dump_json()))
     db.execute(
         """
         INSERT INTO review_drafts (task_id, kind, object_id, version, content_hash, snapshot_json)

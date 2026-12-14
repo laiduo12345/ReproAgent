@@ -1,3 +1,4 @@
+import { ResearchReviewActions, ReviewHistory } from "./ResearchReviewActions";
 import { ResearchActivity } from "./ResearchActivity";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowRight, BookOpen, Lock, Package, ScanSearch } from "lucide-react";
@@ -22,7 +23,7 @@ function FrozenPackage({ task }: { task: Schema["TaskDetail"] }) {
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-indigo-400/25 bg-indigo-500/10 px-3 py-2.5 text-xs text-indigo-100">
       <VersionTag prefix="资料包 v" version={task.package_version.version} frozen />
-      <span>研究草稿仅供回顾，当前无法查看冻结时的勾选记录。</span>
+      <ReviewHistory task={task} />
       <Link
         className="inline-flex items-center gap-1 text-indigo-200 underline underline-offset-4"
         to={`/tasks/${encodeURIComponent(task.id)}/execution`}
@@ -134,7 +135,7 @@ export function ResearchWorkspace({ task }: { task: Schema["TaskDetail"] }) {
         {frozen}
         <ResearchActivity />
         <EmptyState title={title} icon={<BookOpen className="size-5" />}>
-          {result?.status === "needs_input" && <p>请保留下列问题，补充条件后再发起下一轮研究。当前版本暂不支持从此页重启。</p>}
+          {result?.status === "needs_input" && <p>请根据下列问题补充条件后再发起下一轮研究。</p>}
           {result?.status === "budget_exhausted" && <p>当前目标的研究预算包含零额度。继续研究需要先授权预算。</p>}
           {result?.status === "failed" && <p>请检查研究服务的模型或检索配置。已确认的目标和输入仍保留。</p>}
           <Button className="mt-3" onClick={() => void refresh()}>
@@ -142,6 +143,8 @@ export function ResearchWorkspace({ task }: { task: Schema["TaskDetail"] }) {
           </Button>
         </EmptyState>
         {result && <ResearchOutcomeDetails result={result} />}
+        {result && task.waiting_reason === "research_followup" &&
+          <ResearchReviewActions key={result.job_id} task={task} job={result.job_id} />}
       </ResearchStatus>
     );
   }
@@ -156,6 +159,7 @@ export function ResearchWorkspace({ task }: { task: Schema["TaskDetail"] }) {
     >
       {frozen}
       <ResearchActivity />
+      {review.editable && <ResearchReviewActions key={reviewKey} task={task} draft={plan.data} />}
       {!matchingPlan && (
         <ErrorNotice
           message="当前草稿与发布记录不一致，请重新读取后再审阅。"

@@ -1,4 +1,5 @@
 import json
+from dataclasses import replace
 import unittest
 from unittest.mock import AsyncMock, call
 
@@ -43,6 +44,17 @@ class FeedbackResearchTests(unittest.IsolatedAsyncioTestCase):
         return await self.agent.research_feedback(
             self.context, self.goal, self.previous, **(options | overrides),
         )
+
+    async def test_worker_feedback_context_preserves_scope_and_keeps_private_text_out_of_search(self):
+        context = replace(self.context, previous_plan=self.previous, remaining_searches=1,
+                          research_feedback="private-note", keep_candidate_ids=("a",))
+        self.model.run.return_value = reply(sufficient=True, excluded={"a": "excluded"})
+        self.source.search.return_value = []
+        result = await self.agent.research(context, self.goal)
+        self.assertIn("a", [item.candidate_id for item in result.candidates])
+        self.assertEqual(result.proposed_scope, self.previous.execution_scope)
+        self.assertNotIn("private-note", str(self.source.search.await_args))
+        self.assertIn("private-note", str(self.model.run.await_args))
 
     async def test_refines_query_and_preserves_review_details(self):
         equivalent = {

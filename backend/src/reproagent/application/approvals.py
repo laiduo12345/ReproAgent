@@ -172,6 +172,15 @@ def _restart(path, db, task, item, command, now):
         """, (run_id, task_id, version.object_id, version.version, now, now))
     payload = {"package_version" if execution else "goal_version": version.model_dump(),
                "approval_request_id": item.request_id, "source_run_id": item.run_id}
+    if not execution:
+        # A budget stop or uncertain recovery must retry the same research intent.
+        previous = db.execute("""
+            SELECT payload_json FROM jobs WHERE task_id=? AND kind='research'
+            ORDER BY created_at DESC,rowid DESC LIMIT 1
+        """, (task_id,)).fetchone()
+        feedback = stop.get("research_feedback") or (json.loads(previous[0]).get("research_feedback") if previous else None)
+        if feedback and feedback["goal_version"] == version.model_dump():
+            payload["research_feedback"] = feedback
     if item.approved_limits or item.current_budget:
         payload["approved_budget"] = (item.approved_limits or item.current_budget).model_dump()
     db.execute("""

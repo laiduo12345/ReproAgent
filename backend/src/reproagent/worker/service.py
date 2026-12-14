@@ -8,6 +8,7 @@ import sqlite3
 from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager, nullcontext
 from datetime import UTC, datetime, timedelta
+from dataclasses import replace
 from threading import Event, Thread
 from time import monotonic_ns, time_ns
 from uuid import uuid4
@@ -15,6 +16,7 @@ from uuid import uuid4
 from pydantic import TypeAdapter, ValidationError
 
 from reproagent.application.commands import setting
+from reproagent.application.research_review import next_plan, reviewed_plan
 from reproagent.application.task_control import park_if_requested, reconcile
 
 from reproagent.domain import research_events
@@ -200,8 +202,16 @@ class Worker:
                 if reference != task.goal_version:
                     raise RunnerError("The research job does not refer to the task's confirmed goal.")
                 goal = self.tasks.get_goal_version(job.task_id, reference)
-                limits = ledger.read(task.task_id).limits
-                return await workflow.draft_plan(context, goal.model_copy(update={"budget": limits}))
+                budget = ledger.read(task.task_id)
+                context = replace(context, approved_budget=budget.limits)
+                feedback = payload.get("research_feedback")
+                if feedback:
+                    context = replace(
+                        context, research_feedback=feedback["feedback"], remaining_searches=budget.remaining.search_rounds,
+                        previous_plan=reviewed_plan(self.tasks.path, job.task_id, feedback),
+                        keep_candidate_ids=tuple(feedback["keep_candidate_ids"]),
+                    )
+                return await workflow.draft_plan(context, goal)
 
             reference = VersionRef.model_validate(payload["package_version"])
             if reference != task.package_version or job.run_id is None:
@@ -247,7 +257,7 @@ class Worker:
             db.execute("DELETE FROM settings WHERE key IN (?,?)",
                        ("checkpoint:" + job.job_id, "control:" + job.task_id))
             result = self.tasks.commit_transition(
-                job.task_id, task.revision, change,
+                job.task_id, task.revision, next_plan(db, change) if isinstance(change, PlanDraft) else change,
                 at=_EPOCH + timedelta(milliseconds=now), connection=db,
             )
             next_task = result.task

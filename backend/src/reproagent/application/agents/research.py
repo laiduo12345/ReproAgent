@@ -177,8 +177,34 @@ class ResearchAgent:
         topic = " ".join((query, goal.observed_behavior.value or "", goal.expected_behavior.value or ""))
         official_urls = documentation_for(topic, environment) if query.strip() else ()
         public_query = "pandas read_csv dtype nullable Int64" if official_urls else query
+        objective = goal.model_dump(mode="json")
+        if context.research_feedback and context.previous_plan:
+            # Do not turn private review text into a public search string.
+            previous = context.previous_plan
+            # Further queries may rearrange already public terms, never introduce
+            # arbitrary terms from the private feedback or the model response.
+            public_terms = set(public_query.casefold().split())
+            for source in previous.source_evidence:
+                public_terms.update(source.excerpt.casefold().split())
+            delta = await self.research_feedback(
+                context, goal, previous, feedback=context.research_feedback, public_query=public_query,
+                remaining_rounds=context.remaining_searches or 0,
+                may_search=lambda q: q == public_query[:512].strip() or set(q.casefold().split()) <= public_terms,
+                keep_ids=context.keep_candidate_ids,
+            )
+            if delta.stop == "complete":
+                return delta.result
+            if delta.stop == "budget":
+                return replace(delta.result, candidates=(), budget_exhausted=True)
+            if delta.stop == "not_found":
+                return replace(delta.result, candidates=(), no_solution=True)
+            prompt = ("请核对公开检索范围。更换指定方法需要另建目标版本并重新确认。" if delta.stop == "approval"
+                      else "请补充条件后重试，原草稿仍可在历史中查看。")
+            return replace(delta.result, candidates=(), questions=delta.result.questions or (prompt,))
+        if context.research_feedback:
+            objective["user_feedback"] = context.research_feedback
         return await self._research(
-            context, goal.model_dump(mode="json"), public_query,
+            context, objective, public_query,
             specified=goal.specified_solution, search_enabled=(context.approved_budget or goal.budget).research_round_limit > 0,
             official_urls=official_urls,
         )
@@ -352,7 +378,9 @@ class ResearchAgent:
         prior_urls = {item.source_url for item in evidence}
         used_ids = {item.evidence_id for item in evidence}
         query = public_query.strip()[:512]
-        round_limit = min(remaining_rounds, goal.budget.research_round_limit, previous.budget.research_round_limit)
+        ceiling = (context.approved_budget.research_round_limit if context.approved_budget else
+                   min(goal.budget.research_round_limit, previous.budget.research_round_limit))
+        round_limit = min(remaining_rounds, ceiling)
         searched_queries: dict[str, str] = {}
         warnings: tuple[str, ...] = ()
         questions: tuple[str, ...] = ()
