@@ -1,15 +1,18 @@
 """Check local Linux/Docker prerequisites before provisioning an experiment."""
 
 import asyncio
+import logging
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 
 from reproagent.domain.enums import VerificationVerdict
 from reproagent.domain.models import EnvironmentSpec
 from reproagent.domain.ports import SandboxError
+from reproagent.infrastructure.storage.quota import HostResources
 
 from .docker_client import DockerClient
 
@@ -18,11 +21,35 @@ class EnvironmentUnsupported(SandboxError):
     verdict = VerificationVerdict.ENVIRONMENT_UNSUPPORTED
 
 
-def host_resources() -> tuple[int, int]:
-    """Local CPU millicores and available memory bytes on Linux/WSL."""
-    meminfo = Path("/proc/meminfo").read_text().splitlines()
-    available = next(int(line.split()[1]) * 1024 for line in meminfo if line.startswith("MemAvailable:"))
-    return len(os.sched_getaffinity(0)) * 1000, available
+def effective_resources(engine_cpus: int, engine_memory: int) -> HostResources:
+    """Intersect the Worker's Linux view with the daemon's VM limits."""
+    memory = {
+        line.split(":")[0]: int(line.split()[1]) * 1024
+        for line in Path("/proc/meminfo").read_text().splitlines()
+        if line.startswith(("MemTotal:", "MemAvailable:"))
+    }
+    total = min(memory["MemTotal"], engine_memory)
+    return HostResources(min(len(os.sched_getaffinity(0)), engine_cpus) * 1000,
+                         total, min(memory["MemAvailable"], total))
+
+
+def host_resources() -> HostResources:
+    """Probe before the SQLite claim lock. Use the same local socket and isolated CLI as provisioning."""
+    try:
+        with TemporaryDirectory(prefix="reproagent-capacity-") as directory:
+            info = subprocess.run(
+                [shutil.which("docker") or "docker", "--config", directory, "--host", "unix:///var/run/docker.sock",
+                 "info", "--format", "{{.NCPU}} {{.MemTotal}}"],
+                env={"PATH": os.defpath, "HOME": directory, "LC_ALL": "C"},
+                stdin=subprocess.DEVNULL, capture_output=True, check=True, timeout=3,
+            )
+        cpu, memory = map(int, info.stdout.split())
+        return effective_resources(cpu, memory)
+    except (OSError, subprocess.SubprocessError, ValueError) as error:
+        # Do not admit concurrent work with unknown limits. The ordinary idle
+        # preflight still reports an unavailable engine to the user.
+        logging.getLogger(__name__).warning("Could not measure Docker capacity: %s", error)
+        return HostResources(0, 0, 0)
 
 
 def _docker_free_bytes(root: Path, operating_system: str) -> int:
@@ -64,12 +91,14 @@ class HostPreflightChecker:
             raise EnvironmentUnsupported(f"Docker cannot enforce required limits: {missing}.")
         if not any("name=seccomp" in option for option in info.get("SecurityOptions", ())):
             raise EnvironmentUnsupported("Docker must provide a seccomp profile.")
-        cpu, available = host_resources()
-        if min(info["NCPU"] * 1000, cpu) < environment.cpu_millicores:
+        resources = effective_resources(info["NCPU"], info["MemTotal"])
+        if resources.cpu_millicores < environment.cpu_millicores:
             raise EnvironmentUnsupported("Available CPU capacity is lower than the requested quota.")
         if environment.memory_bytes < 6 * 1024**2:
             raise EnvironmentUnsupported("Docker requires a memory quota of at least 6 MiB.")
-        if min(available, info["MemTotal"]) < environment.memory_bytes:
+        if resources.memory_bytes < environment.memory_bytes:
+            raise EnvironmentUnsupported("Total memory capacity is lower than the requested quota.")
+        if resources.available_bytes < environment.memory_bytes:
             raise EnvironmentUnsupported("Available memory is lower than the requested quota.")
         docker_root = Path(info["DockerRootDir"])
         try:

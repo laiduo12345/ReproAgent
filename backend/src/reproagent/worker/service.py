@@ -51,7 +51,7 @@ class Worker:
         """Consume one job if available, returning whether a job was claimed."""
 
         lease_owner = f"{self._worker_id}/{uuid4().hex}"
-        job = self.jobs.claim(lease_owner, lease_ms=self.lease_ms)
+        job = await asyncio.to_thread(self.jobs.claim, lease_owner, lease_ms=self.lease_ms)
         if job is None:
             return False
 

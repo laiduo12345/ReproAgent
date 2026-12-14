@@ -22,6 +22,7 @@ from reproagent.infrastructure.agent.outbound import OutboundDenied, OutboundPol
 from reproagent.infrastructure.agent.runtime import RuntimeConfigurationError
 from reproagent.infrastructure.storage import EventRepository
 from reproagent.infrastructure.storage.jobs import JobRepository
+from reproagent.infrastructure.storage.quota import HostResources
 from reproagent.worker.runtime import real_worker
 from reproagent.worker.stubs import FakeSandbox
 
@@ -342,6 +343,7 @@ class RealRuntimeTests(unittest.TestCase):
                       patch("reproagent.worker.runtime.shutil.which", return_value="docker"),
                       patch.object(Path, "is_socket", return_value=True),
                       patch("reproagent.worker.runtime.DockerSandboxProvider", side_effect=provider),
+                      patch("reproagent.worker.runtime.host_resources", return_value=HostResources(4000, 2**31, 2**31)),
                       patch("reproagent.worker.runtime.CommunityResearch", return_value=source),
                       TestClient(create_app(database, clarify=None)) as client):
                     worker = real_worker(database)

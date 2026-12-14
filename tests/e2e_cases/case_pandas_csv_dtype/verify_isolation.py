@@ -200,7 +200,7 @@ async def run(output, wheels):
 
         @asynccontextmanager
         async def workflow(job):
-            owner = SandboxOwner(database, job.task_id, job.run_id, job.job_id)
+            owner = SandboxOwner(database, job.task_id, job.run_id, job.job_id, job.worker_id)
             async with DockerSandboxProvider(
                 artifacts=store, owner=owner, wheelhouse=wheels, cache_dir=cache,
             ) as sandbox:
@@ -231,7 +231,9 @@ async def run(output, wheels):
         runs = [queue_execution(client, path, order) for path, order in zip(paths, orders)]
         assert get(client, "/api/dashboard/summary").json()["queued"] == 2
         active = asyncio.create_task(first.run_once())
-        await asyncio.sleep(0)
+        async with asyncio.timeout(10):
+            while not get(client, "/api/dashboard/summary").json()["executing"]:
+                await asyncio.sleep(0.05)
         assert not await second.run_once()
         dashboard = get(client, "/api/dashboard/summary").json()
         assert dashboard["queued"] == dashboard["executing"] == 1

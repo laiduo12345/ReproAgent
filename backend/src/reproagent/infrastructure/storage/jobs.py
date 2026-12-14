@@ -14,7 +14,7 @@ from reproagent.domain.enums import RunStatus, VerificationVerdict
 from reproagent.domain.models import canonical_json_bytes
 
 from .database import connect, resolve_database_path
-from .quota import USAGE, fits_host
+from .quota import USAGE, HostResources, fits_host
 
 
 LOG = logging.getLogger(__name__)
@@ -37,7 +37,7 @@ class ClaimedJob:
 class JobRepository:
     def __init__(
         self, database: str | Path | None = None, *, outbound_scope: str | None = None,
-        host_resources: Callable[[], tuple[int, int]] | None = None,
+        host_resources: Callable[[], HostResources] | None = None,
     ) -> None:
         self._scope = outbound_scope
         self._host_resources = host_resources
@@ -47,13 +47,24 @@ class JobRepository:
         """Atomically reserve an execution slot or claim eligible non-sandbox work."""
 
         with closing(connect(self._database)) as db:
+            limits = None
+            if self._host_resources is not None and db.execute("""
+                SELECT 1 FROM jobs j LEFT JOIN settings s ON s.key = 'outbound:' || j.task_id
+                 WHERE j.status = 'QUEUED' AND j.kind = 'execute' AND j.cancel_requested_at IS NULL
+                   AND json_extract(s.value_json, '$.scope') IS ? LIMIT 1
+            """, (self._scope,)).fetchone():
+                # Skip slow daemon probes while the pool is full. This read is
+                # advisory only. The claim below rechecks under the write lock.
+                used, capacity = db.execute(USAGE, {"now": time_ns() // 1_000_000}).fetchone()
+                if used < capacity:
+                    limits = self._host_resources()
             db.execute("BEGIN IMMEDIATE")
-            used, capacity = db.execute(USAGE).fetchone()
-            admit = used < capacity
-            # Let Docker preflight classify an individually unsupported job on an idle host.
-            if admit and used and self._host_resources is not None:
-                admit = fits_host(db, self._scope, self._host_resources())
             now = time_ns() // 1_000_000
+            used, capacity = db.execute(USAGE, {"now": now}).fetchone()
+            admit = used < capacity
+            if admit and self._host_resources is not None:
+                # A job enqueued during the probe waits for the next measured poll.
+                admit = limits is not None and fits_host(db, self._scope, limits, now, idle=not used)
             row = db.execute(
                 """
                 UPDATE jobs

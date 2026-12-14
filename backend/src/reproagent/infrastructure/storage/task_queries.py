@@ -4,6 +4,7 @@ import json
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
+from time import time_ns
 
 from reproagent.domain.enums import TaskStatus
 from reproagent.domain.models import Task
@@ -52,7 +53,7 @@ class TaskQueries:
                     (SELECT count(DISTINCT task_id) FROM jobs WHERE status = 'QUEUED'),
                     usage.*
                 FROM ({USAGE}) usage
-            """).fetchone()
+            """, {"now": time_ns() // 1_000_000}).fetchone()
 
     def latest_progress(self, task_id: str) -> tuple[str, str, str | None] | None:
         with closing(connect(self.path)) as db:

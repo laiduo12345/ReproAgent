@@ -25,13 +25,13 @@ from reproagent.domain.models import ArtifactRef, EnvironmentSpec, ExecutionScop
 from reproagent.domain.ports import (
     ArtifactIntegrityError, ArtifactStore, CommandOutput, CommandResult, SandboxError, SandboxTimeout, SandboxUsage,
 )
-from reproagent.infrastructure.storage.database import connect
 from reproagent.infrastructure.storage.quota import can_create
+from reproagent.infrastructure.storage.database import connect
 
 from .docker_client import DockerClient
 from .git_workspace import diff, patch_edits
-from .preflight import EnvironmentUnsupported, HostPreflightChecker
 from .wheel_cache import WheelCache, wheel_fingerprint
+from .preflight import EnvironmentUnsupported, HostPreflightChecker
 
 
 LABEL = "io.reproagent.sandbox"
@@ -54,6 +54,7 @@ class SandboxOwner:
     task_id: str
     run_id: str | None = None
     job_id: str | None = None
+    worker_id: str | None = None
 
 
 @dataclass
@@ -201,12 +202,22 @@ class DockerSandboxProvider:
                 database.execute("BEGIN IMMEDIATE")
             timestamp = now_ms()
             if creating:
-                if not can_create(database, owner.job_id, timestamp):
-                    raise SandboxError("No available sandbox slot or valid execution lease.")
+                # Serialize creation with cancellation and lease revocation so the orchestrator
+                # cannot observe an empty task and then receive a sandbox from a stale owner.
+                if owner.job_id is not None and database.execute("""
+                    SELECT 1 FROM jobs j JOIN tasks t USING (task_id)
+                     WHERE j.task_id = ? AND j.job_id = ? AND j.worker_id = ? AND j.run_id IS ?
+                       AND j.kind = 'execute' AND j.status = 'RUNNING' AND j.lease_expires_at > ?
+                       AND j.cancel_requested_at IS NULL
+                       AND t.status NOT IN ('CANCELLING', 'CANCELLED')
+                """, (owner.task_id, owner.job_id, owner.worker_id, owner.run_id, timestamp)).fetchone() is None:
+                    raise SandboxError("Sandbox creation requires the current active job lease.")
                 quota = json.dumps({
                     "cpu_millicores": sandbox.spec.cpu_millicores,
                     "memory_bytes": sandbox.spec.memory_bytes, "pids": 32,
                 })
+                if not can_create(database, owner.job_id, timestamp):
+                    raise SandboxError("No available sandbox slot.")
                 database.execute(
                     """INSERT INTO sandboxes (
                         sandbox_id, task_id, run_id, job_id, status, quota, ttl_expires_at, created_at, updated_at

@@ -194,7 +194,7 @@ docker -H unix:///var/run/docker.sock ps -a --filter label=io.reproagent.sandbox
 
 ### 单机配额与多候选验收
 
-API 启动时读取 `REPROAGENT_SANDBOX_CAPACITY`（正整数，默认 1）。同一主机的 API 和所有 Worker 应使用同一个 SQLite 文件。单个 Worker 串行执行，启动多个 Worker 时共享该上限。真实 Worker 在允许并发前检查已确认方案的合计 CPU 和内存申请量。单项无法运行的环境由 Docker 体检给出原因。Worker 日志按作业编号区分排队时间 `queue_wait_ms`、镜像拉取时间 `download_ms` 和依赖准备时间 `setup_ms`。
+API 启动时读取 `REPROAGENT_SANDBOX_CAPACITY`（正整数，默认 1）。同一主机的 API 和所有 Worker 应使用同一个 SQLite 文件。单个 Worker 串行执行，启动多个 Worker 时共享该上限。即使只有一个作业，真实 Worker 也会检查机器当前可用内存。主机和 Docker Engine 的 CPU、总内存上限分别取较小值。临时资源不足时执行作业保持 `QUEUED`，资源恢复后重新尝试。单个方案超过机器硬上限时，空闲 Worker 交由 Docker 体检给出明确原因。Worker 日志按作业编号区分排队时间 `queue_wait_ms`、镜像拉取时间 `download_ms` 和依赖准备时间 `setup_ms`。
 
 真实 Worker 默认将离线 wheel 的安装结果缓存在数据库同级的 `sandbox-cache/`。用 `REPROAGENT_SANDBOX_CACHE_DIR` 指定 Worker 独占的本地目录，设为空字符串可关闭。直接构造 Provider 时传入 `cache_dir` 才开启。缓存键包含镜像 ID、Python 版本、依赖要求及每个冻结 wheel 的文件名和 SHA-256。安装成功后、装入工作区前，用镜像内的 `tar` 流式导出 `/deps`，单条最多 224 MiB，保留最近写入的 4 条。命中后核验摘要，在新容器的私有 tmpfs 内解包。缓存目录不会挂进容器。镜像缺少 `tar` 时仍可从离线 wheel 安装。
 
