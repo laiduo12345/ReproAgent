@@ -1,3 +1,4 @@
+import { sandboxHandlers } from "./sandboxes";
 import { consentFor, policy } from "./consent";
 import { http, HttpResponse } from "msw";
 import type { Schema } from "../api/contracts";
@@ -82,6 +83,7 @@ function confirmRoute(kind: "goal" | "plan") {
 }
 
 export const handlers = [
+  ...sandboxHandlers,
   http.get("*/api/health", () => HttpResponse.json<Schema["HealthResponse"]>({ status: "ok" })),
   http.get("*/api/dashboard/summary", () => HttpResponse.json(dashboardSummary())),
   http.get(tasks, ({ request }) => {

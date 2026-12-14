@@ -1,0 +1,73 @@
+import { http, HttpResponse } from "msw";
+import type { Sandbox } from "../api/resources";
+
+const rows = new Map<string, Sandbox>();
+const MiB = 1024 * 1024;
+
+export function registerSandbox(task: { id: string; title: string }, status: Sandbox["status"] = "ACTIVE") {
+  const now = Date.now();
+  const active = status === "ACTIVE";
+  const id = "sb-" + task.id;
+  rows.set(id, {
+    sandbox_id: id, task_id: task.id, task_title: task.title, run_id: task.id + "-run-1",
+    status, quota: { cpu_millicores: 1000, memory_bytes: 512 * MiB, pids: 128 },
+    usage: active ? { cpu_millicores: 320, memory_bytes: 146 * MiB, pids: 6 } : null,
+    started_at: now - 187_000, stopped_at: active ? null : now - 90_000,
+    ttl_expires_at: now + (status === "EXPIRED" ? -1000 : active ? 900_000 : 300_000),
+    retention_policy: active ? "destroy_on_stop" : "retain_until_ttl",
+    requested_action: null, action_requested_at: null, cleanup: null,
+  });
+}
+
+export function finishSandbox(taskId: string) {
+  const row = rows.get("sb-" + taskId);
+  if (row?.status === "ACTIVE" && !row.requested_action) {
+    row.status = "DESTROYED";
+    row.stopped_at = Date.now();
+    row.usage = null;
+  }
+}
+
+// Model the two independent handoffs (API acknowledgement, then supervisor result).
+export function snapshot(now = Date.now()) {
+  for (const row of rows.values()) {
+    if (row.status === "DESTROYED") continue;
+    const expired = now >= row.ttl_expires_at;
+    if (expired) row.status = "EXPIRED";
+    const due = row.action_requested_at !== null && now - row.action_requested_at >= 1200;
+    if (expired ? now - row.ttl_expires_at < 30_000 : !due) continue;
+
+    const keep = !expired && row.requested_action === "stop" && row.retention_policy === "retain_until_ttl";
+    row.cleanup = expired ? "ttl_expired" : row.requested_action === "release" ? "released" : "stopped";
+    row.status = keep ? "STOPPED" : "DESTROYED";
+    row.stopped_at ??= now;
+    row.usage = null;
+    row.requested_action = null;
+    row.action_requested_at = null;
+  }
+  return [...rows.values()];
+}
+
+export const sandboxHandlers = [
+  http.get("*/api/mock/sandboxes", () => HttpResponse.json(snapshot())),
+  http.post("*/api/mock/sandboxes/:id/:action", async ({ params, request }) => {
+    const body = await request.json() as { retention_policy?: string };
+    const action = params.action;
+    const row = snapshot().find((item) => item.sandbox_id === params.id);
+    if (!row || (action !== "stop" && action !== "release")) return new HttpResponse(null, { status: 404 });
+    if (row.requested_action || row.status === "EXPIRED" || row.status === "DESTROYED" ||
+        (action === "stop" && row.status === "STOPPED")) {
+      return HttpResponse.json({ detail: { message: "沙箱状态已变化，请刷新后核对。" } }, { status: 409 });
+    }
+    if (action === "stop") {
+      const policy = body.retention_policy;
+      if (policy !== "destroy_on_stop" && policy !== "retain_until_ttl") {
+        return new HttpResponse(null, { status: 422 });
+      }
+      row.retention_policy = policy;
+    }
+    row.requested_action = action;
+    row.action_requested_at = Date.now();
+    return HttpResponse.json(row, { status: 202 });
+  }),
+];
