@@ -71,6 +71,7 @@ class Sandbox:
     status: SandboxStatus = SandboxStatus.CREATING
     provider_ref: str | None = None
     expiration: asyncio.Task | None = None
+    sampling: asyncio.Task | None = None
     lifecycle: asyncio.Lock = field(default_factory=asyncio.Lock)
     operations: asyncio.Lock = field(default_factory=asyncio.Lock)
 
@@ -443,6 +444,8 @@ class DockerSandboxProvider:
                 await self._expire(sandbox)
                 if sandbox.status is SandboxStatus.EXPIRED:
                     raise SandboxError("Sandbox expired during preparation.")
+                if self._control:
+                    sandbox.sampling = asyncio.create_task(self._observe_usage(sandbox))
             except BaseException as error:
                 if sandbox.status not in TERMINAL:
                     try:
@@ -649,6 +652,21 @@ class DockerSandboxProvider:
                 target.unlink(missing_ok=True)
                 raise
 
+    async def _observe_usage(self, sandbox: Sandbox) -> None:
+        # Keep Docker work out of the HTTP read path and independent of the watchdog.
+        while sandbox.status is SandboxStatus.ACTIVE:
+            await asyncio.sleep(5)
+            if sandbox.status is not SandboxStatus.ACTIVE:
+                return
+            try:
+                usage = await self.sample_resources(sandbox.id)
+                if sandbox.status is not SandboxStatus.ACTIVE or not await asyncio.to_thread(
+                    self._control.record_usage, sandbox.id, usage.cpu_millicores, usage.memory_bytes,
+                ):
+                    return
+            except (SandboxError, TimeoutError, sqlite3.Error, ValueError):
+                LOG.warning("Resource sample unavailable for sandbox %s", sandbox.id)
+
     async def sample_resources(self, sandbox_id: str) -> SandboxUsage:
         sandbox = self._sandbox(sandbox_id)
         if await self.status(sandbox_id) is not SandboxStatus.ACTIVE:
@@ -679,9 +697,10 @@ class DockerSandboxProvider:
                 if await self._inspect_state(sandbox) is not None:
                     await self._docker.run("rm", "--force", "--volumes", sandbox.name)
                 await self._transition(sandbox, SandboxStatus.DESTROYED)
-            if sandbox.expiration is not None:
-                sandbox.expiration.cancel()
-                await asyncio.gather(sandbox.expiration, return_exceptions=True)
+            observers = [task for task in (sandbox.expiration, sandbox.sampling) if task is not None]
+            for task in observers:
+                task.cancel()
+            await asyncio.gather(*observers, return_exceptions=True)
             # No experiment can write to the host's Oracle directory.
             shutil.rmtree(sandbox.oracle_dir)
             self._sandboxes.pop(sandbox_id, None)

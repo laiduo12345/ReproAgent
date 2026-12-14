@@ -96,6 +96,26 @@ data: {"event_id":"evt-101","seq":101,"task_id":"task-1","type":"plan.updated","
 
 SSE 的 `id` 等于 `event_id`，客户端可通过标准 `message` 事件接收 JSON。自动重连时优先采用 `Last-Event-ID`，也可用 `after_seq` 请求同一任务内 `seq` 严格大于给定值的事件。游标无法在该任务下解析时返回 HTTP 400 和 `invalid_cursor`。无游标时从该任务最早的事件开始。服务端空闲约 15 秒发送 SSE 注释心跳。历史分页与 SSE 可覆盖同一事件，客户端合并后按 `seq` 排序，按 `event_id` 去重。`seq` 在单个任务内可能跳号。
 
+## 本地沙箱
+
+| 请求 | 响应 | 行为 |
+| --- | --- | --- |
+| `GET /api/sandboxes` | `200 SandboxDetail[]` | 按创建时间倒序读取本机沙箱，包含任务、Run、配额、采样、状态、时间、保留策略和清理结果。 |
+| `POST /api/sandboxes/{id}/stop` | `202 SandboxDetail` | 就绪或活动时提交。发送 `{}` 默认停止后销毁，或显式设置 `retention_policy`。 |
+| `POST /api/sandboxes/{id}/release` | `202 SandboxDetail` | 发送 `{}` 请求销毁就绪、活动或已停止的容器。 |
+
+例如向 `POST /api/sandboxes/sb-1/stop` 提交以下请求可在允许时保留已停止的容器至原截止时间。
+
+```json
+{"retention_policy":"retain_until_ttl"}
+```
+
+202 表示已登记指令。此时 `requested_action` 为 `stop` 或 `release`，`status` 仍是原状态。重新查询列表，等 Supervisor 或资源持有方回写后核对 `STOPPED` 或 `DESTROYED`。从未启动的容器、租约失效和超时清理可能直接销毁。停止与释放不直接修改任务状态或删除已发布报告。最近一次清理的原因和结果见 `cleanup_reason` 和 `cleanup_outcome`，`cleanup=retry` 表示尚待确认。
+
+时间戳统一为 UTC ISO 8601。`started_at` 和 `stopped_at` 分别记录首次进入活动状态和首次确认停止、过期或销毁的时间，旧记录缺失时为 null。`ttl_expires_at` 为到期时间。活动期间约每 5 秒采样 CPU 毫核和内存字节数，`sampled_at` 为最近采样时间。停用、尚未采样或样本超过 15 秒时 `usage` 为 null。缺失的配额或进程用量为 null。
+
+不存在返回 404。已过期、已销毁、状态不允许或已有待办指令时返回 `409 sandbox_conflict`，应刷新后核对。非法策略或请求字段返回 422。
+
 ## 导出 OpenAPI 和生成类型
 
 在 `backend/` 中执行以下命令。导出使用 `app.openapi()`，默认写入 `backend/openapi.json`。可传 `--output` 指定其它路径。

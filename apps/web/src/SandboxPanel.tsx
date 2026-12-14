@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Box, RefreshCw } from "lucide-react";
 import { Link } from "react-router-dom";
-import { isMock } from "./api/client";
 import { sandboxes, type Retention, type Sandbox, type SandboxAction } from "./api/resources";
 import { Button, EmptyState, ErrorNotice, Panel, Skeleton } from "./components";
 import { Dialog } from "./Dialog";
@@ -19,7 +18,7 @@ function duration(ms: number) {
 }
 
 function canControl(row: Sandbox, now: number) {
-  return !row.requested_action && row.ttl_expires_at > now &&
+  return !row.requested_action && Date.parse(row.ttl_expires_at) > now &&
     (row.status === "ACTIVE" || row.status === "READY" || row.status === "STOPPED");
 }
 
@@ -39,12 +38,12 @@ function ResourceRow({ row, now, stale }: { row: Sandbox; now: number; stale: bo
   });
   const pending = row.requested_action;
   const waiting = pending === "stop" ? "等待停止" : "等待释放";
-  const delayed = row.action_requested_at !== null && now - row.action_requested_at > 15_000;
+  const delayed = row.action_requested_at !== null && now - Date.parse(row.action_requested_at) > 15_000;
   const allowed = canControl(row, now) && !stale && !control.isPending;
   const active = row.status === "ACTIVE" || row.status === "READY";
   const stopping = choice === "stop";
   const expiry = new Date(row.ttl_expires_at).toLocaleString("zh-CN", { hour12: false });
-  const ttl = row.ttl_expires_at - now;
+  const ttl = Date.parse(row.ttl_expires_at) - now;
   const { usage, quota } = row;
 
   function choose(action: SandboxAction) {
@@ -77,14 +76,14 @@ function ResourceRow({ row, now, stale }: { row: Sandbox; now: number; stale: bo
       </td>
       <td className="text-ink-secondary">
         <span className="block text-ink-muted @min-[880px]/resources:hidden">用量 / 配额</span>
-        <p>CPU {usage?.cpu_millicores ?? "—"} / {quota.cpu_millicores} m</p>
-        <p>内存 {usage ? Math.round(usage.memory_bytes / 2 ** 20) : "—"} / {quota.memory_bytes / 2 ** 20} MiB</p>
-        <p>进程 {usage?.pids ?? "—"} / {quota.pids}</p>
+        <p>CPU {usage?.cpu_millicores ?? "—"} / {quota.cpu_millicores ?? "—"} m</p>
+        <p>内存 {usage?.memory_bytes == null ? "—" : Math.round(usage.memory_bytes / 2 ** 20)} / {quota.memory_bytes == null ? "—" : quota.memory_bytes / 2 ** 20} MiB</p>
+        <p>进程 {usage?.pids ?? "—"} / {quota.pids ?? "—"}</p>
       </td>
       <td>
         <span className="block text-ink-muted @min-[880px]/resources:hidden">运行时长</span>
         {row.started_at === null || (!active && row.stopped_at === null)
-          ? "—" : duration((row.stopped_at ?? now) - row.started_at)}
+          ? "—" : duration((row.stopped_at ? Date.parse(row.stopped_at) : now) - Date.parse(row.started_at))}
       </td>
       <td>
         <span className="block text-ink-muted @min-[880px]/resources:hidden">剩余 TTL</span>
@@ -136,33 +135,32 @@ export function SandboxPanel() {
   const query = useQuery({
     queryKey: ["sandboxes"],
     queryFn: ({ signal }) => sandboxes.list(signal),
-    enabled: isMock,
     retry: false,
     refetchInterval: ({ state }) => {
       if (state.status === "error") return false;
       if (state.data?.some((row) => row.requested_action)) return 800;
-      return state.data?.some((row) => row.status !== "DESTROYED") ? 5000 : false;
+      return state.data?.some((row) => row.status !== "DESTROYED") ? 5000 : 15_000;
     },
   });
   const [now, setNow] = useState(Date.now);
-  const previous = useRef<Sandbox[]>([]);
+  const previous = useRef(new Map<string, Sandbox["status"]>());
   useEffect(() => {
     if (!query.data) return;
+    const changed = new Set<string>();
     for (const row of query.data) {
-      const old = previous.current.find((prior) => prior.sandbox_id === row.sandbox_id);
-      if (old && old.status !== row.status) {
-        void client.invalidateQueries({ queryKey: ["dashboard"] });
-        void client.invalidateQueries({ queryKey: ["task", row.task_id] });
-      }
+      const old = previous.current.get(row.sandbox_id);
+      if (old !== row.status && (old || row.status !== "DESTROYED")) changed.add(row.task_id);
     }
-    previous.current = query.data;
+    previous.current = new Map(query.data.map((row) => [row.sandbox_id, row.status]));
+    if (changed.size) void client.invalidateQueries({ queryKey: ["dashboard"] });
+    for (const id of changed) void client.invalidateQueries({ queryKey: ["task", id] });
   }, [client, query.data]);
   useEffect(() => {
     if (!query.data?.some((row) => row.status !== "DESTROYED")) return;
     let last = Date.now();
     const timer = window.setInterval(() => {
       const tick = Date.now();
-      if (query.data.some((row) => row.ttl_expires_at > last && row.ttl_expires_at <= tick)) {
+      if (query.data.some((row) => Date.parse(row.ttl_expires_at) > last && Date.parse(row.ttl_expires_at) <= tick)) {
         void client.invalidateQueries({ queryKey: ["sandboxes"] });
       }
       last = tick;
@@ -174,27 +172,23 @@ export function SandboxPanel() {
   return (
     <Panel title="本地沙箱" icon={<Box className="size-4" />} accentBar noPadding
       className="@container/resources"
-      headerRight={<Button size="sm" variant="ghost" disabled={!isMock || query.isFetching}
+      headerRight={<Button size="sm" variant="ghost" disabled={query.isFetching}
         onClick={() => void query.refetch()}><RefreshCw className="size-3.5" />刷新</Button>}>
-      {!isMock ? <p className="p-5 text-sm text-ink-secondary">当前 API 尚未提供沙箱明细、停止和释放操作。</p> : (
-        <>
-          {query.isError && <ErrorNotice message="沙箱状态读取失败。已暂停操作，请重新查询。" retry={() => void query.refetch()} />}
-          {query.isPending && <Skeleton />}
-          {query.data && (query.data.length === 0
-            ? <EmptyState title="暂无本地沙箱" />
-            : <table aria-label="沙箱列表" className="block w-full text-left text-xs tabular-nums @min-[880px]/resources:table">
-                <thead className="hidden bg-canvas/60 text-[11px] text-ink-secondary @min-[880px]/resources:table-header-group">
-                  <tr className="[&>th]:py-2.5 [&>th]:font-medium">
-                    <th className="pl-4">归属任务 / 沙箱</th><th>状态</th><th>用量 / 配额</th>
-                    <th>运行时长</th><th>剩余 TTL / 到期时间</th><th className="pr-4 text-right">操作</th>
-                  </tr>
-                </thead>
-                <tbody className="block @min-[880px]/resources:table-row-group">
-                  {query.data.map((row) => <ResourceRow key={row.sandbox_id} row={row} now={now} stale={query.isError} />)}
-                </tbody>
-              </table>)}
-        </>
-      )}
+      {query.isError && <ErrorNotice message="沙箱状态读取失败。已暂停操作，请重新查询。" retry={() => void query.refetch()} />}
+      {query.isPending && <Skeleton />}
+      {query.data && (query.data.length === 0
+        ? <EmptyState title="暂无本地沙箱" />
+        : <table aria-label="沙箱列表" className="block w-full text-left text-xs tabular-nums @min-[880px]/resources:table">
+            <thead className="hidden bg-canvas/60 text-[11px] text-ink-secondary @min-[880px]/resources:table-header-group">
+              <tr className="[&>th]:py-2.5 [&>th]:font-medium">
+                <th className="pl-4">归属任务 / 沙箱</th><th>状态</th><th>用量 / 配额</th>
+                <th>运行时长</th><th>剩余 TTL / 到期时间</th><th className="pr-4 text-right">操作</th>
+              </tr>
+            </thead>
+            <tbody className="block @min-[880px]/resources:table-row-group">
+              {query.data.map((row) => <ResourceRow key={row.sandbox_id} row={row} now={now} stale={query.isError} />)}
+            </tbody>
+          </table>)}
     </Panel>
   );
 }

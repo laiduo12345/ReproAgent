@@ -38,6 +38,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/sandboxes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Sandboxes */
+        get: operations["list_sandboxes_api_sandboxes_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sandboxes/{id}/release": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Release Sandbox */
+        post: operations["release_sandbox_api_sandboxes__id__release_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/sandboxes/{id}/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Stop Sandbox */
+        post: operations["stop_sandbox_api_sandboxes__id__stop_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/tasks": {
         parameters: {
             query?: never;
@@ -328,7 +379,7 @@ export interface components {
              * Code
              * @enum {string}
              */
-            code: "outbound_consent_required" | "outbound_denied" | "not_found" | "stale_confirmation" | "confirmation_conflict" | "invalid_cursor" | "attachment_too_large" | "invalid_workspace_input" | "unsupported_url" | "import_failed" | "adapter_unavailable";
+            code: "outbound_consent_required" | "outbound_denied" | "sandbox_conflict" | "not_found" | "stale_confirmation" | "confirmation_conflict" | "invalid_cursor" | "attachment_too_large" | "invalid_workspace_input" | "unsupported_url" | "import_failed" | "adapter_unavailable";
             /** Message */
             message: string;
             /** Scope */
@@ -795,6 +846,8 @@ export interface components {
              */
             type: "plan.updated";
         };
+        /** ReleaseSandboxRequest */
+        ReleaseSandboxRequest: Record<string, never>;
         /** ReportReady */
         ReportReady: {
             /** Event Id */
@@ -949,6 +1002,60 @@ export interface components {
          * @enum {string}
          */
         RunStatus: "QUEUED" | "PROVISIONING" | "RUNNING" | "FINISHED" | "FAILED" | "CANCELLED";
+        /** SandboxDetail */
+        SandboxDetail: {
+            /** Action Requested At */
+            action_requested_at: string | null;
+            /** Cleanup */
+            cleanup: ("retry" | "ttl_expired" | "released" | "stopped" | "destroyed") | null;
+            /** Cleanup Outcome */
+            cleanup_outcome: string | null;
+            /** Cleanup Reason */
+            cleanup_reason: string | null;
+            quota: components["schemas"]["SandboxResources"];
+            /** Requested Action */
+            requested_action: ("stop" | "release") | null;
+            /**
+             * Retention Policy
+             * @enum {string}
+             */
+            retention_policy: "destroy_on_stop" | "retain_until_ttl";
+            /** Run Id */
+            run_id: string | null;
+            /** Sampled At */
+            sampled_at: string | null;
+            /** Sandbox Id */
+            sandbox_id: string;
+            /** Started At */
+            started_at: string | null;
+            status: components["schemas"]["SandboxStatus"];
+            /** Stopped At */
+            stopped_at: string | null;
+            /** Task Id */
+            task_id: string;
+            /** Task Title */
+            task_title: string;
+            /**
+             * Ttl Expires At
+             * Format: date-time
+             */
+            ttl_expires_at: string;
+            usage: components["schemas"]["SandboxResources"] | null;
+        };
+        /** SandboxResources */
+        SandboxResources: {
+            /** Cpu Millicores */
+            cpu_millicores?: number | null;
+            /** Memory Bytes */
+            memory_bytes?: number | null;
+            /** Pids */
+            pids?: number | null;
+        };
+        /**
+         * SandboxStatus
+         * @enum {string}
+         */
+        SandboxStatus: "CREATING" | "READY" | "ACTIVE" | "STOPPED" | "EXPIRED" | "DESTROYED";
         /** SandboxUsage */
         SandboxUsage: {
             /** Capacity */
@@ -972,6 +1079,15 @@ export interface components {
             retrieved_at: string;
             /** Source Url */
             source_url: string;
+        };
+        /** StopSandboxRequest */
+        StopSandboxRequest: {
+            /**
+             * Retention Policy
+             * @default destroy_on_stop
+             * @enum {string}
+             */
+            retention_policy: "destroy_on_stop" | "retain_until_ttl";
         };
         /** TaskCreateRequest */
         TaskCreateRequest: {
@@ -1211,6 +1327,132 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HealthResponse"];
+                };
+            };
+        };
+    };
+    list_sandboxes_api_sandboxes_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SandboxDetail"][];
+                };
+            };
+        };
+    };
+    release_sandbox_api_sandboxes__id__release_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReleaseSandboxRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SandboxDetail"];
+                };
+            };
+            /** @description Task or requested resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Sandbox state or cleanup conflicts */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    stop_sandbox_api_sandboxes__id__stop_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StopSandboxRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SandboxDetail"];
+                };
+            };
+            /** @description Task or requested resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Sandbox state or cleanup conflicts */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

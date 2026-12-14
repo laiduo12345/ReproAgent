@@ -12,7 +12,10 @@ import time
 import unittest
 from unittest.mock import AsyncMock
 
+from fastapi.testclient import TestClient
+
 from reproagent.api.events import TaskEvent
+from reproagent.api.main import create_app
 from reproagent.application.orchestrator import TaskOrchestrator
 from reproagent.domain.models import EnvironmentSpec, ExecutionScope
 from reproagent.domain.ports import SandboxError
@@ -76,6 +79,79 @@ class ControlTests(unittest.IsolatedAsyncioTestCase):
 
     def records(self):
         return self.db.execute("SELECT reason, outcome FROM sandbox_cleanups ORDER BY seq").fetchall()
+
+    async def test_sandbox_api_keeps_acknowledgement_separate_from_cleanup_and_task_state(self):
+        self.active()
+        with TestClient(create_app(self.path)) as api:
+            listing = api.get("/api/sandboxes")
+            self.assertEqual(listing.status_code, 200)
+            box = listing.json()[0]
+            self.assertEqual((box["task_id"], box["run_id"], box["quota"]["pids"]), ("task", "run", 32))
+            self.assertIsNone(box["started_at"])
+            self.assertIsNone(box["usage"])
+            self.assertNotIn(CONTAINER, listing.text)
+            self.assertNotIn("lease_owner", box)
+            self.assertEqual(api.post("/api/sandboxes/nope/stop", json={}).status_code, 404)
+            for action, body in (("stop", {"retention_policy": "unlimited"}), ("release", {"task_id": "task"})):
+                self.assertEqual(api.post("/api/sandboxes/box/" + action, json=body).status_code, 422)
+            response = api.post("/api/sandboxes/box/stop", json={"retention_policy": "retain_until_ttl"})
+            self.assertEqual(response.status_code, 202, response.text)
+            self.assertEqual(response.json()["requested_action"], "stop")
+            self.assertEqual(response.json()["status"], "ACTIVE")
+            self.assertIsNone(response.json()["stopped_at"])
+            self.assertEqual(self.records(), [])
+            self.docker.run.assert_not_awaited()
+            self.docker.run.side_effect = TimeoutError()
+            with self.assertLogs("reproagent.supervisor", level="WARNING"):
+                self.assertFalse(await self.service.scan())
+            retry = api.get("/api/sandboxes").json()[0]
+            self.assertEqual((retry["cleanup"], retry["requested_action"]), ("retry", "stop"))
+        with TestClient(create_app(self.path)) as api:
+            self.assertEqual(api.get("/api/sandboxes").json(), [retry])
+            self.docker.run.side_effect = None
+            self.docker.run.return_value = ProcessResult(0, f"{CONTAINER} box exited".encode(), b"", False)
+            await self.service.scan()
+            stopped = api.get("/api/sandboxes").json()[0]
+            self.assertEqual((stopped["status"], stopped["cleanup_outcome"]), ("STOPPED", "retained"))
+            self.assertEqual(api.post("/api/sandboxes/box/stop", json={}).status_code, 409)
+            self.assertEqual(api.post("/api/sandboxes/box/release", json={}).status_code, 202)
+            self.docker.run.return_value = ProcessResult(1, b"", b"No such container", False)
+            await self.service.scan()
+            done = api.get("/api/sandboxes").json()[0]
+            self.assertEqual((done["status"], done["cleanup"]), ("DESTROYED", "released"))
+            self.assertEqual(done["stopped_at"], stopped["stopped_at"])
+            self.assertEqual(api.post("/api/sandboxes/box/release", json={}).status_code, 409)
+            self.assertEqual(api.get("/api/tasks/task").json()["status"], "CREATED")
+            self.assertEqual(self.db.execute("SELECT result_json FROM runs").fetchone(), ('{"report":"preserve"}',))
+
+    async def test_sandbox_api_serializes_competing_commands_and_rejects_expired_resources(self):
+        self.active()
+        with TestClient(create_app(self.path)) as api:
+            responses = await asyncio.gather(*(
+                asyncio.to_thread(api.post, "/api/sandboxes/box/" + action, json={})
+                for action in ("stop", "release")
+            ))
+            accepted, conflict = sorted(responses, key=lambda r: r.status_code)
+            self.assertEqual((accepted.status_code, conflict.status_code), (202, 409))
+            self.assertEqual(conflict.json()["detail"]["code"], "sandbox_conflict")
+            self.assertEqual(api.get("/api/sandboxes").json(), [accepted.json()])
+            self.db.execute("UPDATE sandboxes SET requested_action=NULL, action_requested_at=NULL, ttl_expires_at=1")
+            self.assertEqual(api.post("/api/sandboxes/box/release", json={}).status_code, 409)
+            self.assertEqual(api.post("/api/sandboxes/box/stop", json={}).status_code, 409)
+
+    async def test_sandbox_api_expires_samples_without_changing_runtime(self):
+        self.active()
+        self.db.execute("UPDATE sandboxes SET status='READY'")
+        self.db.execute("UPDATE sandboxes SET status='ACTIVE', updated_at=1000")
+        self.db.execute("UPDATE sandboxes SET sampled_at=?, cpu_millicores=30, memory_bytes=1024", (now_ms(),))
+        with TestClient(create_app(self.path)) as api:
+            live = api.get("/api/sandboxes").json()[0]
+            self.assertEqual(live["started_at"], "1970-01-01T00:00:01Z")
+            self.assertEqual(live["usage"], {"cpu_millicores": 30, "memory_bytes": 1024, "pids": None})
+            self.db.execute("UPDATE sandboxes SET sampled_at=1, updated_at=3000")
+            stale = api.get("/api/sandboxes").json()[0]
+            self.assertIsNone(stale["usage"])
+            self.assertEqual(stale["started_at"], live["started_at"])
 
     async def test_queued_withdrawal_is_idempotent_and_does_not_finish_the_task(self):
         self.db.execute("UPDATE tasks SET status = 'CANCELLING'")
@@ -376,7 +452,32 @@ class SupervisorDockerTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(result.code, 0)
         self.assertIn(b"No such container", result.stderr)
 
+    async def test_api_default_stop_removes_container_after_reporting_usage(self):
+        api = self.enterContext(TestClient(create_app(self.path)))
+        async with DockerSandboxProvider(owner=SandboxOwner(self.path, "task-1")) as provider:
+            sandbox = await provider.create(IMAGE, ExecutionScope(), ttl_ms=60_000)
+            await provider.exec_cmd(sandbox, ("python", "-V"), timeout_ms=5000)
+            container = self.db.execute("SELECT provider_ref FROM sandboxes WHERE sandbox_id = ?", (sandbox,)).fetchone()[0]
+            await self.wait_for(lambda: self.db.execute(
+                "SELECT sampled_at FROM sandboxes WHERE sandbox_id = ?", (sandbox,)
+            ).fetchone()[0] is not None)
+            active = api.get("/api/sandboxes").json()[0]
+            self.assertEqual(active["status"], "ACTIVE")
+            self.assertIsNotNone(active["started_at"])
+            self.assertGreater(active["usage"]["memory_bytes"], 0)
+            request = api.post(f"/api/sandboxes/{sandbox}/stop", json={})
+            self.assertEqual(request.status_code, 202, request.text)
+            self.assertEqual(request.json()["requested_action"], "stop")
+            self.assertEqual(request.json()["retention_policy"], "destroy_on_stop")
+            await self.wait_for(lambda: self.state(sandbox) == "DESTROYED")
+            await self.assert_removed(container)
+            finished = api.get("/api/sandboxes").json()[0]
+            self.assertIsNotNone(finished["stopped_at"])
+            self.assertIsNone(finished["usage"])
+            self.assertEqual(finished["cleanup_outcome"], "destroyed")
+
     async def test_manual_stop_retain_release_and_ttl(self):
+        api = self.enterContext(TestClient(create_app(self.path)))
         owner = SandboxOwner(self.path, "task-1")
         for action in ("release", "ttl"):
             async with DockerSandboxProvider(owner=owner) as provider:
@@ -386,19 +487,19 @@ class SupervisorDockerTests(unittest.IsolatedAsyncioTestCase):
                     "SELECT provider_ref, step_expires_at FROM sandboxes WHERE sandbox_id = ?", (sandbox,),
                 ).fetchone()
                 self.assertIsNone(deadline)
-                self.db.execute("""
-                    UPDATE sandboxes SET requested_action = 'stop', action_requested_at = ?,
-                        retention_policy = 'retain_until_ttl' WHERE sandbox_id = ?
-                """, (now_ms(), sandbox))
+                request = api.post(f"/api/sandboxes/{sandbox}/stop", json={"retention_policy": "retain_until_ttl"})
+                self.assertEqual(request.status_code, 202, request.text)
                 await self.wait_for(lambda: self.state(sandbox) == "STOPPED")
+                retained = api.get("/api/sandboxes").json()[0]
+                self.assertEqual(retained["cleanup_outcome"], "retained")
+                self.assertIsNotNone(retained["stopped_at"])
                 stopped = await self.client.run("container", "inspect", "--format", "{{.State.Running}}", container)
                 self.assertEqual(stopped.stdout.strip(), b"false")
             self.assertEqual(self.state(sandbox), "STOPPED")
             if action == "release":
-                self.db.execute("""
-                    UPDATE sandboxes SET requested_action = 'release', action_requested_at = ? WHERE sandbox_id = ?
-                """, (now_ms(), sandbox))
+                self.assertEqual(api.post(f"/api/sandboxes/{sandbox}/release", json={}).status_code, 202)
             await self.wait_for(lambda: self.state(sandbox) == "DESTROYED")
+            self.assertEqual(api.get("/api/sandboxes").json()[0]["stopped_at"], retained["stopped_at"])
             await self.assert_removed(container)
             audit = self.db.execute("""
                 SELECT reason, outcome, task_id, ttl_expires_at, json_extract(quota,'$.cpu_millicores')

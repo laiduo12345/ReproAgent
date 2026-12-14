@@ -38,13 +38,12 @@ TanStack Query 管理请求和缓存，Zustand 保存任务列表的搜索和筛
 
 ### UI-06 待联调接口
 
-下表仅描述 [#50](https://github.com/laiduo12345/ReproAgent/issues/50) 的 MSW 演示约定。普通模式不调用这些地址。待 [#46](https://github.com/laiduo12345/ReproAgent/issues/46) 发布契约后，换用生成类型和正式地址，以真实服务验证持久化与副作用。
+[#50](https://github.com/laiduo12345/ReproAgent/issues/50) 的授权与资源页面按 [#46](https://github.com/laiduo12345/ReproAgent/issues/46) 分批联调。正式接口见 [API 契约](api.md)。使用合成输入核对授权范围、确认时间和请求上限。检查沙箱状态时同时核对任务与 Run 归属、用量与配额、起止时间、保留策略及清理结果。
+
+以下模型和配额请求仅用于 MSW 演示。普通模式不调用这些地址。
 
 | 演示请求 | 接入时需要核对 |
 | --- | --- |
-| `GET /api/mock/tasks/:id/consent` | 授权时间、脱敏告知、范围标识、次数和上限，区分离线、有效、范围变更和额度耗尽。按任务查询，刷新后由服务端恢复。 |
-| `GET /api/mock/sandboxes` | 任务与 Run 归属、状态、用量与配额、起止及到期时间、保留策略、待办动作与清理结果。示例用 Unix 毫秒。 |
-| `POST /api/mock/sandboxes/:id/stop` 和 `POST /api/mock/sandboxes/:id/release` | 停止传入 `retention_policy`，释放传空对象。202 返回待办记录，409 后重读。由 #58 真实回写后再核对占用、保留与销毁。 |
 | `GET` / `PUT /api/mock/settings/models/:role` | `research` 与 `execution` 分开读写。需提供方、端点、模型、掩码和版本。写入携带 `expected_revision`，冲突时重新读取。需与 #57 确认新任务热加载和宿主凭据处理。 |
 | `POST /api/mock/settings/models/:role/test` | 对当前草稿独立返回 `403 outbound_consent_required`。同意后仅重试一次，范围绑定角色、版本和草稿，拒绝重放。正式接口需确认最小探测内容、错误码、费用和授权范围。 |
 | `GET` / `PUT /api/mock/settings/defaults` | 读写任务级 `BudgetLimits` 与版本。与 #46、#47 核对秒和毫秒、美元和微美元的换算，确认空任务建单时即固定默认预算。 |
@@ -56,6 +55,12 @@ TanStack Query 管理请求和缓存，Zustand 保存任务列表的搜索和筛
 先创建任务，再更改任一角色端点或模型并保存。从历史会话打开旧任务，核对“外发授权”仍显示原范围并提示范围变化。新建任务时核对新告知。调整默认配额前后各创建一份任务，再生成目标卡，核对只有新任务采用新值。MSW 的次数与状态仅用于交互演示，真实接收端、Worker、密钥隔离、重启回读和 Docker 回收仍需联合验证。
 
 在 `apps/web/` 执行 `npm test -- src/GoalConversation.test.tsx src/SandboxPanel.test.tsx src/ModelPanel.test.tsx src/BudgetPanel.test.tsx src/SettingsWorkspace.test.tsx src/mocks/handlers.test.ts` 可回归相关交互和模拟接口。
+
+### 本地沙箱联调
+
+普通模式和 MSW 共用[沙箱接口](api.md#本地沙箱)。在 Linux 或 WSL 2 启动共用 SQLite 的 API、Worker 和独立 Supervisor。首次启动应用迁移 7，请同步更新三个进程。打开 `/settings`，在专用测试任务上分别核对默认销毁、停止保留再释放和到期回收。核对待办期间的操作锁定、停止后固定的运行时长，以及 `sandbox_cleanups` 与实际容器状态。作业租约有效时，Dashboard 可能仍为后续容器预留名额。
+
+在 `backend/` 使用可用的 Docker 环境运行 `REPROAGENT_DOCKER_TESTS=1 uv run --locked python -m unittest discover -s tests -p test_supervisor.py -v`。测试使用临时数据库、独立 Supervisor 和专用容器，通过 HTTP 接口提交停止和释放，检查采样、保留、销毁与审计。
 
 ### 契约生成
 
