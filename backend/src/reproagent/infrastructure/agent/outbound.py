@@ -1,19 +1,19 @@
 """One explicit grant and an atomic request ceiling for each real task."""
 
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 from os import getenv
 from pathlib import Path
 from sqlite3 import Connection
-from time import time_ns
+from time import perf_counter_ns, time_ns
 
 from reproagent.domain.models import canonical_json_sha256
 from reproagent.domain.ports import RunnerError
 from reproagent.infrastructure.search.public import CommunityResearch
 from reproagent.infrastructure.storage.database import connect
 
-from .adapters import AgentBackendAdapter, AgentTurn
+from .adapters import AgentBackendAdapter, AgentBackendError, AgentTurn
 from .runtime import MODEL_ROLES, RuntimeConfigurationError, model_configuration
 
 
@@ -103,7 +103,13 @@ class TaskModel:
 
     async def run(self, prompt: str) -> AgentTurn:
         self.policy.reserve(self.task_id)
-        return await self.backend.run(prompt)
+        started = perf_counter_ns()
+        try:
+            turn = await self.backend.run(prompt)
+        except AgentBackendError as exc:
+            exc.elapsed_ms = (perf_counter_ns() - started) // 1_000_000
+            raise
+        return replace(turn, elapsed_ms=(perf_counter_ns() - started) // 1_000_000)
 
 
 @dataclass(frozen=True)

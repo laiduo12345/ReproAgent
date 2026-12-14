@@ -71,7 +71,12 @@ def fake_codex_server():
     notify("item/completed", **ids, item={
         "type": "agentMessage", "phase": "final_answer", "text": "mock reply",
     })
-    notify("turn/completed", threadId="thread-1", turn={"id": "turn-1", "status": "completed"})
+    if prompt in {"usage", "failed usage"}:
+        for total, turn_id in ((7, "turn-1"), (19, "turn-1"), (999, "other"), (True, "turn-1")):
+            notify("thread/tokenUsage/updated", threadId="thread-1", turnId=turn_id,
+                   tokenUsage={"total": {"totalTokens": total}, "last": {"totalTokens": 5}})
+    status = "failed" if prompt == "failed usage" else "completed"
+    notify("turn/completed", threadId="thread-1", turn={"id": "turn-1", "status": status})
     assert sys.stdin.readline() == ""
     if prompt == "stuck exit":
         time.sleep(30)
@@ -122,6 +127,14 @@ class CodexAdapterTests(unittest.IsolatedAsyncioTestCase):
         patcher = patch("asyncio.create_subprocess_exec", side_effect=start_mock)
         patcher.start()
         self.addCleanup(patcher.stop)
+
+    async def test_reports_one_turn_cumulative_usage_and_preserves_it_on_failure(self):
+        client = CodexAppServerClient(executable=sys.executable, model="test-model")
+        self.assertEqual((await client.run("usage")).total_tokens, 19)
+        self.assertIsNone((await client.run("decline")).total_tokens)
+        with self.assertRaises(AgentBackendError) as rejected:
+            await client.run("failed usage")
+        self.assertEqual(rejected.exception.total_tokens, 19)
 
     async def test_items_and_approval(self):
         events = []
@@ -213,6 +226,25 @@ class ModelAdapterTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(result.text)
         self.assertEqual(result.tool_calls, (call,))
         self.assertEqual(json.loads(open_request.call_args.args[0].data)["tools"], [tool])
+
+    async def test_keeps_reported_usage_on_complete_and_truncated_turns(self):
+        model = OpenAICompatibleModel(base_url="https://models.example/v1", model="custom")
+        for raw, expected in ((13, 13), (0, 0), (None, None), (True, None), (-1, None), (2**63, None)):
+            with self.subTest(raw=raw):
+                choice = {"message": {"content": "reply"}, "finish_reason": "stop"}
+                usage = {"total_tokens": raw}
+                with patch("urllib.request.OpenerDirector.open", return_value=io.BytesIO(
+                    json.dumps({"choices": [choice], "usage": usage}).encode()
+                )):
+                    self.assertEqual((await ModelAgentBackend(model).run("hello")).total_tokens, expected)
+
+        choice["finish_reason"] = "length"
+        with patch("urllib.request.OpenerDirector.open", return_value=io.BytesIO(
+            json.dumps({"choices": [choice], "usage": {"total_tokens": 33}}).encode()
+        )):
+            with self.assertRaises(AgentBackendError) as rejected:
+                await ModelAgentBackend(model).run("hello")
+            self.assertEqual(rejected.exception.total_tokens, 33)
 
     async def test_http_error_omits_provider_body(self):
         model = OpenAICompatibleModel(base_url="https://models.example/v1", model="custom")

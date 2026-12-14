@@ -9,6 +9,13 @@ JSON = dict[str, Any]
 class AgentTurn:
     text: str | None
     tool_calls: tuple[JSON, ...] = ()
+    total_tokens: int | None = None
+    elapsed_ms: int | None = None
+
+
+def reported_token_count(value: object) -> int | None:
+    # Keep missing or invalid provider metadata distinct from a reported zero.
+    return value if type(value) is int and 0 <= value <= 2**63 - 1 else None
 
 
 class AgentBackendAdapter(Protocol):
@@ -35,3 +42,8 @@ class ModelAgentBackend:
 
 class AgentBackendError(RuntimeError):
     """A backend rejected the turn or failed to produce a usable response."""
+
+    def __init__(self, message: str, *, total_tokens: int | None = None) -> None:
+        super().__init__(message)
+        self.total_tokens = total_tokens
+        self.elapsed_ms: int | None = None
