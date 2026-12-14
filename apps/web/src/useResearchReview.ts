@@ -28,6 +28,7 @@ export function useResearchReview(task: Schema["TaskDetail"]) {
   const beforeGoal = task.status === "CREATED" || task.waiting_reason === "confirm_goal";
   const researching = task.status === "RESEARCHING";
   const pendingReview = task.status === "WAITING_USER" && task.waiting_reason === "confirm_package";
+  const priorPackage = pendingReview ? task.package_version : null;
   const updatingTask = useIsFetching({ queryKey: ["task", id], exact: true }) > 0;
 
   const wasResearching = useRef(researching);
@@ -39,10 +40,10 @@ export function useResearchReview(task: Schema["TaskDetail"]) {
     wasResearching.current = researching;
   }, [client, researching]);
 
-  // TaskLayout polls the task. The worker publishes the draft and changes
-  // the task status in one transaction, so start reading the plan afterwards.
+  // An approval response can refresh the task before the publication event arrives.
+  // Never reuse the frozen draft cached before the decision.
   const plan = useQuery({
-    queryKey: ["plan", id],
+    queryKey: priorPackage ? ["plan", id, task.revision] : ["plan", id],
     enabled: !beforeGoal && !researching,
     queryFn: () => optionalResource(api.plan(id)),
     retry: false,
@@ -68,11 +69,29 @@ export function useResearchReview(task: Schema["TaskDetail"]) {
     card.task_id === id &&
     sameVersion(draft.goal_version, task.goal_version) &&
     sameVersion(draft.goal_version, goalReference(card));
-  const { events } = useTaskEvents();
-  const published = events.filter((event) => event.type === "plan.updated").at(-1);
-  const matchingPlan = !published || sameVersion(published.payload.version, draft?.reference);
-  const editable = pendingReview && !task.package_version && matchingGoal && matchingPlan;
   const ref = draft?.reference;
+  const { events, loading } = useTaskEvents();
+  const published = events.filter((event) => event.type === "plan.updated").at(-1)?.payload.version;
+  // Drafts and their packages share the same ID and version, but have different hashes.
+  const newerDraft = !!priorPackage && ref?.object_id === priorPackage.object_id &&
+    ref.version > priorPackage.version;
+  // Approvals recorded before plan.updated was emitted can still be awaiting review.
+  // Only consult history for a missing publication, never to override a conflicting new one.
+  const needsHistory = newerDraft && !loading && (!published ||
+    (published.object_id === priorPackage.object_id && published.version <= priorPackage.version));
+  const history = useQuery({
+    queryKey: ["research-versions", id, task.revision],
+    enabled: needsHistory,
+    queryFn: () => api.researchVersions(id),
+    retry: false,
+  });
+  const matchesEvent = !!published && sameVersion(published, ref);
+  const matchesHistory = needsHistory && history.isSuccess && history.data.revision === task.revision &&
+    history.data.drafts.some(item => item.confirmable && sameVersion(item.draft.reference, ref));
+  const matchingPlan = priorPackage
+    ? newerDraft && (matchesEvent || matchesHistory)
+    : !published || matchesEvent;
+  const editable = pendingReview && matchingGoal && matchingPlan;
   const reviewKey = JSON.stringify([
     id,
     task.revision,
@@ -93,6 +112,7 @@ export function useResearchReview(task: Schema["TaskDetail"]) {
       client.invalidateQueries({ queryKey: ["plan", id] }),
       client.invalidateQueries({ queryKey: ["goal", id] }),
       client.invalidateQueries({ queryKey: ["research-outcome", id] }),
+      client.invalidateQueries({ queryKey: ["research-versions", id] }),
     ]);
   const confirmation = useMutation({
     retry: false,
@@ -110,7 +130,8 @@ export function useResearchReview(task: Schema["TaskDetail"]) {
   });
 
   const busy = confirmation.isPending;
-  const disabled = !editable || busy || updatingTask || plan.isFetching || goal.isFetching;
+  const disabled = !editable || busy || updatingTask || plan.isFetching || goal.isFetching ||
+    (needsHistory && history.isFetching);
   const selected =
     editable && draft
       ? draft.candidates.filter((item) => selection.ids.includes(item.candidate_id))
@@ -155,6 +176,8 @@ export function useResearchReview(task: Schema["TaskDetail"]) {
     goal,
     matchingGoal,
     matchingPlan,
+    checkingPlan: newerDraft && !matchesEvent && (loading || (needsHistory && history.isPending)),
+    historyError: needsHistory ? history.error : null,
     reviewKey,
     refreshTask,
     refresh,

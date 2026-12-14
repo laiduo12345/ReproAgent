@@ -44,6 +44,8 @@ export function ResearchWorkspace({ task }: { task: Schema["TaskDetail"] }) {
     outcome,
     matchingGoal,
     matchingPlan,
+    checkingPlan,
+    historyError,
     reviewKey,
     review,
     refreshTask,
@@ -149,20 +151,24 @@ export function ResearchWorkspace({ task }: { task: Schema["TaskDetail"] }) {
     );
   }
 
+  const frozenRef = task.package_version;
+  const { reference } = plan.data;
+  const isFrozen = frozenRef?.object_id === reference.object_id && frozenRef.version === reference.version;
   return (
     <ReviewLayout
       key={reviewKey}
       draft={plan.data}
       goal={matchingGoal ? goal.data : null}
       review={review}
-      frozenVersion={task.package_version?.version}
+      frozenVersion={isFrozen ? frozenRef.version : undefined}
     >
       {frozen}
       <ResearchActivity />
       {review.editable && <ResearchReviewActions key={reviewKey} task={task} draft={plan.data} />}
-      {!matchingPlan && (
+      {checkingPlan && <p role="status">正在核对新版草稿…</p>}
+      {!checkingPlan && !matchingPlan && (
         <ErrorNotice
-          message="当前草稿与发布记录不一致，请重新读取后再审阅。"
+          message={historyError?.message ?? "当前草稿与发布记录不一致，请重新读取后再审阅。"}
           retry={() => void refresh()}
         />
       )}

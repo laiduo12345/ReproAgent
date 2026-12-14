@@ -17,6 +17,7 @@ from reproagent.domain.ports import ApprovalDecision, ApprovalRequest, ApprovalU
 from reproagent.domain.state_machine import NotFound
 from reproagent.infrastructure.agent.outbound import OutboundDenied
 from reproagent.infrastructure.storage.database import connect
+from reproagent.infrastructure.storage.events import EventRepository
 from reproagent.infrastructure.storage.task_repository import TaskRepository, _write_draft
 
 from .commands import CommandConflict, TaskCommand, change_status, check_revision, perform, put, setting
@@ -206,6 +207,10 @@ def _revise(path, db, task, item, now):
         fields["execution_scope"] = item.requested_scope.model_dump()
     draft = model.freeze(**fields)
     _write_draft(db, draft)
+    EventRepository(path).append(
+        event_id=uuid4().hex, task_id=task.task_id, type=f"{kind}.updated",
+        timestamp=now, payload={"version": draft.reference().model_dump()}, connection=db,
+    )
     db.execute("""
         UPDATE jobs SET status='CANCELLED',cancel_requested_at=?,worker_id=NULL,lease_expires_at=NULL,updated_at=?
         WHERE task_id=? AND status IN ('QUEUED','RUNNING')

@@ -100,7 +100,11 @@ class ApprovalTests(TestCase):
         })
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(self.client.get(self.url).json()["waiting_reason"], "confirm_goal")
-        self.assertEqual(self.client.get(self.url + "/goal").json()["version"], self.goal.version + 1)
+        goal = GoalCardVersion.model_validate(self.client.get(self.url + "/goal").json())
+        self.assertEqual(goal.version, self.goal.version + 1)
+        updated, changed = self.client.get(self.url + "/events").json()["items"][-2:]
+        self.assertEqual([updated["type"], changed["type"]], ["goal.updated", "task.status_changed"])
+        self.assertEqual(updated["payload"]["version"], goal.reference().model_dump())
         self.assertFalse(asyncio.run(stub_worker(self.path).run_once()))
 
     def test_bridge_expiry_scope_and_decision_recovery(self):
