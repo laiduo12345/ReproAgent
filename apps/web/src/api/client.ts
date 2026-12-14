@@ -104,6 +104,9 @@ export const api = {
   consent: (id: string, signal: AbortSignal) =>
     request<Schema["OfflineConsent"] | Schema["OutboundGrant"]>(`${taskUrl(id)}/consent`, { signal }),
   task: (id: string) => request<Schema["TaskDetail"]>(taskUrl(id)),
+  control: (id: string, action: Schema["Controls"]["allowed_actions"][number],
+    body: Schema["TaskCommand"] | Schema["CancelCommand"]) =>
+    request<Schema["ControlResult"]>(`${taskUrl(id)}/${action}`, post(body)),
   deleteTask: async (id: string) => {
     await fetchOk(taskUrl(id), { method: "DELETE" });
   },

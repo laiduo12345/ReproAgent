@@ -50,6 +50,7 @@ def fits_host(db: sqlite3.Connection, scope: str | None, limits: HostResources, 
         _OCCUPIED + """, next_job AS (
             SELECT j.run_id FROM jobs j LEFT JOIN settings s ON s.key = 'outbound:' || j.task_id
              WHERE j.status = 'QUEUED' AND j.kind = 'execute' AND j.cancel_requested_at IS NULL
+               AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.task_id=j.task_id AND t.status='PAUSED')
                AND json_extract(s.value_json, '$.scope') IS :scope
              ORDER BY j.created_at, j.job_id LIMIT 1
         ), quotas(incoming, spec) AS (

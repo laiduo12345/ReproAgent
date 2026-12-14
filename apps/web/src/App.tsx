@@ -1,6 +1,7 @@
 import { SettingsWorkspace } from "./SettingsWorkspace";
 import { TaskBudget } from "./TaskBudget";
 import { ConsentHistory } from "./OutboundConsent";
+import { TaskControls } from "./TaskControls";
 import { TaskEventProvider } from "./TaskEventProvider";
 import { EventConnectionStatus } from "./EventConnectionStatus";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -575,6 +576,7 @@ function TaskLayout() {
     retry: false,
     refetchInterval: (q) => {
       const task = q.state.data;
+      if (task?.controls?.pending_action) return 1500;
       if (isReportRoute && task?.status === "EXECUTING") return 3000;
       if (isResearchRoute && task?.status === "RESEARCHING") return 3000;
       if (isExecutionRoute && task?.status === "EXECUTING" && !task.latest_run_id) return 2000;
@@ -689,6 +691,7 @@ function TaskLayout() {
             <ConsentHistory key={id} taskId={id} />
             <Approvals key={`approvals:${id}`} task={task} />
             {showEvents && <EventConnectionStatus task={task} execution={isExecutionRoute} />}
+            <TaskControls task={task} key={`controls:${id}`} />
             {(isChatRoute || isResearchRoute) && isMock && (
               <DemoFlowAdvanceButton key={`demo:${id}`} task={task} />
             )}

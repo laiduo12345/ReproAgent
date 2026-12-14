@@ -23,8 +23,25 @@ type MockTask = {
   events: TaskEvent[];
   progress: Schema["RunProgress"] | null;
   sampleLogs: number;
+  resumeStage?: "RESEARCHING" | "EXECUTING";
   selected?: string[];
 };
+
+export function mockControls(task: MockTask): Schema["Controls"] {
+  const { status } = task.detail;
+  if (["CANCELLED", "FAILED", "COMPLETED", "CANCELLING"].includes(status)) return { allowed_actions: [] };
+  if (status === "PAUSED") return { allowed_actions: ["resume", "cancel"], resume_stage: task.resumeStage ?? "EXECUTING" };
+  return { allowed_actions: status === "RESEARCHING" || status === "EXECUTING" ? ["pause", "cancel"] : ["cancel"] };
+}
+
+export function controlMock(task: MockTask, action: Schema["Controls"]["allowed_actions"][number]) {
+  const { status } = task.detail;
+  if (action === "pause") task.resumeStage = status === "RESEARCHING" ? "RESEARCHING" : "EXECUTING";
+  transition(task, action === "cancel" ? "CANCELLED" : action === "resume" ? task.resumeStage ?? "EXECUTING" : "PAUSED");
+  if (action === "cancel" && task.progress) task.progress.status = "CANCELLED";
+  return { task_id: task.detail.id, status: task.detail.status, revision: task.detail.revision,
+    waiting_reason: null, controls: mockControls(task) } satisfies Schema["ControlResult"];
+}
 
 function makeTask(detail: Schema["TaskDetail"]): MockTask {
   return { detail, messages: [], events: [], progress: null, sampleLogs: 0 };

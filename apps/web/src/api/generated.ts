@@ -263,6 +263,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/tasks/{id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Cancel Task */
+        post: operations["cancel_task_api_tasks__id__cancel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/tasks/{id}/consent": {
         parameters: {
             query?: never;
@@ -384,6 +401,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/tasks/{id}/pause": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Pause Task */
+        post: operations["pause_task_api_tasks__id__pause_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/tasks/{id}/plan": {
         parameters: {
             query?: never;
@@ -446,6 +480,23 @@ export interface paths {
         get: operations["get_research_outcome_api_tasks__id__research_outcome_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tasks/{id}/resume": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Resume Task */
+        post: operations["resume_task_api_tasks__id__resume_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -677,6 +728,19 @@ export interface components {
             /** Sandbox Ttl Ms */
             sandbox_ttl_ms: number;
         };
+        /** CancelCommand */
+        CancelCommand: {
+            /** Command Id */
+            command_id: string;
+            /** Expected Revision */
+            expected_revision: number;
+            /**
+             * Retention Policy
+             * @default destroy_on_stop
+             * @enum {string}
+             */
+            retention_policy: "destroy_on_stop" | "retain_until_ttl";
+        };
         /** CandidateSolution */
         CandidateSolution: {
             /** Candidate Id */
@@ -735,6 +799,24 @@ export interface components {
              */
             status: "reserved" | "settled";
         };
+        /** Checkpoint */
+        Checkpoint: {
+            /**
+             * Boundary
+             * @enum {string}
+             */
+            boundary: "dispatch" | "publication";
+            /** Checkpoint Id */
+            checkpoint_id: string;
+            /** Expires At */
+            expires_at: number;
+            /** Job Id */
+            job_id: string;
+            /** Operation Id */
+            operation_id: string;
+            /** Sha256 */
+            sha256: string;
+        };
         /** Confirmation */
         Confirmation: {
             /**
@@ -768,6 +850,30 @@ export interface components {
         ConfirmationResponse: {
             confirmation: components["schemas"]["Confirmation"];
             task: components["schemas"]["TaskDetail"];
+        };
+        /** ControlResult */
+        ControlResult: {
+            controls: components["schemas"]["Controls"];
+            /** Revision */
+            revision: number;
+            /** Status */
+            status: string;
+            /** Task Id */
+            task_id: string;
+            /** Waiting Reason */
+            waiting_reason: string | null;
+        };
+        /** Controls */
+        Controls: {
+            /** Allowed Actions */
+            allowed_actions: ("pause" | "resume" | "cancel")[];
+            checkpoint?: components["schemas"]["Checkpoint"] | null;
+            /** Pending Action */
+            pending_action?: ("pause" | "cancel") | null;
+            /** Resume Stage */
+            resume_stage?: ("RESEARCHING" | "EXECUTING") | null;
+            /** Retention Policy */
+            retention_policy?: ("destroy_on_stop" | "retain_until_ttl") | null;
         };
         /** DashboardSummary */
         DashboardSummary: {
@@ -1586,6 +1692,13 @@ export interface components {
             task_id: string;
             used: components["schemas"]["Amounts"];
         };
+        /** TaskCommand */
+        TaskCommand: {
+            /** Command Id */
+            command_id: string;
+            /** Expected Revision */
+            expected_revision: number;
+        };
         /** TaskCreateRequest */
         TaskCreateRequest: {
             /** Prompt */
@@ -1593,6 +1706,7 @@ export interface components {
         };
         /** TaskDetail */
         TaskDetail: {
+            controls?: components["schemas"]["Controls"] | null;
             /**
              * Created At
              * Format: date-time
@@ -2603,6 +2717,68 @@ export interface operations {
             };
         };
     };
+    cancel_task_api_tasks__id__cancel_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CancelCommand"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlResult"];
+                };
+            };
+            /** @description Waiting for a checkpoint or physical stop */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlResult"];
+                };
+            };
+            /** @description Task or requested resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_consent_api_tasks__id__consent_get: {
         parameters: {
             query?: never;
@@ -3140,6 +3316,68 @@ export interface operations {
             };
         };
     };
+    pause_task_api_tasks__id__pause_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TaskCommand"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlResult"];
+                };
+            };
+            /** @description Waiting for a checkpoint or physical stop */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlResult"];
+                };
+            };
+            /** @description Task or requested resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_plan_api_tasks__id__plan_get: {
         parameters: {
             query?: never;
@@ -3304,6 +3542,68 @@ export interface operations {
             };
             /** @description Task or requested resource not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    resume_task_api_tasks__id__resume_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TaskCommand"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ControlResult"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Task or requested resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Conflict */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

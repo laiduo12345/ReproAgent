@@ -67,6 +67,24 @@ API 启动后可在 FastAPI 的交互式文档中查看接口结构并发起请�
 
 URL 导入接受公开的 GitHub Issue（含 `#issuecomment-...`）和 Stack Overflow 问题或指定回答（支持 `/a/<id>` 与问题页上的回答链接）。`TaskMessage.text` 保存平台返回的正文，Stack Overflow 返回 HTML，客户端渲染时按不可信内容处理。`source` 包含原始链接、平台和资源类型，以及平台提供的作者、标题。链接格式或所属讨论不匹配时返回 `400 unsupported_url`，平台内容无法读取时返回 `502 import_failed`。
 
+### 暂停、恢复与取消任务
+
+任务详情的 `controls` 给出 `allowed_actions`、`pending_action`、`resume_stage`、公开的 `checkpoint` 和待处理的 `retention_policy`。以最新详情判断可操作项。向 `/api/tasks/{id}/pause`、`/resume` 或 `/cancel` 发送 POST，后两者使用相同的任务路径前缀。示例为暂停修订 7 的任务。
+
+```json
+{"command_id":"pause-01","expected_revision":7}
+```
+
+若仍在排队，返回 200 和 `PAUSED`。Worker 已领取时可先返回 202，示例如下。此时仍可能产生费用，等待阶段结果持久化再显示已暂停。任务状态通过事件或读取详情更新。
+
+```json
+{"task_id":"t-1","revision":7,"status":"RESEARCHING","waiting_reason":null,"controls":{"allowed_actions":["cancel"],"pending_action":"pause","resume_stage":"RESEARCHING","checkpoint":null,"retention_policy":null}}
+```
+
+- 恢复需新的命令编号和暂停后的修订。断点保留 24 小时，`expires_at` 为 Unix 毫秒。`dispatch` 从排队位置继续，`publication` 直接发布已保存的阶段结果。断点失效或工件缺失时返回 200 和 `WAITING_USER(recovery_uncertain)`，等待人工决策。授权范围变更时恢复返回 403 `outbound_denied`，仍可取消。
+- 取消可另传 `"retention_policy":"retain_until_ttl"`，默认 `destroy_on_stop`。无活动作业及资源时返回 200 和 `CANCELLED`。正在等待 Worker 退出、租约失效或 Supervisor 回写时返回 202 和 `CANCELLING`。失联和超时强制销毁。历史报告和证据保留。
+- 同任务、同动作、同编号和内容的重试返回原响应，包含最初的 202。改内容复用编号返回 409 `idempotency_conflict`，终态操作返回 409 `invalid_transition`。旧修订返回 409，例如 `{"detail":{"code":"stale_revision","message":"任务已变化，请刷新后重新核对。"}}`。
+
 ### 目标草稿编辑
 
 `PATCH /api/tasks/{id}/goal` 要求 `expected_revision` 使用当前任务修订号。原有的 `goal`、`observed_behavior`、`expected_behavior` 仍接收文本。一次可只改一个字段，或同时编辑环境、步骤、约束、验收项、研究模式和预算。例如

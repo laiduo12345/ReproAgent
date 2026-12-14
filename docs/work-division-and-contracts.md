@@ -126,6 +126,8 @@ Supervisor 和 Provider 在写事务中领取清理，记录 `cleanup_reason`、
 
 失败保留待办并记录 `retry`。默认 `destroy_on_stop` 在手动停止或取消时确认负载停止并销毁容器。显式 `retain_until_ttl` 可保留已停止的容器，确认标记为 `STOPPED` 且 `retained_at` 非空。释放、TTL 到期、失联和命令超时强制销毁。确认容器消失后写入 `DESTROYED`。编排器根据物理确认结果完成任务取消和断点恢复。
 
+任务控制由 Part 2 在同一事务中保存命令回执、变更作业租约和发布任务状态事件。排队暂停保留原作业，Worker 排除 `PAUSED` 任务。运行中暂停由 Worker 在调度或发布边界保存断点，恢复时核对任务、作业、操作、输入和阶段结果摘要，并验证引用工件。取消立即撤销作业租约，旧 Worker 不得发布结果。无容器的在途作业等待持有者确认或租约到期，有容器时由 Supervisor 或 Provider 确认已销毁或按策略停止保留。Web 仅根据任务详情和事件显示最终结果。
+
 ### 契约 E：全局共享领域契约（全体，Part 2 维护）
 
 - [enums.py](../backend/src/reproagent/domain/enums.py) 是序列化值的来源。`WAITING_USER` 必须提供原因。Run 状态、Sandbox 状态和 Verification 裁决独立记录。

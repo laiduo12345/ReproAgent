@@ -8,7 +8,8 @@ function showResearchResult(task: Schema["TaskSummary"]) {
   );
 }
 
-export function taskStage(task: Schema["TaskSummary"]) {
+export function taskStage(task: Schema["TaskSummary"] & Pick<Schema["TaskDetail"], "controls">) {
+  if (task.status === "PAUSED" && task.controls?.resume_stage === "RESEARCHING") return "research";
   if (showResearchResult(task)) return "research";
   return task.status === "COMPLETED"
     ? "report"

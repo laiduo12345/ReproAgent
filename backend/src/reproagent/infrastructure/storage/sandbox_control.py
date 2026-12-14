@@ -8,6 +8,7 @@ from time import time_ns
 from typing import Literal
 from uuid import uuid4
 
+from reproagent.application.task_control import finish_cancellation, reconcile
 from reproagent.domain.state_machine import NotFound, TransitionError
 
 from .database import connect
@@ -90,6 +91,9 @@ def _reason(row: sqlite3.Row, now: int) -> str | None:
     if row["requested_action"]:
         return row["requested_action"]
     if row["retained_at"] is not None:
+        # A manual stop may have completed after task cancellation requested destruction.
+        if row["task_status"] == "CANCELLING" and row["retention_policy"] == "destroy_on_stop":
+            return "release"
         return None
     if (
         row["task_status"] in ("CANCELLING", "CANCELLED") or row["cancel_requested_at"] is not None
@@ -173,6 +177,7 @@ class SandboxControl:
         return [sandbox_id for sandbox_id, _ in self.pending()]
 
     def pending(self) -> list[tuple[str, bool]]:
+        reconcile(self.database)
         with closing(connect(self.database)) as db:
             db.row_factory = sqlite3.Row
             if db.execute(_WITHDRAWALS + " LIMIT 1").fetchone():
@@ -304,4 +309,5 @@ class SandboxControl:
                     same_request, same_request, work.sandbox_id,
                 ))
             self._audit(db, row, work.reason, outcome, now, work.requested_at)
+            finish_cancellation(self.database, db, row["task_id"], now)
             db.execute("COMMIT")
