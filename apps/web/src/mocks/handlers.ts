@@ -125,7 +125,7 @@ export const handlers = [
       ...current, at: new Date().toISOString(), used: input.prompt ? 1 : 0,
     }), { status: 201 });
   }),
-  http.get("*/api/mock/tasks/:id/consent", ({ params }) => {
+  http.get("*/api/tasks/:id/consent", ({ params }) => {
     const current = taskFor(String(params.id));
     return current ? HttpResponse.json(consentFor(current.grant)) : notFound();
   }),

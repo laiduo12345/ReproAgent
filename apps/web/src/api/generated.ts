@@ -108,6 +108,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/tasks/{id}/consent": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Consent */
+        get: operations["get_consent_api_tasks__id__consent_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/tasks/{id}/events": {
         parameters: {
             query?: never;
@@ -726,6 +743,14 @@ export interface components {
             /** Message Id */
             message_id: string;
         };
+        /** OfflineConsent */
+        OfflineConsent: {
+            /**
+             * State
+             * @constant
+             */
+            state: "offline";
+        };
         /** OracleFile */
         OracleFile: {
             artifact: components["schemas"]["ArtifactRef"];
@@ -745,6 +770,27 @@ export interface components {
              * @default []
              */
             regression_assertions: string[];
+        };
+        /** OutboundGrant */
+        OutboundGrant: {
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            /** Limit */
+            limit: number;
+            /** Notice */
+            notice: string;
+            /** Scope */
+            scope: string;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "active" | "mismatch" | "exhausted";
+            /** Used */
+            used: number;
         };
         /** PlanConfirmationRequest */
         PlanConfirmationRequest: {
@@ -1496,6 +1542,46 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    get_consent_api_tasks__id__consent_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OfflineConsent"] | components["schemas"]["OutboundGrant"];
+                };
+            };
+            /** @description Task or requested resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

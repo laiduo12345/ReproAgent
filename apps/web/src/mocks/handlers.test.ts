@@ -77,7 +77,7 @@ describe("M0 OpenAPI mock contract", () => {
     expect((await fetch(`${base}${path}/goal`)).status).toBe(404);
     expect((await post(`${path}/messages`, { text: "" })).status).toBe(422);
     const message = await read<Schema["TaskMessage"]>(post(`${path}/messages`, { text: "新增样本" }), 201);
-    const grant = await get("/mock/tasks/" + task.id + "/consent");
+    const grant = await get("/tasks/" + task.id + "/consent");
     expect(grant).toMatchObject({ state: "active", used: 2, limit: 20 });
     expect(JSON.stringify(grant)).not.toContain("保留空值");
     expect(await get(`${path}/messages`)).toMatchObject([{ text: prompt }, message]);
@@ -94,9 +94,9 @@ describe("M0 OpenAPI mock contract", () => {
       expect((await post(path + "/messages", { text: "demo" })).status).toBe(201);
     }
     expect((await post(path + "/imports", { url: "https://github.com/example/demo/issues/1" })).status).toBe(403);
-    expect(await get("/mock" + path + "/consent")).toMatchObject({ state: "exhausted", used: 20 });
+    expect(await get(path + "/consent")).toMatchObject({ state: "exhausted", used: 20 });
     expect(await get(path + "/messages")).toHaveLength(20);
-    expect(await get("/mock/tasks/demo-flow/consent")).toEqual({ state: "offline" });
+    expect(await get("/tasks/demo-flow/consent")).toEqual({ state: "offline" });
   });
 
   it("binds both confirmations to the reviewed version and handles conflicting submissions", async () => {

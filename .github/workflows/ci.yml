@@ -73,6 +73,13 @@ jobs:
           version: '0.11.8'
           python-version: '3.12'
 
+      - name: Check OpenAPI snapshot and Web types
+        working-directory: apps/web
+        run: |
+          npm run api:snapshot
+          npm run api:generate
+          git diff --exit-code -- openapi.json src/api/generated.ts
+
       - name: Check task API, event contracts and Worker integration
         working-directory: backend
         run: |

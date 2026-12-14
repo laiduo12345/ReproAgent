@@ -35,6 +35,17 @@ class TaskQueries:
             raise NotFound("The task does not exist.")
         return _overview(row)
 
+    def outbound_grant(self, task_id: str) -> dict | None:
+        with closing(connect(self.path)) as db:
+            row = db.execute("""
+                SELECT s.value_json FROM tasks t
+                LEFT JOIN settings s ON s.key = 'outbound:' || t.task_id
+                WHERE t.task_id = ?
+            """, (task_id,)).fetchone()
+        if row is None:
+            raise NotFound("The task does not exist.")
+        return json.loads(row[0]) if row[0] is not None else None
+
     def list_tasks(self, status: TaskStatus | None) -> list[TaskOverview]:
         sql = _OVERVIEWS
         if status is not None:

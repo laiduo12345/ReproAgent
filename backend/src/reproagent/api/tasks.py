@@ -30,6 +30,8 @@ from .schemas import (
     DashboardSummary,
     GoalUpdateRequest,
     MessageCreateRequest,
+    OfflineConsent,
+    OutboundGrant,
     PlanConfirmationRequest,
     PlanDraft,
     ReportResponse,
@@ -212,6 +214,23 @@ async def import_url(id: str, body: UrlImportRequest, services: WritableServices
     )
     await services.commands.submit(id, message, None)
     return message
+
+
+@router.get("/tasks/{id}/consent", responses={404: NOT_FOUND})
+def get_consent(id: str, services: Services) -> OfflineConsent | OutboundGrant:
+    record = services.queries.outbound_grant(id)
+    if record is None:
+        return OfflineConsent(state="offline")
+    if services.outbound is None or services.outbound.scope != record["scope"]:
+        state = "mismatch"
+    elif record["used"] >= record["limit"]:
+        state = "exhausted"
+    else:
+        state = "active"
+    return OutboundGrant(
+        state=state, scope=record["scope"], notice=record["notice"],
+        at=datetime.fromtimestamp(record["at"] / 1000, UTC), used=record["used"], limit=record["limit"],
+    )
 
 
 @router.get("/tasks/{id}/goal", responses={404: NOT_FOUND})

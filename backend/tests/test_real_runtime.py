@@ -102,6 +102,48 @@ def consent(client):
 
 
 class RealRuntimeTests(unittest.TestCase):
+    def test_consent_is_task_scoped_read_only_and_survives_policy_changes(self):
+        database = Path(self.enterContext(TemporaryDirectory())) / "tasks.sqlite3"
+        model = AsyncMock()
+        model.run.side_effect = AgentBackendError("private provider response")
+        env = {**_CONFIG, "REPROAGENT_REQUEST_LIMIT": "1", "REPROAGENT_MODEL_API_KEY": "private-key"}
+        self.enterContext(patch.dict(os.environ, env, clear=True))
+        self.enterContext(patch("reproagent.api.main.model_backend", return_value=model))
+        with TestClient(create_app(database, clarify=None)) as client:
+            challenge = client.post("/api/tasks", json={"prompt": "private prompt"})
+            self.assertEqual(challenge.status_code, 403)
+            self.assertEqual(client.get("/api/tasks").json(), [])
+            detail = challenge.json()["detail"]
+            headers = {"X-ReproAgent-Consent": detail["scope"]}
+            first, second = [
+                "/api/tasks/" + client.post("/api/tasks", json={}, headers=headers).json()["id"]
+                for _ in range(2)
+            ]
+            grant = client.get(first + "/consent").json()
+            self.assertRegex(grant["at"], r"^\d{4}-\d\d-\d\dT.*Z$")
+            self.assertEqual(grant, {
+                "state": "active", "scope": detail["scope"], "notice": detail["message"],
+                "used": 0, "limit": 1, "at": grant["at"],
+            })
+            self.assertNotIn("private-key", str(grant))
+            model.run.assert_not_awaited()
+            self.assertEqual(client.post(first + "/messages", json={"text": "private"}).status_code, 503)
+            self.assertEqual(client.post(first + "/messages", json={"text": "retry"}).status_code, 403)
+            self.assertEqual(client.get(second + "/consent").json()["used"], 0)
+            self.assertEqual(client.delete(second).status_code, 204)
+            self.assertEqual(client.get(second + "/consent").status_code, 404)
+        with TestClient(create_app(database, clarify=None)) as client:
+            self.assertEqual(client.get(first + "/consent").json(), {**grant, "state": "exhausted", "used": 1})
+        changed = {**grant, "state": "mismatch", "used": 1}
+        with patch.dict(os.environ, {"REPROAGENT_MODEL": "other"}), TestClient(create_app(database, clarify=None)) as client:
+            self.assertEqual(client.get(first + "/consent").json(), changed)
+            self.assertEqual(client.post(first + "/messages", json={"text": "different"}).status_code, 403)
+        with TestClient(create_app(database)) as client:
+            self.assertEqual(client.get(first + "/consent").json(), changed)
+            offline = client.post("/api/tasks", json={}).json()["id"]
+            self.assertEqual(client.get(f"/api/tasks/{offline}/consent").json(), {"state": "offline"})
+        model.run.assert_awaited_once()
+
     def test_real_process_reports_missing_model_config_without_stub_fallback(self):
         database = Path(self.enterContext(TemporaryDirectory())) / "tasks.sqlite3"
         with patch.dict(os.environ, {"REPROAGENT_API_MODE": "real", "REPROAGENT_MODEL_BACKEND": ""}):
