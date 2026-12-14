@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { TaskEventProvider } from "./TaskEventProvider";
 import {
   afterAll,
   afterEach,
@@ -51,6 +52,12 @@ class Stream {
       new MessageEvent("message", {
         data: JSON.stringify({
           type,
+          timestamp: task.updated_at,
+          run_id: type === "log" ? "r1" : null,
+          payload: type === "log" ? { message: "test log" }
+            : type === "message.added" ? { message_id: "msg-" + seq }
+            : type === "goal.updated" ? { version: goalReference(goal!) }
+            : { status: task.status, revision: task.revision + 1 },
           seq,
           task_id: task.id,
           event_id: `evt-${seq}`,
@@ -81,6 +88,7 @@ const freeze = () => {
 const server = setupServer(
   http.get("*/api/health", () => HttpResponse.json({ status: "ok" })),
   http.get("*/api/tasks", () => HttpResponse.json([task])),
+  http.get("*/api/tasks/:id/events", () => HttpResponse.json({ items: [], next_cursor: null })),
   http.get("*/api/tasks/t17", () => HttpResponse.json(task)),
   http.get("*/api/tasks/t17/messages", () => HttpResponse.json(messages)),
   http.get("*/api/tasks/t17/goal", () =>
@@ -250,7 +258,9 @@ function mountStandalone() {
   return render(
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={["/tasks/t17/chat"]}>
-        <GoalConversation taskId="t17" />
+        <TaskEventProvider task={task}>
+          <GoalConversation taskId="t17" />
+        </TaskEventProvider>
         <Location />
       </MemoryRouter>
     </QueryClientProvider>,

@@ -60,35 +60,6 @@ export function ExecutionWorkspace({ task }: { task: Task }) {
   );
 }
 
-function Connection({ run }: { run: ExecutionRun }) {
-  const { stream } = run;
-  const { stopped, connection } = stream;
-  const connected = !stopped && connection === "已连接";
-  const label = stopped
-    ? "运行已结束 · 历史日志"
-    : run.terminal
-      ? "运行结束 · 正在补齐日志"
-      : "事件流：" + connection;
-  return (
-    <div className="flex items-center gap-2 text-xs text-ink-secondary">
-      <span role="status" className="flex items-center gap-1.5">
-        <span
-          className={
-            "size-1.5 rounded-full " +
-            (connected ? "bg-emerald-400" : stopped ? "bg-ink-muted" : "bg-amber-400")
-          }
-        />
-        {label}
-      </span>
-      {!stopped && !connected && connection !== "读取历史" && connection !== "连接中" && (
-        <button className="text-indigo-300 hover:underline" onClick={stream.reconnect}>
-          重新连接日志流
-        </button>
-      )}
-    </div>
-  );
-}
-
 function RunNotices({ run, taskId }: { run: ExecutionRun; taskId: string }) {
   const { stream, report } = run;
   return (
@@ -220,7 +191,6 @@ function RunWorkspace({ task, runId }: { task: Task; runId: string }) {
               )}
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              <Connection run={run} />
               {report.data && (
                 <Link
                   className="flex items-center gap-1 text-xs text-indigo-300 hover:underline"

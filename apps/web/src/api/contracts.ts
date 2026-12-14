@@ -11,11 +11,3 @@ export function goalReference(goal: Schema["GoalCardVersion"]): Schema["VersionR
   const { goal_id, version, content_hash } = goal;
   return { object_id: goal_id, version, content_hash };
 }
-
-export function mergeEvents(current: TaskEvent[], incoming: TaskEvent[]) {
-  return [
-    ...new Map(
-      [...current, ...incoming].map((event) => [event.event_id, event]),
-    ).values(),
-  ].sort((a, b) => a.seq - b.seq);
-}

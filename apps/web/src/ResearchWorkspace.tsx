@@ -1,3 +1,4 @@
+import { ResearchActivity } from "./ResearchActivity";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowRight, BookOpen, Lock, Package, ScanSearch } from "lucide-react";
 import { Link } from "react-router-dom";
@@ -5,7 +6,7 @@ import type { Schema } from "./api/contracts";
 import { Button, EmptyState, ErrorNotice, Skeleton, VersionTag } from "./components";
 import { PlanArtifactPanel } from "./PlanArtifactPanel";
 import { ResearchDocument } from "./ResearchDocument";
-import { useResearchProgress, useResearchReview, type PlanReview } from "./useResearchReview";
+import { useResearchReview, type PlanReview } from "./useResearchReview";
 import { useWorkspace } from "./store";
 
 function ResearchStatus({ children }: { children: ReactNode }) {
@@ -41,12 +42,12 @@ export function ResearchWorkspace({ task }: { task: Schema["TaskDetail"] }) {
     plan,
     outcome,
     matchingGoal,
+    matchingPlan,
     reviewKey,
     review,
     refreshTask,
     refresh,
   } = useResearchReview(task);
-  const activity = useResearchProgress(task.id, researching);
   const frozen = <FrozenPackage task={task} />;
 
   if (beforeGoal)
@@ -83,18 +84,7 @@ export function ResearchWorkspace({ task }: { task: Schema["TaskDetail"] }) {
         {goal.isError && (
           <ErrorNotice message={goal.error.message} retry={() => void goal.refetch()} />
         )}
-        {activity.length > 0 && (
-          <ol aria-label="最近研究活动" className="space-y-2 rounded-lg border border-border p-3 text-sm text-ink-secondary">
-            {activity.map((event) => (
-              <li key={event.event_id}>
-                <time dateTime={event.timestamp} className="mr-2 text-xs">{new Date(event.timestamp).toLocaleTimeString()}</time>
-                {event.payload.summary}
-                {event.payload.tool && ` ${event.payload.tool}`}
-                {event.payload.outcome && ` · ${{ completed: "完成", denied: "拒绝", failed: "失败" }[event.payload.outcome]}`}
-              </li>
-            ))}
-          </ol>
-        )}
+        <ResearchActivity expanded />
         <div
           role="status"
           className="flex flex-wrap items-center gap-3 border-t border-border pt-4 text-sm text-ink-secondary"
@@ -113,6 +103,7 @@ export function ResearchWorkspace({ task }: { task: Schema["TaskDetail"] }) {
     return (
       <ResearchStatus>
         {frozen}
+        <ResearchActivity />
         <ErrorNotice message={readError.message} retry={() => void refresh()} />
       </ResearchStatus>
     );
@@ -121,6 +112,7 @@ export function ResearchWorkspace({ task }: { task: Schema["TaskDetail"] }) {
     return (
       <ResearchStatus>
         {frozen}
+        <ResearchActivity />
         <Skeleton />
       </ResearchStatus>
     );
@@ -140,6 +132,7 @@ export function ResearchWorkspace({ task }: { task: Schema["TaskDetail"] }) {
     return (
       <ResearchStatus>
         {frozen}
+        <ResearchActivity />
         <EmptyState title={title} icon={<BookOpen className="size-5" />}>
           {result?.status === "needs_input" && <p>请保留下列问题，补充条件后再发起下一轮研究。当前版本暂不支持从此页重启。</p>}
           {result?.status === "budget_exhausted" && <p>当前目标的研究预算包含零额度。继续研究需要先授权预算。</p>}
@@ -162,6 +155,13 @@ export function ResearchWorkspace({ task }: { task: Schema["TaskDetail"] }) {
       frozenVersion={task.package_version?.version}
     >
       {frozen}
+      <ResearchActivity />
+      {!matchingPlan && (
+        <ErrorNotice
+          message="当前草稿与发布记录不一致，请重新读取后再审阅。"
+          retry={() => void refresh()}
+        />
+      )}
       {outcome.data && <ResearchNotices result={outcome.data} />}
       {!matchingGoal && (
         <ErrorNotice

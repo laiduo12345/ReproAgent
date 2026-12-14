@@ -221,20 +221,20 @@ it("updates progress from stage events and closes on terminal status without inv
   act(() =>
     stream.emit({
       ...stage,
-      event_id: "e4",
-      seq: 4,
+      event_id: "e6",
+      seq: 6,
       payload: { stage: "baseline_reproduction", status: "FAILED" } satisfies Schema["ExecutionStagePayload"],
     }),
   );
   await screen.findByText("运行结束 · 正在补齐日志");
   expect(stream.close).not.toHaveBeenCalled();
   act(() => {
-    stream.emit(log(5, "final log after state response"));
+    stream.emit(log(7, "final log after state response"));
     stream.emit({
-      event_id: "e6",
+      event_id: "e8",
       task_id: "task-19",
       run_id: "run-19",
-      seq: 6,
+      seq: 8,
       timestamp: time,
       type: "task.status_changed",
       payload: { status: "FAILED", revision: 5 },
@@ -252,10 +252,10 @@ it("discovers patch refs from report.ready and renders verified multi-file artif
   const stream = await connected();
   act(() =>
     stream.emit({
-      event_id: "e4",
+      event_id: "e6",
       task_id: "task-19",
       run_id: "run-19",
-      seq: 4,
+      seq: 6,
       timestamp: time,
       type: "report.ready",
       payload: { report: refs.report },

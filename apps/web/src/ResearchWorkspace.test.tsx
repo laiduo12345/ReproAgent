@@ -22,7 +22,7 @@ const server = setupServer(
   http.get("*/api/health", () => HttpResponse.json({ status: "ok" })),
   http.get("*/api/tasks", () => HttpResponse.json([task])),
   http.get("*/api/tasks/review-18/messages", () => HttpResponse.json([])),
-  http.get("*/api/tasks/review-18/events", () => HttpResponse.json({ items: [], next_cursor: null })),
+  http.get("*/api/tasks/:id/events", () => HttpResponse.json({ items: [], next_cursor: null })),
   http.get("*/api/tasks/review-18/progress", () =>
     HttpResponse.json({ run_id: "run-18", status: "RUNNING", stage: "environment_setup" }),
   ),
@@ -251,6 +251,7 @@ it("replays research activity without refetching known revisions and batches pub
     }));
   mount();
   await screen.findByText(/正在研究/);
+  await waitFor(() => expect(stream?.onmessage).toBeTypeOf("function"));
   vi.useFakeTimers();
   try {
     await act(async () => {
@@ -490,4 +491,58 @@ it("isolates another task from a late confirmation response", async () => {
   await waitFor(() => expect(client.isMutating()).toBe(0));
   expect(client.getQueryData(["task", task.id])).toMatchObject({ status: "EXECUTING" });
   expect(screen.getByTestId("path").textContent).toBe("/tasks/other/research");
+});
+it("keeps one stream between chat and review and separates legacy, job and run audits", async () => {
+  const rows = Array.from({ length: 12 }, (_, i) => ({
+    task_id: task.id, timestamp: task.updated_at, event_id: "p" + i, seq: 3 * i + 1,
+    type: "research.progress", run_id: null,
+    payload: {
+      stage: "research", job_id: i === 0 ? null : i < 11 ? "job-a" : "job-b",
+      kind: i === 11 ? "degraded" : i < 3 ? "tool" : "source",
+      summary: i === 11 ? "部分公开来源不可用" : "已记录一条公开来源。",
+      tool: i < 3 ? "search_public" : null,
+      outcome: i === 0 ? "denied" : i === 1 ? "failed" : i === 2 ? "completed" : null,
+    },
+  }));
+  const logs = ["execution read_file denied", "execution read_file denied private-data"].map((message, i) => ({
+    task_id: task.id, timestamp: task.updated_at, event_id: "log-" + i, seq: 42 + i,
+    type: "log", run_id: "run-1", payload: { channel: "system", message },
+  }));
+  server.use(http.get("*/api/tasks/review-18/events", () =>
+    HttpResponse.json({ items: [...rows, ...logs], next_cursor: null }),
+  ));
+  mount("chat");
+  await screen.findByText("早期研究 · 轮次未知 · 1 条");
+  expect(screen.getByText("研究轮次 job-a · 10 条")).toBeTruthy();
+  expect(screen.getByText("read_file")).toBeTruthy();
+  expect(screen.getAllByText("拒绝")).toHaveLength(2);
+  expect(screen.getByText("失败")).toBeTruthy();
+  expect(screen.getByText("完成")).toBeTruthy();
+  expect(screen.queryByText(/private-data/)).toBeNull();
+  const original = stream;
+  await userEvent.click(screen.getByRole("link", { name: /02.*研究/ }));
+  await boxes();
+  expect(stream).toBe(original);
+  expect(screen.getByText("研究轮次 job-b · 1 条")).toBeTruthy();
+  expect(screen.getByText("部分公开来源不可用")).toBeTruthy();
+  expect(screen.queryByText("read_file")).toBeNull();
+  expect(sent).toHaveLength(0);
+});
+
+it("rejects stale draft contents until REST matches the replayed plan reference", async () => {
+  const published = { ...plan!.reference, content_hash: "f".repeat(64) };
+  server.use(http.get("*/api/tasks/review-18/events", () => HttpResponse.json({
+    items: [{
+      task_id: task.id, event_id: "new", type: "plan.updated",
+      seq: 215, payload: { version: published }, timestamp: task.updated_at,
+    }],
+    next_cursor: null,
+  })));
+  mount();
+  await screen.findByText(/当前草稿与发布记录不一致/);
+  expect(screen.queryByRole("checkbox")).toBeNull();
+  plan!.reference = published;
+  await userEvent.click(screen.getByRole("button", { name: /重试/ }));
+  expect((await boxes()).every((b) => !b.checked)).toBe(true);
+  expect(sent).toHaveLength(0);
 });

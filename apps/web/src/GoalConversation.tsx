@@ -1,3 +1,4 @@
+import { ResearchActivity } from "./ResearchActivity";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useLocation, useNavigate } from "react-router-dom";
@@ -20,7 +21,6 @@ import { goalReference, type Schema } from "./api/contracts";
 import { ChatComposer, formatFileSize } from "./ChatComposer";
 import { GoalArtifactPanel } from "./GoalArtifactPanel";
 import { MarkdownMessage } from "./MarkdownMessage";
-import { useGoalStream } from "./useGoalStream";
 import { Button, ErrorNotice, Skeleton } from "./components";
 import { useWorkspace } from "./store";
 
@@ -234,7 +234,6 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const transcriptRef = useRef<HTMLDivElement>(null);
-  const streamState = useGoalStream(taskId);
 
   const task = useQuery({
     queryKey: ["task", taskId],
@@ -274,7 +273,7 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
 
   async function refresh(id: string) {
     await Promise.all(
-      ["task", "messages", "goal", "events"].map((key) =>
+      ["task", "messages", "goal"].map((key) =>
         client.invalidateQueries({ queryKey: [key, id] }),
       ),
     );
@@ -627,9 +626,6 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
     );
   }
 
-  const streamDisconnected =
-    streamState !== "实时同步" && streamState !== "连接中";
-
   return (
     <div
       {...dropHandlers}
@@ -665,6 +661,8 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
             {messages.data?.map((message) => (
               <MessageRow key={message.message_id} message={message} />
             ))}
+
+            <ResearchActivity chat expanded />
 
             {/* Optimistic Pending Turn & Agent Thinking Feedback */}
             {pendingTurn && (
@@ -716,16 +714,6 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
         {/* Contextual Action Strip + Docked Composer */}
         <div className="shrink-0 bg-gradient-to-t from-[#090B10] via-[#090B10] to-transparent px-4 pb-4 pt-2 sm:px-6">
           <div className="mx-auto w-full max-w-3xl space-y-2.5">
-            {/* Stream disconnection alert only when abnormal */}
-            {streamDisconnected && (
-              <div
-                role="status"
-                className="flex items-center justify-between rounded-lg border border-amber-500/25 bg-amber-500/8 px-3 py-1.5 text-xs text-amber-200"
-              >
-                <span>事件流状态：{streamState}</span>
-              </div>
-            )}
-
             {/* Inline Confirmation Prompt when Goal Card is ready */}
             {canConfirm && card && (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-400/30 bg-indigo-500/10 px-3.5 py-2.5 text-xs">

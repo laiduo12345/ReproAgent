@@ -1,15 +1,21 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect } from "react";
+import { useEffect, useMemo } from "react";
 import { reportQuery, reportFileQuery } from "./api/execution-artifacts";
 import { api, ApiRequestError } from "./api/client";
 import type { Schema } from "./api/contracts";
-import { isTerminal, useRunEvents } from "./useRunEvents";
+import { isTerminal } from "./task-events";
+import { useTaskEvents } from "./TaskEventProvider";
 
 export function useExecutionRun(task: Schema["TaskDetail"], runId: string) {
   const client = useQueryClient();
   const id = task.id;
   const terminal = isTerminal(task.status);
-  const stream = useRunEvents(task, runId);
+  const replay = useTaskEvents();
+  const events = useMemo(
+    () => replay.events.filter((event) => event.run_id === runId),
+    [replay.events, runId],
+  );
+  const stream = { ...replay, events };
   const progress = useQuery({
     queryKey: ["progress", id, runId],
     queryFn: () => api.progress(id),
