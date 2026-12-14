@@ -81,7 +81,7 @@ export function ResearchReviewActions({ task, draft, job }: {
   }
   return <div className="flex flex-wrap items-center gap-2">
     <Button size="sm" onClick={() => setOpen(true)}>补充研究</Button>
-    <ReviewHistory task={task} />
+    {!task.package_version && <ReviewHistory task={task} />}
     {open && <Dialog title="补充研究" onDismiss={() => setOpen(false)}>
       <p className="text-xs leading-5 text-ink-secondary">沿用本任务的剩余额度。提交后旧稿只读，新方案需重新勾选。</p>
       <label className="block text-sm">补充要求

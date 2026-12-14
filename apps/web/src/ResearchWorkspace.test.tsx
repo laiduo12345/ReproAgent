@@ -10,6 +10,7 @@ import { App } from "./App";
 import { taskActionLabel, taskPath, taskStage } from "./api/task-navigation";
 import { useWorkspace } from "./store";
 import type { Schema } from "./api/contracts";
+import { installTestDialog } from "./mocks/dialog-test";
 import { sampleGoal, samplePlan } from "./mocks/pandas";
 
 let task: Schema["TaskDetail"];
@@ -37,7 +38,7 @@ const server = setupServer(
       ...task,
       status: "EXECUTING",
       waiting_reason: null,
-      revision: 5,
+      revision: task.revision + 1,
       latest_run_id: "run-18",
       package_version: { ...plan!.reference, content_hash: "c".repeat(64) },
     };
@@ -45,6 +46,7 @@ const server = setupServer(
   }),
 );
 beforeAll(() => {
+  installTestDialog();
   server.listen({ onUnhandledFrame: "error" });
   vi.stubGlobal(
     "EventSource",
@@ -530,13 +532,145 @@ it("keeps one stream between chat and review and separates legacy, job and run a
   expect(sent).toHaveLength(0);
 });
 
+function publication(reference: Schema["VersionRef"], seq: number) {
+  return {
+    task_id: task.id, event_id: `plan-${seq}`, type: "plan.updated",
+    seq, timestamp: task.updated_at, payload: { version: reference },
+  };
+}
+
+function reviseScope() {
+  task = {
+    ...task, status: "WAITING_USER", waiting_reason: "confirm_package", revision: 6, latest_run_id: "run-1",
+    package_version: { ...plan!.reference, content_hash: "c".repeat(64) },
+  };
+  plan = {
+    ...plan!,
+    reference: { ...plan!.reference, version: 2, content_hash: "d".repeat(64) },
+    execution_scope: { ...plan!.execution_scope, writable_paths: ["changed.py"] },
+  };
+}
+
+it("clears old choices and submits only the explicitly reviewed scope after live revision", async () => {
+  mount();
+  await userEvent.click((await boxes())[0]);
+  expect(button().disabled).toBe(false);
+  await waitFor(() => expect(stream.onmessage).toBeTypeOf("function"));
+  reviseScope();
+  for (const event of [
+    publication(plan!.reference, 1),
+    {
+      task_id: task.id, event_id: "waiting", seq: 2, type: "task.status_changed",
+      timestamp: task.updated_at, payload: { status: task.status, waiting_reason: task.waiting_reason, revision: 6 },
+    },
+  ]) {
+    stream.onmessage!(new MessageEvent("message", { data: JSON.stringify(event) }));
+  }
+  await screen.findByText("changed.py");
+  await screen.findByText("资料包 v1 · 已冻结");
+  await screen.findByText("v2 · 草稿");
+  const choices = await boxes();
+  expect(screen.getAllByRole("button", { name: "版本与勾选记录" })).toHaveLength(1);
+  expect(choices.every(box => !box.checked)).toBe(true);
+  expect(button().disabled).toBe(true);
+  expect(sent).toHaveLength(0);
+  await userEvent.click(choices[1]);
+  await userEvent.click(button());
+  await waitFor(() => expect(sent).toEqual([{
+    expected_revision: 6, reviewed: plan!.reference,
+    selected_candidate_ids: [plan!.candidates[1].candidate_id],
+  }]));
+});
+
+it("refreshes the frozen page on approval even before the new event arrives", async () => {
+  task = {
+    ...task, status: "EXECUTING", waiting_reason: null, revision: 5, latest_run_id: "run-1",
+    package_version: { ...plan!.reference, content_hash: "c".repeat(64) },
+  };
+  const pending = {
+    request_id: "scope", task_id: task.id, revision: 5, status: "pending", source: "plan_change",
+    reason: "扩大写入范围", allowed_actions: ["request_revision", "deny"], artifacts: [],
+  };
+  const items = [publication(plan!.reference, 1)];
+  let decision: Schema["DecisionInput"] | undefined;
+  server.use(
+    http.get("*/api/tasks/:id/events", () => HttpResponse.json({ items, next_cursor: null })),
+    http.get("*/api/tasks/:id/approvals", () => HttpResponse.json(decision ? [] : [pending])),
+    http.post("*/api/tasks/:id/approvals/scope/decision", async ({ request }) => {
+      decision = await request.json() as Schema["DecisionInput"];
+      reviseScope();
+      return HttpResponse.json({ ...pending, status: "resolved", decision: decision.action });
+    }),
+    http.get("*/api/tasks/:id/research/versions", () => HttpResponse.json({
+      revision: task.revision, drafts: [{ draft: plan, confirmable: true }], goals: [], packages: [],
+    })),
+  );
+  mount();
+  await screen.findByText("reproduce.py", { selector: "code" });
+  expect(screen.queryByRole("checkbox")).toBeNull();
+  await click("人工审批");
+  await userEvent.type(await screen.findByLabelText("决策理由"), "核对新版");
+  await click("要求换版");
+  await screen.findByText("暂无审批请求");
+  await click("关闭");
+  expect(decision).toMatchObject({ expected_revision: 5, action: "request_revision" });
+  await screen.findByText("changed.py");
+  expect((await boxes()).every(box => !box.checked)).toBe(true);
+  expect(sent).toHaveLength(0);
+});
+
+it.each(["current", "legacy"] as const)("reopens the revised draft with %s event history", async (history) => {
+  const items = [publication(plan!.reference, 1)];
+  reviseScope();
+  if (history === "current") items.push(publication(plan!.reference, 2));
+  server.use(
+    http.get("*/api/tasks/:id/events", () => HttpResponse.json({ items, next_cursor: null })),
+    http.get("*/api/tasks/:id/research/versions", () => HttpResponse.json({
+      revision: task.revision, drafts: [{ draft: plan, confirmable: true }], goals: [], packages: [],
+    })),
+  );
+  mount();
+  await waitFor(() => expect(stream.onmessage).toBeTypeOf("function"));
+  await screen.findByText("changed.py");
+  expect((await boxes()).every(box => !box.checked)).toBe(true);
+  expect(screen.getByText("v2 · 草稿")).toBeTruthy();
+  expect(button().disabled).toBe(true);
+  expect(sent).toHaveLength(0);
+});
+
+it.each(["stale revision", "read-only", "different hash", "conflicting event"])(
+  "rejects a replacement without a matching publication or confirmation record (%s)", async (reason) => {
+    const items = [publication(plan!.reference, 1)];
+    reviseScope();
+    const different = { ...plan!.reference, content_hash: "f".repeat(64) };
+    if (reason === "conflicting event") items.push(publication(different, 2));
+    const draft = reason === "different hash" ? { ...plan, reference: different } : plan;
+    server.use(
+      http.get("*/api/tasks/:id/events", () => HttpResponse.json({ items, next_cursor: null })),
+      http.get("*/api/tasks/:id/research/versions", () => HttpResponse.json({
+        revision: reason === "stale revision" ? 5 : 6,
+        drafts: [{ draft, confirmable: reason !== "read-only" }], goals: [], packages: [],
+      })),
+    );
+    mount();
+    await screen.findByText(/当前草稿与发布记录不一致/);
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(sent).toHaveLength(0);
+  },
+);
+
+it("keeps the frozen draft read-only while waiting for the replacement", async () => {
+  task.package_version = { ...plan!.reference, content_hash: "c".repeat(64) };
+  mount();
+  await screen.findByText(plan!.candidates[0].title);
+  expect(screen.queryByRole("checkbox")).toBeNull();
+  expect(screen.queryByText("冻结资料包并执行")).toBeNull();
+});
+
 it("rejects stale draft contents until REST matches the replayed plan reference", async () => {
   const published = { ...plan!.reference, content_hash: "f".repeat(64) };
   server.use(http.get("*/api/tasks/review-18/events", () => HttpResponse.json({
-    items: [{
-      task_id: task.id, event_id: "new", type: "plan.updated",
-      seq: 215, payload: { version: published }, timestamp: task.updated_at,
-    }],
+    items: [publication(published, 215)],
     next_cursor: null,
   })));
   mount();

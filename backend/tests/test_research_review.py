@@ -9,10 +9,12 @@ from unittest.mock import AsyncMock
 from fastapi.testclient import TestClient
 
 from reproagent.api.main import create_app
-from reproagent.domain.models import BudgetUsage, GoalCardVersion
-from reproagent.domain.ports import ResearchResult
+from reproagent.application.approvals import SQLiteApprovalBridge
+from reproagent.domain.models import BudgetUsage, ExecutionScope, GoalCardVersion
+from reproagent.domain.ports import ApprovalRequest, ResearchResult, RunContext
 from reproagent.infrastructure.storage.budget_ledger import SQLiteBudgetLedger
 from reproagent.infrastructure.storage.database import connect
+from reproagent.infrastructure.storage.jobs import JobRepository, LeaseLost
 from reproagent.worker.__main__ import stub_worker
 
 
@@ -89,6 +91,58 @@ class ResearchReviewTests(TestCase):
         self.assertEqual(frozen["package"]["execution_scope"], newer["execution_scope"])
         self.assertEqual(frozen["run_ids"], [confirmed.json()["task"]["latest_run_id"]])
         self.assertEqual(self.client.post(self.feedback, json={**current, "command_id":"late"}).status_code, 409)
+
+    def test_execution_scope_revision_requires_explicit_review_of_the_published_plan(self):
+        first = self.plan_command()
+        original = self.confirm(first).json()["task"]
+        frozen, = self.get("/research/versions")["packages"]
+        jobs = JobRepository(self.db)
+        job = jobs.claim("worker", lease_ms=60000)
+        self.assertEqual(job.run_id, original["latest_run_id"])
+        approval = SQLiteApprovalBridge(self.db).register(
+            RunContext(task_id=self.task, run_id=job.run_id, emit_event=None),
+            ApprovalRequest(request_id="scope", description="需要新增写入权限",
+                            requested_scope=ExecutionScope(writable_paths=("changed.py",))),
+        )
+        url = self.url + "/approvals/scope/decision"
+        command = dict(expected_revision=approval.revision, command_id="change",
+                       action="request_revision", reason="重新核对权限")
+        self.assertEqual(self.client.post(url, json={**command, "action": "allow"}).status_code, 409)
+        before = self.get("/events")["items"]
+        result = self.client.post(url, json=command)
+        self.assertEqual(result.status_code, 200, result.text)
+        self.assertEqual(self.client.post(url, json=command).json(), result.json())
+
+        task, draft = self.get(), self.get("/plan")
+        self.assertEqual((task["status"], task["waiting_reason"]), ("WAITING_USER", "confirm_package"))
+        self.assertEqual(task["package_version"], original["package_version"])
+        self.assertEqual(draft["reference"]["version"], first["draft_version"]["version"] + 1)
+        self.assertEqual(draft["execution_scope"]["writable_paths"], ["changed.py"])
+        events = self.get("/events")["items"][len(before):]
+        self.assertEqual([e["type"] for e in events], ["plan.updated", "task.status_changed"])
+        self.assertEqual(events[0]["payload"]["version"], draft["reference"])
+        self.assertEqual(events[1]["payload"]["revision"], task["revision"])
+        current, old = self.get("/research/versions")["drafts"]
+        self.assertTrue(current["confirmable"])
+        self.assertFalse(old["confirmable"])
+        self.assertEqual(current["draft"]["reference"], draft["reference"])
+        with self.assertRaises(LeaseLost):
+            jobs.finish(job, "SUCCEEDED", run_result={})
+        stale = {**first, "expected_revision": task["revision"]}
+        self.assertEqual(self.confirm(stale).status_code, 409)
+        self.assertIsNone(jobs.claim("other", lease_ms=60000))
+
+        review = {**stale, "draft_version": draft["reference"]}
+        confirmed = self.confirm(review)
+        self.assertEqual(confirmed.status_code, 200, confirmed.text)
+        self.assertEqual(self.confirm(review).status_code, 409)
+        self.work()
+        self.assertFalse(asyncio.run(stub_worker(self.db).run_once()))
+        new_package, old_package = self.get("/research/versions")["packages"]
+        self.assertEqual(old_package, frozen)
+        self.assertEqual(new_package["package"]["execution_scope"], draft["execution_scope"])
+        self.assertEqual(new_package["run_ids"], [confirmed.json()["task"]["latest_run_id"]])
+        self.assertNotIn(job.run_id, new_package["run_ids"])
 
     def test_followup_without_previous_draft_and_bad_target(self):
         worker = stub_worker(self.db)
