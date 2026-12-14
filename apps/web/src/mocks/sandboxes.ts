@@ -4,7 +4,9 @@ import type { Sandbox } from "../api/resources";
 const rows = new Map<string, Sandbox>();
 const MiB = 1024 * 1024;
 
-export function registerSandbox(task: { id: string; title: string }, status: Sandbox["status"] = "ACTIVE") {
+export function registerSandbox(
+  task: { id: string; title: string }, status: Sandbox["status"] = "ACTIVE", ttlMs = 900_000,
+) {
   const now = Date.now();
   const active = status === "ACTIVE";
   const id = "sb-" + task.id;
@@ -13,7 +15,7 @@ export function registerSandbox(task: { id: string; title: string }, status: San
     status, quota: { cpu_millicores: 1000, memory_bytes: 512 * MiB, pids: 128 },
     usage: active ? { cpu_millicores: 320, memory_bytes: 146 * MiB, pids: 6 } : null,
     started_at: now - 187_000, stopped_at: active ? null : now - 90_000,
-    ttl_expires_at: now + (status === "EXPIRED" ? -1000 : active ? 900_000 : 300_000),
+    ttl_expires_at: now + (status === "EXPIRED" ? -1000 : active ? ttlMs : 300_000),
     retention_policy: active ? "destroy_on_stop" : "retain_until_ttl",
     requested_action: null, action_requested_at: null, cleanup: null,
   });

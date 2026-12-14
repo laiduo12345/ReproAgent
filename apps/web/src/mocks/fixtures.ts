@@ -1,4 +1,5 @@
 import { registerSandbox, finishSandbox, snapshot } from "./sandboxes";
+import { defaultBudget } from "./model-settings";
 import type { Grant } from "../OutboundConsent";
 import type { Schema, TaskEvent, TaskStatus } from "../api/contracts";
 import { demoFlowId, isDemoFlow, type DemoAction } from "../api/demo";
@@ -15,6 +16,7 @@ type EventInput = {
 
 type MockTask = {
   grant?: Grant;
+  budget?: Schema["BudgetLimits"];
   detail: Schema["TaskDetail"];
   messages: Schema["TaskMessage"][];
   events: TaskEvent[];
@@ -149,6 +151,7 @@ export function createTask(body: Schema["TaskCreateRequest"], grant: Grant) {
   const title = body.prompt?.trim().split(/\r?\n/, 1)[0] ?? "pandas CSV Int64 演示任务";
   const task = newTask(id, title, new Date().toISOString());
   task.grant = grant;
+  task.budget = defaultBudget();
   if (body.prompt) addMessage(task, "user", body.prompt);
   tasks.set(id, task);
   return task.detail;
@@ -186,12 +189,16 @@ export function addMessage(
 
 export function goalFor(task: MockTask) {
   const { id, status } = task.detail;
-  if (status !== "CREATED") return sampleGoal(id, task.messages[0]?.message_id);
+  if (status === "CREATED") return;
+  const goal = sampleGoal(id, task.messages[0]?.message_id);
+  return task.budget ? { ...goal, budget: task.budget } : goal;
 }
 
 export function planFor(task: MockTask) {
   const { id, waiting_reason, latest_run_id } = task.detail;
-  if (waiting_reason === "confirm_package" || latest_run_id) return samplePlan(id);
+  if (waiting_reason !== "confirm_package" && !latest_run_id) return;
+  const plan = samplePlan(id);
+  return task.budget ? { ...plan, budget: task.budget } : plan;
 }
 
 export function reportFor(task: MockTask) {
@@ -283,7 +290,7 @@ export function confirm(
     task.selected = body.selected_candidate_ids;
     task.detail.latest_run_id = `${id}-run-1`;
     transition(task, "EXECUTING");
-    registerSandbox(task.detail);
+    registerSandbox(task.detail, "ACTIVE", task.budget?.sandbox_ttl_ms);
     setStage(task, "environment_setup", "RUNNING");
     appendEvent(task, {
       type: "log",
