@@ -29,6 +29,7 @@ from .model_settings import ProbeTokens, router as model_router
 from .services import ApiServices
 from .tasks import router as task_router
 from .runs import router as run_router
+from .approvals import router as approval_router
 
 
 class HealthResponse(BaseModel):
@@ -115,6 +116,7 @@ def create_app(
     application.include_router(budget_router)
     application.include_router(task_router)
     application.include_router(run_router)
+    application.include_router(approval_router)
     application.include_router(sandbox_router)
     application.include_router(model_router)
 

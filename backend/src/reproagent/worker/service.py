@@ -15,6 +15,7 @@ from uuid import uuid4
 from pydantic import ValidationError
 
 from reproagent.domain import research_events
+from reproagent.domain.models import BudgetLimits
 from reproagent.domain.enums import ExecutionStage, RunStatus, TaskStatus
 from reproagent.domain.models import BudgetUsage, PlanDraft, Task, VersionRef
 from reproagent.domain.ports import BudgetExceeded, RunContext, RunnerError, RunnerEvent
@@ -172,11 +173,12 @@ class Worker:
                     job, "log", {"message": event.message, "channel": "system"}, db, now,
                 )
 
+        payload = json.loads(job.payload_json)
         context = RunContext(
+            approved_budget=BudgetLimits.model_validate(payload["approved_budget"]) if "approved_budget" in payload else None,
             task_id=job.task_id, run_id=job.run_id or job.job_id,
             emit_event=emit, tool_call_allowed=tool_call_allowed,
         )
-        payload = json.loads(job.payload_json)
         resources = self.workflow(job) if callable(self.workflow) else nullcontext(self.workflow)
         async with resources as workflow:
             if job.kind == "research":

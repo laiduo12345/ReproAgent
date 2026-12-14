@@ -89,6 +89,16 @@ URL 导入接受公开的 GitHub Issue（含 `#issuecomment-...`）和 Stack Ove
 - 显式验收项返回 `independent_acceptance: true`，此后修改预期不会连带替换验收。旧版自动生成的验收仍跟随预期。指定模式与非空核心方法一起提交，切回 `auto_discover` 自动清除方法。预算整组提交，时长使用毫秒，费用使用微美元，零额度与未设置费用上限含义不同。
 - 成功返回 200 和新版目标卡，任务修订号递增，确认前重新读取任务。无有效改动字段、非法组合或越界值返回 422。旧修订返回 `409 stale_confirmation`，冻结后尝试编辑返回 `409 confirmation_conflict`。冲突后重新读取并审阅。
 
+### 人工审批与追加预算
+
+`GET /api/tasks/{id}/approvals` 返回待决、已决、过期和已失效的记录。包含 request_id、source、revision、reason、到期时间（Unix 毫秒或 null）、冻结版本、证据、范围差异、预算及 allowed_actions。研究阶段桥接请求沿用作业上下文编号。客户端按允许动作展示按钮，关闭弹窗不提交。
+
+向 `POST /api/tasks/{id}/approvals/{request_id}/decision` 提交 `{"command_id":"decision-01","expected_revision":4,"action":"deny","reason":"不再追加预算"}`，成功返回 200，示例片段为 `{"status":"resolved","decision":"deny","allowed_actions":[]}`。同一意图重试使用相同标识和内容。不同内容复用标识返回 409 idempotency_conflict，旧版本、已处理、过期、动作越界分别为 stale_revision、approval_resolved、approval_expired、invalid_transition。跨任务返回 404。涉及继续执行的决议必须匹配外发范围，范围变化返回 403。
+
+- budget_exhausted 允许 extend 或 deny。extend 另传完整的 limits 新总上限，不能缩减、改变费用限制方式或沙箱 TTL。新授权只应用于此任务，保留用量，重新开始已确认阶段。执行重试保留旧 Run 并另建 Run。仍有活动负载或未结算预留时拒绝启动。拒绝追加会停止任务，状态记为 FAILED。
+- recovery_uncertain 允许 retry 或 abandon。重试沿用已确认版本，会产生新的消耗。放弃终止任务。
+- Codex 桥接请求仅允许在当前授权内 allow 或 deny。涉及变更执行范围或预算时转为 plan_change，只允许 request_revision 或 deny。换版复制新草稿并回到目标或资料包确认，决议本身不授权变更。
+
 ### 确认和错误响应
 
 研究结果区分 `reviewable`（可审阅）、`not_found`（本轮无解）、`needs_input`（待补充）、`budget_exhausted`（待预算授权）和 `failed`（技术失败）。任务摘要提供最近状态 `research_status`。自动发现模式未找到来源或研究明确无解时返回 `not_found`。无解与待补充使用 `WAITING_USER(research_followup)`。无法取得有效模型结果或全部候选引用无效时，任务进入 `FAILED`。

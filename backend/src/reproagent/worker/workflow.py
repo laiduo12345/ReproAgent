@@ -77,7 +77,8 @@ class Workflow:
         self.packager = packager
 
     async def draft_plan(self, context: RunContext, goal: GoalCardVersion) -> ResearchWork:
-        if not goal.budget.research_round_limit:
+        limits = context.approved_budget or goal.budget
+        if not limits.research_round_limit:
             return ResearchWork("budget_exhausted", ResearchResult(evidence=(), candidates=()))
         result = await self.research.research(context, goal)
         if not result.candidates and result.no_solution:
@@ -102,7 +103,7 @@ class Workflow:
             source_evidence=result.evidence,
             candidates=result.candidates,
             execution_scope=result.proposed_scope,
-            budget=goal.budget,
+            budget=limits,
             verification_oracle=result.oracle_draft,
         )
         return ResearchWork("reviewable", result, draft)
