@@ -1,3 +1,4 @@
+import { registerSandbox, finishSandbox, snapshot } from "./sandboxes";
 import type { Grant } from "../OutboundConsent";
 import type { Schema, TaskEvent, TaskStatus } from "../api/contracts";
 import { demoFlowId, isDemoFlow, type DemoAction } from "../api/demo";
@@ -111,6 +112,9 @@ function seedExecution(id: string, status: "RUNNING" | "FINISHED" | "FAILED") {
 seedExecution("demo-4", "RUNNING");
 seedExecution("demo-8", "FINISHED");
 seedExecution("demo-9", "FAILED");
+registerSandbox(tasks.get("demo-4")!.detail);
+registerSandbox(tasks.get("demo-8")!.detail, "STOPPED");
+registerSandbox(tasks.get("demo-9")!.detail, "EXPIRED");
 
 export function taskFor(id: string) {
   return tasks.get(id);
@@ -135,7 +139,7 @@ export function dashboardSummary(): Schema["DashboardSummary"] {
     ).length,
     executing: running,
     queued: all.filter(({ progress }) => progress?.status === "QUEUED").length,
-    sandbox_usage: { used: running, capacity: 4 },
+    sandbox_usage: { used: snapshot().filter((row) => row.stopped_at === null).length, capacity: 4 },
   };
 }
 
@@ -279,6 +283,7 @@ export function confirm(
     task.selected = body.selected_candidate_ids;
     task.detail.latest_run_id = `${id}-run-1`;
     transition(task, "EXECUTING");
+    registerSandbox(task.detail);
     setStage(task, "environment_setup", "RUNNING");
     appendEvent(task, {
       type: "log",
@@ -309,6 +314,7 @@ async function finishRun(task: MockTask) {
   const run_id = task.detail.latest_run_id!;
   const { response } = await buildReport(task.detail.id, run_id, task.selected);
   if (task.detail.status !== "EXECUTING") return;
+  finishSandbox(task.detail.id);
   setStage(task, "independent_verification", "FINISHED");
   appendEvent(task, { type: "report.ready", run_id, payload: { report: response.report } });
   transition(task, "COMPLETED");
