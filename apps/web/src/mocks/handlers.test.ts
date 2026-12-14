@@ -11,10 +11,10 @@ beforeAll(() => server.listen({ onUnhandledFrame: "error" }));
 afterAll(() => server.close());
 
 const base = "http://localhost/api";
-function post(path: string, body: unknown) {
+function post(path: string, body: unknown, scope?: string) {
   return fetch(`${base}${path}`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...(scope && { "X-ReproAgent-Consent": scope }) },
     body: JSON.stringify(body),
   });
 }
@@ -23,6 +23,14 @@ async function read<T>(request: Promise<Response>, status = 200): Promise<T> {
   const response = await request;
   expect(response.status).toBe(status);
   return response.json();
+}
+
+async function approvedTask(body: Schema["TaskCreateRequest"]) {
+  const before = await get<Schema["TaskSummary"][]>("/tasks");
+  const { detail } = await read<Schema["ApiError"]>(post("/tasks", body), 403);
+  expect(detail.code).toBe("outbound_consent_required");
+  expect(await get("/tasks")).toEqual(before);
+  return read<Schema["TaskDetail"]>(post("/tasks", body, detail.scope!), 201);
 }
 
 const get = <T>(path: string) => read<T>(fetch(`${base}${path}`));
@@ -62,21 +70,37 @@ describe("M0 OpenAPI mock contract", () => {
 
   it("creates a task, sends text, and keeps the message reference in history", async () => {
     const prompt = "保留空值\n运行环境：pandas 2.2.3";
-    const task = await read<Schema["TaskDetail"]>(post("/tasks", { prompt }), 201);
+    const task = await approvedTask({ prompt });
     const path = `/tasks/${task.id}`;
     expect(task).toMatchObject({ status: "CREATED", title: "保留空值", revision: 0 });
     expect(await get(`${path}/progress`)).toBeNull();
     expect((await fetch(`${base}${path}/goal`)).status).toBe(404);
     expect((await post(`${path}/messages`, { text: "" })).status).toBe(422);
     const message = await read<Schema["TaskMessage"]>(post(`${path}/messages`, { text: "新增样本" }), 201);
+    const grant = await get("/mock/tasks/" + task.id + "/consent");
+    expect(grant).toMatchObject({ state: "active", used: 2, limit: 20 });
+    expect(JSON.stringify(grant)).not.toContain("保留空值");
     expect(await get(`${path}/messages`)).toMatchObject([{ text: prompt }, message]);
     expect((await get<Schema["EventPage"]>(`${path}/events`)).items.at(-1)).toMatchObject({
       type: "message.added", payload: { message_id: message.message_id },
     });
   });
 
+  it("rejects stale grants and blocks further imports when the grant is exhausted", async () => {
+    expect((await post("/tasks", {}, "obsolete")).status).toBe(403);
+    const { id } = await approvedTask({});
+    const path = "/tasks/" + id;
+    for (let i = 0; i < 20; i++) {
+      expect((await post(path + "/messages", { text: "demo" })).status).toBe(201);
+    }
+    expect((await post(path + "/imports", { url: "https://github.com/example/demo/issues/1" })).status).toBe(403);
+    expect(await get("/mock" + path + "/consent")).toMatchObject({ state: "exhausted", used: 20 });
+    expect(await get(path + "/messages")).toHaveLength(20);
+    expect(await get("/mock/tasks/demo-flow/consent")).toEqual({ state: "offline" });
+  });
+
   it("binds both confirmations to the reviewed version and handles conflicting submissions", async () => {
-    const { id } = await read<Schema["TaskDetail"]>(post("/tasks", {}), 201);
+    const { id } = await approvedTask({});
     const path = `/tasks/${id}`;
     expect((await advance(id, 0, "prepare_goal")).status).toBe(200);
     const goal = await get<Schema["GoalCardVersion"]>(`${path}/goal`);

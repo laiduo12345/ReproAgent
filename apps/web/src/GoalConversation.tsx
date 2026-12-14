@@ -1,3 +1,4 @@
+import { useOutboundConsent } from "./OutboundConsent";
 import { ResearchActivity } from "./ResearchActivity";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -215,6 +216,7 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
   const { sidebarOpen, toggleSidebar, goalPanelOpen, setGoalPanelOpen } =
     useWorkspace();
 
+  const { ask, consentDialog } = useOutboundConsent("任务");
   const createdId = useRef(taskId);
   const active = useRef(false);
   useLayoutEffect(() => {
@@ -283,7 +285,7 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
 
   async function ensureTask(prompt?: string) {
     if (createdId.current) return { id: createdId.current, wasNew: false };
-    const created = await api.createTask(prompt ? { prompt } : {});
+    const created = await api.createTask(prompt ? { prompt } : {}, ask);
     createdId.current = created.id;
     client.setQueryData(["task", created.id], created);
     return { id: created.id, wasNew: true };
@@ -512,6 +514,7 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
         {...dropHandlers}
         className="relative flex h-full min-h-0 flex-1 flex-col overflow-y-auto"
       >
+        {consentDialog}
         {/* Minimal floating sidebar expand trigger when sidebar is collapsed */}
         {!sidebarOpen && (
           <div className="sticky top-0 z-10 flex h-12 shrink-0 items-center px-4">

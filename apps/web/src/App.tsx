@@ -1,3 +1,4 @@
+import { ConsentHistory } from "./OutboundConsent";
 import { TaskEventProvider } from "./TaskEventProvider";
 import { EventConnectionStatus } from "./EventConnectionStatus";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -498,7 +499,8 @@ function Shell({
       </main>
 
       <ManualOrchestratorModal
-        open={manualCreateOpen}
+        key={location.key}
+        open={manualCreateOpen && location.pathname === "/tasks"}
         onClose={onCloseManualCreate}
       />
     </div>
@@ -685,6 +687,7 @@ function TaskLayout() {
 
           {/* Stage actions */}
           <div className="flex shrink-0 items-center gap-2">
+            <ConsentHistory key={id} taskId={id} />
             {showEvents && <EventConnectionStatus task={task} execution={isExecutionRoute} />}
             {(isChatRoute || isResearchRoute) && isMock && (
               <DemoFlowAdvanceButton key={`demo:${id}`} task={task} />
