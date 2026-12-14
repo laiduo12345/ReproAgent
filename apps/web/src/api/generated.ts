@@ -280,6 +280,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/tasks/{id}/clone": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Clone Task */
+        post: operations["clone_task_api_tasks__id__clone_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/tasks/{id}/consent": {
         parameters: {
             query?: never;
@@ -605,6 +622,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/tasks/{id}/runs/{run_id}/rerun": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Rerun Task */
+        post: operations["rerun_task_api_tasks__id__runs__run_id__rerun_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -850,6 +884,38 @@ export interface components {
             operation_id: string;
             /** Sha256 */
             sha256: string;
+        };
+        /** CloneCommand */
+        CloneCommand: {
+            /** Command Id */
+            command_id: string;
+            /** Expected Revision */
+            expected_revision: number;
+            goal_version: components["schemas"]["VersionRef"];
+            package_version?: components["schemas"]["VersionRef"] | null;
+            /** Source Run Id */
+            source_run_id?: string | null;
+        };
+        /** CloneOrigin */
+        CloneOrigin: {
+            /** Copied Inputs */
+            copied_inputs: string[];
+            goal_version: components["schemas"]["VersionRef"];
+            package_version: components["schemas"]["VersionRef"] | null;
+            /** Skipped Inputs */
+            skipped_inputs: string[];
+            /** Source Run Id */
+            source_run_id: string | null;
+            /** Task Id */
+            task_id: string;
+        };
+        /** CloneReceipt */
+        CloneReceipt: {
+            origin: components["schemas"]["CloneOrigin"];
+            /** Revision */
+            revision: number;
+            /** Task Id */
+            task_id: string;
         };
         /** Confirmation */
         Confirmation: {
@@ -1652,6 +1718,8 @@ export interface components {
             selected_candidate_ids: string[];
             /** Source Evidence */
             source_evidence: components["schemas"]["SourceEvidence"][];
+            /** Source Run Id */
+            source_run_id?: string | null;
             status: components["schemas"]["RunStatus"];
             /** Task Id */
             task_id: string;
@@ -1669,6 +1737,26 @@ export interface components {
             run_id: string;
             stage?: components["schemas"]["ExecutionStage"] | null;
             status: components["schemas"]["RunStatus"];
+        };
+        /** RunReceipt */
+        RunReceipt: {
+            package_version: components["schemas"]["VersionRef"];
+            /** Revision */
+            revision: number;
+            /** Run Id */
+            run_id: string;
+            /** Source Run Id */
+            source_run_id: string;
+            /** Task Id */
+            task_id: string;
+        };
+        /** RunReplay */
+        RunReplay: {
+            /** Command Id */
+            command_id: string;
+            /** Expected Revision */
+            expected_revision: number;
+            package_version: components["schemas"]["VersionRef"];
         };
         /**
          * RunStatus
@@ -1694,6 +1782,8 @@ export interface components {
             run_id: string;
             /** Selected Candidate Ids */
             selected_candidate_ids: string[];
+            /** Source Run Id */
+            source_run_id?: string | null;
             status: components["schemas"]["RunStatus"];
             /** Task Id */
             task_id: string;
@@ -1853,6 +1943,7 @@ export interface components {
             id: string;
             /** Latest Run Id */
             latest_run_id?: string | null;
+            origin?: components["schemas"]["CloneOrigin"] | null;
             package_version?: components["schemas"]["VersionRef"] | null;
             research_status?: components["schemas"]["ResearchStatus"] | null;
             /** Revision */
@@ -2920,6 +3011,70 @@ export interface operations {
                 };
             };
             /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    clone_task_api_tasks__id__clone_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-ReproAgent-Consent"?: string | null;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CloneCommand"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CloneReceipt"];
+                };
+            };
+            /** @description Missing authorization or insufficient request allowance */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Task or requested resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Reviewed revision or task state conflicts */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -4030,6 +4185,69 @@ export interface operations {
             };
             /** @description Task or requested resource not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    rerun_task_api_tasks__id__runs__run_id__rerun_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RunReplay"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunReceipt"];
+                };
+            };
+            /** @description Missing authorization or insufficient request allowance */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Task or requested resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Reviewed revision or task state conflicts */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

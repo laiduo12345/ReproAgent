@@ -23,9 +23,10 @@ const patches: Record<string, string> = {
   ].join("\n"),
 };
 
-export async function buildReport(taskId: string, runId: string, selected = Object.keys(patches)) {
+export async function buildReport(taskId: string, runId: string, selected = Object.keys(patches), separateFiles = false) {
   const files = new Map<string, string>();
   async function publish(id: string, content: string): Promise<Schema["ArtifactRef"]> {
+    if (separateFiles) id = runId + "-" + id;
     const bytes = new TextEncoder().encode(content);
     const hash = await crypto.subtle.digest("SHA-256", bytes);
     files.set(id, content);
@@ -78,6 +79,8 @@ export async function buildReport(taskId: string, runId: string, selected = Obje
     }),
   );
   const response = sampleReport(runId, report);
+  if (separateFiles && response.reproduction_package)
+    response.reproduction_package.artifact_id = runId + "-reproduction.zip";
   response.verification = verifications[0];
   response.artifacts = [report, ...attempts.map((a) => a.patch)];
   return { response, files, attempts, verifications };

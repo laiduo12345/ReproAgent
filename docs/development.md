@@ -74,6 +74,10 @@ TanStack Query 管理请求和缓存，Zustand 保存任务列表的搜索和筛
 
 替换密钥需要 API 和 Worker 在同一账户下访问同一系统凭据库（Windows 凭据管理器、macOS 钥匙串或 Linux Secret Service / KWallet）。无可用后端时拒绝写入，不降级到明文文件。在无桌面 WSL 中可沿用完全匹配的宿主环境凭据或选择无密钥本地服务。不要把管理 API 暴露给不可信网络。CI 使用模拟凭据库和本地接收端。
 
+### 历史操作联调
+
+在 `backend/` 执行 `uv run --locked python -m unittest discover -s tests -p test_run_actions.py`。离线 Worker 完成一个候选后，在报告页选择该次运行并点击“重跑此版本”。核对新运行的来源以及旧报告和账单，再从历史运行“克隆任务”。新任务应进入对话页待确认，使用当前默认预算。联调失效输入时使用临时数据库并核对跳过的文件名。外发模式下单独确认新任务授权。
+
 ### 契约生成
 
 从 `apps/web/` 运行以下命令，经后端离线导出任务生命周期与健康检查契约，再从快照生成 TypeScript。提交时一起更新 `openapi.json` 和 `src/api/generated.ts`。

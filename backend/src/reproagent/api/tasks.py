@@ -82,7 +82,7 @@ def _detail(overview: TaskOverview) -> TaskDetail:
         id=task.task_id, title=overview.title, status=task.status, waiting_reason=task.waiting_reason,
         created_at=task.created_at, updated_at=task.updated_at, revision=task.revision,
         goal_version=task.goal_version, package_version=task.package_version, latest_run_id=overview.latest_run_id,
-        research_status=overview.research_status, controls=controls(task.status, overview.control),
+        research_status=overview.research_status, controls=controls(task.status, overview.control), origin=overview.origin,
     )
 
 

@@ -5,6 +5,7 @@ from typing import Annotated, Literal, Self
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from reproagent.application.task_control import Controls
+from reproagent.application.run_actions import CloneOrigin
 from reproagent.domain.enums import ExecutionStage, ResearchMode, RunStatus, TaskStatus, WaitingReason
 from reproagent.domain.research_outcome import ResearchStatus
 from reproagent.domain.models import (
@@ -49,6 +50,7 @@ class TaskDetail(TaskSummary):
     package_version: VersionRef | None = None
     latest_run_id: NonEmptyStr | None = None
     controls: Controls | None = None
+    origin: CloneOrigin | None = None
 
 
 class SandboxUsage(BaseModel):

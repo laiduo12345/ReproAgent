@@ -850,6 +850,130 @@
         "title": "Checkpoint",
         "type": "object"
       },
+      "CloneCommand": {
+        "additionalProperties": false,
+        "properties": {
+          "command_id": {
+            "pattern": "^[a-zA-Z0-9_-]{1,96}$",
+            "title": "Command Id",
+            "type": "string"
+          },
+          "expected_revision": {
+            "minimum": 0.0,
+            "title": "Expected Revision",
+            "type": "integer"
+          },
+          "goal_version": {
+            "$ref": "#/components/schemas/VersionRef"
+          },
+          "package_version": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/VersionRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source_run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Run Id"
+          }
+        },
+        "required": [
+          "command_id",
+          "expected_revision",
+          "goal_version"
+        ],
+        "title": "CloneCommand",
+        "type": "object"
+      },
+      "CloneOrigin": {
+        "properties": {
+          "copied_inputs": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Copied Inputs",
+            "type": "array"
+          },
+          "goal_version": {
+            "$ref": "#/components/schemas/VersionRef"
+          },
+          "package_version": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/VersionRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "skipped_inputs": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Skipped Inputs",
+            "type": "array"
+          },
+          "source_run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Run Id"
+          },
+          "task_id": {
+            "title": "Task Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "task_id",
+          "goal_version",
+          "source_run_id",
+          "package_version",
+          "copied_inputs",
+          "skipped_inputs"
+        ],
+        "title": "CloneOrigin",
+        "type": "object"
+      },
+      "CloneReceipt": {
+        "properties": {
+          "origin": {
+            "$ref": "#/components/schemas/CloneOrigin"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "task_id": {
+            "title": "Task Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "task_id",
+          "revision",
+          "origin"
+        ],
+        "title": "CloneReceipt",
+        "type": "object"
+      },
       "Confirmation": {
         "additionalProperties": false,
         "properties": {
@@ -3259,6 +3383,17 @@
             "title": "Source Evidence",
             "type": "array"
           },
+          "source_run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Run Id"
+          },
           "status": {
             "$ref": "#/components/schemas/RunStatus"
           },
@@ -3341,6 +3476,63 @@
           "status"
         ],
         "title": "RunProgress",
+        "type": "object"
+      },
+      "RunReceipt": {
+        "properties": {
+          "package_version": {
+            "$ref": "#/components/schemas/VersionRef"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
+          "source_run_id": {
+            "title": "Source Run Id",
+            "type": "string"
+          },
+          "task_id": {
+            "title": "Task Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "task_id",
+          "source_run_id",
+          "run_id",
+          "package_version",
+          "revision"
+        ],
+        "title": "RunReceipt",
+        "type": "object"
+      },
+      "RunReplay": {
+        "additionalProperties": false,
+        "properties": {
+          "command_id": {
+            "pattern": "^[a-zA-Z0-9_-]{1,96}$",
+            "title": "Command Id",
+            "type": "string"
+          },
+          "expected_revision": {
+            "minimum": 0.0,
+            "title": "Expected Revision",
+            "type": "integer"
+          },
+          "package_version": {
+            "$ref": "#/components/schemas/VersionRef"
+          }
+        },
+        "required": [
+          "command_id",
+          "expected_revision",
+          "package_version"
+        ],
+        "title": "RunReplay",
         "type": "object"
       },
       "RunStatus": {
@@ -3427,6 +3619,17 @@
             },
             "title": "Selected Candidate Ids",
             "type": "array"
+          },
+          "source_run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Run Id"
           },
           "status": {
             "$ref": "#/components/schemas/RunStatus"
@@ -4014,6 +4217,16 @@
               }
             ],
             "title": "Latest Run Id"
+          },
+          "origin": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CloneOrigin"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "package_version": {
             "anyOf": [
@@ -5834,6 +6047,101 @@
         "summary": "Cancel Task"
       }
     },
+    "/api/tasks/{id}/clone": {
+      "post": {
+        "operationId": "clone_task_api_tasks__id__clone_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-ReproAgent-Consent",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Reproagent-Consent"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CloneCommand"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CloneReceipt"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Missing authorization or insufficient request allowance"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Task or requested resource not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Reviewed revision or task state conflicts"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Clone Task"
+      }
+    },
     "/api/tasks/{id}/consent": {
       "get": {
         "operationId": "get_consent_api_tasks__id__consent_get",
@@ -7368,6 +7676,94 @@
         "tags": [
           "Task lifecycle"
         ]
+      }
+    },
+    "/api/tasks/{id}/runs/{run_id}/rerun": {
+      "post": {
+        "operationId": "rerun_task_api_tasks__id__runs__run_id__rerun_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "run_id",
+            "required": true,
+            "schema": {
+              "title": "Run Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RunReplay"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RunReceipt"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Missing authorization or insufficient request allowance"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Task or requested resource not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Reviewed revision or task state conflicts"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Rerun Task"
       }
     }
   }

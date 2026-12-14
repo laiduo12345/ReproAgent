@@ -642,6 +642,16 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
           className="flex-1 overflow-y-auto px-4 py-6 sm:px-6"
         >
           <div className="mx-auto w-full max-w-3xl space-y-6">
+            {task.data?.origin && <div className="space-y-1 rounded-xl border border-border bg-surface p-3 text-xs text-ink-secondary [overflow-wrap:anywhere]">
+              <p>克隆自 <Link className="text-indigo-300 underline"
+                to={`/tasks/${encodeURIComponent(task.data.origin.task_id)}/` + (task.data.origin.source_run_id
+                  ? "report?run=" + encodeURIComponent(task.data.origin.source_run_id) : "research")}>
+                {task.data.origin.task_id} · 目标 v{task.data.origin.goal_version.version}
+              </Link> · 已复制 {task.data.origin.copied_inputs.length} 个附件</p>
+              {task.data.origin.skipped_inputs.length > 0 && <p className="text-amber-200">
+                以下附件已过期或无法校验，请重新上传 · {task.data.origin.skipped_inputs.join("、")}
+              </p>}
+            </div>}
             {messages.isPending && <Skeleton />}
             {messages.isError && (
               <ErrorNotice

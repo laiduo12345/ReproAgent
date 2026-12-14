@@ -141,6 +141,14 @@ export const api = {
   progress: (id: string) => request<Schema["RunProgress"] | null>(`${taskUrl(id)}/progress`),
   budget: (id: string, runId?: string, signal?: AbortSignal) =>
     request<Schema["TaskBudget"]>(`${taskUrl(id)}/budget` + (runId ? "?run_id=" + encodeURIComponent(runId) : ""), { signal }),
+  rerun: (id: string, run: string, body: Schema["RunReplay"]) =>
+    request<Schema["RunReceipt"]>(`${runUrl(id, run)}/rerun`, post(body)),
+  clone: (id: string, body: Schema["CloneCommand"], ask: AskConsent) => withConsent(scope => {
+    const init = post(body);
+    const headers = new Headers(init.headers);
+    if (scope) headers.set("X-ReproAgent-Consent", scope);
+    return request<Schema["CloneReceipt"]>(`${taskUrl(id)}/clone`, { ...init, headers });
+  }, ask, "已取消外发授权，未克隆任务。"),
   runs: (id: string, signal?: AbortSignal) =>
     request<Schema["RunSummary"][]>(`${taskUrl(id)}/runs`, { signal }),
   run: (id: string, runId: string, signal?: AbortSignal) =>

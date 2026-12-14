@@ -29,6 +29,7 @@ class RunSummary(BaseModel):
     updated_at: datetime
     verdict: VerificationVerdict | None
     confirmation_id: str | None
+    source_run_id: str | None = None
     goal_version: VersionRef | None
     package_version: VersionRef | None
     selected_candidate_ids: list[str]

@@ -23,6 +23,8 @@ type MockTask = {
   events: TaskEvent[];
   progress: Schema["RunProgress"] | null;
   sampleLogs: number;
+  sourceRunId?: string;
+  earlier?: MockTask[];
   resumeStage?: "RESEARCHING" | "EXECUTING";
   selected?: string[];
   draftHistory?: Schema["PlanDraft"][];
@@ -177,6 +179,38 @@ export function createTask(body: Schema["TaskCreateRequest"], grant: Grant) {
   return task.detail;
 }
 
+export function cloneMock(current: MockTask, body: Schema["CloneCommand"], grant: Grant): Schema["CloneReceipt"] {
+  const detail = createTask({}, grant);
+  const clone = taskFor(detail.id)!;
+  clone.detail.title = current.detail.title;
+  const origin = { task_id: current.detail.id, source_run_id: body.source_run_id ?? null,
+    goal_version: body.goal_version, package_version: body.package_version ?? null,
+    copied_inputs: [], skipped_inputs: [] };
+  clone.detail.origin = origin;
+  addMessage(clone, "user", "克隆目标 · " + clone.detail.title);
+  transition(clone, "WAITING_USER", "confirm_goal");
+  return { task_id: detail.id, revision: clone.detail.revision, origin };
+}
+
+export function versionFor(current: MockTask, runId: string) {
+  return current.detail.latest_run_id === runId ? current :
+    current.earlier?.find(item => item.detail.latest_run_id === runId);
+}
+
+export function rerunMock(current: MockTask, runId: string): Schema["RunReceipt"] {
+  const before = structuredClone({ ...current, earlier: undefined });
+  (current.earlier ??= []).unshift(before);
+  current.sourceRunId = runId;
+  current.sampleLogs = 0;
+  const run_id = current.detail.id + "-run-" + (1 + current.earlier.length);
+  current.detail.latest_run_id = run_id;
+  transition(current, "EXECUTING");
+  registerSandbox(current.detail, "ACTIVE", current.budget?.sandbox_ttl_ms);
+  setStage(current, "environment_setup", "RUNNING");
+  return { task_id: current.detail.id, revision: current.detail.revision, source_run_id: runId,
+    run_id, package_version: current.detail.package_version! };
+}
+
 export function deleteTask(task: MockTask): "ok" | "confirmation_conflict" {
   if (task.detail.goal_version || (task.detail.status !== "CREATED" && task.detail.waiting_reason !== "confirm_goal")) {
     return "confirmation_conflict";
@@ -260,7 +294,7 @@ export function versionsMock(task: MockTask) {
 
 export function reportFor(task: MockTask) {
   const { latest_run_id, status } = task.detail;
-  if (latest_run_id && status === "COMPLETED") return buildReport(task.detail.id, latest_run_id, task.selected);
+  if (latest_run_id && status === "COMPLETED") return buildReport(task.detail.id, latest_run_id, task.selected, true);
 }
 
 export async function runFor(task: MockTask): Promise<Schema["RunDetail"] | null> {
@@ -272,7 +306,8 @@ export async function runFor(task: MockTask): Promise<Schema["RunDetail"] | null
   const archived = (file: Schema["ArtifactRef"]) => ({ ...file, available: true, unavailable_reason: null });
   const selected = task.selected ?? bundle?.attempts.map((attempt) => attempt.candidate_id) ?? [];
   return {
-    task_id: id, run_id: latest_run_id, created_at, updated_at, kind: "execute", confirmation_id: null,
+    task_id: id, run_id: latest_run_id, created_at, updated_at, kind: task.sourceRunId ? "rerun" : "execute",
+    source_run_id: task.sourceRunId, confirmation_id: null,
     status: task.progress?.status ?? (report ? "FINISHED" : "QUEUED"),
     goal_version: goal_version ?? null, package_version: package_version ?? null,
     selected_candidate_ids: selected, verification: report?.verification ?? null,
@@ -421,7 +456,7 @@ const nextStage: Partial<Record<Schema["ExecutionStage"], Schema["ExecutionStage
 
 async function finishRun(task: MockTask) {
   const run_id = task.detail.latest_run_id!;
-  const { response } = await buildReport(task.detail.id, run_id, task.selected);
+  const { response } = await buildReport(task.detail.id, run_id, task.selected, true);
   if (task.detail.status !== "EXECUTING") return;
   finishSandbox(task.detail.id);
   setStage(task, "independent_verification", "FINISHED");
