@@ -324,6 +324,32 @@ python3 "$replay_dir/replay.py"
 
 在 WSL 2、Docker Engine 29.1.3 下，两轮均复现了两种原始故障。NumPy 回退补丁、OpenCV 升级补丁和 GBK 修复补丁的 SHA-256 前八位分别为 `5eee69e7`、`5d4f9383` 和 `8b40539c`，两轮一致。四份 ZIP 重演的主裁决均为 `VERIFIED_CONDITIONAL`。
 
+### NumPy 与 OpenCV 双候选报告页联测
+
+准备好上面的 `reproagent-golden-opencv:1` 镜像后，在仓库根目录构建 Web 工作台，安装验收用的 Chromium 并运行[联测脚本](../tests/e2e_cases/verify_opencv_report.py)。Playwright 由 uv 临时加载。Linux 缺少浏览器系统库时可给安装命令加 `--with-deps`。每次使用新的输出目录。
+
+```sh
+(cd apps/web && npm ci && npm run build)
+uv run --locked --project backend --with playwright==1.56.0 python -m playwright install chromium --only-shell
+uv run --locked --project backend --with playwright==1.56.0 python tests/e2e_cases/verify_opencv_report.py \
+  --output var/opencv-report
+```
+
+脚本固定研究方案和补丁，通过本地 API 创建两个任务并分别确认目标和方案。两个 Worker 共享一个沙箱名额，第二个任务排队等待。两个任务以相反顺序执行候选，每个候选从本任务的同一基线开始，在独立容器中执行和复验。
+
+在输出目录的 `reference-first/` 和 `alternative-first/` 中查看两种执行顺序的页面截图、执行日志、补丁、独立验证证据、原始报告与复现包。脚本在 Chromium 中切换候选，核对主裁决、当前裁决和断言，预览日志与补丁，逐项校验下载内容的字节数和 SHA-256。还会核对报告、原始断言与 ZIP 内容，检查替换任务编号后访问相同资源返回 404。
+
+2026-12-14 在 WSL 2、Docker Engine 29.1.3 和 Chromium 141 下实测。10 个沙箱并发峰值为 1，结束后全部销毁。下表按执行顺序列出标识和补丁 SHA-256 的前八位。
+
+| 基线 | 快照 | 候选 | 尝试 | 沙箱 | 补丁摘要 | 修复断言 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 8386e40f | 90cc8e90 | 回退 NumPy | 16bfa7da | b775a76d | 5eee69e7 | 3/3 通过 |
+| 8386e40f | 90cc8e90 | 升级 OpenCV | 411757de | 49cca2b0 | 5d4f9383 | 2/3 通过 |
+| 9ace8e12 | 8f2fdfa6 | 升级 OpenCV | aaefca77 | 2b7409ce | 5d4f9383 | 2/3 通过 |
+| 9ace8e12 | 8f2fdfa6 | 回退 NumPy | 822bae5b | 042a8709 | 5eee69e7 | 3/3 通过 |
+
+[切换至升级 OpenCV 的备选方案](m2-e2e/opencv-alternative.png)后，报告页显示 `keep_opencv` 失败，主裁决仍来自回退 NumPy 的方案。16 份浏览器下载文件均与 API 工件一致，18 次跨任务请求全部返回 404。分别解压两份下载的 ZIP 并执行其中的 `replay.py`，主裁决均为 `VERIFIED_CONDITIONAL`。依赖缓存耗时对比见[单机配额与多候选验收](#单机配额与多候选验收)。
+
 ## pandas CSV Int64 黄金案例
 
 真实 Web 双入口、独立负对照和下载包重演的证据见 [M1 联合验收记录](m1-e2e/README.md)。
