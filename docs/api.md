@@ -50,11 +50,33 @@ API 启动后可在 FastAPI 的交互式文档中查看接口结构并发起请�
 
 建单后首次澄清失败仍返回 `201` 和已保存的任务，助手会在对话中提示继续。请沿用返回的任务编号。已有任务的澄清服务不可用时返回 `503 adapter_unavailable`，额度不足时返回 `403 outbound_denied`。消息可能已保存，请读取对话后再决定是否重试。
 
-目标卡片缺少实际现象或预期时，API 保存当前草稿，任务处于 `CREATED`，并通过助手消息提示补充。目标信息齐全时任务进入 `WAITING_USER(confirm_goal)`。客户端可用带 `expected_revision` 的 PATCH 更新 `goal`、`observed_behavior`、`expected_behavior` 中的一个或多个字段。删除仅适用于目标未确认的草稿，目标一经确认，删除请求返回 `409 confirmation_conflict`。草稿删除移除任务及其消息、版本草稿和事件，附件随之失去任务下载入口。
+目标卡片缺少实际现象或预期时，API 保存当前草稿，任务处于 `CREATED`，并通过助手消息提示补充。目标信息齐全时任务进入 `WAITING_USER(confirm_goal)`。删除仅适用于目标未确认的草稿，目标一经确认，删除请求返回 `409 confirmation_conflict`。草稿删除移除任务及其消息、版本草稿和事件，附件随之失去任务下载入口。
 
 每次上传一个附件，同名只计最新版本。每个任务的实验输入合计最多 16 MiB、126 个文件，上传超出剩余字节数返回 `413 attachment_too_large`。保留名称（如 `verification.json`）等非法文件名返回 `400 invalid_workspace_input`，文件数量超限或确认时发现历史输入超限返回 `413 invalid_workspace_input`。每个 `TaskMessage` 包含 `attachments` 数组，上传时每条消息返回一份附件的工件引用和原始文件名。附件下载使用任务及工件编号。
 
 URL 导入接受公开的 GitHub Issue（含 `#issuecomment-...`）和 Stack Overflow 问题或指定回答（支持 `/a/<id>` 与问题页上的回答链接）。`TaskMessage.text` 保存平台返回的正文，Stack Overflow 返回 HTML，客户端渲染时按不可信内容处理。`source` 包含原始链接、平台和资源类型，以及平台提供的作者、标题。链接格式或所属讨论不匹配时返回 `400 unsupported_url`，平台内容无法读取时返回 `502 import_failed`。
+
+### 目标草稿编辑
+
+`PATCH /api/tasks/{id}/goal` 要求 `expected_revision` 使用当前任务修订号。原有的 `goal`、`observed_behavior`、`expected_behavior` 仍接收文本。一次可只改一个字段，或同时编辑环境、步骤、约束、验收项、研究模式和预算。例如
+
+```json
+{
+  "expected_revision": 3,
+  "environment": [{"name":"Python","value":"3.12"},{"name":"pandas","value":null}],
+  "reproduction_steps": ["读入 sample.csv","检查 id 列类型"],
+  "constraints": [],
+  "acceptance_criteria": ["id 为 Int64","空值仍为空"],
+  "research_mode": "specified",
+  "specified_solution": "在 read_csv 中指定 dtype",
+  "budget": {"max_search_rounds":3,"max_iterations":2,"max_execution_ms":120000,
+             "sandbox_ttl_ms":300000,"max_tokens":20000,"max_cost_usd_micros":null}
+}
+```
+
+- 省略或顶层为 `null` 的字段保留原值。列表按顺序整体替换，空数组清空列表，验收项必须至少一项。环境名称唯一，列表中的 `null` 和环境值 `null` 表示未知。相同事实沿用等级与出处，重复文本按出现顺序逐条匹配。变更的事实由服务端关联本次编辑消息，客户端不能提交等级或来源。
+- 显式验收项返回 `independent_acceptance: true`，此后修改预期不会连带替换验收。旧版自动生成的验收仍跟随预期。指定模式与非空核心方法一起提交，切回 `auto_discover` 自动清除方法。预算整组提交，时长使用毫秒，费用使用微美元，零额度与未设置费用上限含义不同。
+- 成功返回 200 和新版目标卡，任务修订号递增，确认前重新读取任务。无有效改动字段、非法组合或越界值返回 422。旧修订返回 `409 stale_confirmation`，冻结后尝试编辑返回 `409 confirmation_conflict`。冲突后重新读取并审阅。
 
 ### 确认和错误响应
 

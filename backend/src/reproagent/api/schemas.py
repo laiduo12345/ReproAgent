@@ -4,7 +4,7 @@ from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
-from reproagent.domain.enums import ExecutionStage, RunStatus, TaskStatus, WaitingReason
+from reproagent.domain.enums import ExecutionStage, ResearchMode, RunStatus, TaskStatus, WaitingReason
 from reproagent.domain.research_outcome import ResearchStatus
 from reproagent.domain.models import (
     ArtifactRef,
@@ -82,6 +82,13 @@ class MessageCreateRequest(BaseModel):
     reviewed_goal: ConfirmationRequest | None = None
 
 
+class EnvironmentUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: UserText
+    value: UserText | None
+
+
 class GoalUpdateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -89,11 +96,22 @@ class GoalUpdateRequest(BaseModel):
     goal: UserText | None = None
     observed_behavior: UserText | None = None
     expected_behavior: UserText | None = None
+    environment: list[EnvironmentUpdate] | None = None
+    reproduction_steps: list[UserText | None] | None = None
+    constraints: list[UserText | None] | None = None
+    acceptance_criteria: list[UserText | None] | None = Field(default=None, min_length=1)
+    research_mode: ResearchMode | None = None
+    specified_solution: UserText | None = None
+    budget: BudgetLimits | None = None
 
     @model_validator(mode="after")
     def require_goal_change(self) -> Self:
-        if all(value is None for value in (self.goal, self.observed_behavior, self.expected_behavior)):
+        if not any(getattr(self, key) is not None for key in self.model_fields_set - {"expected_revision"}):
             raise ValueError("at least one goal field must be supplied")
+        if (self.research_mode is ResearchMode.SPECIFIED) != (self.specified_solution is not None):
+            raise ValueError("submit specified mode and its core method together")
+        if self.environment and len({entry.name for entry in self.environment}) != len(self.environment):
+            raise ValueError("environment names must be unique")
         return self
 
 

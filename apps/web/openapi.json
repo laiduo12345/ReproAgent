@@ -480,6 +480,36 @@
         "title": "EnvironmentSpec",
         "type": "object"
       },
+      "EnvironmentUpdate": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "maxLength": 50000,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "maxLength": 50000,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          }
+        },
+        "required": [
+          "name",
+          "value"
+        ],
+        "title": "EnvironmentUpdate",
+        "type": "object"
+      },
       "EventPage": {
         "properties": {
           "items": {
@@ -669,6 +699,10 @@
             "title": "Goal Id",
             "type": "string"
           },
+          "independent_acceptance": {
+            "title": "Independent Acceptance",
+            "type": "boolean"
+          },
           "observed_behavior": {
             "$ref": "#/components/schemas/GoalFact"
           },
@@ -766,6 +800,77 @@
       "GoalUpdateRequest": {
         "additionalProperties": false,
         "properties": {
+          "acceptance_criteria": {
+            "anyOf": [
+              {
+                "items": {
+                  "anyOf": [
+                    {
+                      "maxLength": 50000,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Acceptance Criteria"
+          },
+          "budget": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BudgetLimits"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "constraints": {
+            "anyOf": [
+              {
+                "items": {
+                  "anyOf": [
+                    {
+                      "maxLength": 50000,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Constraints"
+          },
+          "environment": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/EnvironmentUpdate"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Environment"
+          },
           "expected_behavior": {
             "anyOf": [
               {
@@ -809,6 +914,52 @@
               }
             ],
             "title": "Observed Behavior"
+          },
+          "reproduction_steps": {
+            "anyOf": [
+              {
+                "items": {
+                  "anyOf": [
+                    {
+                      "maxLength": 50000,
+                      "minLength": 1,
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reproduction Steps"
+          },
+          "research_mode": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResearchMode"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "specified_solution": {
+            "anyOf": [
+              {
+                "maxLength": 50000,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Specified Solution"
           }
         },
         "required": [

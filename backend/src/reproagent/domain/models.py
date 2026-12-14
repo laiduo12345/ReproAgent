@@ -237,6 +237,8 @@ class GoalCardVersion(_HashedModel):
     observed_behavior: GoalFact
     expected_behavior: GoalFact
     acceptance_criteria: tuple[GoalFact, ...] = Field(min_length=1)
+    # Keep this optional on the wire and preserve the digest of pre-existing snapshots.
+    independent_acceptance: bool = Field(default_factory=bool, exclude_if=lambda value: not value)
     environment: tuple[EnvironmentFact, ...] = ()
     reproduction_steps: tuple[GoalFact, ...] = ()
     constraints: tuple[GoalFact, ...] = ()

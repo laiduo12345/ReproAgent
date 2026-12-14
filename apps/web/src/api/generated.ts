@@ -474,6 +474,13 @@ export interface components {
             /** Python Version */
             python_version?: string | null;
         };
+        /** EnvironmentUpdate */
+        EnvironmentUpdate: {
+            /** Name */
+            name: string;
+            /** Value */
+            value: string | null;
+        };
         /** EventPage */
         EventPage: {
             /** Items */
@@ -557,6 +564,8 @@ export interface components {
             goal: components["schemas"]["GoalFact"];
             /** Goal Id */
             goal_id: string;
+            /** Independent Acceptance */
+            independent_acceptance?: boolean;
             observed_behavior: components["schemas"]["GoalFact"];
             /**
              * Reproduction Steps
@@ -590,6 +599,13 @@ export interface components {
         };
         /** GoalUpdateRequest */
         GoalUpdateRequest: {
+            /** Acceptance Criteria */
+            acceptance_criteria?: (string | null)[] | null;
+            budget?: components["schemas"]["BudgetLimits"] | null;
+            /** Constraints */
+            constraints?: (string | null)[] | null;
+            /** Environment */
+            environment?: components["schemas"]["EnvironmentUpdate"][] | null;
             /** Expected Behavior */
             expected_behavior?: string | null;
             /** Expected Revision */
@@ -598,6 +614,11 @@ export interface components {
             goal?: string | null;
             /** Observed Behavior */
             observed_behavior?: string | null;
+            /** Reproduction Steps */
+            reproduction_steps?: (string | null)[] | null;
+            research_mode?: components["schemas"]["ResearchMode"] | null;
+            /** Specified Solution */
+            specified_solution?: string | null;
         };
         /** GoalUpdated */
         GoalUpdated: {
