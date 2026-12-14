@@ -174,6 +174,8 @@ class ReportResponse(BaseModel):
 class ApiErrorDetail(BaseModel):
     code: Literal[
         "model_revision_conflict", "invalid_model_settings", "credential_unavailable",
+        "idempotency_conflict", "stale_revision", "invalid_transition",
+        "approval_resolved", "approval_expired",
         "outbound_consent_required", "outbound_denied", "sandbox_conflict",
         "not_found", "stale_confirmation", "confirmation_conflict", "invalid_cursor",
         "attachment_too_large", "invalid_workspace_input", "unsupported_url", "import_failed", "adapter_unavailable",

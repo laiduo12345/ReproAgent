@@ -40,6 +40,7 @@ import {
 } from "react-router-dom";
 import { Dashboard } from "./Dashboard";
 import { ExecutionWorkspace } from "./ExecutionWorkspace";
+import { Approvals } from "./Approvals";
 import { ReportWorkspace } from "./ReportWorkspace";
 import { ResearchWorkspace } from "./ResearchWorkspace";
 import { HomeChat, ManualOrchestratorModal } from "./HomeChat";
@@ -684,6 +685,7 @@ function TaskLayout() {
           {/* Stage actions */}
           <div className="flex shrink-0 items-center gap-2">
             <ConsentHistory key={id} taskId={id} />
+            <Approvals key={`approvals:${id}`} task={task} />
             {showEvents && <EventConnectionStatus task={task} execution={isExecutionRoute} />}
             {(isChatRoute || isResearchRoute) && isMock && (
               <DemoFlowAdvanceButton key={`demo:${id}`} task={task} />

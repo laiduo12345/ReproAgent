@@ -179,7 +179,7 @@ class ResearchAgent:
         public_query = "pandas read_csv dtype nullable Int64" if official_urls else query
         return await self._research(
             context, goal.model_dump(mode="json"), public_query,
-            specified=goal.specified_solution, search_enabled=goal.budget.research_round_limit > 0,
+            specified=goal.specified_solution, search_enabled=(context.approved_budget or goal.budget).research_round_limit > 0,
             official_urls=official_urls,
         )
 

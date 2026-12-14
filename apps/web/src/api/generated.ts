@@ -178,6 +178,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/tasks/{id}/approvals": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Approvals */
+        get: operations["list_approvals_api_tasks__id__approvals_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tasks/{id}/approvals/{request_id}/decision": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Decide */
+        post: operations["decide_api_tasks__id__approvals__request_id__decision_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/tasks/{id}/artifacts/{artifact_id}": {
         parameters: {
             query?: never;
@@ -483,11 +517,59 @@ export interface components {
              * Code
              * @enum {string}
              */
-            code: "model_revision_conflict" | "invalid_model_settings" | "credential_unavailable" | "outbound_consent_required" | "outbound_denied" | "sandbox_conflict" | "not_found" | "stale_confirmation" | "confirmation_conflict" | "invalid_cursor" | "attachment_too_large" | "invalid_workspace_input" | "unsupported_url" | "import_failed" | "adapter_unavailable" | "budget_revision_conflict";
+            code: "model_revision_conflict" | "invalid_model_settings" | "credential_unavailable" | "idempotency_conflict" | "stale_revision" | "invalid_transition" | "approval_resolved" | "approval_expired" | "outbound_consent_required" | "outbound_denied" | "sandbox_conflict" | "not_found" | "stale_confirmation" | "confirmation_conflict" | "invalid_cursor" | "attachment_too_large" | "invalid_workspace_input" | "unsupported_url" | "import_failed" | "adapter_unavailable" | "budget_revision_conflict";
             /** Message */
             message: string;
             /** Scope */
             scope?: string | null;
+        };
+        /** Approval */
+        Approval: {
+            /** Allowed Actions */
+            allowed_actions: ("allow" | "deny" | "extend" | "retry" | "abandon" | "request_revision")[];
+            approved_limits?: components["schemas"]["BudgetLimits"] | null;
+            /**
+             * Artifacts
+             * @default []
+             */
+            artifacts: components["schemas"]["ArtifactRef"][];
+            /** Created At */
+            created_at: number;
+            current_budget?: components["schemas"]["BudgetLimits"] | null;
+            /** Decided At */
+            decided_at?: number | null;
+            /** Decision */
+            decision?: ("allow" | "deny" | "extend" | "retry" | "abandon" | "request_revision") | null;
+            /** Decision Reason */
+            decision_reason?: string | null;
+            /** Expires At */
+            expires_at?: number | null;
+            goal_version?: components["schemas"]["VersionRef"] | null;
+            package_version?: components["schemas"]["VersionRef"] | null;
+            /** Reason */
+            reason: string;
+            /** Request Id */
+            request_id: string;
+            requested_budget?: components["schemas"]["BudgetLimits"] | null;
+            requested_scope?: components["schemas"]["ExecutionScope"] | null;
+            /** Resumed Run Id */
+            resumed_run_id?: string | null;
+            /** Revision */
+            revision: number;
+            /** Run Id */
+            run_id?: string | null;
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "codex" | "budget_exhausted" | "recovery_uncertain" | "plan_change";
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "pending" | "resolved" | "expired" | "superseded";
+            /** Task Id */
+            task_id: string;
         };
         /** ArchivedArtifact */
         ArchivedArtifact: {
@@ -629,6 +711,21 @@ export interface components {
             sandbox_usage: components["schemas"]["SandboxUsage"];
             /** Waiting Confirmation */
             waiting_confirmation: number;
+        };
+        /** DecisionInput */
+        DecisionInput: {
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "allow" | "deny" | "extend" | "retry" | "abandon" | "request_revision";
+            /** Command Id */
+            command_id: string;
+            /** Expected Revision */
+            expected_revision: number;
+            limits?: components["schemas"]["BudgetLimits"] | null;
+            /** Reason */
+            reason: string;
         };
         /** EnvironmentFact */
         EnvironmentFact: {
@@ -2138,6 +2235,109 @@ export interface operations {
                 };
             };
             /** @description Reviewed revision or task state conflicts */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_approvals_api_tasks__id__approvals_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Approval"][];
+                };
+            };
+            /** @description Task or requested resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    decide_api_tasks__id__approvals__request_id__decision_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                request_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DecisionInput"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Approval"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Task or requested resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Conflict */
             409: {
                 headers: {
                     [name: string]: unknown;

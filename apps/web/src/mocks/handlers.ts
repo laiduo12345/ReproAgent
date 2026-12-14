@@ -7,6 +7,8 @@ import { demoActions, type DemoAction } from "../api/demo";
 import {
   addMessage,
   advanceDemo,
+  approvalFor,
+  recordDecision,
   confirm,
   createTask,
   dashboardSummary,
@@ -212,6 +214,22 @@ export const handlers = [
     return plan ? HttpResponse.json(plan) : notFound();
   }),
   confirmRoute("plan"),
+  http.get(`${task}/approvals`, ({ params }) => {
+    const current = taskFor(String(params.id));
+    if (!current) return notFound();
+    const item = approvalFor(current);
+    return HttpResponse.json([...(item ? [item] : []), ...(current.decisions ?? [])]);
+  }),
+  http.post(`${task}/approvals/:requestId/decision`, async ({ params, request }) => {
+    const current = taskFor(String(params.id));
+    if (!current) return notFound();
+    const body = await request.json() as Schema["DecisionInput"];
+    const item = approvalFor(current);
+    if (!item || params.requestId !== item.request_id || body.expected_revision !== item.revision)
+      return error(409, "approval_resolved", "审批已处理。");
+    if (!item.allowed_actions.includes(body.action) || !body.reason.trim()) return invalid("body", "action", "无效决议");
+    return HttpResponse.json(recordDecision(current, item, body));
+  }),
   http.get(`${task}/progress`, ({ params }) => {
     const current = taskFor(String(params.id));
     return current ? HttpResponse.json(current.progress) : notFound();

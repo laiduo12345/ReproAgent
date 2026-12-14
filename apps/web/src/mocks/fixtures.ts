@@ -15,6 +15,7 @@ type EventInput = {
 }[TaskEvent["type"]];
 
 type MockTask = {
+  decisions?: Schema["Approval"][];
   grant?: Grant;
   budget?: Schema["BudgetLimits"];
   detail: Schema["TaskDetail"];
@@ -237,6 +238,24 @@ function transition(task: MockTask, status: TaskStatus, waiting_reason?: Schema[
     ...task.detail, status, waiting_reason, revision, updated_at: new Date().toISOString(),
   };
   appendEvent(task, { type: "task.status_changed", run_id: task.detail.latest_run_id, payload: { status, waiting_reason, revision } });
+}
+
+export function approvalFor(task: MockTask): Schema["Approval"] | null {
+  const { id, revision, waiting_reason: source, updated_at } = task.detail;
+  if (source !== "budget_exhausted" && source !== "plan_change" && source !== "recovery_uncertain") return null;
+  return { task_id: id, request_id: source + "-" + revision, source, revision,
+    reason: "演示请求，请核对当前任务。", created_at: Date.parse(updated_at), status: "pending", artifacts: [],
+    current_budget: task.budget ?? defaultBudget(), allowed_actions: source === "budget_exhausted" ? ["extend", "deny"]
+      : source === "recovery_uncertain" ? ["retry", "abandon"] : ["request_revision", "deny"] };
+}
+
+export function recordDecision(task: MockTask, item: Schema["Approval"], cmd: Schema["DecisionInput"]) {
+  const record: Schema["Approval"] = { ...item, status: "resolved", allowed_actions: [], decision: cmd.action,
+    decision_reason: cmd.reason, decided_at: Date.now(), approved_limits: cmd.limits };
+  (task.decisions ??= []).unshift(record);
+  if (cmd.limits) task.budget = cmd.limits;
+  transition(task, cmd.action === "extend" || cmd.action === "retry" ? "RESEARCHING" : "FAILED");
+  return record;
 }
 
 function setStage(task: MockTask, stage: Schema["ExecutionStage"], status: Schema["RunStatus"]) {
