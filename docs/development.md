@@ -42,12 +42,12 @@ TanStack Query 管理请求和缓存，Zustand 保存任务列表的搜索和筛
 
 ### UI-06 待联调接口
 
-下表仅描述 [#50](https://github.com/laiduo12345/ReproAgent/issues/50) 的 MSW 演示约定。普通模式不调用这些地址。待 [#46](https://github.com/laiduo12345/ReproAgent/issues/46) 发布契约后，换用生成类型和正式地址，以真实服务验证持久化与副作用。
+[#50](https://github.com/laiduo12345/ReproAgent/issues/50) 的授权与资源页面按 [#46](https://github.com/laiduo12345/ReproAgent/issues/46) 分批联调。正式接口见 [API 契约](api.md)。使用合成输入核对授权范围、确认时间和请求上限。检查沙箱状态时同时核对任务与 Run 归属、用量与配额、起止时间、保留策略及清理结果。
+
+以下模型和配额请求仅用于 MSW 演示。普通模式不调用这些地址。
 
 | 演示请求 | 接入时需要核对 |
 | --- | --- |
-| `GET /api/mock/sandboxes` | 任务与 Run 归属、状态、用量与配额、起止及到期时间、保留策略、待办动作与清理结果。示例用 Unix 毫秒。 |
-| `POST /api/mock/sandboxes/:id/stop` 和 `POST /api/mock/sandboxes/:id/release` | 停止传入 `retention_policy`，释放传空对象。202 返回待办记录，409 后重读。由 #58 真实回写后再核对占用、保留与销毁。 |
 | `GET` / `PUT /api/mock/settings/models/:role` | `research` 与 `execution` 分开读写。需提供方、端点、模型、掩码和版本。写入携带 `expected_revision`，冲突时重新读取。需与 #57 确认新任务热加载和宿主凭据处理。 |
 | `POST /api/mock/settings/models/:role/test` | 对当前草稿独立返回 `403 outbound_consent_required`。同意后仅重试一次，范围绑定角色、版本和草稿，拒绝重放。正式接口需确认最小探测内容、错误码、费用和授权范围。 |
 | `GET` / `PUT /api/mock/settings/defaults` | 读写任务级 `BudgetLimits` 与版本。与 #46、#47 核对秒和毫秒、美元和微美元的换算，确认空任务建单时即固定默认预算。 |
