@@ -131,18 +131,31 @@ class SandboxControl:
 
     def unconfirmed(self) -> set[str]:
         with closing(connect(self.database)) as db:
-            return {sid for sid, in db.execute(
-                "SELECT sandbox_id FROM sandboxes WHERE status = 'DESTROYED' AND provider_ref IS NULL"
-            )}
+            return {sid for sid, in db.execute("""
+                SELECT sandbox_id FROM sandboxes WHERE status = 'DESTROYED' AND provider_ref IS NULL
+                  AND (cleanup_token IS NULL OR cleanup_expires_at <= ?)
+            """, (now_ms(),))}
 
     def rediscover(self, sandbox_id: str, container_id: str) -> None:
         # A late Docker create can outlive even the CLI's timeout. Pin its ID
         # before re-enqueuing so the ordinary identity checks still apply.
         with closing(connect(self.database)) as db:
             db.execute("""
-                UPDATE sandboxes SET provider_ref = ?, status = 'CREATING', cleanup_reason = 'orphaned'
-                 WHERE sandbox_id = ? AND provider_ref IS NULL AND status = 'DESTROYED' AND cleanup_token IS NULL
-            """, (container_id, sandbox_id))
+                UPDATE sandboxes SET provider_ref = ?, status = 'CREATING', cleanup_reason = 'orphaned',
+                                     cleanup_token = NULL, cleanup_expires_at = NULL
+                 WHERE sandbox_id = ? AND provider_ref IS NULL AND status = 'DESTROYED'
+                   AND (cleanup_token IS NULL OR cleanup_expires_at <= ?)
+            """, (container_id, sandbox_id, now_ms()))
+
+    def pin_container(self, work: Cleanup, container_id: str) -> bool:
+        # If the provider rediscovers a late create, keep it eligible for takeover
+        # even if the provider dies immediately after recording the immutable ID.
+        with closing(connect(self.database)) as db:
+            return db.execute("""
+                UPDATE sandboxes SET provider_ref = ?,
+                       status = CASE WHEN status = 'DESTROYED' THEN 'CREATING' ELSE status END
+                 WHERE sandbox_id = ? AND provider_ref IS NULL AND cleanup_token = ? AND cleanup_expires_at > ?
+            """, (container_id, work.sandbox_id, work.token, now_ms())).rowcount == 1
 
     def claim(self, sandbox_id: str, *, owner_release: bool = False) -> Cleanup | None:
         # Persist the decision before talking to Docker. A restarted process resumes incomplete work.
@@ -179,9 +192,11 @@ class SandboxControl:
 
     def renew(self, work: Cleanup) -> bool:
         with closing(connect(self.database)) as db:
+            now = now_ms()
             return db.execute("""
-                UPDATE sandboxes SET cleanup_expires_at = ? WHERE sandbox_id = ? AND cleanup_token = ?
-            """, (now_ms() + CLAIM_MS, work.sandbox_id, work.token)).rowcount == 1
+                UPDATE sandboxes SET cleanup_expires_at = ?
+                 WHERE sandbox_id = ? AND cleanup_token = ? AND cleanup_expires_at > ?
+            """, (now + CLAIM_MS, work.sandbox_id, work.token, now)).rowcount == 1
 
     def complete(self, work: Cleanup, outcome: str) -> None:
         with closing(connect(self.database)) as db:
@@ -195,7 +210,7 @@ class SandboxControl:
                 UPDATE sandboxes SET cleanup_token = NULL, cleanup_expires_at = NULL, updated_at = ?
                  WHERE sandbox_id = ?
             """, (now, work.sandbox_id))
-            if (outcome == "absent" and row["status"] == "CREATING" and work.provider_ref is None
+            if (outcome == "absent" and row["status"] == "CREATING" and row["provider_ref"] is None
                     and now < row["created_at"] + 30_000):
                 # Docker create may not have returned yet. Keep scanning by name
                 # for its entire CLI timeout, even when the Worker has died.

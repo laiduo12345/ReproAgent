@@ -1,6 +1,7 @@
 """Confirm Docker identity and physical cleanup without a live provider object."""
 
 import asyncio
+from dataclasses import replace
 import logging
 import re
 import sqlite3
@@ -52,11 +53,15 @@ async def _inspect(docker: DockerClient, work: Cleanup) -> tuple[str, str] | Non
     return fields[0], fields[2]
 
 
-async def _reclaim(docker: DockerClient, work: Cleanup) -> str:
+async def _reclaim(docker: DockerClient, control: SandboxControl, work: Cleanup) -> str:
     current = await _inspect(docker, work)
     if current is None:
         return "absent"
     container_id, status = current
+    if work.provider_ref is None:
+        if not await asyncio.to_thread(control.pin_container, work, container_id):
+            raise SandboxError("Lost the sandbox cleanup claim before recording the container ID.")
+        work = replace(work, provider_ref=container_id)
     if work.reason in ("stop", "cancel") and status not in ("exited", "created", "dead", "removing"):
         await docker.run("stop", "--timeout=0", container_id, timeout=3, check=False)
         current = await _inspect(docker, work)
@@ -79,7 +84,7 @@ async def _reclaim(docker: DockerClient, work: Cleanup) -> str:
 
 
 async def _run_claimed(docker: DockerClient, control: SandboxControl, work: Cleanup) -> str:
-    operation = asyncio.create_task(_reclaim(docker, work))
+    operation = asyncio.create_task(_reclaim(docker, control, work))
     try:
         while True:
             done, _ = await asyncio.wait({operation}, timeout=CLAIM_MS / 2000)
@@ -111,6 +116,9 @@ async def reconcile(
         return
     try:
         outcome = await _run_claimed(docker, control, work)
+    except sqlite3.OperationalError as error:
+        # Leave the claim for takeover if SQLite cannot record the ID or renew it.
+        raise SandboxError("Cannot update the sandbox cleanup claim in SQLite.") from error
     except (SandboxError, TimeoutError):
         await asyncio.to_thread(control.complete, work, "retry")
         raise

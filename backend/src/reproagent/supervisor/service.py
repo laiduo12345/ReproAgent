@@ -15,6 +15,17 @@ LOG = logging.getLogger(__name__)
 _LIMIT = 4
 
 
+def _batch(pending: list[tuple[str, bool]], free: int, running_regular: int) -> list[tuple[str, bool]]:
+    # Preserve oldest-first order within each class. Leave a slot for deadlines
+    # during manual bursts, and give waiting cancellations a turn even under load.
+    urgent = [item for item in pending if item[1]]
+    regular = [item for item in pending if not item[1]]
+    reserve = 1 if regular and not running_regular else 0
+    selected = urgent[:max(0, free - reserve)]
+    regular_slots = min(free - len(selected), _LIMIT - 1 - running_regular)
+    return selected + regular[:regular_slots]
+
+
 class ResourceSupervisor:
     def __init__(self, database: Path, docker: DockerClient):
         self.control = SandboxControl(database)
@@ -26,7 +37,7 @@ class ResourceSupervisor:
             try:
                 await reconcile(self.docker, self.control, sandbox_id)
             except (SandboxError, TimeoutError, sqlite3.OperationalError) as error:
-                LOG.warning("Retrying sandbox %s on the next scan: %s", sandbox_id, error)
+                LOG.warning("Sandbox %s cleanup will be retried: %s", sandbox_id, error)
                 return False
             return True
 
@@ -48,13 +59,16 @@ class ResourceSupervisor:
         return all(await asyncio.gather(*(self._process(sandbox_id) for sandbox_id in due))) and discovered
 
     async def serve(self, stopped: asyncio.Event) -> None:
-        active: dict[str, asyncio.Task] = {}
+        active: dict[str, tuple[asyncio.Task[bool], bool]] = {}
         discovery = None
         try:
             while not stopped.is_set():
-                for sid, task in list(active.items()):
+                # Skip one poll after failure unless the urgency has changed.
+                failed = set()
+                for sid, (task, urgent) in list(active.items()):
                     if task.done():
-                        task.result()
+                        if not task.result():
+                            failed.add((sid, urgent))
                         del active[sid]
                 if discovery is None or discovery.done():
                     if discovery is not None:
@@ -65,12 +79,10 @@ class ResourceSupervisor:
                 except sqlite3.OperationalError as error:
                     LOG.warning("Could not read sandbox controls: %s", error)
                     pending = []
-                # Keep one slot available for a new deadline even during a burst of manual stops.
-                for sid, urgent in sorted(pending, key=lambda item: not item[1]):
-                    if len(active) >= (_LIMIT if urgent else _LIMIT - 1):
-                        break
-                    if sid not in active:
-                        active[sid] = asyncio.create_task(self._process(sid))
+                ready = [item for item in pending if item[0] not in active and item not in failed]
+                running_regular = sum(not urgent for _, urgent in active.values())
+                for sid, urgent in _batch(ready, _LIMIT - len(active), running_regular):
+                    active[sid] = (asyncio.create_task(self._process(sid)), urgent)
                 try:
                     await asyncio.wait_for(stopped.wait(), timeout=0.5)
                 except TimeoutError:
@@ -78,4 +90,4 @@ class ResourceSupervisor:
         finally:
             if discovery is not None:
                 await discovery
-            await asyncio.gather(*active.values())
+            await asyncio.gather(*(task for task, _ in active.values()))
