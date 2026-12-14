@@ -1,5 +1,6 @@
+import { useVirtualizer } from "@tanstack/react-virtual";
 import { ArrowDownToLine, Copy, Search, X } from "lucide-react";
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { TaskEvent } from "./api/contracts";
 import { Button } from "./components";
 
@@ -13,24 +14,39 @@ type Props = {
 const pageSize = 100;
 const clock = new Intl.DateTimeFormat("zh-CN", { timeStyle: "medium", hour12: false });
 
-export function ExecutionTerminal({ events, visible, loading, failed }: Props) {
+export default function TerminalLogViewer({ events, visible, loading, failed }: Props) {
   const [filter, setFilter] = useState("");
   const [follow, setFollow] = useState(true);
   const [pausedAt, setPausedAt] = useState(0);
   const [count, setCount] = useState(pageSize);
   const [copyLabel, setCopyLabel] = useState("复制");
   const viewport = useRef<HTMLDivElement>(null);
-  const prepend = useRef<number | null>(null);
   const logs = useMemo(() => events.filter((event) => event.type === "log"), [events]);
   const matches = useMemo(() => {
     const q = filter.trim().toLowerCase();
     return q ? logs.filter((e) => e.payload.message.toLowerCase().includes(q)) : logs;
   }, [filter, logs]);
-  const unread = follow ? 0 : matches.filter((e) => e.seq > pausedAt).length;
+  const unread = useMemo(
+    () => follow ? 0 : matches.reduce((n, e) => n + Number(e.seq > pausedAt), 0),
+    [follow, matches, pausedAt],
+  );
   const end = matches.length - unread;
   const start = Math.max(0, end - count);
 
+  const rows = useVirtualizer({
+    count: end - start,
+    getScrollElement: () => viewport.current,
+    getItemKey: useCallback((index: number) => matches[start + index].event_id, [matches, start]),
+    estimateSize: () => 24,
+    overscan: 8,
+    anchorTo: follow ? "start" : "end",
+  });
+
+  const totalSize = rows.getTotalSize();
+  const lastTop = useRef(0);
+
   function pause() {
+    if (!follow) return;
     setPausedAt(logs.at(-1)?.seq ?? 0);
     setFollow(false);
   }
@@ -40,11 +56,11 @@ export function ExecutionTerminal({ events, visible, loading, failed }: Props) {
   }
   useLayoutEffect(() => {
     const node = viewport.current;
-    if (!node || !visible) return;
-    if (follow) node.scrollTop = node.scrollHeight;
-    else if (prepend.current !== null) node.scrollTop = node.scrollHeight - prepend.current;
-    prepend.current = null;
-  }, [matches, visible, follow, count]);
+    if (node && visible && follow) {
+      node.scrollTop = node.scrollHeight;
+      lastTop.current = node.scrollTop;
+    }
+  }, [matches, visible, follow, count, totalSize, rows.scrollRect?.height]);
 
   async function copy() {
     try {
@@ -92,54 +108,72 @@ export function ExecutionTerminal({ events, visible, loading, failed }: Props) {
           {copyLabel}
         </Button>
       </div>
+      {start > 0 && (
+        <div className="flex shrink-0 flex-wrap gap-x-4 gap-y-1 px-3 pb-1 text-xs text-indigo-300">
+          <button className="hover:underline" onClick={() => {
+            pause();
+            setCount((v) => v + pageSize);
+          }}>
+            加载更早的日志（还有 {start} 条）
+          </button>
+          {start > pageSize && (
+            <button className="hover:underline" onClick={() => {
+              pause();
+              setCount(Infinity);
+            }}>
+              展开全部
+            </button>
+          )}
+        </div>
+      )}
       <div
         ref={viewport}
         tabIndex={0}
         aria-label="终端日志"
-        className="min-h-0 flex-1 overflow-auto overscroll-contain px-3 py-1 font-mono text-xs leading-5 tabular-nums [overflow-anchor:none]"
+        className="min-h-0 flex-1 overflow-auto overscroll-contain px-3 font-mono text-xs leading-5 tabular-nums [overflow-anchor:none]"
         onScroll={(e) => {
           const node = e.currentTarget;
-          if (follow && node.scrollHeight - node.scrollTop - node.clientHeight > 20) pause();
+          if (visible && follow && node.scrollTop < lastTop.current &&
+              node.scrollHeight - node.scrollTop - node.clientHeight > 20) pause();
+          lastTop.current = node.scrollTop;
         }}
       >
-        {start > 0 && (
-          <button
-            className="mb-2 text-indigo-300 hover:underline"
-            onClick={() => {
-              const node = viewport.current!;
-              prepend.current = node.scrollHeight - node.scrollTop;
-              pause();
-              setCount((v) => v + pageSize);
-            }}
-          >
-            加载更早的日志（还有 {start} 条）
-          </button>
-        )}
-        {matches.slice(start, end).map((event) => (
-          <div key={event.event_id} className="flex items-start gap-3 py-0.5 hover:bg-white/5">
-            <span className="min-w-8 shrink-0 select-none border-r border-border pr-2 text-right text-ink-muted">
-              {event.seq}
-            </span>
-            <time
-              className="hidden shrink-0 text-ink-secondary @min-[520px]/task:inline"
-              dateTime={event.timestamp}
-            >
-              {clock.format(new Date(event.timestamp))}
-            </time>
-            <span
-              className={
-                "min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere] " +
-                (event.payload.channel === "stderr"
-                  ? "text-rose-300"
-                  : event.payload.channel === "system"
-                    ? "text-indigo-200"
-                    : "text-ink")
-              }
-            >
-              {event.payload.message}
-            </span>
-          </div>
-        ))}
+        <div className="relative" style={{ height: totalSize }}>
+          {rows.getVirtualItems().map((row) => {
+            const event = matches[start + row.index];
+            return (
+              <div
+                key={row.key}
+                ref={rows.measureElement}
+                data-index={row.index}
+                className="absolute left-0 top-0 flex w-full items-start gap-3 py-0.5 hover:bg-white/5"
+                style={{ transform: `translateY(${row.start}px)` }}
+              >
+                <span className="min-w-8 shrink-0 select-none border-r border-border pr-2 text-right text-ink-muted">
+                  {event.seq}
+                </span>
+                <time
+                  className="hidden shrink-0 text-ink-secondary @min-[520px]/task:inline"
+                  dateTime={event.timestamp}
+                >
+                  {clock.format(new Date(event.timestamp))}
+                </time>
+                <span
+                  className={
+                    "min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere] " +
+                    (event.payload.channel === "stderr"
+                      ? "text-rose-300"
+                      : event.payload.channel === "system"
+                        ? "text-indigo-200"
+                        : "text-ink")
+                  }
+                >
+                  {event.payload.message}
+                </span>
+              </div>
+            );
+          })}
+        </div>
         {!end && !unread && (
           <div className="py-10 text-center font-sans text-ink-secondary">
             {failed

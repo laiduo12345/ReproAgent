@@ -63,6 +63,7 @@ beforeAll(() => {
       observe() {
         this.notify([{ contentRect: { width } }]);
       }
+      unobserve() {}
       disconnect() {}
     },
   );

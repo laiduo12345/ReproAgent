@@ -113,15 +113,20 @@ beforeAll(() => {
     "ResizeObserver",
     class {
       constructor(private notify: ResizeObserverCallback) {}
-      observe() {
+      observe(element: Element) {
+        if (element.hasAttribute("data-index")) return;
         this.notify(
           [{ contentRect: { width } } as ResizeObserverEntry],
           this as unknown as ResizeObserver,
         );
       }
+      unobserve() {}
       disconnect() {}
     },
   );
+  // jsdom does not lay out the scroll viewport or measure virtual rows.
+  vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(2880);
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(24);
   vi.stubGlobal("crypto", webcrypto);
 });
 beforeEach(() => {
@@ -154,6 +159,7 @@ afterEach(() => {
 });
 afterAll(() => {
   server.close();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 function mount(page = "execution") {
@@ -536,4 +542,23 @@ it("keeps header-like patch content inside a hunk and resets both line numbers",
   expect(screen.getByText("-2")).toBeTruthy();
   expect(screen.getByText("old").closest("tr")?.cells[0].textContent).toBe("9");
   expect(screen.getByText("new").closest("tr")?.cells[1].textContent).toBe("11");
+});
+it("bounds the mounted rows after expanding over 10,000 logs and searches unmounted rows", async () => {
+  const user = userEvent.setup();
+  mount();
+  const stream = await connected();
+  act(() => {
+    for (let i = 10; i <= 10_110; i++) stream.emit(log(i, "batch output id=" + i));
+  });
+  await user.click(await screen.findByRole("button", { name: "展开全部" }));
+  await screen.findByText("10104 / 10104 条日志");
+  const viewport = screen.getByLabelText("终端日志");
+  // The test viewport holds 120 rows, with a small overscan on each side.
+  expect(viewport.querySelectorAll("[data-index]").length).toBeLessThan(140);
+  expect(viewport.querySelectorAll("[data-index]").length).toBeGreaterThan(0);
+  expect(viewport.textContent).not.toContain("id=6791");
+  await user.type(screen.getByLabelText("筛选日志"), "id=6791");
+  await screen.findByText("batch output id=6791");
+  await user.click(screen.getByRole("button", { name: "复制" }));
+  expect(await navigator.clipboard.readText()).toBe("[6791] " + time + " batch output id=6791");
 });

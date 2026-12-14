@@ -1,14 +1,15 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { lazy, Suspense, useLayoutEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { FileDiff, FileText, PanelRight, RefreshCw, Terminal } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { Schema } from "./api/contracts";
 import { Button, EmptyState, ErrorNotice } from "./components";
-import { ExecutionTerminal } from "./ExecutionTerminal";
 import { ReportDownload, RunChanges } from "./RunChanges";
 import { ExecutionPipeline, RunDetailsPanel } from "./RunDetailsPanel";
 import { useExecutionRun, type ExecutionRun } from "./useExecutionRun";
 import { useWorkspace } from "./store";
+
+const TerminalLogViewer = lazy(() => import("./TerminalLogViewer"));
 
 type Task = Schema["TaskDetail"];
 
@@ -213,12 +214,14 @@ function RunWorkspace({ task, runId }: { task: Task; runId: string }) {
           <RunNotices taskId={task.id} run={run} />
           <div className="flex min-h-0 flex-1">
             <div hidden={!showLog} className="min-w-0 flex-1">
-              <ExecutionTerminal
-                events={stream.events}
-                loading={stream.loading}
-                failed={!!stream.error}
-                visible={showLog && !fullDetails}
-              />
+              <Suspense fallback={<p className="p-3 text-xs text-ink-secondary">正在加载终端…</p>}>
+                <TerminalLogViewer
+                  events={stream.events}
+                  loading={stream.loading}
+                  failed={!!stream.error}
+                  visible={showLog && !fullDetails}
+                />
+              </Suspense>
             </div>
             {run.showReview && report.data && (
               <section
