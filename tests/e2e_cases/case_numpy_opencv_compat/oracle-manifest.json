@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "oracle_id": "case_numpy_opencv_compat/oracle-v1",
+  "files": [
+    {
+      "path": "case.json",
+      "sha256": "0b773d003a59e01ddd6c1593c347b11c262129effef5d479d32cedced78fda5c"
+    },
+    {
+      "path": "oracle.py",
+      "sha256": "f0ffd04b237a1b4e29943d3d68d5ec80afe60ce1fc57bbc84512b01b5879e024"
+    },
+    {
+      "path": "reproduce.py",
+      "sha256": "79ecb4a7af55e02ff04dca5e99c3bfaae12ad50da87906ef6cccebdb0f496311"
+    },
+    {
+      "path": "requirements.txt",
+      "sha256": "c68354c83d8e11bcb17e55eaae5021ef685025e00cc396f21709c61f7b7128e0"
+    },
+    {
+      "path": "verification.json",
+      "sha256": "9d6d6cef9af6978f6c5c0b49907b1b6f224652d9e76afbff1efb375a08e1f0c3"
+    }
+  ],
+  "bundle_hash": "15a81665a577c43d417c59e17047a4537a0a8d82c51c668197b3b62b726a3653"
+}

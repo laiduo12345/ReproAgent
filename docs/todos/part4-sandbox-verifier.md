@@ -62,7 +62,7 @@
   - 检测 `lease_expires_at` 过期（Worker 崩溃/假死）或容器运行超时，带外强杀孤儿容器并释放资源（ADR-06）；
   - 按配置 TTL 自动清理过期沙箱与临时容器并留存清理日志，同时确保历史报告元数据不受影响（SRS 7.3/7.6）。
 - [x] **单机配额排队、隔离副本与缓存加速（`sandbox`）** 已按默认并发 `1` 验证排队、基础镜像与离线 wheel 安装缓存、同一 Baseline 的双候选正反序隔离和工件归属。见[实测与复验命令](../development.md#单机配额与多候选验收)。
-- [ ] **扩展黄金案例集（`e2e`）**：补齐 `case_numpy_opencv_compat`（NumPy 2.0 / OpenCV 兼容冲突，保留 OpenCV 回退 NumPy）与 `case_encoding_or_config`（本地编码或配置加载顺序异常），形成 3 类首版代表性基准案例。
+- [x] **扩展黄金案例集（`e2e`）** 已补齐 `case_numpy_opencv_compat` 与 `case_encoding_or_config`。真实 Docker 下验证保留 OpenCV 回退 NumPy、交换候选顺序和 GBK 文件读取修复，见[验收与重演](../development.md#m2-依赖兼容与编码黄金案例)。
 - [ ] **安全与韧性对抗测试集（`e2e`）**：
   - 篡改断言对抗测试：模拟方案尝试修改/绕过测试用例，验证 `IndependentVerifier` 识破并拒绝给出 `VERIFIED_CONDITIONAL`（判 `INCONCLUSIVE` 或 `REPRODUCED_UNRESOLVED`）；
   - 沙箱安全对抗测试：验证路径越界读写、非特权提权、运行期外网出站与资源超限均被容器与策略拦截；

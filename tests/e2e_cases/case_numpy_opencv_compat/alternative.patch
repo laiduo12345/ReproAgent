@@ -1,0 +1,7 @@
+diff --git a/requirements.txt b/requirements.txt
+--- a/requirements.txt
++++ b/requirements.txt
+@@ -1,2 +1,2 @@
+ numpy==2.0.0
+-opencv-python-headless==4.9.0.80
++opencv-python-headless==4.10.0.84

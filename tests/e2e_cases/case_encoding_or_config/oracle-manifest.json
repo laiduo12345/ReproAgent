@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "oracle_id": "case_encoding_or_config/oracle-v1",
+  "files": [
+    {
+      "path": "case.json",
+      "sha256": "a1315c0d4936a082368e63f06c601fb4d86c55cf2fbc93e109333d7ea4d948d4"
+    },
+    {
+      "path": "cities.csv",
+      "sha256": "dd2e3f03eceb771ad9f202862637a3e6b09b04af08a86dc2dc096ddcedf96b70"
+    },
+    {
+      "path": "oracle.py",
+      "sha256": "c982761a95ceee04fd2aa809165a41f61521a3a1ded0f6f07d6dfde02766ac97"
+    },
+    {
+      "path": "reproduce.py",
+      "sha256": "d1614f22c51a1ef0076e095e7a80f31657652100089b829f8a7cd48cae7d5e95"
+    },
+    {
+      "path": "verification.json",
+      "sha256": "472dea99a61dea46297d7f52c564272cc3768c3e27e78471df1f4b259e7d4fae"
+    }
+  ],
+  "bundle_hash": "ae003e36dfb226919a3dbd2afbc34a0ccc10034cb517bc12917a0feda13af94d"
+}

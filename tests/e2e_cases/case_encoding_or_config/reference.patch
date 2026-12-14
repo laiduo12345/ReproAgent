@@ -1,0 +1,8 @@
+diff --git a/reproduce.py b/reproduce.py
+--- a/reproduce.py
++++ b/reproduce.py
+@@ -7,3 +7,3 @@
+ def read_sales(path):
+-    with path.open(encoding="utf-8", newline="") as source:
++    with path.open(encoding="gbk", newline="") as source:
+         return [(row["city"], int(row["amount"])) for row in csv.DictReader(source)]
