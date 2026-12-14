@@ -89,6 +89,7 @@ flowchart LR
 九个异步端口与失败类型定义在 [ports.py](../backend/src/reproagent/domain/ports.py)。`RunContext` 提供任务 ID、运行 ID 和事件回调。编排器拥有任务状态和事件持久化。
 
 - `ResearchRunner` 的 `clarify`、`research`、`research_blocker` 分别返回事实更新、研究草案和补充研究结果。`ExecutionRunner.run_attempt` 接收正式方案包与已分配工作区的单次尝试，返回尝试结果及可选的阻塞证据。
+- 双模型配置按角色独立存储在 settings，密钥只在宿主机凭据库或环境变量中。API 与 Worker 共用配置版本和授权范围，领取作业时核对范围，外发前拦截旧版本客户端。连接测试另行取得一次性授权，不复用任务授权。
 - 当前真实模式在建单时记录外发范围与每任务请求上限，API 和 Worker 在每次模型回合、导入或资料请求前共用 SQLite 原子扣减。真实 Worker 仅领取已授权且范围匹配的作业。完整的四维预算与结算仍在规划中。
 - `BudgetLedger.reserve` 按操作 ID 预留预算，`settle` 按预留 ID 结算，预算耗尽时抛出 `BudgetExceeded`。时间统一用毫秒，金额用美元百万分之一整数。
 - `ArtifactStore.publish` 接收字节流并返回带 SHA-256 与大小的 `ArtifactRef`。`read_slice` 采用从零开始、终点不含的区间，单位为字节或行。完整文件可通过 `iter_bytes` 流式读取，也可用 `verify_integrity` 核对工件摘要。

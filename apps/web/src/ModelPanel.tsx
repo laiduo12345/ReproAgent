@@ -3,14 +3,15 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Bot, Cable, KeyRound, LoaderCircle } from "lucide-react";
 import { ApiRequestError, isMock } from "./api/client";
 import {
-  settings, normalizeEndpoint, type Diagnostic, type ModelSettings,
+  settings, normalizeEndpoint, type ProbeResult, type ModelSettings,
   type ModelUpdate, type Role,
 } from "./api/model-settings";
 import { Button, ErrorNotice, Panel, Skeleton } from "./components";
 import { useOutboundConsent } from "./OutboundConsent";
 
-const results: Record<Diagnostic, string> = {
-  connected: "模拟连接成功",
+const results: Record<ProbeResult, string> = {
+  connected: isMock ? "模拟连接成功" : "模型连接成功",
+  provider_error: "模型服务未返回有效结果，请检查服务和宿主机登录状态。",
   auth_failed: "鉴权失败，请核对凭据。",
   login_expired: "CLI 登录已失效，请在宿主机重新登录后测试。",
   unreachable: "端点不可达或请求超时，请检查地址与网络。",
@@ -22,15 +23,14 @@ export function ModelPanel({ role }: { role: Role }) {
   const [written, setWritten] = useState<number | null>(null);
   const query = useQuery({
     queryKey: ["model", role], queryFn: ({ signal }) => settings.model(role, signal),
-    enabled: isMock, retry: false, refetchOnWindowFocus: false,
+    retry: false, refetchOnWindowFocus: false,
   });
   return (
     <Panel title={research ? "Research Agent" : "Execution Agent"}
       subtitle={research ? "澄清问题、检索资料与推导方案" : "复现故障、执行修复与检查结果"}
       icon={<Bot className="size-4" />} accentBar
       headerRight={query.data && <span className="font-mono text-[11px] text-ink-muted">v{query.data.revision}</span>}>
-      {!isMock ? <p className="text-sm text-ink-secondary">暂不支持在工作台修改或测试模型。请在宿主机配置此角色。</p>
-        : query.isError && !query.data ? <ErrorNotice message="模型设置读取失败。" retry={() => void query.refetch()} />
+      {query.isError && !query.data ? <ErrorNotice message="模型设置读取失败。" retry={() => void query.refetch()} />
         : query.data ? <ModelForm key={query.data.revision} role={role} saved={query.data} written={written} onSave={setWritten} />
         : <Skeleton />}
     </Panel>
@@ -87,6 +87,7 @@ function ModelForm({ role, saved, written, onSave }: {
     // Never forward a secret to an MSW endpoint. Only simulate the intended operation.
     const draft: ModelUpdate = {
       expected_revision: saved.revision, provider, model: model.trim(), endpoint: address ?? "",
+      ...(!isMock && compatible && replace ? { api_key: key.current!.value.trim() } : {}),
       credential: !compatible || clear ? "clear" : replace ? "replace" : "keep",
     };
     const current = new AbortController();
@@ -111,7 +112,8 @@ function ModelForm({ role, saved, written, onSave }: {
     } catch (error) {
       if (current.signal.aborted) return;
       if (error instanceof ApiRequestError && error.status === 409) setConflict(true);
-      else if (error instanceof ApiRequestError && error.status === 403) fail("授权已失效，请重新测试。");
+      else if (error instanceof ApiRequestError && error.detail?.code === "credential_unavailable") fail(error.message);
+      else if (error instanceof ApiRequestError && error.status === 403) fail("当前模式或授权不允许测试，请确认真实模式已启用并重新测试。");
       else if (error instanceof Error && error.message.startsWith("已取消连接测试")) fail(error.message);
       else fail(action === "test" ? "无法获取诊断结果，请检查本地服务。" : "保存失败，请检查配置和服务状态。");
     } finally {

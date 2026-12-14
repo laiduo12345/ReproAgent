@@ -107,6 +107,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/settings/models/{role}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Model */
+        get: operations["get_model_api_settings_models__role__get"];
+        /** Put Model */
+        put: operations["put_model_api_settings_models__role__put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/settings/models/{role}/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Probe Model */
+        post: operations["probe_model_api_settings_models__role__test_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/tasks": {
         parameters: {
             query?: never;
@@ -448,7 +483,7 @@ export interface components {
              * Code
              * @enum {string}
              */
-            code: "outbound_consent_required" | "outbound_denied" | "sandbox_conflict" | "not_found" | "stale_confirmation" | "confirmation_conflict" | "invalid_cursor" | "attachment_too_large" | "invalid_workspace_input" | "unsupported_url" | "import_failed" | "adapter_unavailable" | "budget_revision_conflict";
+            code: "model_revision_conflict" | "invalid_model_settings" | "credential_unavailable" | "outbound_consent_required" | "outbound_denied" | "sandbox_conflict" | "not_found" | "stale_confirmation" | "confirmation_conflict" | "invalid_cursor" | "attachment_too_large" | "invalid_workspace_input" | "unsupported_url" | "import_failed" | "adapter_unavailable" | "budget_revision_conflict";
             /** Message */
             message: string;
             /** Scope */
@@ -896,6 +931,51 @@ export interface components {
         MessagePayload: {
             /** Message Id */
             message_id: string;
+        };
+        /** ModelDiagnostic */
+        ModelDiagnostic: {
+            /**
+             * Result
+             * @enum {string}
+             */
+            result: "connected" | "auth_failed" | "login_expired" | "unreachable" | "model_not_found" | "provider_error";
+        };
+        /** ModelSettings */
+        ModelSettings: {
+            /** Endpoint */
+            endpoint: string;
+            /** Masked Key */
+            masked_key: string | null;
+            /** Model */
+            model: string;
+            /**
+             * Provider
+             * @enum {string}
+             */
+            provider: "openai-compatible" | "codex";
+            /** Revision */
+            revision: number;
+        };
+        /** ModelUpdate */
+        ModelUpdate: {
+            /** Api Key */
+            api_key?: string | null;
+            /**
+             * Credential
+             * @enum {string}
+             */
+            credential: "keep" | "replace" | "clear";
+            /** Endpoint */
+            endpoint: string;
+            /** Expected Revision */
+            expected_revision: number;
+            /** Model */
+            model: string;
+            /**
+             * Provider
+             * @enum {string}
+             */
+            provider: "openai-compatible" | "codex";
         };
         /** OfflineConsent */
         OfflineConsent: {
@@ -1753,6 +1833,163 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_model_api_settings_models__role__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                role: "research" | "execution";
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelSettings"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    put_model_api_settings_models__role__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                role: "research" | "execution";
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ModelUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelSettings"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    probe_model_api_settings_models__role__test_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-ReproAgent-Consent"?: string | null;
+            };
+            path: {
+                role: "research" | "execution";
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ModelUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelDiagnostic"];
+                };
+            };
+            /** @description Forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Unprocessable Entity */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
                 };
             };
         };

@@ -94,6 +94,7 @@ jobs:
         run: |
           uv run --locked python -m unittest discover -s tests -p test_real_runtime.py
           uv run --locked python -m unittest discover -s tests -p test_agent_adapters.py
+          uv run --locked python -m unittest discover -s tests -p test_model_settings.py
           uv run --locked python -m unittest discover -s tests -p test_execution_agent.py
           uv run --locked python -m unittest discover -s tests -p test_verification.py
           uv sync --locked

@@ -376,6 +376,7 @@ class RealRuntimeTests(unittest.TestCase):
                 database = Path(folder) / "tasks.sqlite3"
                 configured = {
                     **_CONFIG, "REPROAGENT_MODEL_API_KEY": "research-fixture-key",
+                    "REPROAGENT_MODEL": "before-hot-reload",
                     "REPROAGENT_EXECUTION_MODEL_BASE_URL": "https://repair.example.org/v2",
                     "REPROAGENT_EXECUTION_MODEL": "execution-fixture",
                     "REPROAGENT_EXECUTION_MODEL_API_KEY": "execution-fixture-key",
@@ -452,6 +453,13 @@ class RealRuntimeTests(unittest.TestCase):
                       patch("reproagent.worker.runtime.CommunityResearch", return_value=source),
                       TestClient(create_app(database, clarify=None)) as client):
                     worker = real_worker(database)
+                    previous = consent(client)
+                    saved = client.put("/api/settings/models/research", json={
+                        "expected_revision": 1, "provider": "openai-compatible", "credential": "keep",
+                        "endpoint": "https://model.example.org/v1", "model": "offline-fixture",
+                    })
+                    self.assertEqual(saved.status_code, 200)
+                    self.assertNotEqual(previous, consent(client))
                     stale = client.post("/api/tasks", json={}, headers={"X-ReproAgent-Consent": "stale"})
                     self.assertEqual(stale.status_code, 403)
                     accepted_scope = consent(client)

@@ -171,6 +171,14 @@ SSE 的 `id` 等于 `event_id`，客户端可通过标准 `message` 事件接收
 
 不存在返回 404。已过期、已销毁、状态不允许或已有待办指令时返回 `409 sandbox_conflict`，应刷新后核对。非法策略或请求字段返回 422。
 
+## 模型配置和单次探测
+
+仅在可信本机环境使用。对 `/api/settings/models/{role}` 分别操作 `research` 与 `execution`。GET 返回当前生效配置，例如 `{"provider":"openai-compatible","model":"local","endpoint":"http://127.0.0.1:9000/v1","revision":1,"masked_key":null}`。已配置凭据时只返回固定掩码。初始值取自宿主机，离线未配置时为待填写的空表单。
+
+PUT 请求示例为 `{"expected_revision":1,"provider":"openai-compatible","model":"local","endpoint":"http://127.0.0.1:9000/v1","credential":"clear"}`，返回版本递增的配置。只允许 HTTPS 或回环 HTTP，禁止 URL 内凭据、查询串和片段。`keep` 仅保留同角色、提供方及完全相同端点的凭据，`replace` 须额外提交只写字段 `api_key`，`clear` 清除引用且不会再继承环境密钥。Codex 使用宿主登录和可执行路径，提交空端点与 clear，可留空模型。保存不探测。版本过期返回 409 model_revision_conflict，非法输入返回 422 invalid_model_settings，不回显输入，凭据库不可用返回 503 credential_unavailable。
+
+真实模式可向同一路径追加 `/test` 并 POST 相同草稿。首次返回 403 和 `{"detail":{"code":"outbound_consent_required","scope":"<一次性值>","message":"<目的地、探测内容与费用告知>"}}`。确认后 120 秒内向同一 API 进程原样重试，携带 `X-ReproAgent-Consent`。取消无需重试。跨角色、改动草稿或凭据、过期、重放、混用建单授权或离线模式均不探测。一次探测不会写入设置或使用任何任务的请求额度。200 示例为 `{"result":"connected"}`，其他结果包括 auth_failed、login_expired、model_not_found、unreachable、provider_error，不返回上游正文。
+
 ## 导出 OpenAPI 和生成类型
 
 在 `backend/` 中执行以下命令。导出使用 `app.openapi()`，默认写入 `backend/openapi.json`。可传 `--output` 指定其它路径。
