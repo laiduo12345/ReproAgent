@@ -70,7 +70,7 @@ flowchart LR
   - 定义统一 `SandboxProvider` 抽象（FR-15）并实现非特权 `DockerSandboxProvider`（主机资源体检、`--cap-drop=ALL`、准备期受限联网/执行验证期断网、快照克隆与 Diff 提取、CPU/RAM 采样、依赖缓存）；
   - 实现 `BaselineRunner`、`OracleFreezer`、`IndependentVerifier`（全新只读容器评测 + 防篡改哈希复核 + 5 态裁决）与 `ReportBuilder` / `ReproductionPackager`（输出脱敏 `RunManifest` 与一键复现包 `.zip`）；
   - 实现独立 `supervisor` 进程，带外轮询租约/取消/TTL，兜底强杀失控或过期容器；
-  - 维护黄金案例（如 `pandas CSV Int64`、`NumPy/OpenCV` 依赖冲突、编码/配置异常）及安全对抗/崩溃恢复 E2E 测试集。
+  - 维护 [pandas CSV Int64](development.md#pandas-csv-int64-黄金案例)、[NumPy/OpenCV 依赖冲突与 GBK 文件读取](development.md#m2-依赖兼容与编码黄金案例)三类黄金案例及安全对抗/崩溃恢复 E2E 测试集。
 
 ---
 

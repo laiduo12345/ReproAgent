@@ -257,6 +257,48 @@ uv run --locked --project backend python tests/e2e_cases/case_pandas_csv_dtype/v
 | db228007 | 1 | Float64 | b0860165 | 655da14a | abff5fb7 | REPRODUCED_UNRESOLVED |
 | db228007 | 2 | Int64 | 17147a28 | 0abd620f | 629401fb | VERIFIED_CONDITIONAL |
 
+## M2 依赖兼容与编码黄金案例
+
+[独立验收脚本](../tests/e2e_cases/verify_golden.py)使用真实 Docker、已确认的固定方案和只读 Oracle。每个案例从原始输入独立运行两轮。两轮都要先匹配故障签名并通过基线断言，再对每个候选单独克隆、应用补丁，在新容器中复验。
+
+| 案例 | 原始故障 | 候选及预期裁决 |
+| --- | --- | --- |
+| [NumPy 与 OpenCV](../tests/e2e_cases/case_numpy_opencv_compat/case.json) | NumPy 2.0.0 与 opencv-python-headless 4.9.0.80 导入失败，出现 `_ARRAY_API not found` 和 `numpy.core.multiarray failed to import` | 固定 OpenCV，回退到 NumPy 1.26.4，得到 `VERIFIED_CONDITIONAL`。备选升级 OpenCV 至 4.10.0.84，虽能正确转换灰度像素，却违反固定版本约束，得到 `REPRODUCED_UNRESOLVED`。第二轮交换执行顺序，核对两份补丁的 SHA-256 和各自裁决。 |
+| [中文销售记录](../tests/e2e_cases/case_encoding_or_config/case.json) | 将 GBK 文件按 UTF-8 读取，触发 `UnicodeDecodeError` | 补丁只改读取编码。校验城市、金额、另一份输入和原始文件字节，得到 `VERIFIED_CONDITIONAL`。 |
+
+在 Linux x86-64 或同架构 WSL 2 上使用 [Docker 沙箱运行时](#docker-沙箱运行时)、Git、uv 和带 pip 的 Python 3。从仓库根目录准备本地镜像。NumPy 与 OpenCV 合计解包体积超过沙箱的 192 MiB 依赖目录上限，因此按 [锁文件](../tests/e2e_cases/case_numpy_opencv_compat/wheels.lock)逐个下载带 SHA-256 的 CPython 3.11 兼容 wheel，离线安装到镜像内独立只读目录。每次启动按工作区 `requirements.txt` 选择实际加载的版本。实验容器全程断网。
+
+```sh
+docker image inspect python:3.11-slim-bookworm >/dev/null 2>&1 || docker pull python:3.11-slim-bookworm
+case_dir=tests/e2e_cases/case_numpy_opencv_compat
+wheels=var/golden-opencv
+mkdir -p "$wheels"
+cp "$case_dir/wheels.lock" "$wheels/"
+while read -r pin digest; do
+  printf '%s %s\n' "$pin" "$digest" | python3 -m pip download --no-deps --require-hashes \
+    --only-binary=:all: --platform manylinux2014_x86_64 --python-version 3.11 \
+    --implementation cp --abi cp311 --abi abi3 -d "$wheels" -r /dev/stdin
+done < "$wheels/wheels.lock"
+docker build --network=none -f "$case_dir/Dockerfile" -t reproagent-golden-opencv:1 "$wheels"
+```
+
+离线测试和 Docker 验收分别使用以下命令。可给验收脚本加 `--case case_encoding_or_config` 单跑编码案例，此时只需本地 Python 基础镜像。每次指定尚未创建的输出目录。
+
+```sh
+uv run --locked --project backend python -m unittest discover -s tests/e2e_cases -p test_golden.py -v
+uv run --locked --project backend python tests/e2e_cases/verify_golden.py --output var/golden-m2
+```
+
+输出目录下每个案例的 `first/` 和 `second/` 各包含 `report.json`、原始工件和 `reproduction.zip`。ZIP 收录各候选的日志和补丁，重演主裁决时需要本地保留相同 ID 的镜像。可按以下方式重演第二轮的优选方案。
+
+```sh
+replay_dir=$(mktemp -d)
+python3 -m zipfile -e var/golden-m2/case_numpy_opencv_compat/second/reproduction.zip "$replay_dir"
+python3 "$replay_dir/replay.py"
+```
+
+在 WSL 2、Docker Engine 29.1.3 下，两轮均复现了两种原始故障。NumPy 回退补丁、OpenCV 升级补丁和 GBK 修复补丁的 SHA-256 前八位分别为 `5eee69e7`、`5d4f9383` 和 `8b40539c`，两轮一致。四份 ZIP 重演的主裁决均为 `VERIFIED_CONDITIONAL`。
+
 ## pandas CSV Int64 黄金案例
 
 真实 Web 双入口、独立负对照和下载包重演的证据见 [M1 联合验收记录](m1-e2e/README.md)。

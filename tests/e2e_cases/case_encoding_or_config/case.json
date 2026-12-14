@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "case_id": "case_encoding_or_config",
+  "issue": "M2-P4-3",
+  "environment": {
+    "python_minor": [3, 11],
+    "base_image": "docker.io/library/python:3.11-slim-bookworm",
+    "encoding": "gbk"
+  },
+  "input": "cities.csv",
+  "entrypoint": "reproduce.py",
+  "baseline": {
+    "command": ["python", "-I", "-B", "reproduce.py"],
+    "expected_exit_code": 1,
+    "expected_stdout": "",
+    "expected_error": "UnicodeDecodeError: 'utf-8' codec can't decode byte 0xb1 in position 12"
+  },
+  "oracle": {
+    "id": "case_encoding_or_config/oracle-v1",
+    "script": "oracle.py",
+    "manifest": "oracle-manifest.json",
+    "failure_assertions": ["gbk_decode_error"],
+    "acceptance_assertions": ["city_names"],
+    "regression_assertions": ["sales_amounts", "input_unchanged"]
+  },
+  "reference_fix": {
+    "title": "显式使用 GBK 读取销售记录，保留原始文件和各行金额",
+    "patch": "reference.patch",
+    "allowed_files": ["reproduce.py"],
+    "expected_exit_code": 0,
+    "expected_stdout": "[[\"北京\", 12], [\"上海\", 7]]",
+    "assertion_results": [true, true, true],
+    "expected_verdict": "VERIFIED_CONDITIONAL"
+  }
+}

@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "case_id": "case_numpy_opencv_compat",
+  "issue": "M2-P4-3",
+  "environment": {
+    "python_minor": [3, 11],
+    "base_image": "reproagent-golden-opencv:1",
+    "numpy": "2.0.0",
+    "opencv-python-headless": "4.9.0.80",
+    "lockfile": "wheels.lock"
+  },
+  "input": "requirements.txt",
+  "entrypoint": "reproduce.py",
+  "baseline": {
+    "command": ["python", "-I", "-B", "reproduce.py"],
+    "expected_exit_code": 1,
+    "expected_stdout": "NumPy 2.0.0, OpenCV 4.9.0.80",
+    "expected_error": "ImportError: numpy.core.multiarray failed to import"
+  },
+  "oracle": {
+    "id": "case_numpy_opencv_compat/oracle-v1",
+    "script": "oracle.py",
+    "manifest": "oracle-manifest.json",
+    "failure_assertions": ["numpy_abi_error"],
+    "acceptance_assertions": ["cv2_import", "keep_opencv"],
+    "regression_assertions": ["grayscale_pixels"]
+  },
+  "reference_fix": {
+    "title": "保留 OpenCV 4.9.0.80，将 NumPy 回退至 1.26.4",
+    "patch": "reference.patch",
+    "allowed_files": ["requirements.txt"],
+    "expected_exit_code": 0,
+    "expected_stdout": "NumPy 1.26.4, OpenCV 4.9.0.80\n[[0, 29], [150, 76]]",
+    "assertion_results": [true, true, true],
+    "expected_verdict": "VERIFIED_CONDITIONAL"
+  },
+  "alternative_fix": {
+    "title": "保留 NumPy 2.0.0，升级 OpenCV 至 4.10.0.84，违反固定版本约束",
+    "patch": "alternative.patch",
+    "allowed_files": ["requirements.txt"],
+    "expected_exit_code": 0,
+    "expected_stdout": "NumPy 2.0.0, OpenCV 4.10.0.84\n[[0, 29], [150, 76]]",
+    "assertion_results": [true, false, true],
+    "expected_verdict": "REPRODUCED_UNRESOLVED"
+  }
+}
