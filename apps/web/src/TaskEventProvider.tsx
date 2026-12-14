@@ -182,8 +182,11 @@ function useTaskStream(task: Task) {
         setConnection("事件解析失败");
         return;
       }
-      cursor.current = Math.max(cursor.current, event.seq);
-      if (buffer.add(event)) pending.push(event);
+      // A history page can win the race for a new record. Its first live
+      // delivery still needs to refresh the corresponding REST resources.
+      const advances = event.seq > cursor.current;
+      if (advances) cursor.current = event.seq;
+      if (buffer.add(event) || advances) pending.push(event);
       if (event.type === "task.status_changed" && isCurrentEnd(event, currentTask())) {
         flush();
         close();
@@ -198,8 +201,10 @@ function useTaskStream(task: Task) {
       setConnection(source.readyState === EventSource.CLOSED ? "连接已关闭" : "连接中断，等待自动重连");
     };
     return () => {
-      window.clearTimeout(timer);
       if (!closed) close();
+      window.clearTimeout(timer);
+      // A manual retry can replace this source before the batch timer fires.
+      if (pending.length) setEvents(buffer.flush());
     };
   }, [id, ready, stopped, streamAttempt, buffer, client]);
 

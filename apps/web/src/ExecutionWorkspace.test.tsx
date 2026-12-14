@@ -562,3 +562,34 @@ it("bounds the mounted rows after expanding over 10,000 logs and searches unmoun
   await user.click(screen.getByRole("button", { name: "复制" }));
   expect(await navigator.clipboard.readText()).toBe("[6791] " + time + " batch output id=6791");
 });
+it("recovers a failed history request and a closed stream on network restoration", async () => {
+  let offline = true;
+  server.use(http.get("*/api/tasks/task-19/events", () =>
+    offline
+      ? new HttpResponse(null, { status: 503 })
+      : HttpResponse.json({ items: [log(17, "earlier"), log(28, "at disconnect"), log(34, "back online")], next_cursor: null }),
+  ));
+  mount();
+  const source = await connected();
+  act(() => {
+    source.emit(log(28, "at disconnect"));
+    source.readyState = Stream.CLOSED;
+    source.onerror?.();
+  });
+  await screen.findByText("事件流：连接已关闭");
+  offline = false;
+  act(() => { window.dispatchEvent(new Event("online")); });
+  await waitFor(() => expect(Stream.instances).toHaveLength(2));
+  expect(Stream.instances[1].url).toContain("after_seq=28");
+  act(() => {
+    Stream.instances[1].onopen?.();
+    Stream.instances[1].emit(log(34, "back online"));
+    Stream.instances[1].emit(log(39, "next live"));
+  });
+  await screen.findByText("next live");
+  const rows = screen.getByLabelText("终端日志").querySelectorAll("[data-index]");
+  expect([...rows].map((row) => row.lastElementChild?.textContent)).toEqual([
+    "earlier", "at disconnect", "back online", "next live",
+  ]);
+  expect(screen.queryByText("历史未完整载入，重试")).toBeNull();
+});

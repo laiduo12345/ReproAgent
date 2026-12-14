@@ -578,6 +578,8 @@ it("isolates unsent confirmations and URLs across task navigation", async () => 
   );
   mountApp(["/tasks/t17/chat", "/tasks/t18/chat"]);
   await ready();
+  const original = Stream.instances[0];
+  const delayed = original.onmessage!;
   await user.type(screen.getByLabelText("补充问题"), "确认目标");
   await user.click(screen.getByRole("button", { name: "导入 URL" }));
   await user.type(
@@ -587,6 +589,13 @@ it("isolates unsent confirmations and URLs across task navigation", async () => 
   await user.click(screen.getByText("后退"));
   await ready();
   expect(screen.getByTestId("path").textContent).toBe("/tasks/t17/chat");
+  expect(original.close).toHaveBeenCalledOnce();
+  expect(original.onmessage).toBeNull();
+  delayed(new MessageEvent("message", { data: JSON.stringify({
+    task_id: other.id, event_id: "late", type: "research.progress", seq: 19,
+    timestamp: other.updated_at,
+    payload: { stage: "research", kind: "source", job_id: "late-job", summary: "另一任务的来源" },
+  }) }));
   expect((screen.getByLabelText("补充问题") as HTMLTextAreaElement).value).toBe(
     "",
   );
@@ -596,6 +605,7 @@ it("isolates unsent confirmations and URLs across task navigation", async () => 
   await user.type(screen.getByLabelText("补充问题"), "仅属于 t17");
   await user.click(screen.getByText("前进"));
   await ready();
+  expect(screen.queryByText("另一任务的来源")).toBeNull();
   expect((screen.getByLabelText("补充问题") as HTMLTextAreaElement).value).toBe(
     "",
   );
