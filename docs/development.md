@@ -249,6 +249,8 @@ uv run --locked python -m reproagent.supervisor
 
 取消发生在 Docker 创建过程中时，首次查无容器会记录 `awaiting_create`，并在 30 秒创建窗口内按名称复查。超过窗口后仍会按标签和名称核对没有容器 ID 的销毁记录。若原清理进程退出，Supervisor 在清理令牌过期后接管。找到容器并核验归属后，先记录不可变 ID，再按该 ID 清理和复查。已确认删除且有 ID 的记录不再触发迟到容器扫描。
 
+Worker 轮询时检查租约已过期的作业，等待 Supervisor 销毁关联沙箱，再按原 `operation_id` 和检查点摘要决定是否恢复。已保存的最终结果只补做发布，发布前校验工件的字节摘要。结果缺失或校验失败时进入 `WAITING_USER(recovery_uncertain)`，审批说明包含原作业和操作编号。API 和 Worker 启动时清理超过一分钟的本版本工件临时项，清理前先取得写入进程使用的文件锁。
+
 手动停止、释放和取消使用[契约 D](work-division-and-contracts.md#契约-d执行调度验证与带外守护part-2--part-4)中的控制字段。可查询 `sandbox_cleanups` 的 `reason`、`outcome`、`recorded_at` 和归属字段排查回收过程。已关联运行的操作会追加 `log` 系统事件。遇到 `retry`，检查 Docker Engine 是否可用以及容器 ID 和归属标签是否匹配。
 
 离线测试和真实 Docker 验收均使用临时数据库。在 [Docker 沙箱运行时](#docker-沙箱运行时)所述环境准备好 Python 3.12 镜像后，从 `backend/` 运行以下命令。

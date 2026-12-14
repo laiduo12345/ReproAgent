@@ -1,3 +1,4 @@
+import asyncio
 from contextlib import asynccontextmanager
 from os import getenv
 from pathlib import Path
@@ -103,6 +104,7 @@ def create_app(
             model_backend("research", config=roles[0].resolved())
             OutboundPolicy.configured(path, roles)
         migrate(path)
+        await asyncio.to_thread(LocalArtifactStore(path).reap_abandoned_temporary_files)
         capacity = sandbox_capacity if sandbox_capacity is not None else int(getenv("REPROAGENT_SANDBOX_CAPACITY", "1"))
         configure_capacity(path, capacity)
         application.state.services = services

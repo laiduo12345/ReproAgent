@@ -80,6 +80,13 @@ def _digest(task_id, stage, row, output):
     return canonical_json_sha256([task_id, stage, row[0], row[1], row[2], json.loads(row[4]), output])
 
 
+def publication_marker(task_id, stage, revision, row, output):
+    return {
+        "operation_id": row[1],
+        "sha256": canonical_json_sha256([revision, _digest(task_id, stage, row, output)]),
+    }
+
+
 def _park(path, db, task, row, now, output):
     job_id, operation_id, run_id = row[:3]
     if output is not None:
@@ -92,6 +99,7 @@ def _park(path, db, task, row, now, output):
     put(db, "control:" + task.task_id, {
         "resume_stage": task.status, "checkpoint": checkpoint.model_dump(),
     }, now)
+    db.execute("DELETE FROM settings WHERE key=?", ("publication:" + job_id,))
     db.execute("""
         UPDATE jobs SET status='QUEUED',worker_id=NULL,lease_expires_at=NULL,updated_at=? WHERE job_id=?
     """, (now, job_id))
@@ -136,26 +144,33 @@ async def _verified(path, task_id):
         digest = _digest(task_id, control["resume_stage"], row, output)
         if point["sha256"] != digest or (point["boundary"] == "publication") != (output is not None):
             return None
+    return digest if await verify_output_artifacts(path, output) else None
+
+
+async def verify_output_artifacts(path: Path, output: dict | None) -> bool:
     store = LocalArtifactStore(path)
     try:
         for ref in set(_refs(output)):
             if await store.verify_integrity(ref.artifact_id) != ref:
-                return None
-    except (ArtifactIntegrityError, ArtifactNotFound, OSError):
-        return None
-    return digest
+                return False
+    except (ArtifactIntegrityError, ArtifactNotFound, OSError, ValueError):
+        return False
+    return True
 
 
 def _discard_pending_output(db, task_id):
     db.execute("""
-        DELETE FROM settings WHERE key IN (
-            SELECT 'checkpoint:' || job_id FROM jobs WHERE task_id=? AND status IN ('QUEUED','RUNNING')
+        DELETE FROM settings WHERE EXISTS (
+            SELECT 1 FROM jobs WHERE task_id=? AND status IN ('QUEUED','RUNNING')
+              AND settings.key IN ('checkpoint:' || job_id, 'publication:' || job_id)
         )
     """, (task_id,))
 
 
-def _uncertain(path, db, task_id, now):
+def park_uncertain(path, db, task_id, now, *, evidence=None):
     _discard_pending_output(db, task_id)
+    if evidence is not None:
+        put(db, "recovery:" + task_id, evidence, now)
     db.execute("""
         UPDATE jobs SET status='FAILED',worker_id=NULL,lease_expires_at=NULL,updated_at=?
         WHERE task_id=? AND status IN ('QUEUED','RUNNING')
@@ -203,7 +218,8 @@ def reconcile(path, *, acknowledged=None, task_id=None):
                 row = _job(db, key)
                 record = setting(db, "control:" + key)
                 if status in _ACTIVE and row and row[0] == record["job_id"]:
-                    _uncertain(path, db, key, params["now"])
+                    if not setting(db, "publication:" + row[0]):
+                        park_uncertain(path, db, key, params["now"])
                 else:
                     # Another transition (e.g. a budget stop) already retired the job.
                     db.execute("DELETE FROM settings WHERE key=?", ("control:" + key,))
@@ -260,7 +276,7 @@ async def control_task(path: Path, task_id: str, action: Action, command: TaskCo
             if row[3] == "QUEUED":
                 _park(path, db, task, row, now, setting(db, "checkpoint:" + row[0]))
             elif row[5] <= now:
-                _uncertain(path, db, task_id, now)
+                park_uncertain(path, db, task_id, now)
             else:
                 put(db, key, {"pending_action": "pause", "resume_stage": task.status, "job_id": row[0]}, now)
         else:
@@ -271,10 +287,14 @@ async def control_task(path: Path, task_id: str, action: Action, command: TaskCo
             if (not verified or not point or not row or point["expires_at"] <= now
                     or verified != point["sha256"] or row[3] != "QUEUED"
                     or verified != _digest(task_id, record["resume_stage"], row, setting(db, "checkpoint:" + row[0]))):
-                _uncertain(path, db, task_id, now)
+                park_uncertain(path, db, task_id, now)
             else:
                 db.execute("DELETE FROM settings WHERE key=?", (key,))
-                change_status(path, db, task_id, record["resume_stage"], now, run_id=row[2])
+                stage = record["resume_stage"]
+                revision = change_status(path, db, task_id, stage, now, run_id=row[2])
+                output = setting(db, "checkpoint:" + row[0])
+                if output is not None:
+                    put(db, "publication:" + row[0], publication_marker(task_id, stage, revision, row, output), now)
         status, revision, reason = db.execute(
             "SELECT status,revision,waiting_reason FROM tasks WHERE task_id=?", (task_id,),
         ).fetchone()

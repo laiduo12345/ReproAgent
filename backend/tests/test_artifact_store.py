@@ -11,6 +11,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from textwrap import dedent
 from threading import Barrier
+from time import time
 from unittest.mock import AsyncMock, patch
 
 from fastmcp import Client
@@ -78,6 +79,35 @@ class ArtifactStoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertGreater(len(chunks), 1)
         self.assertEqual(b"".join(chunks), contents)
         self.assertEqual(list((self.root / "tmp").iterdir()), [])
+
+    async def test_reaper_removes_only_stale_unlocked_artifact_data(self) -> None:
+        temporary = self.root / "tmp"
+        temporary.mkdir()
+        stale = time() - 120
+        orphan = temporary / ("artifact-" + "b" * 32 + ".part")
+        orphan.write_bytes(b"unfinished")
+        os.utime(orphan, (stale, stale))
+        staging = temporary / "inputs-abcdefgh"
+        staging.mkdir()
+        (staging / ".owner").touch()
+        (staging / "unfinished").write_bytes(b"staged")
+        os.utime(staging, (stale, stale))
+        unrelated = temporary / "reference.part"
+        unrelated.touch()
+        os.utime(unrelated, (stale, stale))
+
+        async def contents():
+            yield b"valid bytes"
+            (active,) = [part for part in temporary.glob("artifact-*.part") if part != orphan]
+            os.utime(active, (stale, stale))
+            self.assertEqual(await asyncio.to_thread(self.store.reap_abandoned_temporary_files), 2)
+            self.assertTrue(active.exists())
+            self.assertTrue(unrelated.exists())
+
+        artifact = await self.store.publish(contents(), media_type="text/plain")
+        self.assertFalse(orphan.exists())
+        self.assertFalse(staging.exists())
+        self.assertEqual(await self.store.verify_integrity(artifact.artifact_id), artifact)
 
     async def test_reads_byte_and_line_ranges_as_original_bytes(self) -> None:
         ref = await self.store.publish(stream(b"one\r\ntwo\n\nlast"), media_type="text/plain")
