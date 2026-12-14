@@ -23,6 +23,7 @@ class TaskOverview:
     latest_run_id: str | None
     research_status: ResearchStatus | None
     control: dict | None = None
+    origin: dict | None = None
 
 
 class TaskQueries:
@@ -105,7 +106,9 @@ class TaskQueries:
                        CASE WHEN r.status = 'FINISHED' THEN json_extract(r.result_json, '$.report') END,
                        CASE WHEN r.status = 'FINISHED' THEN json_extract(r.result_json, '$.reproduction_package') END,
                        CASE WHEN :run IS NOT NULL THEN p.snapshot_json END,
-                       CASE WHEN :run IS NOT NULL AND r.status = 'FINISHED' THEN r.result_json END
+                       CASE WHEN :run IS NOT NULL AND r.status = 'FINISHED' THEN r.result_json END,
+                       (SELECT json_extract(j.payload_json,'$.source_run_id') FROM jobs j
+                         WHERE j.task_id=r.task_id AND j.run_id=r.run_id ORDER BY j.rowid DESC LIMIT 1)
                   FROM runs r LEFT JOIN package_versions p
                     ON p.task_id = r.task_id AND p.package_id = r.package_id AND p.version = r.package_version
                  WHERE r.task_id = :task AND (:run IS NULL OR r.run_id = :run)
@@ -195,7 +198,8 @@ _OVERVIEWS = """
              ORDER BY created_at DESC, rowid DESC LIMIT 1),
            (SELECT json_extract(outcome_json, '$.status') FROM research_outcomes
              WHERE task_id = t.task_id ORDER BY task_revision DESC LIMIT 1),
-           (SELECT value_json FROM settings WHERE key = 'control:' || t.task_id)
+           (SELECT value_json FROM settings WHERE key = 'control:' || t.task_id),
+           (SELECT value_json FROM settings WHERE key = 'origin:' || t.task_id)
       FROM tasks t
       LEFT JOIN goal_versions g
         ON (g.task_id, g.goal_id, g.version) = (t.task_id, t.goal_id, t.goal_version)
@@ -207,10 +211,10 @@ _OVERVIEWS = """
 
 def _run(task_id: str, row: tuple) -> dict:
     (run_id, kind, status, created, updated, verdict, package_id, version, digest, goal_id, goal_version,
-     goal_hash, selected, confirmation, report, archive, snapshot, result) = row
+     goal_hash, selected, confirmation, report, archive, snapshot, result, source) = row
     return {
         "task_id": task_id, "run_id": run_id, "kind": kind, "status": status,
-        "created_at": created, "updated_at": updated, "verdict": verdict, "confirmation_id": confirmation,
+        "created_at": created, "updated_at": updated, "verdict": verdict, "confirmation_id": confirmation, "source_run_id": source,
         "package_version": dict(object_id=package_id, version=version, content_hash=digest) if package_id else None,
         "goal_version": dict(object_id=goal_id, version=goal_version, content_hash=goal_hash) if goal_id else None,
         "selected_candidate_ids": json.loads(selected) if selected else [],
@@ -222,6 +226,6 @@ def _run(task_id: str, row: tuple) -> dict:
 
 
 def _overview(row: tuple) -> TaskOverview:
-    task_id, *fields, title, run_id, research_status, control = row
+    task_id, *fields, title, run_id, research_status, control, origin = row
     return TaskOverview(_task_from_row(task_id, fields), title, run_id, research_status,
-                        json.loads(control) if control else None)
+                        json.loads(control) if control else None, json.loads(origin) if origin else None)

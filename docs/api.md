@@ -147,6 +147,26 @@ URL 导入接受公开的 GitHub Issue（含 `#issuecomment-...`）和 Stack Ove
 
 报告页的 `?run=<run_id>` 固定本页读取的运行。移除参数即跟随最新运行。选择历史记录不会修改任务、授权、作业、事件或 `/progress` 的最新运行语义。
 
+### 重跑和克隆
+
+`POST /api/tasks/{id}/runs/{run_id}/rerun` 接收任务修订、独立命令编号和来源运行的正式资料包引用。用历史查询返回的引用替换示例值。
+
+```json
+{"expected_revision":8,"command_id":"repeat-1","package_version":{"object_id":"plan-a","version":2,"content_hash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}
+```
+
+任务及来源运行已结束、资料包仍为当前确认版本、判据和输入可校验、授权及余额有效时返回 201。回执包含 `task_id`、`run_id`、`source_run_id`、`package_version`、`revision`。新运行的 `kind` 为 `rerun`，使用原任务总账，按新 Run 独立记录消耗及工件。耗尽、未结算、活动负载或失效判据返回 409 `invalid_transition`，外发授权失效返回 403。
+
+`POST /api/tasks/{id}/clone` 按已确认目标创建新任务。若从报告发起，同时传入 `source_run_id` 和 `package_version`，服务端核对三者关联。只按目标克隆时可用以下请求。
+
+```json
+{"command_id":"copy-1","expected_revision":8,"goal_version":{"object_id":"goal-a","version":1,"content_hash":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}}
+```
+
+真实模式沿用新建任务的 403 告知和 `X-ReproAgent-Consent` 重试流程。201 回执提供新 `task_id`、`revision` 和来源 `origin`，任务详情可回读来源。新目标从 v1 开始，等待确认，使用当前默认预算，账单为空。仅复制确认目标时可用的用户输入，重建消息和附件编号。失效或损坏的文件名列入 `origin.skipped_inputs`，需重新上传。历史运行、报告、审批、执行权限和原外发授权留在原任务。
+
+两条命令中，同一意图重试返回原 201 回执，独立意图需换编号并使用最新任务修订。跨任务引用返回 404，异参复用编号返回 409，例如 `{"detail":{"code":"idempotency_conflict","message":"同一命令编号不能用于不同内容。"}}`。
+
 ### 历史分页和 SSE
 
 历史查询的 `limit` 为 1 到 100，默认 50。首页可省略 `cursor`，按 `seq` 升序返回。后续请求原样传回 `next_cursor`，该字段为 `null` 时已到末页。`cursor` 是任务内的不透明字符串。

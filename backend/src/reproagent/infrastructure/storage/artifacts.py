@@ -5,16 +5,16 @@ import json
 import os
 import sqlite3
 from collections.abc import AsyncIterable, AsyncIterator, Iterator
-from contextlib import closing
+from contextlib import closing, contextmanager
 from hashlib import sha256
 from itertools import islice
 from pathlib import Path
-from tempfile import NamedTemporaryFile
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 from time import time_ns
 from typing import BinaryIO, Literal
 from uuid import uuid4
 
-from reproagent.domain.models import ArtifactRef
+from reproagent.domain.models import ArtifactRef, MessageAttachment, OracleFile
 from reproagent.domain.ports import ArtifactFileMissing, ArtifactIntegrityError, ArtifactNotFound
 
 from .database import connect, resolve_database_path
@@ -90,6 +90,55 @@ class LocalArtifactStore:
                 ).fetchone() is None
         except sqlite3.Error:
             return False
+
+    @contextmanager
+    def stage_inputs(self, inputs: tuple[OracleFile, ...]):
+        """Copy and validate bounded input files before opening a write transaction."""
+        self._temporary_dir.mkdir(parents=True, exist_ok=True)
+        self._artifact_dir.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=self._temporary_dir) as staging:
+            prepared, skipped = [], []
+            for item in inputs:
+                ref = item.artifact
+                target = Path(staging) / uuid4().hex
+                try:
+                    indexed, relative_path = self._lookup(ref.artifact_id)
+                    if indexed != ref:
+                        raise ArtifactIntegrityError("Input metadata changed")
+                    digest = sha256()
+                    with self._open(ref.artifact_id, relative_path) as src, target.open("xb") as dest:
+                        for chunk in _chunks(src):
+                            if dest.tell() + len(chunk) > ref.size_bytes:
+                                raise ArtifactIntegrityError("Input size changed")
+                            digest.update(chunk)
+                            dest.write(chunk)
+                        if dest.tell() != ref.size_bytes or digest.hexdigest() != ref.sha256:
+                            raise ArtifactIntegrityError("Input digest changed")
+                        dest.flush()
+                        os.fsync(dest.fileno())
+                except (ArtifactNotFound, ArtifactIntegrityError, PermissionError):
+                    skipped.append(item.path)
+                    continue
+                prepared.append((target, MessageAttachment(artifact_id=target.name, filename=item.path,
+                                                           sha256=ref.sha256, size_bytes=ref.size_bytes)))
+            try:
+                yield prepared, skipped
+            except BaseException:
+                # An interrupted commit may already have made the new references visible.
+                for target, item in prepared:
+                    if not target.exists() and self._index_is_absent(item.artifact_id):
+                        (self._artifact_dir / item.artifact_id).unlink(missing_ok=True)
+                raise
+
+    def install_inputs(self, db: sqlite3.Connection, prepared, now: int) -> tuple[MessageAttachment, ...]:
+        for source, item in prepared:
+            dest = self._artifact_dir / item.artifact_id
+            os.replace(source, dest)
+            db.execute("""
+                INSERT INTO artifacts(artifact_id,sha256,size_bytes,media_type,relative_path,created_at)
+                VALUES (?,?,?,'application/octet-stream',?,?)
+            """, (item.artifact_id, item.sha256, item.size_bytes, dest.relative_to(self._root).as_posix(), now))
+        return tuple(item for _, item in prepared)
 
     def availability(self, refs: dict[str, ArtifactRef]) -> dict[str, str | None]:
         """Check indexed metadata and file presence without reading large archives."""

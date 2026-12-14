@@ -79,6 +79,7 @@ flowchart LR
 ### 契约 A：前后端通信（Part 1 ↔ Part 2）
 - 载体：[API 契约](api.md) 与 FastAPI 自动导出的 `openapi.json`（Part 1 用 `openapi-typescript` 生成类型）。
 - 实时与分页约定：
+  - 历史操作以任务、运行和冻结引用定位。重跑校验当前授权、输入完整性及任务余额，按命令编号只创建一个新 Run。克隆复制可用用户输入并回读来源，新任务重新确认。两者均不改写历史运行，见 [重跑和克隆](api.md#重跑和克隆)。
   - 历史事件支持分页查询（`GET /api/tasks/{id}/events?cursor=...&limit=...`）；
   - 实时流（`GET /api/tasks/{id}/events/stream`）采用统一信封 `{event_id, seq, task_id, run_id?, type, timestamp, payload}`，支持 `Last-Event-ID` / `after_seq` 补拉与客户端按 `event_id` 幂等去重。
   - 历史分页和 SSE 共享首轮核心 `TaskEvent` 类型，按 `type` 区分 `payload`。目标、方案草案和报告更新事件携带引用，前端收到通知后通过 REST 读取详情。

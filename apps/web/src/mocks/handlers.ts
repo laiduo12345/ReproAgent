@@ -12,6 +12,9 @@ import {
   recordDecision,
   confirm,
   createTask,
+  cloneMock,
+  rerunMock,
+  versionFor,
   mockControls,
   controlMock,
   dashboardSummary,
@@ -115,6 +118,30 @@ export const handlers = [
       (!status || item.status === status) &&
       (!search || item.title.toLowerCase().includes(search) || item.id.toLowerCase().includes(search)),
     ));
+  }),
+  http.post(`${task}/clone`, async ({ params, request }) => {
+    const current = taskFor(String(params.id));
+    if (!current) return notFound();
+    const grant = policy();
+    if (request.headers.get("X-ReproAgent-Consent") !== grant.scope) {
+      return HttpResponse.json({ detail: { code: "outbound_consent_required", message: grant.notice, scope: grant.scope } },
+        { status: 403 });
+    }
+    const body = await request.json() as Schema["CloneCommand"];
+    if (body.expected_revision !== current.detail.revision) return error(409, "stale_revision", "请刷新任务。");
+    if (body.source_run_id && !versionFor(current, body.source_run_id)) return notFound();
+    return HttpResponse.json(cloneMock(current, body, { ...grant, at: new Date().toISOString(), used: 0 }), { status: 201 });
+  }),
+  http.post(`${task}/runs/:runId/rerun`, async ({ params, request }) => {
+    const current = taskFor(String(params.id));
+    const run = String(params.runId);
+    if (!current || !versionFor(current, run)) return notFound();
+    const body = await request.json() as Schema["RunReplay"];
+    if (current.detail.revision !== body.expected_revision) return error(409, "stale_revision", "请刷新任务。");
+    if (!["COMPLETED", "FAILED", "CANCELLED"].includes(current.detail.status) ||
+        current.detail.package_version?.content_hash !== body.package_version.content_hash)
+      return error(409, "invalid_transition", "无法重跑。");
+    return HttpResponse.json(rerunMock(current, run), { status: 201 });
   }),
   http.post(tasks, async ({ request }) => {
     const input = await readBody<Schema["TaskCreateRequest"]>(request);
@@ -248,7 +275,7 @@ export const handlers = [
   http.get(`${task}/budget`, ({ params, request }) => {
     const current = taskFor(String(params.id));
     const run_id = new URL(request.url).searchParams.get("run_id");
-    if (!current || (run_id && run_id !== current.detail.latest_run_id)) return notFound();
+    if (!current || (run_id && !versionFor(current, run_id))) return notFound();
     const limits = current.budget ?? defaultBudget();
     const empty = { search_rounds: 0, iterations: 0, execution_ms: 0, tokens: 0, cost_usd_micros: 0 };
     return HttpResponse.json({ task_id: current.detail.id, run_id, limits, used: empty, reserved: empty,
@@ -260,26 +287,31 @@ export const handlers = [
   http.get(`${task}/runs`, async ({ params }) => {
     const current = taskFor(String(params.id));
     if (!current) return notFound();
-    const run = await runFor(current);
-    if (!run) return HttpResponse.json([]);
-    const { candidates, source_evidence, verification, attempts, artifacts, ...summary } = run;
-    return HttpResponse.json([summary]);
+    const runs = await Promise.all([current, ...current.earlier ?? []].map(runFor));
+    return HttpResponse.json(runs.flatMap(run => {
+      if (!run) return [];
+      const { candidates, source_evidence, verification, attempts, artifacts, ...summary } = run;
+      return [summary];
+    }));
   }),
   http.get(`${task}/runs/:runId`, async ({ params }) => {
     const current = taskFor(String(params.id));
-    const run = current && await runFor(current);
+    const version = current && versionFor(current, String(params.runId));
+    const run = version && await runFor(version);
     return run && run.run_id === params.runId ? HttpResponse.json(run) : notFound();
   }),
   http.get(`${task}/runs/:runId/report`, async ({ params }) => {
     const current = taskFor(String(params.id));
-    const report = current && (await reportFor(current))?.response;
+    const version = current && versionFor(current, String(params.runId));
+    const report = version && (await reportFor(version))?.response;
     return report && report.run_id === params.runId ? HttpResponse.json(report) : notFound();
   }),
   http.get(`${task}/artifacts/:artifactId`, async ({ params }) => {
     const current = taskFor(String(params.id));
-    const bundle = current && await reportFor(current);
-    const report = bundle?.response;
     const id = String(params.artifactId);
+    const bundles = current ? await Promise.all([current, ...current.earlier ?? []].map(reportFor)) : [];
+    const bundle = bundles.find(b => b?.files.has(id) || b?.response.reproduction_package?.artifact_id === id);
+    const report = bundle?.response;
     const file = bundle?.files.get(id);
     if (file) return download(file, "application/octet-stream", id);
     if (report?.reproduction_package && report.reproduction_package.artifact_id === params.artifactId) {
@@ -289,7 +321,8 @@ export const handlers = [
   }),
   http.get(`${task}/runs/:runId/reproduction-package`, async ({ params }) => {
     const current = taskFor(String(params.id));
-    const report = current && (await reportFor(current))?.response;
+    const version = current && versionFor(current, String(params.runId));
+    const report = version && (await reportFor(version))?.response;
     return report && report.run_id === params.runId && report.reproduction_package
       ? download(zipBytes(), "application/zip", report.reproduction_package.artifact_id)
       : notFound();

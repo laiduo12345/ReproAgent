@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { RunActions } from "./RunActions";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowLeft, Archive, FlaskConical } from "lucide-react";
 import { Link, useOutletContext, useSearchParams } from "react-router-dom";
@@ -85,6 +86,7 @@ export function ReportWorkspace() {
           {selected && <p className="mt-2 text-ink-secondary">
             {runLabels[selected.status]} · 已选方案 {selected.selected_candidate_ids.join("、") || "未记录"}
           </p>}
+          {active && <RunActions key={task.id + ":" + active.run_id} task={task} run={active} />}
           {unavailable.length > 0 && <details className="mt-2 text-amber-200">
             <summary>{unavailable.length} 个工件暂不可用，已保留归档摘要</summary>
             {unavailable.map((file) => <p key={file.artifact_id} className="mt-1 font-mono">
