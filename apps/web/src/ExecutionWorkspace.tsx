@@ -1,14 +1,15 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { lazy, Suspense, useLayoutEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { FileDiff, FileText, PanelRight, RefreshCw, Terminal } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { Schema } from "./api/contracts";
 import { Button, EmptyState, ErrorNotice } from "./components";
-import { ExecutionTerminal } from "./ExecutionTerminal";
 import { ReportDownload, RunChanges } from "./RunChanges";
 import { ExecutionPipeline, RunDetailsPanel } from "./RunDetailsPanel";
 import { useExecutionRun, type ExecutionRun } from "./useExecutionRun";
 import { useWorkspace } from "./store";
+
+const TerminalLogViewer = lazy(() => import("./TerminalLogViewer"));
 
 type Task = Schema["TaskDetail"];
 
@@ -56,35 +57,6 @@ export function ExecutionWorkspace({ task }: { task: Task }) {
           </div>
         </EmptyState>
       </div>
-    </div>
-  );
-}
-
-function Connection({ run }: { run: ExecutionRun }) {
-  const { stream } = run;
-  const { stopped, connection } = stream;
-  const connected = !stopped && connection === "已连接";
-  const label = stopped
-    ? "运行已结束 · 历史日志"
-    : run.terminal
-      ? "运行结束 · 正在补齐日志"
-      : "事件流：" + connection;
-  return (
-    <div className="flex items-center gap-2 text-xs text-ink-secondary">
-      <span role="status" className="flex items-center gap-1.5">
-        <span
-          className={
-            "size-1.5 rounded-full " +
-            (connected ? "bg-emerald-400" : stopped ? "bg-ink-muted" : "bg-amber-400")
-          }
-        />
-        {label}
-      </span>
-      {!stopped && !connected && connection !== "读取历史" && connection !== "连接中" && (
-        <button className="text-indigo-300 hover:underline" onClick={stream.reconnect}>
-          重新连接日志流
-        </button>
-      )}
     </div>
   );
 }
@@ -220,7 +192,6 @@ function RunWorkspace({ task, runId }: { task: Task; runId: string }) {
               )}
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              <Connection run={run} />
               {report.data && (
                 <Link
                   className="flex items-center gap-1 text-xs text-indigo-300 hover:underline"
@@ -243,12 +214,14 @@ function RunWorkspace({ task, runId }: { task: Task; runId: string }) {
           <RunNotices taskId={task.id} run={run} />
           <div className="flex min-h-0 flex-1">
             <div hidden={!showLog} className="min-w-0 flex-1">
-              <ExecutionTerminal
-                events={stream.events}
-                loading={stream.loading}
-                failed={!!stream.error}
-                visible={showLog && !fullDetails}
-              />
+              <Suspense fallback={<p className="p-3 text-xs text-ink-secondary">正在加载终端…</p>}>
+                <TerminalLogViewer
+                  events={stream.events}
+                  loading={stream.loading}
+                  failed={!!stream.error}
+                  visible={showLog && !fullDetails}
+                />
+              </Suspense>
             </div>
             {run.showReview && report.data && (
               <section

@@ -1,7 +1,8 @@
 // @vitest-environment node
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { setupServer } from "msw/node";
-import { mergeEvents, type Schema, type TaskEvent } from "../api/contracts";
+import type { Schema, TaskEvent } from "../api/contracts";
+import { TaskEventBuffer } from "../task-events";
 import type { DemoAction } from "../api/demo";
 import { handlers } from "./handlers";
 
@@ -148,7 +149,9 @@ describe("M0 OpenAPI mock contract", () => {
     expect(events.map(({ type }) => type)).toEqual(["execution.stage_changed", "log", "log"]);
     const remaining = await get<Schema["EventPage"]>(`${path}?cursor=${second.items.at(-1)?.event_id}`);
     expect(remaining.items).toEqual(events);
-    expect(mergeEvents([...second.items, ...first.items, ...remaining.items], events).map(({ seq }) => seq))
+    const buffer = new TaskEventBuffer();
+    for (const item of [...second.items, ...first.items, ...remaining.items, ...events]) buffer.add(item);
+    expect(buffer.flush().map(({ seq }) => seq))
       .toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
     const resumed = await readFrames(await fetch(`${base}${path}/stream?after_seq=9`, {
       headers: { "Last-Event-ID": events[0].event_id },

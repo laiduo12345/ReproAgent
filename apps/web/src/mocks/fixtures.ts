@@ -219,10 +219,14 @@ export async function advanceDemo(task: MockTask, action: DemoAction) {
     case "prepare_plan":
       if (status !== "RESEARCHING") return;
       appendEvent(task, { type: "research.progress", payload: {
+        job_id: `${id}-research`, stage: "research", kind: "tool",
+        summary: "研究工具调用已记录。", tool: "search_public", outcome: "completed",
+      } });
+      appendEvent(task, { type: "research.progress", payload: {
         job_id: `${id}-research`, stage: "research", kind: "source", summary: "已记录一条公开来源。",
       } });
-      transition(task, "WAITING_USER", "confirm_package");
       appendEvent(task, { type: "plan.updated", payload: { version: sampleVersion(id, "plan") } });
+      transition(task, "WAITING_USER", "confirm_package");
       break;
     case "pause":
       if (status !== "EXECUTING") return;

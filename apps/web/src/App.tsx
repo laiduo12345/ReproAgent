@@ -1,3 +1,5 @@
+import { TaskEventProvider } from "./TaskEventProvider";
+import { EventConnectionStatus } from "./EventConnectionStatus";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   useMutation,
@@ -152,6 +154,7 @@ function SidebarContent({
       void client.invalidateQueries({ queryKey: ["dashboard"] });
       client.removeQueries({ queryKey: ["task", deletedId] });
       client.removeQueries({ queryKey: ["messages", deletedId] });
+      client.removeQueries({ queryKey: ["taskReplay", deletedId] });
       client.removeQueries({ queryKey: ["goal", deletedId] });
       if (location.pathname.startsWith(`/tasks/${encodeURIComponent(deletedId)}`)) {
         navigate("/", { replace: true });
@@ -513,7 +516,6 @@ function useTaskUpdate(id: string) {
       void client.invalidateQueries({ queryKey: ["dashboard"] });
       void client.invalidateQueries({ queryKey: ["messages", id] });
       void client.invalidateQueries({ queryKey: ["progress", id] });
-      void client.invalidateQueries({ queryKey: ["events", id] });
       const destination = taskPath(updated);
       if (destination !== location.pathname) navigate(destination);
     },
@@ -616,7 +618,8 @@ function TaskLayout() {
       (task.waiting_reason === "confirm_package" || task.waiting_reason === "confirm_goal")) &&
     !(isChatRoute && task.waiting_reason === "confirm_goal");
 
-  return (
+  const showEvents = isChatRoute || isResearchRoute || (isExecutionRoute && !!task.latest_run_id);
+  const layout = (
     <div className="@container/task group/task flex min-h-0 flex-1 flex-col overflow-hidden">
       {/* Compact Unified Single-Bar Task Header with 4-Stage Segmented Control */}
       <header className="shrink-0 border-b border-[#1A202D] bg-[#0B0E15]/95 px-3 py-2 backdrop-blur sm:px-4">
@@ -682,6 +685,7 @@ function TaskLayout() {
 
           {/* Stage actions */}
           <div className="flex shrink-0 items-center gap-2">
+            {showEvents && <EventConnectionStatus task={task} execution={isExecutionRoute} />}
             {(isChatRoute || isResearchRoute) && isMock && (
               <DemoFlowAdvanceButton key={`demo:${id}`} task={task} />
             )}
@@ -767,6 +771,7 @@ function TaskLayout() {
       )}
     </div>
   );
+  return showEvents ? <TaskEventProvider key={id} task={task}>{layout}</TaskEventProvider> : layout;
 }
 
 function Chat() {

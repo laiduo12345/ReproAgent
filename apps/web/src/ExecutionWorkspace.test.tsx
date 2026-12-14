@@ -113,15 +113,20 @@ beforeAll(() => {
     "ResizeObserver",
     class {
       constructor(private notify: ResizeObserverCallback) {}
-      observe() {
+      observe(element: Element) {
+        if (element.hasAttribute("data-index")) return;
         this.notify(
           [{ contentRect: { width } } as ResizeObserverEntry],
           this as unknown as ResizeObserver,
         );
       }
+      unobserve() {}
       disconnect() {}
     },
   );
+  // jsdom does not lay out the scroll viewport or measure virtual rows.
+  vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(2880);
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(24);
   vi.stubGlobal("crypto", webcrypto);
 });
 beforeEach(() => {
@@ -154,6 +159,7 @@ afterEach(() => {
 });
 afterAll(() => {
   server.close();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 function mount(page = "execution") {
@@ -221,20 +227,20 @@ it("updates progress from stage events and closes on terminal status without inv
   act(() =>
     stream.emit({
       ...stage,
-      event_id: "e4",
-      seq: 4,
+      event_id: "e6",
+      seq: 6,
       payload: { stage: "baseline_reproduction", status: "FAILED" } satisfies Schema["ExecutionStagePayload"],
     }),
   );
   await screen.findByText("运行结束 · 正在补齐日志");
   expect(stream.close).not.toHaveBeenCalled();
   act(() => {
-    stream.emit(log(5, "final log after state response"));
+    stream.emit(log(7, "final log after state response"));
     stream.emit({
-      event_id: "e6",
+      event_id: "e8",
       task_id: "task-19",
       run_id: "run-19",
-      seq: 6,
+      seq: 8,
       timestamp: time,
       type: "task.status_changed",
       payload: { status: "FAILED", revision: 5 },
@@ -252,10 +258,10 @@ it("discovers patch refs from report.ready and renders verified multi-file artif
   const stream = await connected();
   act(() =>
     stream.emit({
-      event_id: "e4",
+      event_id: "e6",
       task_id: "task-19",
       run_id: "run-19",
-      seq: 4,
+      seq: 6,
       timestamp: time,
       type: "report.ready",
       payload: { report: refs.report },
@@ -536,4 +542,54 @@ it("keeps header-like patch content inside a hunk and resets both line numbers",
   expect(screen.getByText("-2")).toBeTruthy();
   expect(screen.getByText("old").closest("tr")?.cells[0].textContent).toBe("9");
   expect(screen.getByText("new").closest("tr")?.cells[1].textContent).toBe("11");
+});
+it("bounds the mounted rows after expanding over 10,000 logs and searches unmounted rows", async () => {
+  const user = userEvent.setup();
+  mount();
+  const stream = await connected();
+  act(() => {
+    for (let i = 10; i <= 10_110; i++) stream.emit(log(i, "batch output id=" + i));
+  });
+  await user.click(await screen.findByRole("button", { name: "展开全部" }));
+  await screen.findByText("10104 / 10104 条日志");
+  const viewport = screen.getByLabelText("终端日志");
+  // The test viewport holds 120 rows, with a small overscan on each side.
+  expect(viewport.querySelectorAll("[data-index]").length).toBeLessThan(140);
+  expect(viewport.querySelectorAll("[data-index]").length).toBeGreaterThan(0);
+  expect(viewport.textContent).not.toContain("id=6791");
+  await user.type(screen.getByLabelText("筛选日志"), "id=6791");
+  await screen.findByText("batch output id=6791");
+  await user.click(screen.getByRole("button", { name: "复制" }));
+  expect(await navigator.clipboard.readText()).toBe("[6791] " + time + " batch output id=6791");
+});
+it("recovers a failed history request and a closed stream on network restoration", async () => {
+  let offline = true;
+  server.use(http.get("*/api/tasks/task-19/events", () =>
+    offline
+      ? new HttpResponse(null, { status: 503 })
+      : HttpResponse.json({ items: [log(17, "earlier"), log(28, "at disconnect"), log(34, "back online")], next_cursor: null }),
+  ));
+  mount();
+  const source = await connected();
+  act(() => {
+    source.emit(log(28, "at disconnect"));
+    source.readyState = Stream.CLOSED;
+    source.onerror?.();
+  });
+  await screen.findByText("事件流：连接已关闭");
+  offline = false;
+  act(() => { window.dispatchEvent(new Event("online")); });
+  await waitFor(() => expect(Stream.instances).toHaveLength(2));
+  expect(Stream.instances[1].url).toContain("after_seq=28");
+  act(() => {
+    Stream.instances[1].onopen?.();
+    Stream.instances[1].emit(log(34, "back online"));
+    Stream.instances[1].emit(log(39, "next live"));
+  });
+  await screen.findByText("next live");
+  const rows = screen.getByLabelText("终端日志").querySelectorAll("[data-index]");
+  expect([...rows].map((row) => row.lastElementChild?.textContent)).toEqual([
+    "earlier", "at disconnect", "back online", "next live",
+  ]);
+  expect(screen.queryByText("历史未完整载入，重试")).toBeNull();
 });
