@@ -47,7 +47,6 @@ export function taskDestinations() {
   return { research, execution, scope: scopes.get(key)! };
 }
 
-const root = "*/api/mock/settings";
 const modelPath = "*/api/settings/models/:role";
 const conflict = () => HttpResponse.json({ detail: { message: "设置已更新，请重新读取后再提交。" } }, { status: 409 });
 const invalid = () => HttpResponse.json({ detail: { message: "配置无效，请核对参数。" } }, { status: 422 });
@@ -106,8 +105,8 @@ export const settingsHandlers = [
   http.get(modelPath, ({ params }) => isRole(params.role) ? HttpResponse.json(models[params.role]) : invalid()),
   http.put(modelPath, ({ params, request }) => updateModel(params.role, request, false)),
   http.post(modelPath + "/test", ({ params, request }) => updateModel(params.role, request, true)),
-  http.get(root + "/defaults", () => HttpResponse.json(defaults)),
-  http.put(root + "/defaults", async ({ request }) => {
+  http.get("*/api/settings/defaults", () => HttpResponse.json(defaults)),
+  http.put("*/api/settings/defaults", async ({ request }) => {
     const input = await request.json() as { expected_revision: number; budget: Defaults["budget"] };
     if (input.expected_revision !== defaults.revision) return conflict();
     const b = input.budget;

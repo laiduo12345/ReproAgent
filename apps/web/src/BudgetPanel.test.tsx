@@ -7,9 +7,6 @@ import { settings } from "./api/model-settings";
 import { mountResource, useMockServer } from "./mocks/resource-test";
 import { BudgetPanel } from "./BudgetPanel";
 
-vi.mock("./api/client", async (original) => ({
-  ...await original<typeof import("./api/client")>(), isMock: true,
-}));
 useMockServer();
 
 function change(label: string, value: string) {

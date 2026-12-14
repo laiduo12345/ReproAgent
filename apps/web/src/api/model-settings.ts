@@ -1,6 +1,5 @@
 import { fetchOk, withConsent, type AskConsent } from "./client";
 import type { Schema } from "./contracts";
-import { mockResource } from "./resources";
 
 export type Role = "research" | "execution";
 export type ModelSettings = Schema["ModelSettings"];
@@ -9,7 +8,7 @@ export type ModelUpdate = Schema["ModelUpdate"];
 export type ProbeResult = Schema["ModelDiagnostic"]["result"];
 // Diagnostics simulated by the offline examples.
 export type Diagnostic = "connected" | "auth_failed" | "login_expired" | "unreachable" | "model_not_found";
-export type Defaults = { revision: number; budget: Schema["BudgetLimits"] };
+export type Defaults = Schema["BudgetDefaults"];
 
 export function normalizeEndpoint(value: string) {
   try {
@@ -44,7 +43,8 @@ export const settings = {
     withConsent((scope) => modelRequest<Schema["ModelDiagnostic"]>(role + "/test", {
       ...json(body, scope), method: "POST", signal,
     }), ask, "已取消连接测试，未发送探测请求。"),
-  defaults: (signal?: AbortSignal) => mockResource<Defaults>("settings/defaults", { signal }),
-  saveDefaults: (expected_revision: number, budget: Schema["BudgetLimits"]) =>
-    mockResource<Defaults>("settings/defaults", json({ expected_revision, budget })),
+  defaults: async (signal?: AbortSignal): Promise<Defaults> =>
+    (await fetchOk("/api/settings/defaults", { signal })).json(),
+  saveDefaults: async (expected_revision: number, budget: Schema["BudgetLimits"]): Promise<Defaults> =>
+    (await fetchOk("/api/settings/defaults", json({ expected_revision, budget } satisfies Schema["BudgetDefaultsUpdate"]))).json(),
 };

@@ -177,6 +177,7 @@ class ApiErrorDetail(BaseModel):
         "outbound_consent_required", "outbound_denied", "sandbox_conflict",
         "not_found", "stale_confirmation", "confirmation_conflict", "invalid_cursor",
         "attachment_too_large", "invalid_workspace_input", "unsupported_url", "import_failed", "adapter_unavailable",
+        "budget_revision_conflict",
     ]
     message: NonEmptyStr
     scope: str | None = None

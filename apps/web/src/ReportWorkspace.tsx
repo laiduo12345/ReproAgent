@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowLeft, Archive, FlaskConical } from "lucide-react";
-import { Link, useOutletContext } from "react-router-dom";
+import { Link, useOutletContext, useSearchParams } from "react-router-dom";
 import { api, ApiRequestError } from "./api/client";
 import type { Schema } from "./api/contracts";
 import { reportFileQuery, reportQuery } from "./api/execution-artifacts";
@@ -24,12 +24,36 @@ const heroColors = {
 
 export function ReportWorkspace() {
   const task = useOutletContext<Task>();
-  const runId = task.latest_run_id;
+  const [params, setParams] = useSearchParams();
+  const selection = params.get("run");
+  const runId = selection || task.latest_run_id;
+  const history = useQuery({
+    queryKey: ["runs", task.id, task.latest_run_id, task.status],
+    queryFn: ({ signal }) => api.runs(task.id, signal),
+    retry: false,
+  });
+  const runs = history.data ?? [];
+  const active = runs.find((item) => item.run_id === runId);
+  const archived = useQuery({
+    queryKey: ["run", task.id, runId, active?.updated_at],
+    queryFn: async ({ signal }) => {
+      const item = await api.run(task.id, runId!, signal);
+      if (item.task_id !== task.id || item.run_id !== runId) throw new Error("运行与当前任务不匹配。");
+      return item;
+    },
+    enabled: !!selection || !!active?.report,
+    retry: false,
+  });
+  const selected = archived.data;
+  const executing = selection
+    ? !!selected && ["RUNNING", "QUEUED", "PROVISIONING"].includes(selected.status)
+    : task.status === "EXECUTING";
+  const unavailable = selected?.artifacts.filter((item) => !item.available) ?? [];
   const summary = useQuery({
     ...reportQuery(task.id, runId ?? ""),
     // TaskLayout refreshes an active run. The execution page can already have
     // fetched this report from report.ready before the terminal event arrives.
-    enabled: !!runId && task.status !== "EXECUTING",
+    enabled: !!runId && !executing && (!selection || !!selected),
   });
   const unpublished = summary.error instanceof ApiRequestError && summary.error.status === 404;
   return (
@@ -38,35 +62,83 @@ export function ReportWorkspace() {
         to={"/tasks/" + encodeURIComponent(task.id) + "/execution"}>
         <ArrowLeft className="size-3.5" />返回执行记录
       </Link>
-      {!runId ? <EmptyState title="任务尚无运行记录">完成实验后可在此查看报告。</EmptyState>
-        : task.status === "EXECUTING" && !summary.data ? (
+      {(runs.length > 0 || selection) && (
+        <div className="rounded-xl border border-border bg-surface p-3 text-xs">
+          <label className="flex items-center gap-3">
+            <span className="shrink-0 text-ink-secondary">运行记录</span>
+            <select className="min-w-0 flex-1 rounded-lg border border-border-strong bg-canvas p-2"
+              value={selection ?? ""} onChange={(event) => {
+                const next = new URLSearchParams(params);
+                if (event.target.value) next.set("run", event.target.value);
+                else next.delete("run");
+                setParams(next);
+              }}>
+              <option value="">跟随最新运行 · {task.latest_run_id}</option>
+              {selection && !active && <option value={selection}>{selection}</option>}
+              {runs.map((item) =>
+                <option key={item.run_id} value={item.run_id}>
+                  {new Date(item.created_at).toLocaleString()} · {item.package_version ? "资料包 v" + item.package_version.version + " · " : ""}
+                  {item.verdict ? verdictLabels[item.verdict] : runLabels[item.status]} · {item.run_id}
+                </option>)}
+            </select>
+          </label>
+          {selected && <p className="mt-2 text-ink-secondary">
+            {runLabels[selected.status]} · 已选方案 {selected.selected_candidate_ids.join("、") || "未记录"}
+          </p>}
+          {unavailable.length > 0 && <details className="mt-2 text-amber-200">
+            <summary>{unavailable.length} 个工件暂不可用，已保留归档摘要</summary>
+            {unavailable.map((file) => <p key={file.artifact_id} className="mt-1 font-mono">
+              {file.artifact_id} · {file.unavailable_reason === "missing" ? "文件缺失" :
+                file.unavailable_reason === "mismatch" ? "元数据不一致" : "不可读取"} · SHA-256 {file.sha256}
+            </p>)}
+          </details>}
+        </div>
+      )}
+      {!selection && archived.isError && <ErrorNotice message="归档证据暂不可用，仍可查看本次报告。" retry={() => void archived.refetch()} />}
+      {history.isError && <ErrorNotice message="运行列表暂不可用。" retry={() => void history.refetch()} />}
+      {selection && archived.isError ? <ErrorNotice message="无法读取所选运行，请核对任务与运行编号。" retry={() => void archived.refetch()} />
+        : (selection || active?.report) && archived.isLoading ? <Skeleton />
+        : !runId ? <EmptyState title="任务尚无运行记录">完成实验后可在此查看报告。</EmptyState>
+        : executing && !summary.data ? (
           <EmptyState title="实验进行中">报告发布后将自动显示，可返回执行记录查看实时日志。</EmptyState>
         )
         : summary.isPending ? <Skeleton />
         : summary.isError ? (
           <ErrorNotice message={unpublished ? "报告尚未发布或暂不可用。" : summary.error.message}
             retry={() => void summary.refetch()} />
-        ) : <RunReport key={runId + ":" + summary.data.report.sha256} task={task} report={summary.data} />}
+        ) : <RunReport key={runId + ":" + summary.data.report.sha256} task={task} archive={selected} report={summary.data} />}
     </div>
   );
 }
 
-function RunReport({ task, report }: { task: Task; report: Report }) {
+const runLabels: Record<Schema["RunStatus"], string> = {
+  QUEUED: "排队中", PROVISIONING: "准备环境", RUNNING: "运行中", FINISHED: "已完成", FAILED: "失败", CANCELLED: "已取消",
+};
+
+function RunReport({ task, report, archive }: { task: Task; report: Report; archive?: Schema["RunDetail"] }) {
+  const frozen = archive ? archive.package_version : task.package_version;
   const id = task.id;
   const primary = report.verification;
   const details = useQuery({
     ...reportFileQuery(id, report.run_id, report.report),
-    select: (file) => reportDetails(file, primary, task.package_version),
+    select: (file) => reportDetails(file, primary, frozen),
   });
   const data = details.isSuccess ? details.data : undefined;
-  const rows = data?.rows ?? [];
+  const rows = data?.rows ?? (details.isError && archive?.report?.unavailable_reason === "missing"
+    ? archive.attempts.flatMap(({ attempt, verification }) =>
+        verification && attempt.run_id === report.run_id && verification.attempt_id === attempt.attempt_id &&
+        verification.baseline_id === attempt.baseline_id
+          ? [{ attemptId: attempt.attempt_id, candidateId: attempt.candidate_id, result: verification,
+            artifact: attempt.patch ?? null, logs: attempt.artifacts, error: undefined }]
+          : [])
+    : []);
   const draft = useQuery({
     queryKey: ["plan", id],
     queryFn: () => api.plan(id),
-    enabled: rows.length > 0,
+    enabled: !archive && rows.length > 0,
     retry: false,
   });
-  const plan = draft.isSuccess ? matchingPlan(task, draft.data) : undefined;
+  const plan = archive ?? (draft.isSuccess ? matchingPlan(task, draft.data) : undefined);
   const [selection, setSelection] = useState(primary.attempt_id);
   const main = rows.find((a) => a.attemptId === primary.attempt_id);
   const current = rows.find((a) => a.attemptId === selection) ?? main;
@@ -90,7 +162,7 @@ function RunReport({ task, report }: { task: Task; report: Report }) {
           <h2 className="mr-1 text-base font-semibold text-ink">验证报告</h2>
           <StatusBadge status={primary.verdict} size="md" />
           {data?.stub && <span className="text-amber-200">离线模拟</span>}
-          {task.package_version && <VersionTag version={task.package_version.version} prefix="资料包 v" frozen />}
+          {frozen && <VersionTag version={frozen.version} prefix="资料包 v" frozen />}
         </div>
         <p className="text-sm leading-relaxed">
           {data?.stub ? "本次离线运行未执行真实验证，无法确认修复效果。" : verdictDescriptions[primary.verdict]}
@@ -132,7 +204,7 @@ function RunReport({ task, report }: { task: Task; report: Report }) {
               <h3 className="text-sm font-medium">{candidate?.title ?? current.candidateId}</h3>
               {rows.length > 1 && <p className="mt-1 text-xs text-ink-muted">尝试 {current.attemptId}</p>}
               <div className="mt-3 space-y-2 text-xs leading-relaxed text-ink-secondary">
-                {draft.isPending ? "正在核对来源…" : !candidate ? (
+                {!archive && draft.isPending ? "正在核对来源…" : !candidate ? (
                   <p>无法确认本次运行的方案来源。</p>
                 ) : (
                   <>
@@ -145,7 +217,7 @@ function RunReport({ task, report }: { task: Task; report: Report }) {
                     {!candidate.derivation && !candidate.evidence_ids.length && "未提供来源说明。"}
                   </>
                 )}
-                {draft.isError && <ErrorNotice message={draft.error.message} retry={() => void draft.refetch()} />}
+                {!archive && draft.isError && <ErrorNotice message={draft.error.message} retry={() => void draft.refetch()} />}
               </div>
             </Panel>
           )}

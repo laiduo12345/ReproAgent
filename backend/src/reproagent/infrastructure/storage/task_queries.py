@@ -88,6 +88,32 @@ class TaskQueries:
             raise NotFound("The task does not exist.")
         return ResearchOutcome.model_validate_json(row[0]) if row[0] is not None else None
 
+    def runs(self, task_id: str, run_id: str | None = None) -> list[dict]:
+        """Bind versions to this run, independently of the task's current draft."""
+        with closing(connect(self.path)) as db:
+            db.execute("BEGIN")
+            if not db.execute("SELECT 1 FROM tasks WHERE task_id = ?", (task_id,)).fetchone():
+                raise NotFound("The task does not exist.")
+            rows = db.execute("""
+                SELECT r.run_id, r.kind, r.status, r.created_at, r.updated_at, r.verification_verdict,
+                       p.package_id, p.version, p.content_hash, p.goal_id, p.goal_version, p.goal_content_hash,
+                       json_extract(p.snapshot_json, '$.selected_candidate_ids'),
+                       (SELECT c.confirmation_id FROM confirmations c WHERE c.task_id = r.task_id
+                          AND c.package_id = p.package_id AND c.target_version = p.version
+                          AND 'run-' || c.confirmation_id = r.run_id),
+                       CASE WHEN r.status = 'FINISHED' THEN json_extract(r.result_json, '$.report') END,
+                       CASE WHEN r.status = 'FINISHED' THEN json_extract(r.result_json, '$.reproduction_package') END,
+                       CASE WHEN :run IS NOT NULL THEN p.snapshot_json END,
+                       CASE WHEN :run IS NOT NULL AND r.status = 'FINISHED' THEN r.result_json END
+                  FROM runs r LEFT JOIN package_versions p
+                    ON p.task_id = r.task_id AND p.package_id = r.package_id AND p.version = r.package_version
+                 WHERE r.task_id = :task AND (:run IS NULL OR r.run_id = :run)
+                 ORDER BY r.created_at DESC, r.rowid DESC
+            """, {"task": task_id, "run": run_id}).fetchall()
+        if run_id is not None and not rows:
+            raise NotFound("The run does not belong to this task.")
+        return [_run(task_id, row) for row in rows]
+
     def report(self, task_id: str, run_id: str) -> dict:
         with closing(connect(self.path)) as db:
             row = db.execute("""
@@ -175,6 +201,22 @@ _OVERVIEWS = """
         ON (p.task_id, p.package_id, p.version) = (t.task_id, t.package_id, t.package_version)
       LEFT JOIN review_drafts d ON d.task_id = t.task_id AND d.kind = 'goal'
 """
+
+
+def _run(task_id: str, row: tuple) -> dict:
+    (run_id, kind, status, created, updated, verdict, package_id, version, digest, goal_id, goal_version,
+     goal_hash, selected, confirmation, report, archive, snapshot, result) = row
+    return {
+        "task_id": task_id, "run_id": run_id, "kind": kind, "status": status,
+        "created_at": created, "updated_at": updated, "verdict": verdict, "confirmation_id": confirmation,
+        "package_version": dict(object_id=package_id, version=version, content_hash=digest) if package_id else None,
+        "goal_version": dict(object_id=goal_id, version=goal_version, content_hash=goal_hash) if goal_id else None,
+        "selected_candidate_ids": json.loads(selected) if selected else [],
+        "report": json.loads(report) if report else None,
+        "reproduction_package": json.loads(archive) if archive else None,
+        "snapshot": json.loads(snapshot) if snapshot else {},
+        "result": json.loads(result) if result else {},
+    }
 
 
 def _overview(row: tuple) -> TaskOverview:

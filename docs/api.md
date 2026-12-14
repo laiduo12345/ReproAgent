@@ -101,6 +101,16 @@ URL 导入接受公开的 GitHub Issue（含 `#issuecomment-...`）和 Stack Ove
 
 下载响应通过 `Content-Disposition` 提供文件名。使用 API 返回的资源编号下载。单工件必须属于请求中的任务，复现包必须属于请求中的任务及运行。Worker 发布报告后可通过 `report.ready` 中的运行编号读取报告，再发现工件与复现包。报告 JSON 的 `attempts[].patch`、`attempts[].artifacts` 和各候选的验证证据都能按引用下载，包括未成为主裁决的候选。报告未发布、工件不属于当前任务或工件已缺失时返回 404。
 
+### 运行历史与归档证据
+
+`GET /api/tasks/{id}/runs` 按创建时间倒序返回 Run 摘要，同一毫秒按写入顺序倒序。无运行返回 `[]`，任务不存在返回 404。摘要提供 run_id、kind、status、created_at、updated_at、verdict、原始确认编号、冻结目标与资料包版本、所选候选 ID，以及报告与复现包引用。历史数据没有版本或确认来源时对应字段为 null。正在执行的 Run 不提前公开结果。
+
+`GET /api/tasks/{id}/runs/{run_id}` 在摘要基础上提供冻结候选、引用来源、主验证结果、按尝试列出的补丁、日志和验证断言。每条 attempts 记录包含 attempt 与 verification，按 baseline_id 和 attempt_id 配对。顶层 artifacts 按工件 ID 汇总去重，包含报告和 ZIP。示例片段为 `{"run_id":"run-01","status":"FINISHED","selected_candidate_ids":["fix-a"],"verdict":"INCONCLUSIVE"}`。跨任务或不存在的 Run 返回 404，例如 `{"detail":{"code":"not_found","message":"The run does not belong to this task."}}`。
+
+工件保留 artifact_id、sha256、size_bytes。available 为 false 时，unavailable_reason 可能为 missing、unreadable 或 mismatch。可用性只检查索引、文件能否打开和大小，不在列表请求中重算整个文件的摘要。归档摘要仍可读取。下载沿用原报告、工件和复现包路径。
+
+报告页的 `?run=<run_id>` 固定本页读取的运行。移除参数即跟随最新运行。选择历史记录不会修改任务、授权、作业、事件或 `/progress` 的最新运行语义。
+
 ### 历史分页和 SSE
 
 历史查询的 `limit` 为 1 到 100，默认 50。首页可省略 `cursor`，按 `seq` 升序返回。后续请求原样传回 `next_cursor`，该字段为 `null` 时已到末页。`cursor` 是任务内的不透明字符串。
@@ -128,6 +138,18 @@ data: {"event_id":"evt-101","seq":101,"task_id":"task-1","type":"plan.updated","
 ```
 
 SSE 的 `id` 等于 `event_id`，客户端可通过标准 `message` 事件接收 JSON。自动重连时优先采用 `Last-Event-ID`，也可用 `after_seq` 请求同一任务内 `seq` 严格大于给定值的事件。游标无法在该任务下解析时返回 HTTP 400 和 `invalid_cursor`。无游标时从该任务最早的事件开始。服务端空闲约 15 秒发送 SSE 注释心跳。历史分页与 SSE 可覆盖同一事件，客户端合并后按 `seq` 排序，按 `event_id` 去重。`seq` 在单个任务内可能跳号。
+
+## 新任务默认配额
+
+`GET /api/settings/defaults` 返回 `revision`（初始为 1）和完整的 `budget`。用当前修订号提交 `PUT /api/settings/defaults`，成功返回 200 和递增后的版本。例如
+
+```json
+{"expected_revision":1,"budget":{"max_search_rounds":3,"max_iterations":2,"max_execution_ms":120000,"sandbox_ttl_ms":300000,"max_tokens":20000,"max_cost_usd_micros":null}}
+```
+
+执行时限和 TTL 为正整数毫秒，搜索轮次、迭代和 Token 上限允许为零。费用用非负整数微美元，`null` 表示未设置，0 表示没有额度。超出 Web 安全整数范围或非法值返回 422。并发写入旧版本返回 `409 budget_revision_conflict`，请重新读取后再编辑。
+
+创建任务时保存当时的默认值，包括空白任务。后续自动澄清或手工首次建卡均沿用该值，升级前没有快照的空任务保留原默认值。修改默认配额不改变既有任务、冻结版本、外发次数或已发生的消耗。
 
 ## 本地沙箱
 

@@ -21,10 +21,12 @@ from reproagent.infrastructure.storage import LocalArtifactStore
 from reproagent.infrastructure.storage.database import migrate, resolve_database_path
 from reproagent.infrastructure.storage.quota import configure_capacity
 
+from .budget_defaults import router as budget_router
 from .sandboxes import router as sandbox_router
 from .model_settings import ProbeTokens, router as model_router
 from .services import ApiServices
 from .tasks import router as task_router
+from .runs import router as run_router
 
 
 class HealthResponse(BaseModel):
@@ -107,7 +109,9 @@ def create_app(
     application.add_exception_handler(WorkspaceInputError, invalid_workspace)
     application.add_exception_handler(RunnerError, adapter_failed)
     application.get("/api/health")(health)
+    application.include_router(budget_router)
     application.include_router(task_router)
+    application.include_router(run_router)
     application.include_router(sandbox_router)
     application.include_router(model_router)
 

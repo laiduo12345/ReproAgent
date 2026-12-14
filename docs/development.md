@@ -54,6 +54,10 @@ TanStack Query 管理请求和缓存，Zustand 保存任务列表的搜索和筛
 
 在 `apps/web/` 执行 `npm test -- src/GoalConversation.test.tsx src/SandboxPanel.test.tsx src/ModelPanel.test.tsx src/BudgetPanel.test.tsx src/SettingsWorkspace.test.tsx src/mocks/handlers.test.ts` 可回归相关交互和模拟接口。
 
+### 默认配额联调
+
+在普通模式 `/settings` 中编辑[新任务默认配额](api.md#新任务默认配额)。建空任务 A，保存新配置并重启 API，创建 B 后再给两份任务首次建卡。核对 A 保持原值，B 使用新值。在两个页面用同一修订号保存，后提交的页面应提示重新读取。费用留空与输入零应分别回读为未设上限和零。
+
 ### 本地沙箱联调
 
 普通模式和 MSW 共用[沙箱接口](api.md#本地沙箱)。在 Linux 或 WSL 2 启动共用 SQLite 的 API、Worker 和独立 Supervisor。首次启动应用迁移 7，请同步更新三个进程。打开 `/settings`，在专用测试任务上分别核对默认销毁、停止保留再释放和到期回收。核对待办期间的操作锁定、停止后固定的运行时长，以及 `sandbox_cleanups` 与实际容器状态。作业租约有效时，Dashboard 可能仍为后续容器预留名额。
@@ -341,6 +345,10 @@ python3 "$replay_dir/replay.py"
 ```
 
 在 WSL 2、Docker Engine 29.1.3 下，两轮均复现了两种原始故障。NumPy 回退补丁、OpenCV 升级补丁和 GBK 修复补丁的 SHA-256 前八位分别为 `5eee69e7`、`5d4f9383` 和 `8b40539c`，两轮一致。四份 ZIP 重演的主裁决均为 `VERIFIED_CONDITIONAL`。
+
+### 运行历史联调
+
+在报告页选择一次历史运行并刷新，核对 URL、冻结版本、验证结果和复现包均属于同一 Run。选择“跟随最新运行”切回实时状态。新运行仍在执行时应能读取既有报告。离线 MSW 默认只生成一次运行，多次运行、同毫秒顺序、跨任务拒绝和文件丢失由 test_run_history.py、test_attempt_artifacts.py 和 ReportWorkspace.test.tsx 的固定样例覆盖。
 
 ### NumPy 与 OpenCV 双候选报告页联测
 
