@@ -13,6 +13,7 @@ from fastapi.responses import StreamingResponse
 
 from reproagent.application.orchestrator import ReviewContext
 from reproagent.application.workspace_inputs import upload_capacity
+from reproagent.application.task_control import controls
 from reproagent.domain.enums import TaskStatus
 from reproagent.domain.models import GoalCardVersion, MessageAttachment, TaskMessage
 from reproagent.domain.ports import RunnerError
@@ -81,7 +82,7 @@ def _detail(overview: TaskOverview) -> TaskDetail:
         id=task.task_id, title=overview.title, status=task.status, waiting_reason=task.waiting_reason,
         created_at=task.created_at, updated_at=task.updated_at, revision=task.revision,
         goal_version=task.goal_version, package_version=task.package_version, latest_run_id=overview.latest_run_id,
-        research_status=overview.research_status,
+        research_status=overview.research_status, controls=controls(task.status, overview.control),
     )
 
 

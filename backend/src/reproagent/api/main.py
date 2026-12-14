@@ -24,6 +24,7 @@ from reproagent.infrastructure.storage.quota import configure_capacity
 from .budget_defaults import router as budget_router
 from .sandboxes import router as sandbox_router
 from .model_settings import ProbeTokens, router as model_router
+from .controls import router as controls_router
 from .services import ApiServices
 from .tasks import router as task_router
 from .runs import router as run_router
@@ -114,6 +115,7 @@ def create_app(
     application.include_router(run_router)
     application.include_router(sandbox_router)
     application.include_router(model_router)
+    application.include_router(controls_router)
 
     @application.exception_handler(CredentialUnavailable)
     async def missing_credential(request, error):

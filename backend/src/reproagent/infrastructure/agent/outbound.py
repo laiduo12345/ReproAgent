@@ -101,6 +101,10 @@ class OutboundPolicy:
                    SET value_json = json_set(value_json, '$.used', json_extract(value_json, '$.used') + ?),
                        updated_at = ?
                  WHERE key = ? AND json_extract(value_json, '$.scope') = ?
+                   AND NOT EXISTS (
+                       SELECT 1 FROM tasks WHERE 'outbound:' || task_id = settings.key
+                       AND status IN ('CANCELLING','CANCELLED','PAUSED')
+                   )
                    AND json_extract(value_json, '$.used') + ? <= json_extract(value_json, '$.limit')
                    AND """ + _CURRENT, (count, time_ns() // 1_000_000, "outbound:" + task_id, self.scope,
                                         required, *self.revisions))

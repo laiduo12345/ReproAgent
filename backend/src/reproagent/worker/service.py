@@ -12,7 +12,10 @@ from threading import Event, Thread
 from time import time_ns
 from uuid import uuid4
 
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
+
+from reproagent.application.commands import setting
+from reproagent.application.task_control import park_if_requested, reconcile
 
 from reproagent.domain import research_events
 from reproagent.domain.enums import ExecutionStage, RunStatus, TaskStatus
@@ -84,6 +87,7 @@ class Worker:
         finally:
             stop.set()
             thread.join()
+            reconcile(self.tasks.path, acknowledged=job.worker_id, task_id=job.task_id)
         return True
 
     async def _process(self, job: ClaimedJob) -> None:
@@ -105,6 +109,8 @@ class Worker:
             logger.exception("Job %s (%s) failed", job.job_id, job.kind)
             self._finish(job, task, FinishTask.FAIL, error=type(error).__name__)
         else:
+            if result is None:  # Parked before dispatch.
+                return
             if isinstance(result, ResearchWork):
                 change = result.draft
                 if change is None:
@@ -119,7 +125,15 @@ class Worker:
             else:
                 self._finish(job, task, FinishTask.COMPLETE, run_output=result)
 
-    async def _dispatch(self, job: ClaimedJob, task: Task) -> ResearchWork | RunOutput:
+    async def _dispatch(self, job: ClaimedJob, task: Task) -> ResearchWork | RunOutput | None:
+        with self.jobs.active_lease(job) as (db, now):
+            output = setting(db, "checkpoint:" + job.job_id)
+            if park_if_requested(self.tasks.path, db, task, job, now, lambda: output):
+                return None
+        if output is not None:
+            model = ResearchWork if job.kind == "research" else RunOutput
+            return TypeAdapter(model).validate_json(json.dumps(output))
+
         def tool_call_allowed() -> bool:
             try:
                 with self.jobs.active_lease(job) as (db, _):
@@ -186,7 +200,17 @@ class Worker:
         *, run_output: RunOutput | None = None, error: str | None = None,
         research: ResearchWork | None = None,
     ) -> None:
+        def checkpoint(db: sqlite3.Connection, now: int) -> bool:
+            result = research or run_output
+            if result is None:
+                return False
+            return park_if_requested(
+                self.tasks.path, db, task, job, now, lambda: TypeAdapter(type(result)).dump_python(result, mode="json"),
+            )
+
         def effects(db: sqlite3.Connection, now: int) -> None:
+            db.execute("DELETE FROM settings WHERE key IN (?,?)",
+                       ("checkpoint:" + job.job_id, "control:" + job.task_id))
             result = self.tasks.commit_transition(
                 job.task_id, task.revision, change,
                 at=_EPOCH + timedelta(milliseconds=now), connection=db,
@@ -228,7 +252,7 @@ class Worker:
             run_result = run_output.payload()
         try:
             self.jobs.finish(
-                job, "FAILED" if error else "SUCCEEDED", effects=effects,
+                job, "FAILED" if error else "SUCCEEDED", effects=effects, checkpoint=checkpoint,
                 run_result=run_result,
                 verdict=run_output.verification.verdict if run_output else None,
             )

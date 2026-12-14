@@ -274,6 +274,12 @@ docker -H unix:///var/run/docker.sock ps -a --filter label=io.reproagent.sandbox
 
 测试检查 Docker 不可用及配额不足的错误、完整生命周期、运行中资源采样、命令输出截断、TTL 和命令超时回收、凭据隔离、离线安装、只读工件，以及独立克隆之间的文件隔离和 Git 补丁重演。真实 Worker 为每个作业建立独立的 Provider 生命周期。命令、沙箱和模型配置见上文。
 
+### 任务控制联调
+
+在 `backend/` 执行 `uv run --locked python -m unittest discover -s tests -p test_task_controls.py`。用离线 Worker 验证排队、结果发布前暂停、重启后恢复、工件缺失与租约撤销。用模拟的 Supervisor 回写分别验证保留、释放及停止请求竞争。真实容器的生命周期另见 Supervisor 验收。
+
+手动联调时，先停止 Worker，确认目标后在任务顶栏打开“任务控制”并暂停。重启 Worker 应保持暂停，恢复后仅生成一份研究结果。运行中的暂停只在调度或阶段发布边界生效。取消时同时运行 Supervisor，核对活动容器收到停止或释放确认前保持 `CANCELLING`。通用进程强杀后的断点重建与孤儿文件清理仍由 #48 跟进。
+
 ### 单机配额与多候选验收
 
 API 启动时读取 `REPROAGENT_SANDBOX_CAPACITY`（正整数，默认 1）。同一主机的 API 和所有 Worker 应使用同一个 SQLite 文件。单个 Worker 串行执行，启动多个 Worker 时共享该上限。即使只有一个作业，真实 Worker 也会检查机器当前可用内存。主机和 Docker Engine 的 CPU、总内存上限分别取较小值。临时资源不足时执行作业保持 `QUEUED`，资源恢复后重新尝试。单个方案超过机器硬上限时，空闲 Worker 交由 Docker 体检给出明确原因。Worker 日志按作业编号区分排队时间 `queue_wait_ms`、镜像拉取时间 `download_ms` 和依赖准备时间 `setup_ms`。

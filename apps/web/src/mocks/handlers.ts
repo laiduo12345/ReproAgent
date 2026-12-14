@@ -9,6 +9,8 @@ import {
   advanceDemo,
   confirm,
   createTask,
+  mockControls,
+  controlMock,
   dashboardSummary,
   deleteTask,
   goalFor,
@@ -130,10 +132,18 @@ export const handlers = [
     const current = taskFor(String(params.id));
     return current ? HttpResponse.json(consentFor(current.grant)) : notFound();
   }),
+  ...(["cancel", "pause", "resume"] as const).map((action) => http.post(`${task}/${action}`, async ({ params, request }) => {
+    const current = taskFor(String(params.id));
+    if (!current) return notFound();
+    const body = await request.json() as Schema["TaskCommand"];
+    if (current.detail.revision !== body.expected_revision) return error(409, "stale_revision", "任务已变化。");
+    if (!mockControls(current).allowed_actions.includes(action)) return error(409, "invalid_transition", "操作不可用。");
+    return HttpResponse.json(controlMock(current, action));
+  })),
   http.post("*/api/tasks/:id/*", ({ params }) => denied(String(params.id))),
   http.get(task, ({ params }) => {
     const current = taskFor(String(params.id));
-    return current ? HttpResponse.json(current.detail) : notFound();
+    return current ? HttpResponse.json({ ...current.detail, controls: mockControls(current) }) : notFound();
   }),
   http.delete(task, ({ params }) => {
     const current = taskFor(String(params.id));

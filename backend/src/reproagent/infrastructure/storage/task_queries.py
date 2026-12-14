@@ -22,6 +22,7 @@ class TaskOverview:
     title: str
     latest_run_id: str | None
     research_status: ResearchStatus | None
+    control: dict | None = None
 
 
 class TaskQueries:
@@ -193,7 +194,8 @@ _OVERVIEWS = """
            (SELECT run_id FROM runs WHERE task_id = t.task_id
              ORDER BY created_at DESC, rowid DESC LIMIT 1),
            (SELECT json_extract(outcome_json, '$.status') FROM research_outcomes
-             WHERE task_id = t.task_id ORDER BY task_revision DESC LIMIT 1)
+             WHERE task_id = t.task_id ORDER BY task_revision DESC LIMIT 1),
+           (SELECT value_json FROM settings WHERE key = 'control:' || t.task_id)
       FROM tasks t
       LEFT JOIN goal_versions g
         ON (g.task_id, g.goal_id, g.version) = (t.task_id, t.goal_id, t.goal_version)
@@ -220,5 +222,6 @@ def _run(task_id: str, row: tuple) -> dict:
 
 
 def _overview(row: tuple) -> TaskOverview:
-    task_id, *fields, title, run_id, research_status = row
-    return TaskOverview(_task_from_row(task_id, fields), title, run_id, research_status)
+    task_id, *fields, title, run_id, research_status, control = row
+    return TaskOverview(_task_from_row(task_id, fields), title, run_id, research_status,
+                        json.loads(control) if control else None)

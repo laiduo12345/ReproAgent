@@ -53,6 +53,7 @@ class JobRepository:
             if self._host_resources is not None and db.execute("""
                 SELECT 1 FROM jobs j LEFT JOIN settings s ON s.key = 'outbound:' || j.task_id
                  WHERE j.status = 'QUEUED' AND j.kind = 'execute' AND j.cancel_requested_at IS NULL
+                   AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.task_id=j.task_id AND t.status='PAUSED')
                    AND json_extract(s.value_json, '$.scope') IS ? LIMIT 1
             """, (scope,)).fetchone():
                 # Skip slow daemon probes while the pool is full. This read is
@@ -77,6 +78,7 @@ class JobRepository:
                     SELECT j.job_id FROM jobs j
                       LEFT JOIN settings s ON s.key = 'outbound:' || j.task_id
                      WHERE j.status = 'QUEUED' AND j.cancel_requested_at IS NULL
+                   AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.task_id=j.task_id AND t.status='PAUSED')
                        AND json_extract(s.value_json, '$.scope') IS ?
                        AND (j.kind != 'execute' OR ?)
                      ORDER BY j.created_at, j.job_id LIMIT 1
@@ -129,10 +131,13 @@ class JobRepository:
         status: Literal["SUCCEEDED", "FAILED"],
         *,
         effects: Callable[[sqlite3.Connection, int], None] | None = None,
+        checkpoint: Callable[[sqlite3.Connection, int], bool] | None = None,
         run_result: dict | None = None,
         verdict: VerificationVerdict | None = None,
     ) -> None:
         with self.active_lease(job) as (db, now):
+            if checkpoint and checkpoint(db, now):
+                return
             (job_status,) = db.execute(
                 """UPDATE jobs
                    SET status = CASE WHEN cancel_requested_at IS NULL THEN ? ELSE 'CANCELLED' END,
