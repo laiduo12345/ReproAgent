@@ -342,6 +342,10 @@ python3 "$replay_dir/replay.py"
 
 在 WSL 2、Docker Engine 29.1.3 下，两轮均复现了两种原始故障。NumPy 回退补丁、OpenCV 升级补丁和 GBK 修复补丁的 SHA-256 前八位分别为 `5eee69e7`、`5d4f9383` 和 `8b40539c`，两轮一致。四份 ZIP 重演的主裁决均为 `VERIFIED_CONDITIONAL`。
 
+### 运行历史联调
+
+在报告页选择一次历史运行并刷新，核对 URL、冻结版本、验证结果和复现包均属于同一 Run。选择“跟随最新运行”切回实时状态。新运行仍在执行时应能读取既有报告。离线 MSW 默认只生成一次运行，多次运行、同毫秒顺序、跨任务拒绝和文件丢失由 test_run_history.py、test_attempt_artifacts.py 和 ReportWorkspace.test.tsx 的固定样例覆盖。
+
 ### NumPy 与 OpenCV 双候选报告页联测
 
 准备好上面的 `reproagent-golden-opencv:1` 镜像后，在仓库根目录构建 Web 工作台，安装验收用的 Chromium 并运行[联测脚本](../tests/e2e_cases/verify_opencv_report.py)。Playwright 由 uv 临时加载。Linux 缺少浏览器系统库时可给安装命令加 `--with-deps`。每次使用新的输出目录。

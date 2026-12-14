@@ -1,6 +1,7 @@
 """Publish complete local artifact files and index them in SQLite."""
 
 import asyncio
+import json
 import os
 import sqlite3
 from collections.abc import AsyncIterable, AsyncIterator, Iterator
@@ -89,6 +90,29 @@ class LocalArtifactStore:
                 ).fetchone() is None
         except sqlite3.Error:
             return False
+
+    def availability(self, refs: dict[str, ArtifactRef]) -> dict[str, str | None]:
+        """Check indexed metadata and file presence without reading large archives."""
+        result: dict[str, str | None] = dict.fromkeys(refs, "missing")
+        if not refs:
+            return result
+        with closing(connect(self._database)) as db:
+            for key, digest, size, path in db.execute("""
+                SELECT artifact_id, sha256, size_bytes, relative_path FROM artifacts
+                WHERE artifact_id IN (SELECT value FROM json_each(?))
+            """, (json.dumps(list(refs)),)):
+                ref = refs[key]
+                if (digest, size) != (ref.sha256, ref.size_bytes):
+                    result[key] = "mismatch"
+                    continue
+                try:
+                    with self._open(key, path) as source:
+                        result[key] = None if os.fstat(source.fileno()).st_size == size else "mismatch"
+                except ArtifactFileMissing:
+                    result[key] = "missing"
+                except (ArtifactIntegrityError, OSError):
+                    result[key] = "unreadable"
+        return result
 
     async def stat(self, artifact_id: str) -> ArtifactRef:
         ref, _ = await asyncio.to_thread(self._lookup, artifact_id)

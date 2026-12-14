@@ -31,6 +31,7 @@ beforeEach(async () => {
   vi.stubGlobal("crypto", webcrypto);
   ({ response: summary, files } = await buildReport(id, run));
   doc = JSON.parse(files.get("report.json")!);
+  vi.spyOn(api, "runs").mockResolvedValue([]);
   vi.spyOn(api, "report").mockResolvedValue(summary);
   vi.spyOn(api, "plan").mockResolvedValue(samplePlan(id));
   vi.stubGlobal("fetch", vi.fn(async (path: string) => {
@@ -69,6 +70,60 @@ function mount(context = task) {
 
 const button = (name: string) => screen.getByRole("button", { name });
 const hero = () => screen.getByRole("region", { name: "运行主裁决" });
+
+function history() {
+  const earlier: Schema["RunSummary"] = {
+    task_id: id, run_id: run, status: "FINISHED", kind: "execute", confirmation_id: null,
+    created_at: createdAt, updated_at: createdAt, verdict: summary.verification.verdict,
+    selected_candidate_ids: doc.attempts.map((attempt) => attempt.candidate_id),
+    goal_version: task.goal_version!, package_version: task.package_version!,
+    report: { ...summary.report, available: true, unavailable_reason: null },
+    reproduction_package: null,
+  };
+  const latest: Schema["RunSummary"] = {
+    ...earlier, run_id: "latest", status: "RUNNING", report: null, verdict: null,
+    package_version: { ...task.package_version!, version: 10 },
+  };
+  vi.mocked(api.runs).mockResolvedValue([latest, earlier]);
+  const plan = samplePlan(id);
+  const detail: Schema["RunDetail"] = {
+    ...earlier, verification: summary.verification, attempts: [],
+    candidates: plan.candidates.map((candidate) => ({ ...candidate, title: "冻结来源" })),
+    source_evidence: plan.source_evidence,
+    artifacts: [{ ...summary.report, artifact_id: "removed-log", available: false, unavailable_reason: "missing" }],
+  };
+  vi.spyOn(api, "run").mockResolvedValue(detail);
+  return { detail, context: { ...task, latest_run_id: latest.run_id, status: "EXECUTING" as const,
+    package_version: latest.package_version } };
+}
+
+it("opens a frozen report during a later run and returns to live execution without mixing plan data", async () => {
+  const { context } = history();
+  const zip = vi.spyOn(api, "downloadPackage").mockResolvedValue();
+  const user = mount(context);
+  const selector = await screen.findByRole("combobox", { name: "运行记录" });
+  await user.selectOptions(selector, run);
+  await screen.findByText("冻结来源");
+  expect(api.plan).not.toHaveBeenCalled();
+  expect(api.report).toHaveBeenCalledWith(id, run);
+  expect(hero().textContent).toContain(run);
+  expect(screen.getByText(/1 个工件暂不可用/)).toBeTruthy();
+  await user.click(button("下载复现包"));
+  expect(zip).toHaveBeenCalledWith(id, run);
+  await user.selectOptions(selector, "");
+  await screen.findByText("实验进行中");
+  expect(screen.queryByText("冻结来源")).toBeNull();
+  expect(screen.queryByRole("region", { name: "运行主裁决" })).toBeNull();
+});
+
+it("never falls back to the current report on a foreign history response", async () => {
+  const { context, detail } = history();
+  vi.mocked(api.run).mockResolvedValue({ ...detail, task_id: "other" });
+  const user = mount(context);
+  await user.selectOptions(await screen.findByRole("combobox", { name: "运行记录" }), run);
+  await screen.findByText(/无法读取所选运行/);
+  expect(api.report).not.toHaveBeenCalled();
+});
 
 it("keeps the primary verdict while switching independently ordered attempts and evidence", async () => {
   doc.attempts.reverse();

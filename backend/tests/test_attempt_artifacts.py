@@ -94,12 +94,29 @@ class AttemptArtifactsTests(unittest.TestCase):
         run_id = confirm.json()["task"]["latest_run_id"]
         report_path = f"{path}/runs/{run_id}/report"
         self.assertEqual(client.get(report_path).status_code, 404)
+        run_path = f"{path}/runs/{run_id}"
+        queued = client.get(run_path).json()
+        self.assertEqual(queued["status"], "QUEUED")
+        self.assertEqual(queued["package_version"], confirm.json()["task"]["package_version"])
+        self.assertEqual(queued["confirmation_id"], confirm.json()["confirmation"]["confirmation_id"])
+        self.assertIsNone(queued["report"])
         self.assertTrue(asyncio.run(worker.run_once()))
         summary = client.get(report_path)
         self.assertEqual(summary.status_code, 200, summary.text)
         report = client.get(path + "/artifacts/" + summary.json()["report"]["artifact_id"]).json()
         self.assertEqual(len(report["attempts"]), 2)
+        detail = client.get(run_path).json()
+        self.assertEqual(detail["selected_candidate_ids"], ["candidate-1", "candidate-2"])
+        self.assertEqual([c["candidate_id"] for c in detail["candidates"]], detail["selected_candidate_ids"])
+        self.assertEqual(detail["verification"], summary.json()["verification"])
+        self.assertTrue(detail["reproduction_package"]["available"])
+        self.assertEqual(len(detail["attempts"]), 2)
+        self.assertEqual(client.get(f"/api/tasks/{other['id']}/runs/{run_id}").status_code, 404)
+        by_id = {row["attempt"]["attempt_id"]: row for row in detail["attempts"]}
         for attempt, verification, patch in zip(report["attempts"], report["verifications"], patches, strict=True):
+            archived = by_id[attempt["attempt_id"]]
+            self.assertEqual(archived["attempt"]["patch"], attempt["patch"])
+            self.assertEqual(archived["verification"]["verification_id"], verification["verification_id"])
             self.assertNotIn(attempt["patch"], summary.json()["artifacts"])
             for ref, body in (
                 (attempt["patch"], patch), (attempt["artifacts"][0], patch * 200),
@@ -123,3 +140,9 @@ class AttemptArtifactsTests(unittest.TestCase):
         self.assertEqual(missing.status_code, 404, missing.text)
         self.assertEqual(missing.json()["detail"]["code"], "not_found")
         self.assertEqual(client.get(report_path).status_code, 200)
+        after = client.get(run_path).json()
+        expired, = [a for a in after["artifacts"] if a["artifact_id"] == missing_id]
+        self.assertFalse(expired["available"])
+        self.assertEqual(expired["unavailable_reason"], "missing")
+        self.assertEqual(expired["sha256"], report["attempts"][1]["patch"]["sha256"])
+        self.assertEqual(after["verification"], detail["verification"])

@@ -348,6 +348,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/tasks/{id}/runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Runs */
+        get: operations["list_runs_api_tasks__id__runs_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tasks/{id}/runs/{run_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Run */
+        get: operations["get_run_api_tasks__id__runs__run_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/tasks/{id}/runs/{run_id}/report": {
         parameters: {
             query?: never;
@@ -402,6 +436,19 @@ export interface components {
             /** Scope */
             scope?: string | null;
         };
+        /** ArchivedArtifact */
+        ArchivedArtifact: {
+            /** Artifact Id */
+            artifact_id: string;
+            /** Available */
+            available: boolean;
+            /** Sha256 */
+            sha256: string;
+            /** Size Bytes */
+            size_bytes: number;
+            /** Unavailable Reason */
+            unavailable_reason: ("missing" | "unreadable" | "mismatch") | null;
+        };
         /** ArtifactRef */
         ArtifactRef: {
             /** Artifact Id */
@@ -422,6 +469,11 @@ export interface components {
             observed?: string | null;
             /** Passed */
             passed: boolean;
+        };
+        /** AttemptEvidence */
+        AttemptEvidence: {
+            attempt: components["schemas"]["SolutionAttempt"];
+            verification: components["schemas"]["VerificationResult"] | null;
         };
         /** Body_upload_attachment_api_tasks__id__attachments_post */
         Body_upload_attachment_api_tasks__id__attachments_post: {
@@ -1057,6 +1109,44 @@ export interface components {
         };
         /** @enum {string} */
         ResearchStatus: "reviewable" | "not_found" | "needs_input" | "budget_exhausted" | "failed";
+        /** RunDetail */
+        RunDetail: {
+            /** Artifacts */
+            artifacts: components["schemas"]["ArchivedArtifact"][];
+            /** Attempts */
+            attempts: components["schemas"]["AttemptEvidence"][];
+            /** Candidates */
+            candidates: components["schemas"]["CandidateSolution"][];
+            /** Confirmation Id */
+            confirmation_id: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            goal_version: components["schemas"]["VersionRef"] | null;
+            /** Kind */
+            kind: string;
+            package_version: components["schemas"]["VersionRef"] | null;
+            report: components["schemas"]["ArchivedArtifact"] | null;
+            reproduction_package: components["schemas"]["ArchivedArtifact"] | null;
+            /** Run Id */
+            run_id: string;
+            /** Selected Candidate Ids */
+            selected_candidate_ids: string[];
+            /** Source Evidence */
+            source_evidence: components["schemas"]["SourceEvidence"][];
+            status: components["schemas"]["RunStatus"];
+            /** Task Id */
+            task_id: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+            verdict: components["schemas"]["VerificationVerdict"] | null;
+            verification: components["schemas"]["VerificationResult"] | null;
+        };
         /** RunProgress */
         RunProgress: {
             /** Run Id */
@@ -1069,6 +1159,35 @@ export interface components {
          * @enum {string}
          */
         RunStatus: "QUEUED" | "PROVISIONING" | "RUNNING" | "FINISHED" | "FAILED" | "CANCELLED";
+        /** RunSummary */
+        RunSummary: {
+            /** Confirmation Id */
+            confirmation_id: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            goal_version: components["schemas"]["VersionRef"] | null;
+            /** Kind */
+            kind: string;
+            package_version: components["schemas"]["VersionRef"] | null;
+            report: components["schemas"]["ArchivedArtifact"] | null;
+            reproduction_package: components["schemas"]["ArchivedArtifact"] | null;
+            /** Run Id */
+            run_id: string;
+            /** Selected Candidate Ids */
+            selected_candidate_ids: string[];
+            status: components["schemas"]["RunStatus"];
+            /** Task Id */
+            task_id: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+            verdict: components["schemas"]["VerificationVerdict"] | null;
+        };
         /** SandboxDetail */
         SandboxDetail: {
             /** Action Requested At */
@@ -1129,6 +1248,28 @@ export interface components {
             capacity: number;
             /** Used */
             used: number;
+        };
+        /** SolutionAttempt */
+        SolutionAttempt: {
+            /**
+             * Artifacts
+             * @default []
+             */
+            artifacts: components["schemas"]["ArtifactRef"][];
+            /** Attempt Id */
+            attempt_id: string;
+            /** Baseline Id */
+            baseline_id: string;
+            /** Candidate Id */
+            candidate_id: string;
+            patch?: components["schemas"]["ArtifactRef"] | null;
+            /** Run Id */
+            run_id: string;
+            /** Sandbox Id */
+            sandbox_id: string;
+            /** Snapshot Id */
+            snapshot_id?: string | null;
+            status: components["schemas"]["RunStatus"];
         };
         /** SourceEvidence */
         SourceEvidence: {
@@ -2506,6 +2647,87 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ResearchOutcome"] | null;
+                };
+            };
+            /** @description Task or requested resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_runs_api_tasks__id__runs_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunSummary"][];
+                };
+            };
+            /** @description Task or requested resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_run_api_tasks__id__runs__run_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunDetail"];
                 };
             };
             /** @description Task or requested resource not found */

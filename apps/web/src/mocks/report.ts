@@ -80,5 +80,5 @@ export async function buildReport(taskId: string, runId: string, selected = Obje
   const response = sampleReport(runId, report);
   response.verification = verifications[0];
   response.artifacts = [report, ...attempts.map((a) => a.patch)];
-  return { response, files };
+  return { response, files, attempts, verifications };
 }

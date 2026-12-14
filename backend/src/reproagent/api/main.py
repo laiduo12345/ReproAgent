@@ -23,6 +23,7 @@ from reproagent.infrastructure.storage.quota import configure_capacity
 from .sandboxes import router as sandbox_router
 from .services import ApiServices
 from .tasks import router as task_router
+from .runs import router as run_router
 
 
 class HealthResponse(BaseModel):
@@ -104,6 +105,7 @@ def create_app(
     application.add_exception_handler(RunnerError, adapter_failed)
     application.get("/api/health")(health)
     application.include_router(task_router)
+    application.include_router(run_router)
     application.include_router(sandbox_router)
     return application
 
