@@ -42,6 +42,7 @@ class ConfirmPlan:
 class FinishTask(StrEnum):
     COMPLETE = "complete"
     FAIL = "fail"
+    EXECUTION_FOLLOWUP = "execution_followup"
     RESEARCH_FOLLOWUP = "research_followup"
     RESEARCH_BUDGET = "research_budget"
 
@@ -112,7 +113,9 @@ def transition(
 
 def _finish(task: Task, change: FinishTask, at: datetime) -> Transition:
     waiting_reason = None
-    if change is FinishTask.COMPLETE and task.status is TaskStatus.EXECUTING:
+    if change is FinishTask.EXECUTION_FOLLOWUP and task.status is TaskStatus.EXECUTING:
+        status = TaskStatus.RESEARCHING
+    elif change is FinishTask.COMPLETE and task.status is TaskStatus.EXECUTING:
         status = TaskStatus.COMPLETED
     elif change is FinishTask.FAIL and (
         task.status in _M1_ACTIVE_STATUSES or (task.status, task.waiting_reason) in {_GOAL_REVIEW, _PLAN_REVIEW}

@@ -15,7 +15,8 @@ from uuid import uuid4
 
 from pydantic import TypeAdapter, ValidationError
 
-from reproagent.application.commands import setting
+from reproagent.application.blocker_research import BlockerResearch, enqueue_blocker_research, verify_blocker_source
+from reproagent.application.commands import put, setting
 from reproagent.application.research_review import next_plan, reviewed_plan
 from reproagent.application.task_control import park_if_requested, reconcile
 
@@ -23,9 +24,10 @@ from reproagent.domain import research_events
 from reproagent.domain.models import BudgetLimits
 from reproagent.domain.enums import ExecutionStage, RunStatus, TaskStatus
 from reproagent.domain.models import BudgetUsage, PlanDraft, Task, VersionRef
-from reproagent.domain.ports import BudgetExceeded, RunContext, RunnerError, RunnerEvent
+from reproagent.domain.ports import BudgetExceeded, ResearchResult, RunContext, RunnerError, RunnerEvent
 from reproagent.domain.research_outcome import ResearchOutcome
 from reproagent.domain.state_machine import FinishTask, TransitionError
+from reproagent.infrastructure.storage.artifacts import LocalArtifactStore
 from reproagent.infrastructure.storage.budget_ledger import SQLiteBudgetLedger
 from reproagent.infrastructure.storage.events import EventRepository
 from reproagent.infrastructure.storage.jobs import ClaimedJob, JobRepository, LeaseLost
@@ -130,7 +132,8 @@ class Worker:
                     logger.exception("Invalid research output for job %s", job.job_id)
                     self._finish(job, task, FinishTask.FAIL, error="ValidationError")
             else:
-                self._finish(job, task, FinishTask.COMPLETE, run_output=result)
+                change = FinishTask.EXECUTION_FOLLOWUP if result.blocker_research else FinishTask.COMPLETE
+                self._finish(job, task, change, run_output=result)
 
     async def _dispatch(self, job: ClaimedJob, task: Task) -> ResearchWork | RunOutput | None:
         with self.jobs.active_lease(job) as (db, now):
@@ -195,6 +198,20 @@ class Worker:
             task_id=job.task_id, run_id=job.run_id or job.job_id,
             emit_event=emit, tool_call_allowed=tool_call_allowed,
         )
+        blocker_research = BlockerResearch.model_validate(payload["blocker_research"]) if "blocker_research" in payload else None
+        if blocker_research:
+            with self.jobs.active_lease(job) as (db, _):
+                verify_blocker_source(db, task, blocker_research)
+            budget = ledger.read(task.task_id)
+            exhausted = next((key for key in ("tokens", "search_rounds", "iterations", "cost_usd_micros")
+                              if key in budget.exhausted), None)
+            if exhausted:
+                result = ResearchResult(evidence=(), candidates=(), budget_exhausted=True)
+                return ResearchWork("budget_exhausted", result, exhausted_dimension=exhausted)
+            artifacts = LocalArtifactStore(self.tasks.path)
+            for ref in blocker_research.blocker.artifacts:
+                if await artifacts.verify_integrity(ref.artifact_id) != ref:
+                    raise RunnerError("The execution blocker evidence no longer matches its digest.")
         resources = self.workflow(job) if callable(self.workflow) else nullcontext(self.workflow)
         async with resources as workflow:
             if job.kind == "research":
@@ -204,6 +221,9 @@ class Worker:
                 goal = self.tasks.get_goal_version(job.task_id, reference)
                 budget = ledger.read(task.task_id)
                 context = replace(context, approved_budget=budget.limits)
+                if blocker_research:
+                    package = self.tasks.get_package_version(job.task_id, blocker_research.package_version)
+                    return await workflow.draft_after_blocker(context, goal, package, blocker_research.blocker)
                 feedback = payload.get("research_feedback")
                 if feedback:
                     context = replace(
@@ -267,12 +287,19 @@ class Worker:
                 )
             if job.kind == "research":
                 status = research.status if research else "failed"
+                blocker_payload = json.loads(job.payload_json).get("blocker_research")
+                followup = BlockerResearch.model_validate(blocker_payload) if blocker_payload else None
+                if followup and research and research.exhausted_dimension:
+                    put(db, "budget_stop:" + job.task_id, {
+                        "dimension": research.exhausted_dimension, "stage": "RESEARCHING", "job_id": job.job_id,
+                    }, now)
                 retry_reason = {
                     "needs_input": "additional_context", "budget_exhausted": "budget_authorization",
                     "failed": "technical_error",
                 }.get(status)
                 outcome = ResearchOutcome(
                     job_id=job.job_id, status=status, created_at=next_task.updated_at,
+                    source_execution=followup.source if followup else None,
                     sources=research.result.evidence if research else (),
                     questions=research.result.questions if research else (),
                     warnings=research.result.warnings if research else (),
@@ -286,6 +313,8 @@ class Worker:
                     self._append(job, "research.outcome", {"job_id": job.job_id, "status": status}, db, now)
             if run_output is not None:
                 self._append(job, "report.ready", {"report": run_output.report.model_dump()}, db, now)
+                if run_output.blocker_research:
+                    enqueue_blocker_research(db, next_task, run_output.blocker_research, now)
             self._append(job, "task.status_changed", {
                 "status": next_task.status,
                 "waiting_reason": next_task.waiting_reason,

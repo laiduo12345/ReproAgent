@@ -1043,6 +1043,17 @@ export interface components {
             /** Next Cursor */
             next_cursor: string | null;
         };
+        /** @enum {string} */
+        ExecutionBlockerKind: "candidate_blocked" | "verification_failed";
+        /** ExecutionResearchSource */
+        ExecutionResearchSource: {
+            /** Attempt Id */
+            attempt_id: string;
+            /** @default candidate_blocked */
+            kind: components["schemas"]["ExecutionBlockerKind"];
+            /** Run Id */
+            run_id: string;
+        };
         /** ExecutionScope */
         ExecutionScope: {
             /**
@@ -1576,6 +1587,7 @@ export interface components {
             questions: string[];
             /** Retry Reason */
             retry_reason?: ("additional_context" | "budget_authorization" | "technical_error") | null;
+            source_execution?: components["schemas"]["ExecutionResearchSource"] | null;
             /**
              * Sources
              * @default []

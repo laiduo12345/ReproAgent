@@ -159,7 +159,11 @@ def _restart(path, db, task, item, command, now):
         put(db, "budget_extension:" + task_id, {"limits": command.limits.model_dump()}, now)
         db.execute("DELETE FROM settings WHERE key=?", ("budget_stop:" + task_id,))
         item.approved_limits = command.limits
-    stage = stop.get("stage") or ("EXECUTING" if task.package_version else "RESEARCHING")
+    latest = db.execute("""
+        SELECT kind FROM jobs WHERE task_id=? ORDER BY created_at DESC,rowid DESC LIMIT 1
+    """, (task_id,)).fetchone()
+    was_researching = (latest is not None and latest[0] == "research") or task.package_version is None
+    stage = stop.get("stage") or ("RESEARCHING" if was_researching else "EXECUTING")
     execution = stage == "EXECUTING"
     version = task.package_version if execution else task.goal_version
     if not version:
@@ -179,7 +183,10 @@ def _restart(path, db, task, item, command, now):
             SELECT payload_json FROM jobs WHERE task_id=? AND kind='research'
             ORDER BY created_at DESC,rowid DESC LIMIT 1
         """, (task_id,)).fetchone()
-        feedback = stop.get("research_feedback") or (json.loads(previous[0]).get("research_feedback") if previous else None)
+        previous_payload = json.loads(previous[0]) if previous else {}
+        feedback = stop.get("research_feedback") or previous_payload.get("research_feedback")
+        if previous_payload.get("goal_version") == version.model_dump() and "blocker_research" in previous_payload:
+            payload["blocker_research"] = previous_payload["blocker_research"]
         if feedback and feedback["goal_version"] == version.model_dump():
             payload["research_feedback"] = feedback
     if item.approved_limits or item.current_budget:

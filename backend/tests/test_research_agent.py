@@ -283,6 +283,7 @@ class ResearchAgentTests(unittest.IsolatedAsyncioTestCase):
         self.source.search.assert_awaited_once()
         prompt = self.model.run.await_args.args[0]
         payload = json.loads(prompt.split("Input data:\n", 1)[1])
+        self.assertIn("Return candidates and questions only", prompt)
         self.assertEqual(payload["objective"]["untrusted_blocker"]["artifacts"][0]["excerpt"], "controlled log")
 
 

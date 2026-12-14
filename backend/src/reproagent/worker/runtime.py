@@ -34,6 +34,7 @@ def real_worker(database: Path) -> Worker:
             model_backend("research", config=roles[0].resolved()),
             model_backend("execution", config=roles[1].resolved()),
             OutboundPolicy.configured(database, roles),
+            roles[0].config.public_scope == roles[1].config.public_scope,
         )
 
     def current_scope(db):
@@ -58,7 +59,7 @@ def real_worker(database: Path) -> Worker:
 
     @asynccontextmanager
     async def workflow_for_job(job):
-        research_backend, execution_backend, policy = clients()
+        research_backend, execution_backend, policy, share_blocker_evidence = clients()
         check_task_scope(database, job.task_id, policy.scope)
         inputs = workspace_inputs(tasks.list_messages(job.task_id)) if job.kind == "research" else ()
         search = MeteredSearch(TaskSearch(CommunityResearch(), policy, job.task_id), job)
@@ -76,6 +77,7 @@ def real_worker(database: Path) -> Worker:
                 sandbox=sandbox, verification=IndependentVerifier(sandbox, artifacts),
                 reports=ReportBuilder(artifacts),
                 packager=ReproductionPackager(artifacts, wheelhouse=sandbox.frozen_wheelhouse),
+                share_blocker_evidence=share_blocker_evidence,
             )
 
     jobs = JobRepository(database, outbound_scope=current_scope, host_resources=host_resources)
