@@ -45,8 +45,17 @@ TanStack Query 管理请求和缓存，Zustand 保存任务列表的搜索和筛
 | `GET /api/mock/tasks/:id/consent` | 授权时间、脱敏告知、范围标识、次数和上限，区分离线、有效、范围变更和额度耗尽。按任务查询，刷新后由服务端恢复。 |
 | `GET /api/mock/sandboxes` | 任务与 Run 归属、状态、用量与配额、起止及到期时间、保留策略、待办动作与清理结果。示例用 Unix 毫秒。 |
 | `POST /api/mock/sandboxes/:id/stop` 和 `POST /api/mock/sandboxes/:id/release` | 停止传入 `retention_policy`，释放传空对象。202 返回待办记录，409 后重读。由 #58 真实回写后再核对占用、保留与销毁。 |
+| `GET` / `PUT /api/mock/settings/models/:role` | `research` 与 `execution` 分开读写。需提供方、端点、模型、掩码和版本。写入携带 `expected_revision`，冲突时重新读取。需与 #57 确认新任务热加载和宿主凭据处理。 |
+| `POST /api/mock/settings/models/:role/test` | 对当前草稿独立返回 `403 outbound_consent_required`。同意后仅重试一次，范围绑定角色、版本和草稿，拒绝重放。正式接口需确认最小探测内容、错误码、费用和授权范围。 |
+| `GET` / `PUT /api/mock/settings/defaults` | 读写任务级 `BudgetLimits` 与版本。与 #46、#47 核对秒和毫秒、美元和微美元的换算，确认空任务建单时即固定默认预算。 |
 
 在演示模式进入 `/settings`，对活动沙箱选择停止后保留，再执行释放。确认等待期间操作锁定，已停止的时长固定，任务总览的沙箱占用同步变化。刷新页面可重新验证默认销毁。MSW 延迟约 1.2 秒模拟回写，过期示例保留 30 秒后模拟到期回收，这些时间仅供界面演示。
+
+双模型测试只模拟连接。模型名分别填 `demo-auth`、`demo-timeout`、`demo-missing`，检查鉴权、网络和模型错误。切换 Codex CLI 后填 `demo-expired` 模拟登录过期。其余有效草稿模拟成功。输入临时密钥后只传 `replace` 操作，保留和清除分别用 `keep`、`clear`。临时值提交即清除，测试后保存须重新输入。更换端点不沿用旧凭据。测试不保存，保存不触发测试。
+
+先创建任务，再更改任一角色端点或模型并保存。从历史会话打开旧任务，核对“外发授权”仍显示原范围并提示范围变化。新建任务时核对新告知。调整默认配额前后各创建一份任务，再生成目标卡，核对只有新任务采用新值。MSW 的次数与状态仅用于交互演示，真实接收端、Worker、密钥隔离、重启回读和 Docker 回收仍需联合验证。
+
+在 `apps/web/` 执行 `npm test -- src/GoalConversation.test.tsx src/SandboxPanel.test.tsx src/ModelPanel.test.tsx src/BudgetPanel.test.tsx src/SettingsWorkspace.test.tsx src/mocks/handlers.test.ts` 可回归相关交互和模拟接口。
 
 ### 契约生成
 

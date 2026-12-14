@@ -1,3 +1,4 @@
+import { settingsHandlers } from "./model-settings";
 import { sandboxHandlers } from "./sandboxes";
 import { consentFor, policy } from "./consent";
 import { http, HttpResponse } from "msw";
@@ -82,8 +83,17 @@ function confirmRoute(kind: "goal" | "plan") {
   });
 }
 
+function denied(id: string) {
+  const record = consentFor(taskFor(id)?.grant);
+  if (record.state === "mismatch" || record.state === "exhausted") {
+    return error(403, "outbound_denied", record.state === "mismatch"
+      ? "外发范围已变更，请恢复原配置或新建任务重新授权。" : "外发请求额度已耗尽。");
+  }
+}
+
 export const handlers = [
   ...sandboxHandlers,
+  ...settingsHandlers,
   http.get("*/api/health", () => HttpResponse.json<Schema["HealthResponse"]>({ status: "ok" })),
   http.get("*/api/dashboard/summary", () => HttpResponse.json(dashboardSummary())),
   http.get(tasks, ({ request }) => {
@@ -119,13 +129,7 @@ export const handlers = [
     const current = taskFor(String(params.id));
     return current ? HttpResponse.json(consentFor(current.grant)) : notFound();
   }),
-  http.post("*/api/tasks/:id/*", ({ params }) => {
-    const record = consentFor(taskFor(String(params.id))?.grant);
-    if (record.state === "mismatch" || record.state === "exhausted") {
-      return error(403, "outbound_denied", record.state === "mismatch"
-        ? "外发范围已变更，请恢复原配置或新建任务重新授权。" : "外发请求额度已耗尽。");
-    }
-  }),
+  http.post("*/api/tasks/:id/*", ({ params }) => denied(String(params.id))),
   http.get(task, ({ params }) => {
     const current = taskFor(String(params.id));
     return current ? HttpResponse.json(current.detail) : notFound();
@@ -244,6 +248,11 @@ export const handlers = [
     }
     if (input.expected_revision !== current.detail.revision) {
       return error(409, "stale_confirmation", "演示步骤已改变，请重新审阅");
+    }
+    if (input.action === "prepare_goal" || input.action === "prepare_plan") {
+      const refusal = denied(current.detail.id);
+      if (refusal) return refusal;
+      if (current.grant) current.grant.used++;
     }
     const next = await advanceDemo(current, input.action);
     return next ? HttpResponse.json(next) : error(409, "confirmation_conflict", "当前阶段无法执行演示动作");

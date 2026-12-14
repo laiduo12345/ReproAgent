@@ -123,3 +123,9 @@
     animation: none !important;
   }
 }
+
+@layer components {
+  .settings-input {
+    @apply mt-1.5 block h-9 w-full min-w-0 rounded-lg border border-border-strong bg-canvas px-3 text-xs text-ink placeholder:text-ink-muted focus:border-indigo-400 disabled:opacity-60;
+  }
+}
