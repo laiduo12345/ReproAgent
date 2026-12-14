@@ -5,14 +5,19 @@ import os
 import sys
 import time
 import unittest
+from dataclasses import replace
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Thread
 from unittest.mock import patch
 from urllib.error import HTTPError
 
 from reproagent.infrastructure.agent.adapters import AgentBackendError, ModelAgentBackend
 from reproagent.infrastructure.agent.codex import CodexAppServerClient, _windows_codex_executable
+from reproagent.infrastructure.agent.connection_check import check_connection
 from reproagent.infrastructure.agent.openai_compatible import OpenAICompatibleModel
+from reproagent.infrastructure.agent.runtime import ModelConfiguration
 
 
 def fake_codex_server():
@@ -215,6 +220,71 @@ class ModelAdapterTests(unittest.IsolatedAsyncioTestCase):
         with patch("urllib.request.OpenerDirector.open", side_effect=failure):
             with self.assertRaisesRegex(AgentBackendError, "^Model endpoint returned HTTP 401$"):
                 await ModelAgentBackend(model).run("hello")
+
+
+class ModelConnectionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_local_probe_requires_matching_consent_and_redacts_provider_responses(self):
+        requests = []
+        responses = iter([
+            (200, b'{"choices":[{"message":{"content":"sensitive response"}}]}'),
+            (401, b'{"error":{"message":"sensitive response"}}'),
+            (404, b'{"error":{"code":"model_not_found","message":"sensitive response"}}'),
+            (404, b'{"error":{"message":"sensitive response"}}'),
+            (200, b'{"unexpected":"sensitive response"}'),
+        ])
+
+        class Receiver(BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers["Content-Length"]))
+                requests.append((self.path, self.headers["Authorization"], json.loads(body)))
+                status, response = next(responses)
+                self.send_response(status)
+                self.end_headers()
+                self.wfile.write(response)
+
+            def log_message(self, *args):
+                pass
+
+        with ThreadingHTTPServer(("127.0.0.1", 0), Receiver) as server:
+            thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.03})
+            thread.start()
+            port = server.server_port
+            config = ModelConfiguration("openai-compatible", f"http://127.0.0.1:{port}/v1", "fixture", None, "secret-key")
+            try:
+                with patch.dict(os.environ, {"NO_PROXY": "127.0.0.1"}):
+                    notice = await check_connection("research", config)
+                    self.assertEqual(notice.result, "outbound_consent_required")
+                    self.assertIn(f"127.0.0.1:{port}", notice.message)
+                    self.assertIn("ping", notice.message)
+                    results = [
+                        await check_connection("execution", config, consent=notice.scope),
+                        await check_connection("research", replace(config, model="changed"), consent=notice.scope),
+                        await check_connection("research", replace(config, base_url=config.base_url + "/new"),
+                                               consent=notice.scope),
+                    ]
+                    self.assertEqual([result.result for result in results], ["outbound_denied"] * 3)
+                    self.assertEqual(requests, [])
+                    for expected in ("connected", "auth_failed", "model_not_found", "provider_error", "provider_error"):
+                        with self.subTest(expected=expected):
+                            result = await check_connection("research", config, consent=notice.scope)
+                            self.assertEqual(result.result, expected)
+                            self.assertNotIn("sensitive response", result.message)
+                            self.assertNotIn("secret-key", result.message)
+                    self.assertEqual(requests, [
+                        ("/v1/chat/completions", "Bearer secret-key",
+                         {"model": "fixture", "messages": [{"role": "user", "content": "ping"}]}),
+                    ] * 5)
+            finally:
+                await asyncio.to_thread(server.shutdown)
+                thread.join()
+
+        with patch.dict(os.environ, {"NO_PROXY": "127.0.0.1"}):
+            stopped = await check_connection("research", config, consent=notice.scope)
+        self.assertEqual(stopped.result, "unreachable")
+
+    async def test_codex_is_explicitly_unsupported_by_compatible_probe(self):
+        config = ModelConfiguration("codex", "", "", "codex", None)
+        self.assertEqual((await check_connection("execution", config)).result, "unsupported_provider")
 
 
 if __name__ == "__main__" and sys.argv[1:] == ["--fake-codex"]:
