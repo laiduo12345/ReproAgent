@@ -1,6 +1,46 @@
 {
   "components": {
     "schemas": {
+      "Amounts": {
+        "properties": {
+          "cost_usd_micros": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cost Usd Micros"
+          },
+          "execution_ms": {
+            "title": "Execution Ms",
+            "type": "integer"
+          },
+          "iterations": {
+            "title": "Iterations",
+            "type": "integer"
+          },
+          "search_rounds": {
+            "title": "Search Rounds",
+            "type": "integer"
+          },
+          "tokens": {
+            "title": "Tokens",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "search_rounds",
+          "iterations",
+          "execution_ms",
+          "tokens",
+          "cost_usd_micros"
+        ],
+        "title": "Amounts",
+        "type": "object"
+      },
       "ApiError": {
         "properties": {
           "detail": {
@@ -391,6 +431,133 @@
           "steps"
         ],
         "title": "CandidateSolution",
+        "type": "object"
+      },
+      "Charge": {
+        "properties": {
+          "amounts": {
+            "$ref": "#/components/schemas/Amounts"
+          },
+          "category": {
+            "enum": [
+              "model",
+              "search",
+              "compute"
+            ],
+            "title": "Category",
+            "type": "string"
+          },
+          "download_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Download Ms"
+          },
+          "elapsed_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Elapsed Ms"
+          },
+          "estimate_basis": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimate Basis"
+          },
+          "measurement": {
+            "enum": [
+              "actual",
+              "estimated"
+            ],
+            "title": "Measurement",
+            "type": "string"
+          },
+          "operation_id": {
+            "title": "Operation Id",
+            "type": "string"
+          },
+          "reservation_id": {
+            "title": "Reservation Id",
+            "type": "string"
+          },
+          "reserved_at": {
+            "title": "Reserved At",
+            "type": "integer"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          },
+          "scheduling_ms": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scheduling Ms"
+          },
+          "settled_at": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Settled At"
+          },
+          "status": {
+            "enum": [
+              "reserved",
+              "settled"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reservation_id",
+          "operation_id",
+          "run_id",
+          "category",
+          "status",
+          "measurement",
+          "estimate_basis",
+          "amounts",
+          "reserved_at",
+          "settled_at",
+          "elapsed_ms",
+          "download_ms",
+          "scheduling_ms"
+        ],
+        "title": "Charge",
         "type": "object"
       },
       "Confirmation": {
@@ -2933,6 +3100,70 @@
         "title": "StopSandboxRequest",
         "type": "object"
       },
+      "TaskBudget": {
+        "properties": {
+          "charges": {
+            "items": {
+              "$ref": "#/components/schemas/Charge"
+            },
+            "title": "Charges",
+            "type": "array"
+          },
+          "exhausted": {
+            "items": {
+              "enum": [
+                "search_rounds",
+                "iterations",
+                "execution_ms",
+                "tokens",
+                "cost_usd_micros"
+              ],
+              "type": "string"
+            },
+            "title": "Exhausted",
+            "type": "array"
+          },
+          "limits": {
+            "$ref": "#/components/schemas/BudgetLimits"
+          },
+          "remaining": {
+            "$ref": "#/components/schemas/Amounts"
+          },
+          "reserved": {
+            "$ref": "#/components/schemas/Amounts"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          },
+          "task_id": {
+            "title": "Task Id",
+            "type": "string"
+          },
+          "used": {
+            "$ref": "#/components/schemas/Amounts"
+          }
+        },
+        "required": [
+          "task_id",
+          "run_id",
+          "limits",
+          "used",
+          "reserved",
+          "remaining",
+          "exhausted",
+          "charges"
+        ],
+        "title": "TaskBudget",
+        "type": "object"
+      },
       "TaskCreateRequest": {
         "properties": {
           "prompt": {
@@ -4451,6 +4682,71 @@
         "tags": [
           "Task lifecycle"
         ]
+      }
+    },
+    "/api/tasks/{id}/budget": {
+      "get": {
+        "operationId": "get_budget_api_tasks__id__budget_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "run_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Run Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskBudget"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Task or requested resource not found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Budget"
       }
     },
     "/api/tasks/{id}/consent": {

@@ -129,6 +129,8 @@ export const api = {
   confirmPlan: (id: string, body: Schema["PlanConfirmationRequest"]) =>
     request<Schema["ConfirmationResponse"]>(`${taskUrl(id)}/plan/confirm`, post(body)),
   progress: (id: string) => request<Schema["RunProgress"] | null>(`${taskUrl(id)}/progress`),
+  budget: (id: string, runId?: string, signal?: AbortSignal) =>
+    request<Schema["TaskBudget"]>(`${taskUrl(id)}/budget` + (runId ? "?run_id=" + encodeURIComponent(runId) : ""), { signal }),
   runs: (id: string, signal?: AbortSignal) =>
     request<Schema["RunSummary"][]>(`${taskUrl(id)}/runs`, { signal }),
   run: (id: string, runId: string, signal?: AbortSignal) =>

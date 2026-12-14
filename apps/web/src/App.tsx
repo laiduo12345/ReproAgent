@@ -1,4 +1,5 @@
 import { SettingsWorkspace } from "./SettingsWorkspace";
+import { TaskBudget } from "./TaskBudget";
 import { ConsentHistory } from "./OutboundConsent";
 import { TaskEventProvider } from "./TaskEventProvider";
 import { EventConnectionStatus } from "./EventConnectionStatus";
@@ -683,6 +684,7 @@ function TaskLayout() {
 
           {/* Stage actions */}
           <div className="flex shrink-0 items-center gap-2">
+            <TaskBudget key={`budget:${id}`} task={task} />
             <ConsentHistory key={id} taskId={id} />
             {showEvents && <EventConnectionStatus task={task} execution={isExecutionRoute} />}
             {(isChatRoute || isResearchRoute) && isMock && (

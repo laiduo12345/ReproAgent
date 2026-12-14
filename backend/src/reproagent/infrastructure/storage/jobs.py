@@ -32,6 +32,7 @@ class ClaimedJob:
     kind: str
     payload_json: str
     worker_id: str
+    scheduling_ms: int = 0
 
 
 class JobRepository:
@@ -87,7 +88,7 @@ class JobRepository:
             ).fetchone()
             if row is None:
                 return None
-            job = ClaimedJob(*row[:-1])
+            job = ClaimedJob(*row[:-1], scheduling_ms=max(0, now - row[-1]))
             if job.kind == "execute":
                 db.execute(
                     """UPDATE runs SET status = 'RUNNING', updated_at = ?

@@ -346,6 +346,12 @@ python3 "$replay_dir/replay.py"
 
 在 WSL 2、Docker Engine 29.1.3 下，两轮均复现了两种原始故障。NumPy 回退补丁、OpenCV 升级补丁和 GBK 修复补丁的 SHA-256 前八位分别为 `5eee69e7`、`5d4f9383` 和 `8b40539c`，两轮一致。四份 ZIP 重演的主裁决均为 `VERIFIED_CONDITIONAL`。
 
+### 任务账单联调
+
+数据库升级到 v8，保留已有预留与结算并允许尚无 Run 的记录。启动 API、Worker 后在任务顶栏打开“任务预算”，核对目标上限、实际消耗、预留与筛选前后的总额。MSW 提供空账单。使用 test_budget_ledger.py 验证并发、冲突、重启、耗尽与未知费用。
+
+模型服务提供总 Token 时按实结算，否则按 UTF-8 字节估算。若有明确的费用上限，API 与 Worker 需设置相同的 `REPROAGENT_MODEL_USD_MICROS_PER_1K_TOKENS` 非负整数费率，只有确认免费时才填 0。无报价时拒绝有限金额下的模型预留。估算不能保证单次返回量，超额仍完整记录。检索与本机计算仅统计轮次、耗时及迭代，不引入第三方价格。未结算记录保留预留，人工核实后再结算。
+
 ### 运行历史联调
 
 在报告页选择一次历史运行并刷新，核对 URL、冻结版本、验证结果和复现包均属于同一 Run。选择“跟随最新运行”切回实时状态。新运行仍在执行时应能读取既有报告。离线 MSW 默认只生成一次运行，多次运行、同毫秒顺序、跨任务拒绝和文件丢失由 test_run_history.py、test_attempt_artifacts.py 和 ReportWorkspace.test.tsx 的固定样例覆盖。

@@ -157,7 +157,7 @@ class ExecutionRunner(Protocol):
 
 class BudgetLedger(Protocol):
     async def reserve(
-        self, *, task_id: str, run_id: str, operation_id: str, estimate: BudgetUsage
+        self, *, task_id: str, run_id: str | None, operation_id: str, estimate: BudgetUsage
     ) -> str:
         """Return a reservation ID, reusing it for retries of the same operation."""
         ...

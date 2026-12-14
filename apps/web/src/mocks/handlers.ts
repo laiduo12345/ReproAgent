@@ -1,3 +1,4 @@
+import { defaultBudget } from "./model-settings";
 import { settingsHandlers } from "./model-settings";
 import { sandboxHandlers } from "./sandboxes";
 import { consentFor, policy } from "./consent";
@@ -215,6 +216,18 @@ export const handlers = [
   http.get(`${task}/progress`, ({ params }) => {
     const current = taskFor(String(params.id));
     return current ? HttpResponse.json(current.progress) : notFound();
+  }),
+  http.get(`${task}/budget`, ({ params, request }) => {
+    const current = taskFor(String(params.id));
+    const run_id = new URL(request.url).searchParams.get("run_id");
+    if (!current || (run_id && run_id !== current.detail.latest_run_id)) return notFound();
+    const limits = current.budget ?? defaultBudget();
+    const empty = { search_rounds: 0, iterations: 0, execution_ms: 0, tokens: 0, cost_usd_micros: 0 };
+    return HttpResponse.json({ task_id: current.detail.id, run_id, limits, used: empty, reserved: empty,
+      remaining: { search_rounds: limits.max_search_rounds, iterations: limits.max_iterations,
+        execution_ms: limits.max_execution_ms, tokens: limits.max_tokens, cost_usd_micros: limits.max_cost_usd_micros ?? null },
+      exhausted: [], charges: [],
+    } satisfies Schema["TaskBudget"]);
   }),
   http.get(`${task}/runs`, async ({ params }) => {
     const current = taskFor(String(params.id));
