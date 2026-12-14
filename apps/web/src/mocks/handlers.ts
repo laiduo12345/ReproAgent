@@ -16,6 +16,7 @@ import {
   nextLiveEvent,
   planFor,
   reportFor,
+  runFor,
   taskFor,
 } from "./fixtures";
 import { reproductionZip } from "./pandas";
@@ -214,6 +215,19 @@ export const handlers = [
   http.get(`${task}/progress`, ({ params }) => {
     const current = taskFor(String(params.id));
     return current ? HttpResponse.json(current.progress) : notFound();
+  }),
+  http.get(`${task}/runs`, async ({ params }) => {
+    const current = taskFor(String(params.id));
+    if (!current) return notFound();
+    const run = await runFor(current);
+    if (!run) return HttpResponse.json([]);
+    const { candidates, source_evidence, verification, attempts, artifacts, ...summary } = run;
+    return HttpResponse.json([summary]);
+  }),
+  http.get(`${task}/runs/:runId`, async ({ params }) => {
+    const current = taskFor(String(params.id));
+    const run = current && await runFor(current);
+    return run && run.run_id === params.runId ? HttpResponse.json(run) : notFound();
   }),
   http.get(`${task}/runs/:runId/report`, async ({ params }) => {
     const current = taskFor(String(params.id));

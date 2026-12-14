@@ -206,6 +206,31 @@ export function reportFor(task: MockTask) {
   if (latest_run_id && status === "COMPLETED") return buildReport(task.detail.id, latest_run_id, task.selected);
 }
 
+export async function runFor(task: MockTask): Promise<Schema["RunDetail"] | null> {
+  const { id, latest_run_id, goal_version, package_version, created_at, updated_at } = task.detail;
+  if (!latest_run_id) return null;
+  const bundle = await reportFor(task);
+  const plan = planFor(task);
+  const report = bundle?.response;
+  const archived = (file: Schema["ArtifactRef"]) => ({ ...file, available: true, unavailable_reason: null });
+  const selected = task.selected ?? bundle?.attempts.map((attempt) => attempt.candidate_id) ?? [];
+  return {
+    task_id: id, run_id: latest_run_id, created_at, updated_at, kind: "execute", confirmation_id: null,
+    status: task.progress?.status ?? (report ? "FINISHED" : "QUEUED"),
+    goal_version: goal_version ?? null, package_version: package_version ?? null,
+    selected_candidate_ids: selected, verification: report?.verification ?? null,
+    candidates: plan?.candidates.filter((item) => selected.includes(item.candidate_id)) ?? [],
+    source_evidence: plan?.source_evidence ?? [], verdict: report?.verification.verdict ?? null,
+    report: report ? archived(report.report) : null,
+    reproduction_package: report?.reproduction_package ? archived(report.reproduction_package) : null,
+    attempts: bundle?.attempts.map((attempt, index) => ({
+      attempt: { ...attempt, status: "FINISHED", sandbox_id: "demo-" + index },
+      verification: bundle.verifications[index],
+    })) ?? [],
+    artifacts: (report?.artifacts ?? []).map(archived),
+  };
+}
+
 function transition(task: MockTask, status: TaskStatus, waiting_reason?: Schema["WaitingReason"]) {
   const revision = task.detail.revision + 1;
   task.detail = {

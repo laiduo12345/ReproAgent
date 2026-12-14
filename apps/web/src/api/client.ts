@@ -129,6 +129,10 @@ export const api = {
   confirmPlan: (id: string, body: Schema["PlanConfirmationRequest"]) =>
     request<Schema["ConfirmationResponse"]>(`${taskUrl(id)}/plan/confirm`, post(body)),
   progress: (id: string) => request<Schema["RunProgress"] | null>(`${taskUrl(id)}/progress`),
+  runs: (id: string, signal?: AbortSignal) =>
+    request<Schema["RunSummary"][]>(`${taskUrl(id)}/runs`, { signal }),
+  run: (id: string, runId: string, signal?: AbortSignal) =>
+    request<Schema["RunDetail"]>(runUrl(id, runId), { signal }),
   report: (id: string, runId: string) =>
     request<Schema["ReportResponse"]>(`${runUrl(id, runId)}/report`),
   downloadArtifact: (id: string, artifactId: string) =>

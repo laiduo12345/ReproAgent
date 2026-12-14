@@ -99,6 +99,8 @@ jobs:
           uv sync --locked
           uv run --locked python -m unittest discover -s tests -p test_artifact_store.py
           uv run --locked python -m unittest discover -s tests -p test_attempt_artifacts.py
+          uv run --locked python -m unittest discover -s tests -p test_run_history.py
+          uv run --locked python -m unittest discover -s tests -p test_event_repository.py
           uv run --locked python - <<'PY'
           from reproagent.api.main import app, health
 

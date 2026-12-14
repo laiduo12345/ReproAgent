@@ -101,6 +101,16 @@ URL 导入接受公开的 GitHub Issue（含 `#issuecomment-...`）和 Stack Ove
 
 下载响应通过 `Content-Disposition` 提供文件名。使用 API 返回的资源编号下载。单工件必须属于请求中的任务，复现包必须属于请求中的任务及运行。Worker 发布报告后可通过 `report.ready` 中的运行编号读取报告，再发现工件与复现包。报告 JSON 的 `attempts[].patch`、`attempts[].artifacts` 和各候选的验证证据都能按引用下载，包括未成为主裁决的候选。报告未发布、工件不属于当前任务或工件已缺失时返回 404。
 
+### 运行历史与归档证据
+
+`GET /api/tasks/{id}/runs` 按创建时间倒序返回 Run 摘要，同一毫秒按写入顺序倒序。无运行返回 `[]`，任务不存在返回 404。摘要提供 run_id、kind、status、created_at、updated_at、verdict、原始确认编号、冻结目标与资料包版本、所选候选 ID，以及报告与复现包引用。历史数据没有版本或确认来源时对应字段为 null。正在执行的 Run 不提前公开结果。
+
+`GET /api/tasks/{id}/runs/{run_id}` 在摘要基础上提供冻结候选、引用来源、主验证结果、按尝试列出的补丁、日志和验证断言。每条 attempts 记录包含 attempt 与 verification，按 baseline_id 和 attempt_id 配对。顶层 artifacts 按工件 ID 汇总去重，包含报告和 ZIP。示例片段为 `{"run_id":"run-01","status":"FINISHED","selected_candidate_ids":["fix-a"],"verdict":"INCONCLUSIVE"}`。跨任务或不存在的 Run 返回 404，例如 `{"detail":{"code":"not_found","message":"The run does not belong to this task."}}`。
+
+工件保留 artifact_id、sha256、size_bytes。available 为 false 时，unavailable_reason 可能为 missing、unreadable 或 mismatch。可用性只检查索引、文件能否打开和大小，不在列表请求中重算整个文件的摘要。归档摘要仍可读取。下载沿用原报告、工件和复现包路径。
+
+报告页的 `?run=<run_id>` 固定本页读取的运行。移除参数即跟随最新运行。选择历史记录不会修改任务、授权、作业、事件或 `/progress` 的最新运行语义。
+
 ### 历史分页和 SSE
 
 历史查询的 `limit` 为 1 到 100，默认 50。首页可省略 `cursor`，按 `seq` 升序返回。后续请求原样传回 `next_cursor`，该字段为 `null` 时已到末页。`cursor` 是任务内的不透明字符串。
