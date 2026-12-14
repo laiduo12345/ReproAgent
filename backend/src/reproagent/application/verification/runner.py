@@ -206,6 +206,8 @@ class IndependentVerifier:
             frozen = await self._oracle.freeze(package)
             # Read the current assigned candidate workspace, not an externally supplied snapshot ID.
             snapshot_id = await self._sandbox.snapshot(attempt.sandbox_id)
+            # Hand the same quota slot to the verifier. Only workspace bytes survive.
+            await self._sandbox.destroy(attempt.sandbox_id)
             fresh = await self._sandbox.clone(
                 snapshot_id, ExecutionScope(), ttl_ms=package.budget.sandbox_ttl_ms,
             )

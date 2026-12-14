@@ -14,6 +14,7 @@ from reproagent.application.verification.report import ReportBuilder
 from reproagent.application.verification.runner import IndependentVerifier
 from reproagent.infrastructure.agent.outbound import OutboundPolicy, TaskModel, TaskSearch
 from reproagent.infrastructure.agent.runtime import RuntimeConfigurationError, model_backend
+from reproagent.infrastructure.sandbox.preflight import host_resources
 from reproagent.infrastructure.sandbox.provider import DockerSandboxProvider, SandboxOwner
 from reproagent.infrastructure.search.public import CommunityResearch
 from reproagent.infrastructure.storage import EventRepository, LocalArtifactStore
@@ -35,6 +36,8 @@ def real_worker(database: Path) -> Worker:
         raise RuntimeConfigurationError("Real execution requires Docker CLI and /var/run/docker.sock.")
     wheel_directory = getenv("REPROAGENT_WHEELHOUSE")
     wheelhouse = Path(wheel_directory).resolve() if wheel_directory else None
+    cache_directory = getenv("REPROAGENT_SANDBOX_CACHE_DIR", str(database.parent / "sandbox-cache"))
+    cache_dir = Path(cache_directory).resolve() if cache_directory else None
     if wheelhouse is not None and not wheelhouse.is_dir():
         raise RuntimeConfigurationError("REPROAGENT_WHEELHOUSE must name an existing directory of offline wheels.")
 
@@ -45,9 +48,11 @@ def real_worker(database: Path) -> Worker:
     async def workflow_for_job(job):
         inputs = workspace_inputs(tasks.list_messages(job.task_id)) if job.kind == "research" else ()
         search = TaskSearch(CommunityResearch(), policy, job.task_id)
-        owner = SandboxOwner(database=database, task_id=job.task_id, run_id=job.run_id, job_id=job.job_id)
+        owner = SandboxOwner(
+            database=database, task_id=job.task_id, run_id=job.run_id, job_id=job.job_id, worker_id=job.worker_id,
+        )
         async with DockerSandboxProvider(
-            artifacts=artifacts, owner=owner, wheelhouse=wheelhouse, docker_executable=docker,
+            artifacts=artifacts, owner=owner, wheelhouse=wheelhouse, docker_executable=docker, cache_dir=cache_dir,
         ) as sandbox:
             yield Workflow(
                 research=ResearchAgent(
@@ -59,5 +64,5 @@ def real_worker(database: Path) -> Worker:
                 packager=ReproductionPackager(artifacts, wheelhouse=sandbox.frozen_wheelhouse),
             )
 
-    jobs = JobRepository(database, outbound_scope=policy.scope)
+    jobs = JobRepository(database, outbound_scope=policy.scope, host_resources=host_resources)
     return Worker(jobs, tasks, EventRepository(database), workflow_for_job)

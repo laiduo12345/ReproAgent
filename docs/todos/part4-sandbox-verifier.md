@@ -61,7 +61,7 @@
   - 响应任务 `CANCELLING` 与 UI-06 手动停止/释放指令，按用户选择的释放或保留策略物理强杀容器并回写状态（FR-22/25）；
   - 检测 `lease_expires_at` 过期（Worker 崩溃/假死）或容器运行超时，带外强杀孤儿容器并释放资源（ADR-06）；
   - 按配置 TTL 自动清理过期沙箱与临时容器并留存清理日志，同时确保历史报告元数据不受影响（SRS 7.3/7.6）。
-- [ ] **单机配额排队、隔离副本与缓存加速（`sandbox`）**：落实单机沙箱并发上限控制（默认并发 `1`，超额交由作业队列等待，对齐 `02-deployment.png` 与 SRS 7.2）；实现基础镜像与 pip/uv wheel 本地受控缓存，记录开启缓存前后的环境启动耗时对比（SRS 7.2/7.5）；验证多候选方案从同一 Baseline 克隆独立副本零相互污染（FR-17）。
+- [x] **单机配额排队、隔离副本与缓存加速（`sandbox`）** 已按默认并发 `1` 验证排队、基础镜像与离线 wheel 安装缓存、同一 Baseline 的双候选正反序隔离和工件归属。见[实测与复验命令](../development.md#单机配额与多候选验收)。
 - [ ] **扩展黄金案例集（`e2e`）**：补齐 `case_numpy_opencv_compat`（NumPy 2.0 / OpenCV 兼容冲突，保留 OpenCV 回退 NumPy）与 `case_encoding_or_config`（本地编码或配置加载顺序异常），形成 3 类首版代表性基准案例。
 - [ ] **安全与韧性对抗测试集（`e2e`）**：
   - 篡改断言对抗测试：模拟方案尝试修改/绕过测试用例，验证 `IndependentVerifier` 识破并拒绝给出 `VERIFIED_CONDITIONAL`（判 `INCONCLUSIVE` 或 `REPRODUCED_UNRESOLVED`）；

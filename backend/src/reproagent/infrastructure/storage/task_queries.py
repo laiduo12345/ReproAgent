@@ -4,6 +4,7 @@ import json
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
+from time import time_ns
 
 from reproagent.domain.enums import TaskStatus
 from reproagent.domain.models import Task
@@ -11,6 +12,7 @@ from reproagent.domain.research_outcome import ResearchOutcome, ResearchStatus
 from reproagent.domain.state_machine import NotFound
 
 from .database import connect
+from .quota import USAGE
 from .task_repository import _task_from_row
 
 
@@ -42,15 +44,16 @@ class TaskQueries:
             rows = db.execute(sql, (status,) if status is not None else ()).fetchall()
         return [_overview(row) for row in rows]
 
-    def dashboard(self) -> tuple[int, int, int, int]:
+    def dashboard(self) -> tuple[int, int, int, int, int]:
         with closing(connect(self.path)) as db:
-            return db.execute("""
+            return db.execute(f"""
                 SELECT
                     (SELECT count(*) FROM tasks WHERE waiting_reason IN ('confirm_goal', 'confirm_package')),
                     (SELECT count(DISTINCT task_id) FROM runs WHERE status IN ('PROVISIONING', 'RUNNING')),
                     (SELECT count(DISTINCT task_id) FROM jobs WHERE status = 'QUEUED'),
-                    (SELECT count(*) FROM sandboxes WHERE status IN ('CREATING', 'READY', 'ACTIVE'))
-            """).fetchone()
+                    usage.*
+                FROM ({USAGE}) usage
+            """, {"now": time_ns() // 1_000_000}).fetchone()
 
     def latest_progress(self, task_id: str) -> tuple[str, str, str | None] | None:
         with closing(connect(self.path)) as db:

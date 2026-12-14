@@ -18,6 +18,7 @@ from reproagent.infrastructure.search.importer import PublicDiscussionImporter
 from reproagent.infrastructure.search.public import CommunityResearch
 from reproagent.infrastructure.storage import LocalArtifactStore
 from reproagent.infrastructure.storage.database import migrate, resolve_database_path
+from reproagent.infrastructure.storage.quota import configure_capacity
 
 from .services import ApiServices
 from .tasks import router as task_router
@@ -62,7 +63,7 @@ async def adapter_failed(request: Request, error: RunnerError) -> JSONResponse:
 
 def create_app(
     database: str | Path | None = None, *, importer: PublicDiscussionImporter | None = None,
-    clarify=clarify_offline, sandbox_capacity: int = 1,
+    clarify=clarify_offline, sandbox_capacity: int | None = None,
 ) -> FastAPI:
     @asynccontextmanager
     async def lifespan(application: FastAPI):
@@ -87,9 +88,11 @@ def create_app(
             else:
                 raise RuntimeConfigurationError("REPROAGENT_API_MODE must be real or stub.")
         migrate(path)
+        capacity = sandbox_capacity if sandbox_capacity is not None else int(getenv("REPROAGENT_SANDBOX_CAPACITY", "1"))
+        configure_capacity(path, capacity)
         application.state.services = ApiServices.build(
             path, importer=PublicDiscussionImporter() if policy and importer is None else importer,
-            clarify=chosen_clarify, sandbox_capacity=sandbox_capacity, outbound=policy,
+            clarify=chosen_clarify, outbound=policy,
         )
         yield
 

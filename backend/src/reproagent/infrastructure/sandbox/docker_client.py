@@ -7,7 +7,7 @@ import json
 import os
 from pathlib import Path
 import shutil
-from typing import Literal
+from typing import BinaryIO, Literal
 
 from reproagent.domain.ports import CommandOutput, SandboxError
 
@@ -26,7 +26,7 @@ class DockerClient:
         self.config_dir = config_dir
 
     async def run(
-        self, *args: str, data: bytes | None = None, timeout: float = 30,
+        self, *args: str, data: bytes | BinaryIO | None = None, timeout: float = 30,
         limit: int = 128 * 1024, on_output: Callable[[CommandOutput], Awaitable[None]] | None = None,
         check: bool = True,
         cwd: Path | None = None,
@@ -34,7 +34,7 @@ class DockerClient:
         if self.executable is None:
             raise SandboxError("Docker CLI was not found.")
         environment = {"PATH": os.defpath, "HOME": str(self.config_dir), "LC_ALL": "C"}
-        with_input = asyncio.subprocess.PIPE if data is not None else asyncio.subprocess.DEVNULL
+        with_input = asyncio.subprocess.PIPE if isinstance(data, bytes) else data or asyncio.subprocess.DEVNULL
         try:
             proc = await asyncio.create_subprocess_exec(
                 self.executable, "--config", str(self.config_dir),
@@ -57,9 +57,9 @@ class DockerClient:
             return bytes(preview), truncated
 
         async def feed() -> None:
-            if proc.stdin is not None:
+            if proc.stdin is not None and isinstance(data, bytes):
                 try:
-                    proc.stdin.write(data or b"")
+                    proc.stdin.write(data)
                     await proc.stdin.drain()
                 except (BrokenPipeError, ConnectionResetError):
                     pass

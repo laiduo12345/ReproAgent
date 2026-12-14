@@ -34,7 +34,9 @@ API 启动后可在 FastAPI 的交互式文档中查看接口结构并发起请�
 | `GET /api/tasks/{id}/events` | `200 EventPage` | 分页读取历史事件。 |
 | `GET /api/tasks/{id}/events/stream` | `200 text/event-stream` | 订阅实时事件或按游标续传。 |
 
-`TaskSummary.id` 对应领域的 `task_id`。接口以目标摘要提供 `title`，缺少摘要时使用任务编号。`WAITING_USER` 需要 `waiting_reason`，其它任务状态可省略该字段或返回 `null`。Dashboard 按任务去重，`waiting_confirmation` 统计等待确认目标或方案的任务，`executing` 统计有 `PROVISIONING` 或 `RUNNING` 运行的任务，`queued` 统计有排队作业的任务。`sandbox_usage` 以 `used` 和 `capacity` 表示实际占用数和本地默认容量（1）。
+`TaskSummary.id` 对应领域的 `task_id`。接口以目标摘要提供 `title`，缺少摘要时使用任务编号。`WAITING_USER` 需要 `waiting_reason`，其它任务状态可省略该字段或返回 `null`。Dashboard 按任务去重，`waiting_confirmation` 统计等待确认目标或方案的任务，`executing` 统计有 `PROVISIONING` 或 `RUNNING` 运行的任务，`queued` 统计有排队作业的任务。
+
+`sandbox_usage.capacity` 是本机共享的沙箱容量，默认值为 1。`used` 统计已占用的名额，包含租约有效的执行作业在容器交接期间保留的名额，以及尚未清理的活动沙箱。同一执行作业和它当前的沙箱只计一次。无活动容器的预留在租约过期后自动释放，仍存活的孤儿容器继续计数。研究作业无需占用沙箱名额。
 
 ### 任务输入
 
