@@ -89,6 +89,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/settings/defaults": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Budget Defaults */
+        get: operations["get_budget_defaults_api_settings_defaults_get"];
+        /** Put Budget Defaults */
+        put: operations["put_budget_defaults_api_settings_defaults_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/tasks": {
         parameters: {
             query?: never;
@@ -396,7 +414,7 @@ export interface components {
              * Code
              * @enum {string}
              */
-            code: "outbound_consent_required" | "outbound_denied" | "sandbox_conflict" | "not_found" | "stale_confirmation" | "confirmation_conflict" | "invalid_cursor" | "attachment_too_large" | "invalid_workspace_input" | "unsupported_url" | "import_failed" | "adapter_unavailable";
+            code: "outbound_consent_required" | "outbound_denied" | "sandbox_conflict" | "not_found" | "stale_confirmation" | "confirmation_conflict" | "invalid_cursor" | "attachment_too_large" | "invalid_workspace_input" | "unsupported_url" | "import_failed" | "adapter_unavailable" | "budget_revision_conflict";
             /** Message */
             message: string;
             /** Scope */
@@ -432,6 +450,18 @@ export interface components {
             file: string;
             /** Text */
             text?: string | null;
+        };
+        /** BudgetDefaults */
+        BudgetDefaults: {
+            budget: components["schemas"]["BudgetLimits"];
+            /** Revision */
+            revision: number;
+        };
+        /** BudgetDefaultsUpdate */
+        BudgetDefaultsUpdate: {
+            budget: components["schemas"]["BudgetLimits"];
+            /** Expected Revision */
+            expected_revision: number;
         };
         /** BudgetLimits */
         BudgetLimits: {
@@ -1505,6 +1535,68 @@ export interface operations {
                 };
             };
             /** @description Sandbox state or cleanup conflicts */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_budget_defaults_api_settings_defaults_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetDefaults"];
+                };
+            };
+        };
+    };
+    put_budget_defaults_api_settings_defaults_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BudgetDefaultsUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BudgetDefaults"];
+                };
+            };
+            /** @description Default budget revision changed */
             409: {
                 headers: {
                     [name: string]: unknown;

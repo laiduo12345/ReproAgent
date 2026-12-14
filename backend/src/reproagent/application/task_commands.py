@@ -9,12 +9,13 @@ from sqlite3 import Connection
 from uuid import uuid4
 
 from reproagent.domain.enums import FactLevel, ResearchMode, TaskStatus, WaitingReason
-from reproagent.domain.models import BudgetLimits, EnvironmentFact, GoalCardVersion, GoalFact, Task, TaskMessage
+from reproagent.domain.models import EnvironmentFact, GoalCardVersion, GoalFact, Task, TaskMessage
 from reproagent.domain.ports import ClarificationResult, ConversationMessage, FactUpdate, RunContext, RunnerError
 from reproagent.domain.state_machine import (
     ConfirmationConflict, ConfirmGoal, NotFound, StaleConfirmation, TaskChange, Transition,
 )
 from reproagent.infrastructure.agent.outbound import OutboundDenied, OutboundPolicy
+from reproagent.infrastructure.storage.budget_defaults import freeze_task_defaults, initial_budget
 from reproagent.infrastructure.storage.database import connect
 from reproagent.infrastructure.storage.events import EventRepository
 from reproagent.infrastructure.storage.task_repository import TaskRepository, _at_to_millis
@@ -22,10 +23,6 @@ from reproagent.infrastructure.storage.task_repository import TaskRepository, _a
 from .orchestrator import ReviewContext, TaskOrchestrator
 from .workspace_inputs import workspace_inputs
 
-_DEFAULT_BUDGET = BudgetLimits(
-    max_search_rounds=3, max_iterations=2, max_execution_ms=120_000,
-    sandbox_ttl_ms=300_000, max_tokens=20_000,
-)
 _UNKNOWN = GoalFact(value=None, level=FactLevel.UNKNOWN)
 _GOAL_FIELDS = ("goal", "observed_behavior", "expected_behavior")
 
@@ -55,6 +52,7 @@ class TaskCommands:
         ) if prompt is not None else None
         with self._transaction() as tx:
             task = self.tasks.create_task(task_id, at=at, connection=tx.db)
+            freeze_task_defaults(tx.db, task_id, _at_to_millis(at))
             if outbound:
                 outbound.grant(tx.db, task_id)
             tx.status_event(task, at)
@@ -124,7 +122,7 @@ class TaskCommands:
                 text=_edit_summary(fields),
             )
             updates = _edited_fields(current, fields, message.message_id)
-            draft = _next_goal(task_id, current, updates, at)
+            draft = _next_goal(tx.db, task_id, current, updates, at)
             tx.add_message(task_id, message)
             tx.commit_transition(task_id, expected_revision, draft, at=at)
         return draft
@@ -145,7 +143,7 @@ class TaskCommands:
             tx.db.execute("DELETE FROM review_drafts WHERE task_id = ?", (task_id,))
             tx.db.execute("DELETE FROM messages WHERE task_id = ?", (task_id,))
             tx.db.execute("DELETE FROM events WHERE task_id = ?", (task_id,))
-            tx.db.execute("DELETE FROM settings WHERE key = ?", ("outbound:" + task_id,))
+            tx.db.execute("DELETE FROM settings WHERE key IN (?, ?)", ("outbound:" + task_id, "budget:" + task_id))
             tx.db.execute("DELETE FROM tasks WHERE task_id = ?", (task_id,))
 
     def _conversation(
@@ -178,7 +176,7 @@ class TaskCommands:
                 if facts or (goal is None and not result.confirms_goal):
                     if goal is None and "goal" not in facts and sent.text.strip():
                         facts["goal"] = _user_fact(sent.text.strip().splitlines()[0][:160], sent.message_id)
-                    draft = _next_goal(task.task_id, goal, facts, at)
+                    draft = _next_goal(tx.db, task.task_id, goal, facts, at)
                     tx.commit_transition(task.task_id, task.revision, draft, at=at)
                 questions = result.questions
                 if result.confirms_goal:
@@ -323,12 +321,12 @@ def _goal_updates(updates: tuple[FactUpdate, ...], current: GoalCardVersion | No
 
 
 def _next_goal(
-    task_id: str, current: GoalCardVersion | None, updates: dict, at: datetime,
+    db: Connection, task_id: str, current: GoalCardVersion | None, updates: dict, at: datetime,
 ) -> GoalCardVersion:
     if current is None:
         values = dict(
             task_id=task_id, goal_id=f"goal-{task_id}", research_mode=ResearchMode.AUTO_DISCOVER,
-            budget=_DEFAULT_BUDGET, goal=_UNKNOWN, observed_behavior=_UNKNOWN,
+            budget=initial_budget(db, task_id), goal=_UNKNOWN, observed_behavior=_UNKNOWN,
             expected_behavior=_UNKNOWN, acceptance_criteria=(_UNKNOWN,),
         )
     else:

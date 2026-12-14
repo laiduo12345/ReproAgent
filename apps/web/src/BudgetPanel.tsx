@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Gauge } from "lucide-react";
-import { ApiRequestError, isMock } from "./api/client";
+import { ApiRequestError } from "./api/client";
 import { settings, type Defaults } from "./api/model-settings";
 import { Button, ErrorNotice, Panel, Skeleton } from "./components";
 
@@ -27,13 +27,12 @@ const queryKey = ["settings", "defaults"];
 export function BudgetPanel() {
   const [written, setWritten] = useState<number | null>(null);
   const query = useQuery({
-    queryKey, queryFn: ({ signal }) => settings.defaults(signal), enabled: isMock, retry: false,
+    queryKey, queryFn: ({ signal }) => settings.defaults(signal), retry: false,
     refetchOnWindowFocus: false,
   });
   return (
     <Panel title="新任务默认配额" subtitle="建单时生效，已有任务保持原值" icon={<Gauge className="size-4" />} accentBar>
-      {!isMock ? <p className="text-sm text-ink-secondary">当前 API 尚未提供默认配额读写。可在目标卡查看任务预算。</p>
-        : query.isError ? <ErrorNotice message="未能读取默认配额。" retry={() => void query.refetch()} />
+      {query.isError ? <ErrorNotice message="未能读取默认配额。" retry={() => void query.refetch()} />
         : query.data ? <BudgetForm key={query.data.revision} saved={query.data} written={written} onSave={setWritten} /> : <Skeleton />}
     </Panel>
   );
@@ -86,7 +85,7 @@ function BudgetForm({ saved, written, onSave }: {
             <label key={name}>{label}
               <input className="settings-input tabular-nums" name={name}
                 inputMode={places ? "decimal" : "numeric"}
-                defaultValue={value == null ? "" : String(value / 10 ** places)}
+                defaultValue={value == null ? "" : formatUnits(value, places)}
                 placeholder={name === "max_cost_usd_micros" ? "未设置" : undefined} />
             </label>
           );
@@ -106,4 +105,11 @@ function BudgetForm({ saved, written, onSave }: {
       </div>
     </form>
   );
+}
+
+function formatUnits(value: number, places: number) {
+  if (!places) return String(value);
+  const digits = String(value).padStart(places + 1, "0");
+  const fraction = digits.slice(-places).replace(/0+$/, "");
+  return digits.slice(0, -places) + (fraction ? "." + fraction : "");
 }

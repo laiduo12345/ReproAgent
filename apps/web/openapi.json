@@ -28,7 +28,8 @@
               "invalid_workspace_input",
               "unsupported_url",
               "import_failed",
-              "adapter_unavailable"
+              "adapter_unavailable",
+              "budget_revision_conflict"
             ],
             "title": "Code",
             "type": "string"
@@ -164,6 +165,43 @@
           "file"
         ],
         "title": "Body_upload_attachment_api_tasks__id__attachments_post",
+        "type": "object"
+      },
+      "BudgetDefaults": {
+        "properties": {
+          "budget": {
+            "$ref": "#/components/schemas/BudgetLimits"
+          },
+          "revision": {
+            "exclusiveMinimum": 0.0,
+            "title": "Revision",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "revision",
+          "budget"
+        ],
+        "title": "BudgetDefaults",
+        "type": "object"
+      },
+      "BudgetDefaultsUpdate": {
+        "additionalProperties": false,
+        "properties": {
+          "budget": {
+            "$ref": "#/components/schemas/BudgetLimits"
+          },
+          "expected_revision": {
+            "exclusiveMinimum": 0.0,
+            "title": "Expected Revision",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "expected_revision",
+          "budget"
+        ],
+        "title": "BudgetDefaultsUpdate",
         "type": "object"
       },
       "BudgetLimits": {
@@ -3157,6 +3195,76 @@
         "summary": "Stop Sandbox",
         "tags": [
           "Sandboxes"
+        ]
+      }
+    },
+    "/api/settings/defaults": {
+      "get": {
+        "operationId": "get_budget_defaults_api_settings_defaults_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetDefaults"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Budget Defaults",
+        "tags": [
+          "Settings"
+        ]
+      },
+      "put": {
+        "operationId": "put_budget_defaults_api_settings_defaults_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BudgetDefaultsUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BudgetDefaults"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Default budget revision changed"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Put Budget Defaults",
+        "tags": [
+          "Settings"
         ]
       }
     },

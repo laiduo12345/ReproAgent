@@ -67,6 +67,58 @@ class TaskApiTests(unittest.TestCase):
         task = response.json()
         return task, f"/api/tasks/{task['id']}"
 
+    def test_budget_defaults_are_fixed_at_creation_across_restarts_and_both_first_card_paths(self):
+        endpoint = "/api/settings/defaults"
+        with TestClient(create_app(self.database)) as api:
+            initial = api.get(endpoint).json()
+            self.assertIsNone(initial["budget"]["max_cost_usd_micros"])
+            _, old = self._create(api)
+            _, legacy = self._create(api)
+            with closing(connect(self.database)) as db:
+                db.execute("DELETE FROM settings WHERE key=?", ("budget:" + legacy.split("/")[-1],))
+            changed = {**initial["budget"], "max_execution_ms": 1009, "max_tokens": 0, "max_cost_usd_micros": 0}
+            saved = api.put(endpoint, json={"expected_revision": initial["revision"], "budget": changed})
+            self.assertEqual(saved.status_code, 200, saved.text)
+            self.assertEqual(saved.json(), {"revision": initial["revision"] + 1, "budget": changed})
+        with TestClient(create_app(self.database)) as api:
+            self.assertEqual(api.get(endpoint).json(), saved.json())
+            _, new = self._create(api)
+            _, prompted = self._create(api, _PROMPT)
+            self.assertEqual(api.get(prompted + "/goal").json()["budget"], changed)
+            api.put(endpoint, json={"expected_revision": saved.json()["revision"],
+                                    "budget": {**changed, "max_cost_usd_micros": 1}})
+            for path in (old, legacy):
+                self.assertEqual(api.post(path + "/messages", json={"text": _PROMPT}).status_code, 201)
+                self.assertEqual(api.get(path + "/goal").json()["budget"], initial["budget"])
+            goal = api.patch(new + "/goal", json={"expected_revision": 0, "goal": "CSV"}).json()
+            self.assertEqual(goal["budget"], changed)
+            self.assertEqual(api.delete(new).status_code, 204)
+            with closing(connect(self.database)) as db:
+                self.assertIsNone(db.execute("SELECT 1 FROM settings WHERE key=?", ("budget:" + new.split("/")[-1],)).fetchone())
+            self.assertEqual(api.get(prompted + "/goal").json()["budget"], changed)
+
+    def test_default_budget_updates_are_atomic_and_validate_wire_units(self):
+        client = self._app_client()
+        path = "/api/settings/defaults"
+        initial = client.get(path).json()
+        for field, value in (("max_search_rounds", -1), ("max_execution_ms", 1.2), ("sandbox_ttl_ms", 0),
+                             ("max_cost_usd_micros", 2**53), ("max_tokens", True)):
+            invalid = {**initial["budget"], field: value}
+            self.assertEqual(client.put(path, json={"expected_revision": initial["revision"], "budget": invalid}).status_code, 422)
+        self.assertEqual(client.get(path).json(), initial)
+        barrier = Barrier(2)
+
+        def save(rounds):
+            barrier.wait(timeout=5)
+            return client.put(path, json={"expected_revision": initial["revision"],
+                                          "budget": {**initial["budget"], "max_search_rounds": rounds}})
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            winner, loser = sorted(pool.map(save, (0, 7)), key=lambda response: response.status_code)
+        self.assertEqual((winner.status_code, loser.status_code), (200, 409))
+        self.assertEqual(loser.json()["detail"]["code"], "budget_revision_conflict")
+        self.assertEqual(client.get(path).json(), winner.json())
+
     def test_openapi_does_not_initialize_storage(self):
         schema = create_app(self.database).openapi()
         self.assertFalse(self.database.exists())

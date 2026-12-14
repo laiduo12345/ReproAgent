@@ -105,8 +105,8 @@ export const settingsHandlers = [
   http.get(modelPath, ({ params }) => isRole(params.role) ? HttpResponse.json(models[params.role]) : invalid()),
   http.put(modelPath, ({ params, request }) => updateModel(params.role, request, false)),
   http.post(modelPath + "/test", ({ params, request }) => updateModel(params.role, request, true)),
-  http.get(root + "/defaults", () => HttpResponse.json(defaults)),
-  http.put(root + "/defaults", async ({ request }) => {
+  http.get("*/api/settings/defaults", () => HttpResponse.json(defaults)),
+  http.put("*/api/settings/defaults", async ({ request }) => {
     const input = await request.json() as { expected_revision: number; budget: Defaults["budget"] };
     if (input.expected_revision !== defaults.revision) return conflict();
     const b = input.budget;
