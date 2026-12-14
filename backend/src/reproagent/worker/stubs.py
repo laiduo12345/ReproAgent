@@ -133,6 +133,13 @@ class FakeAgentRunner:
 
     async def research(self, context, goal):
         await context.emit_event(RunnerEvent(type="stub", message="Stub research started."))
+        if context.previous_plan:
+            old = context.previous_plan
+            return ResearchResult(
+                evidence=old.source_evidence, candidates=old.candidates, proposed_scope=old.execution_scope,
+                reproduction_steps=old.reproduction_steps, environment_spec=old.environment_spec,
+                oracle_draft=old.verification_oracle, warnings=("离线模式已接收补充要求，仅复用原方案。",),
+            )
         oracle = await self._artifacts.publish(
             _bytes(b'raise SystemExit("Stub Oracle: no experiment was run")\n'),
             media_type="text/x-python",

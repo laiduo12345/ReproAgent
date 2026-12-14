@@ -113,8 +113,10 @@ class TaskCommands:
             task = self.tasks.get_task(task_id, connection=tx.db)
             if task.revision != expected_revision:
                 raise StaleConfirmation("The task revision has changed.")
-            if task.goal_version is not None or not can_edit_goal(task):
+            if not can_edit_goal(task):
                 raise ConfirmationConflict("The goal can only be edited before it is confirmed.")
+            if task.goal_version is not None and "budget" in fields:
+                raise ConfirmationConflict("Use the budget decision to change an approved limit.")
             at = datetime.now(UTC)
             current = self.tasks.get_goal_draft(task_id, connection=tx.db)
             message = TaskMessage(

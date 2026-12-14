@@ -1386,6 +1386,26 @@
         "title": "FactLevel",
         "type": "string"
       },
+      "FrozenPackage": {
+        "properties": {
+          "package": {
+            "$ref": "#/components/schemas/IssuePackageVersion"
+          },
+          "run_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Run Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "package",
+          "run_ids"
+        ],
+        "title": "FrozenPackage",
+        "type": "object"
+      },
       "GoalCardVersion": {
         "additionalProperties": false,
         "properties": {
@@ -1846,6 +1866,122 @@
           "kind"
         ],
         "title": "ImportedSource",
+        "type": "object"
+      },
+      "IssuePackageVersion": {
+        "additionalProperties": false,
+        "properties": {
+          "budget": {
+            "$ref": "#/components/schemas/BudgetLimits"
+          },
+          "candidates": {
+            "items": {
+              "$ref": "#/components/schemas/CandidateSolution"
+            },
+            "minItems": 1,
+            "title": "Candidates",
+            "type": "array"
+          },
+          "content_hash": {
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]+$",
+            "title": "Content Hash",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "environment_spec": {
+            "$ref": "#/components/schemas/EnvironmentSpec"
+          },
+          "execution_scope": {
+            "$ref": "#/components/schemas/ExecutionScope"
+          },
+          "expected_behavior": {
+            "minLength": 1,
+            "title": "Expected Behavior",
+            "type": "string"
+          },
+          "goal_version": {
+            "$ref": "#/components/schemas/VersionRef"
+          },
+          "observed_behavior": {
+            "minLength": 1,
+            "title": "Observed Behavior",
+            "type": "string"
+          },
+          "package_id": {
+            "minLength": 1,
+            "title": "Package Id",
+            "type": "string"
+          },
+          "reproduction_steps": {
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "minItems": 1,
+            "title": "Reproduction Steps",
+            "type": "array"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          },
+          "selected_candidate_ids": {
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "minItems": 1,
+            "title": "Selected Candidate Ids",
+            "type": "array"
+          },
+          "source_evidence": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/SourceEvidence"
+            },
+            "title": "Source Evidence",
+            "type": "array"
+          },
+          "task_id": {
+            "minLength": 1,
+            "title": "Task Id",
+            "type": "string"
+          },
+          "verification_oracle": {
+            "$ref": "#/components/schemas/VerificationOracle"
+          },
+          "version": {
+            "exclusiveMinimum": 0.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "task_id",
+          "goal_version",
+          "observed_behavior",
+          "expected_behavior",
+          "reproduction_steps",
+          "environment_spec",
+          "candidates",
+          "execution_scope",
+          "budget",
+          "package_id",
+          "version",
+          "created_at",
+          "selected_candidate_ids",
+          "verification_oracle",
+          "content_hash"
+        ],
+        "title": "IssuePackageVersion",
         "type": "object"
       },
       "LogEvent": {
@@ -2576,6 +2712,79 @@
         "title": "ReportResponse",
         "type": "object"
       },
+      "ResearchFeedback": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "default": "research",
+            "enum": [
+              "research",
+              "revise_goal"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "command_id": {
+            "pattern": "^[a-zA-Z0-9_-]{1,96}$",
+            "title": "Command Id",
+            "type": "string"
+          },
+          "draft_version": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/VersionRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "expected_revision": {
+            "minimum": 0.0,
+            "title": "Expected Revision",
+            "type": "integer"
+          },
+          "feedback": {
+            "maxLength": 4000,
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "Feedback",
+            "type": "string"
+          },
+          "goal_version": {
+            "$ref": "#/components/schemas/VersionRef"
+          },
+          "keep_candidate_ids": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Keep Candidate Ids",
+            "type": "array"
+          },
+          "research_job_id": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Research Job Id"
+          }
+        },
+        "required": [
+          "command_id",
+          "expected_revision",
+          "goal_version",
+          "feedback"
+        ],
+        "title": "ResearchFeedback",
+        "type": "object"
+      },
       "ResearchMode": {
         "enum": [
           "specified",
@@ -2838,6 +3047,53 @@
         "title": "ResearchProgressPayload",
         "type": "object"
       },
+      "ResearchReceipt": {
+        "properties": {
+          "job_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Job Id"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "task_id": {
+            "title": "Task Id",
+            "type": "string"
+          },
+          "waiting_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Waiting Reason"
+          }
+        },
+        "required": [
+          "task_id",
+          "revision",
+          "status",
+          "waiting_reason",
+          "job_id"
+        ],
+        "title": "ResearchReceipt",
+        "type": "object"
+      },
       "ResearchStatus": {
         "enum": [
           "reviewable",
@@ -2847,6 +3103,60 @@
           "failed"
         ],
         "type": "string"
+      },
+      "ResearchVersions": {
+        "properties": {
+          "drafts": {
+            "items": {
+              "$ref": "#/components/schemas/ReviewedDraft"
+            },
+            "title": "Drafts",
+            "type": "array"
+          },
+          "goals": {
+            "items": {
+              "$ref": "#/components/schemas/GoalCardVersion"
+            },
+            "title": "Goals",
+            "type": "array"
+          },
+          "packages": {
+            "items": {
+              "$ref": "#/components/schemas/FrozenPackage"
+            },
+            "title": "Packages",
+            "type": "array"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "revision",
+          "goals",
+          "drafts",
+          "packages"
+        ],
+        "title": "ResearchVersions",
+        "type": "object"
+      },
+      "ReviewedDraft": {
+        "properties": {
+          "confirmable": {
+            "title": "Confirmable",
+            "type": "boolean"
+          },
+          "draft": {
+            "$ref": "#/components/schemas/PlanDraft"
+          }
+        },
+        "required": [
+          "draft",
+          "confirmable"
+        ],
+        "title": "ReviewedDraft",
+        "type": "object"
       },
       "RunDetail": {
         "properties": {
@@ -4066,6 +4376,73 @@
           "type"
         ],
         "title": "ValidationError",
+        "type": "object"
+      },
+      "VerificationOracle": {
+        "additionalProperties": false,
+        "properties": {
+          "acceptance_assertions": {
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "minItems": 1,
+            "title": "Acceptance Assertions",
+            "type": "array"
+          },
+          "bundle_hash": {
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]+$",
+            "title": "Bundle Hash",
+            "type": "string"
+          },
+          "failure_assertions": {
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "minItems": 1,
+            "title": "Failure Assertions",
+            "type": "array"
+          },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/OracleFile"
+            },
+            "minItems": 1,
+            "title": "Files",
+            "type": "array"
+          },
+          "oracle_id": {
+            "minLength": 1,
+            "title": "Oracle Id",
+            "type": "string"
+          },
+          "regression_assertions": {
+            "default": [],
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "title": "Regression Assertions",
+            "type": "array"
+          },
+          "schema_version": {
+            "const": 1,
+            "default": 1,
+            "title": "Schema Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "files",
+          "failure_assertions",
+          "acceptance_assertions",
+          "oracle_id",
+          "bundle_hash"
+        ],
+        "title": "VerificationOracle",
         "type": "object"
       },
       "VerificationResult": {
@@ -6543,6 +6920,134 @@
         "tags": [
           "Task lifecycle"
         ]
+      }
+    },
+    "/api/tasks/{id}/research/feedback": {
+      "post": {
+        "operationId": "research_feedback_api_tasks__id__research_feedback_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResearchFeedback"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchReceipt"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Missing authorization or insufficient request allowance"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Task or requested resource not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Reviewed revision or task state conflicts"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Research Feedback"
+      }
+    },
+    "/api/tasks/{id}/research/versions": {
+      "get": {
+        "operationId": "research_versions_api_tasks__id__research_versions_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchVersions"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Task or requested resource not found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Research Versions"
       }
     },
     "/api/tasks/{id}/resume": {

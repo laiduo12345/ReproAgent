@@ -278,6 +278,10 @@ docker -H unix:///var/run/docker.sock ps -a --filter label=io.reproagent.sandbox
 
 测试检查 Docker 不可用及配额不足的错误、完整生命周期、运行中资源采样、命令输出截断、TTL 和命令超时回收、凭据隔离、离线安装、只读工件，以及独立克隆之间的文件隔离和 Git 补丁重演。真实 Worker 为每个作业建立独立的 Provider 生命周期。命令、沙箱和模型配置见上文。
 
+### 补研与冻结记录联调
+
+数据库 v9 将当前方案草稿纳入 `plan_history`，不能还原升级前已被覆盖的草稿。在 `backend/` 运行 `uv run --locked python -m unittest discover -s tests -p test_research_review.py`。审阅页打开“补充研究”，保留一项后提交，确认旧页面无法继续确认，刷新后从“版本与勾选记录”回读旧稿。离线 Worker 复用原候选，真实检索和模型由真实 Worker 提供。提交新版后勾选应为空，确认后核对正式选择和运行编号。
+
 ### 任务控制联调
 
 在 `backend/` 执行 `uv run --locked python -m unittest discover -s tests -p test_task_controls.py`。用离线 Worker 验证排队、结果发布前暂停、重启后恢复、工件缺失与租约撤销。用模拟的 Supervisor 回写分别验证保留、释放及停止请求竞争。真实容器的生命周期另见 Supervisor 验收。
@@ -358,7 +362,7 @@ python3 "$replay_dir/replay.py"
 
 ### 任务账单联调
 
-数据库升级到 v8，保留已有预留与结算并允许尚无 Run 的记录。启动 API、Worker 后在任务顶栏打开“任务预算”，核对目标上限、实际消耗、预留与筛选前后的总额。MSW 提供空账单。使用 test_budget_ledger.py 验证并发、冲突、重启、耗尽与未知费用。
+数据库从 v8 起保留已有预留与结算并允许尚无 Run 的记录。启动 API、Worker 后在任务顶栏打开“任务预算”，核对目标上限、实际消耗、预留与筛选前后的总额。MSW 提供空账单。使用 test_budget_ledger.py 验证并发、冲突、重启、耗尽与未知费用。
 
 模型服务提供总 Token 时按实结算，否则按 UTF-8 字节估算。若有明确的费用上限，API 与 Worker 需设置相同的 `REPROAGENT_MODEL_USD_MICROS_PER_1K_TOKENS` 非负整数费率，只有确认免费时才填 0。无报价时拒绝有限金额下的模型预留。估算不能保证单次返回量，超额仍完整记录。检索与本机计算仅统计轮次、耗时及迭代，不引入第三方价格。未结算记录保留预留，人工核实后再结算。
 

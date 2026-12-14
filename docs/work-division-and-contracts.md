@@ -84,6 +84,8 @@ flowchart LR
   - 历史分页和 SSE 共享首轮核心 `TaskEvent` 类型，按 `type` 区分 `payload`。目标、方案草案和报告更新事件携带引用，前端收到通知后通过 REST 读取详情。
 - 并行方式：Part 1 基于 MSW 模拟 REST 与 SSE，独立完成全部页面开发。
 
+- 主动补研通过 `POST /api/tasks/{id}/research/feedback` 绑定任务修订、冻结目标与当前草稿或追问作业。Part 2 负责回执、作业、历史版本和任务总账，Part 3 消费旧稿、反馈与保留候选，Part 1 通过 `GET /api/tasks/{id}/research/versions` 回读正式选择。每次换版须重新审阅。
+
 ### 契约 B：编排器与智能体运行时（Part 2 ↔ Part 3）
 
 九个异步端口与失败类型定义在 [ports.py](../backend/src/reproagent/domain/ports.py)。`RunContext` 提供任务 ID、运行 ID 和事件回调。编排器拥有任务状态和事件持久化。

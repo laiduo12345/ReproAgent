@@ -17,6 +17,7 @@ from .models import (
     GoalFact,
     IssuePackageVersion,
     OracleSpec,
+    PlanDraft,
     RunManifest,
     SolutionAttempt,
     SourceEvidence,
@@ -80,6 +81,10 @@ class RunContext:
     emit_event: Callable[[RunnerEvent], Awaitable[None]]
     tool_call_allowed: Callable[[], bool] | None = None
     approved_budget: BudgetLimits | None = None
+    research_feedback: str | None = None
+    previous_plan: PlanDraft | None = None
+    keep_candidate_ids: tuple[str, ...] = ()
+    remaining_searches: int | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -115,6 +120,7 @@ class ResearchResult:
     questions: tuple[str, ...] = ()
     warnings: tuple[str, ...] = ()
     no_solution: bool = False
+    budget_exhausted: bool = False
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

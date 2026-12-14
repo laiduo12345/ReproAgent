@@ -486,6 +486,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/tasks/{id}/research/feedback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Research Feedback */
+        post: operations["research_feedback_api_tasks__id__research_feedback_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tasks/{id}/research/versions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Research Versions */
+        get: operations["research_versions_api_tasks__id__research_versions_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/tasks/{id}/resume": {
         parameters: {
             query?: never;
@@ -993,6 +1027,12 @@ export interface components {
          * @enum {string}
          */
         FactLevel: "confirmed" | "inferred" | "unknown";
+        /** FrozenPackage */
+        FrozenPackage: {
+            package: components["schemas"]["IssuePackageVersion"];
+            /** Run Ids */
+            run_ids: string[];
+        };
         /** GoalCardVersion */
         GoalCardVersion: {
             /** Acceptance Criteria */
@@ -1128,6 +1168,48 @@ export interface components {
             title?: string | null;
             /** Url */
             url: string;
+        };
+        /** IssuePackageVersion */
+        IssuePackageVersion: {
+            budget: components["schemas"]["BudgetLimits"];
+            /** Candidates */
+            candidates: components["schemas"]["CandidateSolution"][];
+            /** Content Hash */
+            content_hash: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            environment_spec: components["schemas"]["EnvironmentSpec"];
+            execution_scope: components["schemas"]["ExecutionScope"];
+            /** Expected Behavior */
+            expected_behavior: string;
+            goal_version: components["schemas"]["VersionRef"];
+            /** Observed Behavior */
+            observed_behavior: string;
+            /** Package Id */
+            package_id: string;
+            /** Reproduction Steps */
+            reproduction_steps: string[];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
+            /** Selected Candidate Ids */
+            selected_candidate_ids: string[];
+            /**
+             * Source Evidence
+             * @default []
+             */
+            source_evidence: components["schemas"]["SourceEvidence"][];
+            /** Task Id */
+            task_id: string;
+            verification_oracle: components["schemas"]["VerificationOracle"];
+            /** Version */
+            version: number;
         };
         /** LogEvent */
         LogEvent: {
@@ -1383,6 +1465,30 @@ export interface components {
             run_id: string;
             verification: components["schemas"]["VerificationResult"];
         };
+        /** ResearchFeedback */
+        ResearchFeedback: {
+            /**
+             * Action
+             * @default research
+             * @enum {string}
+             */
+            action: "research" | "revise_goal";
+            /** Command Id */
+            command_id: string;
+            draft_version?: components["schemas"]["VersionRef"] | null;
+            /** Expected Revision */
+            expected_revision: number;
+            /** Feedback */
+            feedback: string;
+            goal_version: components["schemas"]["VersionRef"];
+            /**
+             * Keep Candidate Ids
+             * @default []
+             */
+            keep_candidate_ids: string[];
+            /** Research Job Id */
+            research_job_id?: string | null;
+        };
         /**
          * ResearchMode
          * @enum {string}
@@ -1487,8 +1593,38 @@ export interface components {
             /** Tool */
             tool?: ("search_public" | "fetch_public" | "read_artifact_slice" | "unknown") | null;
         };
+        /** ResearchReceipt */
+        ResearchReceipt: {
+            /** Job Id */
+            job_id: string | null;
+            /** Revision */
+            revision: number;
+            /** Status */
+            status: string;
+            /** Task Id */
+            task_id: string;
+            /** Waiting Reason */
+            waiting_reason: string | null;
+        };
         /** @enum {string} */
         ResearchStatus: "reviewable" | "not_found" | "needs_input" | "budget_exhausted" | "failed";
+        /** ResearchVersions */
+        ResearchVersions: {
+            /** Drafts */
+            drafts: components["schemas"]["ReviewedDraft"][];
+            /** Goals */
+            goals: components["schemas"]["GoalCardVersion"][];
+            /** Packages */
+            packages: components["schemas"]["FrozenPackage"][];
+            /** Revision */
+            revision: number;
+        };
+        /** ReviewedDraft */
+        ReviewedDraft: {
+            /** Confirmable */
+            confirmable: boolean;
+            draft: components["schemas"]["PlanDraft"];
+        };
         /** RunDetail */
         RunDetail: {
             /** Artifacts */
@@ -1825,6 +1961,30 @@ export interface components {
             msg: string;
             /** Error Type */
             type: string;
+        };
+        /** VerificationOracle */
+        VerificationOracle: {
+            /** Acceptance Assertions */
+            acceptance_assertions: string[];
+            /** Bundle Hash */
+            bundle_hash: string;
+            /** Failure Assertions */
+            failure_assertions: string[];
+            /** Files */
+            files: components["schemas"]["OracleFile"][];
+            /** Oracle Id */
+            oracle_id: string;
+            /**
+             * Regression Assertions
+             * @default []
+             */
+            regression_assertions: string[];
+            /**
+             * Schema Version
+             * @default 1
+             * @constant
+             */
+            schema_version: 1;
         };
         /** VerificationResult */
         VerificationResult: {
@@ -3538,6 +3698,108 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ResearchOutcome"] | null;
+                };
+            };
+            /** @description Task or requested resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    research_feedback_api_tasks__id__research_feedback_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResearchFeedback"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchReceipt"];
+                };
+            };
+            /** @description Missing authorization or insufficient request allowance */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Task or requested resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Reviewed revision or task state conflicts */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    research_versions_api_tasks__id__research_versions_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchVersions"];
                 };
             };
             /** @description Task or requested resource not found */
