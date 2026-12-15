@@ -11,6 +11,12 @@ _NOTICES = {
 }
 _COUNTED_NOTICES = {
     "research_round": ("round", re.compile(r"补充检索第 [1-9][0-9]* 轮")),
+    "research_feedback_reason": (
+        "feedback_summary", re.compile(
+            r"补研依据：(?:旧稿第 [1-9][0-9]* 项(?:按用户要求保留|沿用适用方案|按补充条件排除)"
+            r"|新版第 [1-9][0-9]* 项(?:由公开证据支持|由现有条件推导))"
+        ),
+    ),
     "research_feedback_summary": (
         "feedback_summary", re.compile(r"补研方案：新增 [0-9]+，保留 [0-9]+，排除 [0-9]+"),
     ),
