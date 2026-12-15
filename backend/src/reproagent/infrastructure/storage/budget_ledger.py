@@ -85,6 +85,15 @@ class TaskBudget(BaseModel):
     exhausted: list[BudgetDimension]
     charges: list[Charge]
 
+    @property
+    def research_exhausted_dimension(self) -> BudgetDimension | None:
+        for dimension in ("tokens", "search_rounds", "iterations", "cost_usd_micros"):
+            if dimension in self.exhausted:
+                return dimension
+        if self.limits.max_cost_usd_micros is not None and self.remaining.cost_usd_micros is None:
+            return "cost_usd_micros"
+        return None
+
 
 def effective_limits(db: Connection, task_id: str) -> BudgetLimits:
     row = db.execute("""

@@ -310,6 +310,7 @@ async def control_task(path: Path, task_id: str, action: Action, command: TaskCo
             else:
                 db.execute("DELETE FROM settings WHERE key=?", (key,))
                 stage = record["resume_stage"]
+                db.execute("UPDATE jobs SET updated_at=? WHERE job_id=?", (now, row[0]))
                 revision = change_status(path, db, task_id, stage, now, run_id=row[2])
                 output = setting(db, "checkpoint:" + row[0])
                 if output is not None:

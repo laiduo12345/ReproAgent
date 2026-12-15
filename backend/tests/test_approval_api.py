@@ -44,9 +44,13 @@ class ApprovalTests(TestCase):
         self.assertEqual(confirmed.status_code, 200)
 
     def exhausted(self):
-        self.assertTrue(asyncio.run(stub_worker(self.path).run_once()))
+        worker = stub_worker(self.path)
+        worker.workflow = Mock(side_effect=AssertionError('Exhausted research must stop before creating adapters'))
+        self.assertTrue(asyncio.run(worker.run_once()))
+        worker.workflow.assert_not_called()
         item, = self.client.get(self.api).json()
         self.assertEqual(item["source"], "budget_exhausted")
+        self.assertIn("tokens", item["reason"])
         return self.api + "/" + item["request_id"] + "/decision", {
             "command_id": "one", "action": "extend", "reason": "继续分析",
             "expected_revision": item["revision"], "limits": self.budget,

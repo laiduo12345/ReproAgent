@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 from textwrap import dedent
 from time import monotonic, sleep, time_ns
 from unittest import TestCase
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from fastapi.testclient import TestClient
 from pydantic import TypeAdapter
@@ -69,6 +69,35 @@ class ControlTests(TestCase):
         self.assertTrue(asyncio.run(stub_worker(self.database).run_once()))
         self.assertFalse(asyncio.run(stub_worker(self.database).run_once()))
         self.assertEqual(self.detail()["waiting_reason"], "confirm_package")
+
+    def test_execution_bill_excludes_time_spent_paused_from_scheduling(self):
+        worker = stub_worker(self.database)
+        self.assertTrue(asyncio.run(worker.run_once()))
+        run_id = self.execution()
+        with closing(connect(self.database)) as db:
+            enqueued_at, = db.execute("SELECT created_at FROM jobs WHERE run_id=?", (run_id,)).fetchone()
+
+        paused_at = enqueued_at + 20
+        resumed_at = paused_at + 20_000
+        claimed_at = resumed_at + 75
+        with patch("reproagent.application.commands.time_ns", return_value=paused_at * 1_000_000):
+            paused = self.client.post(self.url + "/pause", json=self.command("pause-billed-run"))
+        self.assertEqual(paused.status_code, 200, paused.text)
+        with patch("reproagent.application.commands.time_ns", return_value=resumed_at * 1_000_000):
+            resumed = self.client.post(self.url + "/resume", json=self.command("resume-billed-run"))
+        self.assertEqual(resumed.status_code, 200, resumed.text)
+        self.assertEqual(resumed.json()["status"], "EXECUTING")
+
+        worker.workflow.sandbox.download_ms = 17
+        with patch("reproagent.infrastructure.storage.jobs.time_ns", return_value=claimed_at * 1_000_000):
+            self.assertTrue(asyncio.run(worker.run_once()))
+        self.assertEqual(self.detail()["status"], "COMPLETED")
+        response = self.client.get(self.url + "/budget", params={"run_id": run_id})
+        self.assertEqual(response.status_code, 200, response.text)
+        execution, = [charge for charge in response.json()["charges"] if charge["elapsed_ms"] is not None]
+        self.assertEqual(execution["scheduling_ms"], claimed_at - resumed_at)
+        self.assertEqual(execution["download_ms"], 17)
+        self.assertEqual(execution["amounts"]["execution_ms"], execution["elapsed_ms"])
 
     def pause_running(self, stage):
         worker = stub_worker(self.database)

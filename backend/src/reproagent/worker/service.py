@@ -232,12 +232,16 @@ class Worker:
         if blocker_research:
             with self.jobs.active_lease(job) as (db, _):
                 verify_blocker_source(db, task, blocker_research)
+        if job.kind == "research":
+            reference = VersionRef.model_validate(payload["goal_version"])
+            if reference != task.goal_version:
+                raise RunnerError("The research job does not refer to the task's confirmed goal.")
+            goal = self.tasks.get_goal_version(job.task_id, reference)
             budget = ledger.read(task.task_id)
-            exhausted = next((key for key in ("tokens", "search_rounds", "iterations", "cost_usd_micros")
-                              if key in budget.exhausted), None)
-            if exhausted:
+            if exhausted := budget.research_exhausted_dimension:
                 result = ResearchResult(evidence=(), candidates=(), budget_exhausted=True)
                 return ResearchWork("budget_exhausted", result, exhausted_dimension=exhausted)
+        if blocker_research:
             artifacts = LocalArtifactStore(self.tasks.path)
             for ref in blocker_research.blocker.artifacts:
                 if await artifacts.verify_integrity(ref.artifact_id) != ref:
@@ -245,11 +249,6 @@ class Worker:
         resources = self.workflow(job) if callable(self.workflow) else nullcontext(self.workflow)
         async with resources as workflow:
             if job.kind == "research":
-                reference = VersionRef.model_validate(payload["goal_version"])
-                if reference != task.goal_version:
-                    raise RunnerError("The research job does not refer to the task's confirmed goal.")
-                goal = self.tasks.get_goal_version(job.task_id, reference)
-                budget = ledger.read(task.task_id)
                 context = replace(context, approved_budget=budget.limits)
                 if blocker_research:
                     package = self.tasks.get_package_version(job.task_id, blocker_research.package_version)
