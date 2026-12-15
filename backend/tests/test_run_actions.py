@@ -2,10 +2,12 @@ import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import replace
+from datetime import UTC, datetime
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
@@ -148,8 +150,14 @@ class RunActionsTests(TestCase):
         self.assertEqual(self.get(),before)
         self.assertEqual(self.get("/goal")["content_hash"],self.goal["content_hash"])
 
-    def test_goal_only_clone_uses_original_input_and_does_not_copy_late_upload(self):
+    def test_legacy_goal_only_clone_uses_original_input_and_does_not_copy_late_upload(self):
         self.prepare_run()
+        with closing(connect(self.db)) as db:
+            db.execute("""
+                DELETE FROM settings WHERE key = 'goal-inputs:' || (
+                    SELECT confirmation_id FROM confirmations WHERE task_id=? AND target_kind='goal'
+                )
+            """, (self.task,))
         later = self.client.post(self.url + "/attachments", files={"file": ("input.csv", b"later")})
         self.assertEqual(later.status_code, 201, later.text)
         body = {"command_id": "goal-only", "expected_revision": self.get()["revision"], "goal_version": self.goal}
@@ -163,6 +171,29 @@ class RunActionsTests(TestCase):
         self.assertEqual(changed.json()["detail"]["code"], "idempotency_conflict")
         self.assertEqual(self.client.delete(url).status_code, 204)
         self.assertEqual(self.get()["status"], "COMPLETED")
+
+    def test_goal_only_clone_excludes_uploads_in_the_confirmation_millisecond(self):
+        self.confirm_source_goal()
+        with closing(connect(self.db)) as db:
+            confirmed_at, = db.execute("""
+                SELECT confirmed_at FROM confirmations WHERE task_id=? AND target_kind='goal'
+            """, (self.task,)).fetchone()
+        with patch("reproagent.api.tasks.datetime") as upload_clock:
+            upload_clock.now.return_value = datetime.fromtimestamp(confirmed_at / 1000, UTC)
+            for name, content in (("input.csv", b"replaced after confirmation"), ("late.txt", b"late")):
+                later = self.client.post(self.url + "/attachments", files={"file": (name, content)})
+                self.assertEqual(later.status_code, 201, later.text)
+
+        body = {"command_id": "clone-goal-frozen", "expected_revision": self.get()["revision"],
+                "goal_version": self.goal}
+        with TestClient(create_app(self.db)) as restarted:
+            created = restarted.post(self.url + "/clone", json=body)
+        self.assertEqual(created.status_code, 201, created.text)
+        clone = created.json()
+        self.assertEqual(clone["origin"]["copied_inputs"], ["input.csv"])
+        base = "/api/tasks/" + clone["task_id"]
+        attachment, = self.get("/messages", base)[0]["attachments"]
+        self.assertEqual(self.client.get(base + "/artifacts/" + attachment["artifact_id"]).content, b"i\n1\n")
 
     def test_report_clone_copies_frozen_input_versions_and_skips_expired_ones(self):
         self.confirm_source_goal()
