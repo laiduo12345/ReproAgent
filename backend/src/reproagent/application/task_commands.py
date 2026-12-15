@@ -8,6 +8,7 @@ from pathlib import Path
 from sqlite3 import Connection
 from uuid import uuid4
 
+from reproagent.application.approvals import apply_reviewed_budget
 from reproagent.domain.enums import FactLevel, ResearchMode, TaskStatus, WaitingReason
 from reproagent.domain.models import EnvironmentFact, GoalCardVersion, GoalFact, Task, TaskMessage
 from reproagent.domain.ports import ClarificationResult, ConversationMessage, FactUpdate, RunContext, RunnerError
@@ -222,6 +223,8 @@ class _TaskWrite:
         )
         if isinstance(result.draft, GoalCardVersion):
             self.emit(task_id, "goal.updated", {"version": result.draft.reference().model_dump()}, at)
+        if result.approved is not None:
+            apply_reviewed_budget(self.db, result.approved, _at_to_millis(at))
         self.status_event(result.task, at)
         return result
 
