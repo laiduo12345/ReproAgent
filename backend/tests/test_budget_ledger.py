@@ -14,7 +14,7 @@ from reproagent.api.main import create_app
 from reproagent.domain.models import BudgetUsage
 from reproagent.domain.ports import BudgetExceeded
 from reproagent.infrastructure.agent.adapters import AgentTurn
-from reproagent.infrastructure.agent.metering import MeteredModel, MeteredSearch
+from reproagent.infrastructure.agent.metering import MeteredModel
 from reproagent.infrastructure.agent.outbound import TaskModel
 from reproagent.infrastructure.storage.budget_ledger import SQLiteBudgetLedger, job_operation
 from reproagent.infrastructure.storage.database import connect
@@ -192,6 +192,7 @@ class LedgerTests(TestCase):
         self.assertEqual(bill["used"]["tokens"], 90)
 
     def test_lookup_stops_when_previous_model_turn_used_the_exact_remaining_budget(self):
+        from reproagent.infrastructure.agent.metering import MeteredSearch
         from reproagent.infrastructure.agent.outbound import TaskSearch
 
         other = self.client.post("/api/tasks", json={}).json()["id"]
@@ -229,6 +230,7 @@ class LedgerTests(TestCase):
                 self.assertIn(dimension, approval["reason"])
 
     def test_model_can_use_results_after_the_last_search_round(self):
+        from reproagent.infrastructure.agent.metering import MeteredSearch
         from reproagent.infrastructure.agent.outbound import TaskSearch
 
         job, task_url = self.claim_research_job(max_search_rounds=1)
