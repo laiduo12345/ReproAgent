@@ -286,7 +286,7 @@ docker -H unix:///var/run/docker.sock ps -a --filter label=io.reproagent.sandbox
 
 ### 补研与冻结记录联调
 
-数据库 v9 将当前方案草稿纳入 `plan_history`，不能还原升级前已被覆盖的草稿。在 `backend/` 运行 `uv run --locked python -m unittest discover -s tests -p test_research_review.py`。审阅页打开“补充研究”，保留一项后提交，确认旧页面无法继续确认，刷新后从“版本与勾选记录”回读旧稿。离线 Worker 复用原候选，真实检索和模型由真实 Worker 提供。提交新版后勾选应为空，确认后核对正式选择和运行编号。
+数据库 v9 将当前方案草稿纳入 `plan_history`，不能还原升级前已被覆盖的草稿。在 `backend/` 运行 `uv run --locked python -m unittest discover -s tests -p test_research_review.py`。审阅页打开“补充研究”，保留一项后提交，确认旧页面无法继续确认，刷新后从“版本与勾选记录”回读旧稿。离线 Worker 复用原候选，真实检索和模型由真实 Worker 提供。提交新版后勾选应为空，确认后核对正式选择和运行编号。 已有 Run 的目标变更和两阶段重审见[目标换版验收记录](m2-e2e/part2-goal-reapproval.md)。
 
 ### 任务控制联调
 
