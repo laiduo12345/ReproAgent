@@ -1,5 +1,10 @@
 import type { Schema, TaskEvent, TaskStatus } from "./api/contracts";
 
+const researchKinds = {
+  tool: true, source: true, degraded: true, empty: true, lookup_failed: true,
+  round: true, feedback_summary: true,
+} satisfies Record<Schema["ResearchProgressPayload"]["kind"], true>;
+
 export function isTerminal(status: TaskStatus) {
   return status === "COMPLETED" || status === "CANCELLED" || status === "FAILED";
 }
@@ -26,7 +31,7 @@ export function checkEvent(event: TaskEvent, taskId: string): TaskEvent {
       if (event.run_id == null && typeof event.payload.summary === "string" &&
           (event.payload.job_id === null || typeof event.payload.job_id === "string") &&
           event.payload.stage === "research" &&
-          ["source", "degraded", "empty", "lookup_failed", "tool"].includes(event.payload.kind) &&
+          typeof event.payload.kind === "string" && Object.hasOwn(researchKinds, event.payload.kind) &&
           (event.payload.tool == null || ["search_public", "fetch_public", "read_artifact_slice", "unknown"].includes(event.payload.tool)) &&
           (event.payload.outcome == null || ["completed", "denied", "failed"].includes(event.payload.outcome))) return event;
       break;

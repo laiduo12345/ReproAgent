@@ -51,3 +51,17 @@ it("rejects other tasks, broken log records and malformed research audits", () =
     expect(() => checkEvent({ ...log(1), ...change } as TaskEvent, "active")).toThrow();
   }
 });
+
+it("accepts the UC-02 two-round event sequence without opening the research vocabulary", () => {
+  const kinds = ["round", "tool", "round", "tool", "source", "feedback_summary"];
+  const rows = kinds.map((kind, index) => ({
+    ...log(index), type: "research.progress", run_id: null,
+    payload: { stage: "research", job_id: "job", kind, summary: "公开摘要" },
+  } as TaskEvent));
+  const replay = new TaskEventBuffer();
+  for (const row of [...rows.slice(0, 3), ...rows.slice(2)]) replay.add(checkEvent(row, "active"));
+  expect(replay.flush()).toEqual(rows);
+  for (const change of [{ run_id: "unexpected" }, { payload: { ...rows[0].payload, kind: "toString" } }]) {
+    expect(() => checkEvent({ ...rows[0], ...change } as TaskEvent, "active")).toThrow();
+  }
+});

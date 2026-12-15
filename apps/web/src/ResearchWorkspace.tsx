@@ -87,7 +87,7 @@ export function ResearchWorkspace({ task }: { task: Schema["TaskDetail"] }) {
         {goal.isError && (
           <ErrorNotice message={goal.error.message} retry={() => void goal.refetch()} />
         )}
-        <ResearchActivity expanded />
+        <ResearchActivity revision={task.revision} />
         <div
           role="status"
           className="flex flex-wrap items-center gap-3 border-t border-border pt-4 text-sm text-ink-secondary"
