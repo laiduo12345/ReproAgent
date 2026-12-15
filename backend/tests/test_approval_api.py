@@ -11,8 +11,9 @@ from fastapi.testclient import TestClient
 
 from reproagent.api.main import create_app
 from reproagent.application.approvals import SQLiteApprovalBridge
+from reproagent.domain.enums import RunStatus
 from reproagent.domain.models import ExecutionScope, GoalCardVersion
-from reproagent.domain.ports import ApprovalRequest, RunContext
+from reproagent.domain.ports import ApprovalRequest, ExecutionBlocker, ExecutionOutcome, RunContext
 from reproagent.infrastructure.agent.adapters import AgentTurn
 from reproagent.infrastructure.agent.metering import MeteredModel, MeteredSearch
 from reproagent.infrastructure.agent.outbound import TaskModel, TaskSearch
@@ -111,6 +112,72 @@ class ApprovalTests(TestCase):
         self.assertEqual([updated["type"], changed["type"]], ["goal.updated", "task.status_changed"])
         self.assertEqual(updated["payload"]["version"], goal.reference().model_dump())
         self.assertFalse(asyncio.run(stub_worker(self.path).run_once()))
+
+    def test_scope_change_during_blocker_research_reopens_goal_with_history_intact(self):
+        url, command = self.exhausted()
+        approved = self.client.post(url, json=command)
+        self.assertEqual(approved.status_code, 200, approved.text)
+        worker = stub_worker(self.path)
+        self.assertTrue(asyncio.run(worker.run_once()))
+
+        def get(path):
+            response = self.client.get(self.url + path)
+            self.assertEqual(response.status_code, 200, response.text)
+            return response.json()
+
+        plan = get("/plan")
+        confirmed = self.client.post(self.url + "/plan/confirm", json={
+            "expected_revision": get("")["revision"], "reviewed": plan["reference"],
+            "selected_candidate_ids": [plan["candidates"][0]["candidate_id"]],
+        })
+        self.assertEqual(confirmed.status_code, 200, confirmed.text)
+
+        async def blocked(_context, _package, attempt):
+            return ExecutionOutcome(
+                attempt=attempt.model_copy(update={"status": RunStatus.FAILED}),
+                blocker=ExecutionBlocker(attempt_id=attempt.attempt_id, description="Fixture candidate blocked"),
+            )
+
+        worker.workflow.execution.run_attempt = blocked
+        self.assertTrue(asyncio.run(worker.run_once()))
+        run_id = confirmed.json()["task"]["latest_run_id"]
+        report_path = f"/runs/{run_id}/report"
+        report = get(report_path)
+        active = get("")
+        self.assertEqual(active["status"], "RESEARCHING")
+        self.assertEqual(active["package_version"], confirmed.json()["task"]["package_version"])
+        self.assertEqual(self.client.get(self.url + "/plan").status_code, 404)
+        followup = JobRepository(self.path).claim("followup", lease_ms=30_000)
+        item = SQLiteApprovalBridge(self.path).register(
+            RunContext(task_id=self.task, run_id=followup.job_id, emit_event=None),
+            ApprovalRequest(request_id="blocker-scope", description="需要改变执行范围",
+                            requested_scope=ExecutionScope(writable_paths=("alternative.py",))),
+        )
+        command = {"expected_revision": item.revision, "action": "request_revision",
+                   "reason": "先重新审阅目标", "command_id": "revise-blocker"}
+        decision_url = self.api + "/blocker-scope/decision"
+        decision = self.client.post(decision_url, json=command)
+        self.assertEqual(decision.status_code, 200, decision.text)
+        self.assertEqual(self.client.post(decision_url, json=command).json(), decision.json())
+
+        review = get("")
+        self.assertEqual((review["status"], review["waiting_reason"]), ("WAITING_USER", "confirm_goal"))
+        self.assertEqual(review["goal_version"], active["goal_version"])
+        self.assertEqual(review["package_version"], active["package_version"])
+        draft = GoalCardVersion.model_validate(get("/goal"))
+        self.assertEqual(draft.version, self.goal.version + 1)
+        self.assertEqual(get(report_path), report)
+        self.assertEqual(self.client.get(self.url + "/plan").status_code, 404)
+        self.assertFalse(asyncio.run(worker.run_once()))
+
+        confirm_url = self.url + "/goal/confirm"
+        review_command = {"expected_revision": review["revision"], "reviewed": self.goal.reference().model_dump()}
+        self.assertEqual(self.client.post(confirm_url, json=review_command).status_code, 409)
+        response = self.client.post(confirm_url, json={**review_command, "reviewed": draft.reference().model_dump()})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(get("")["goal_version"], draft.reference().model_dump())
+        self.assertEqual(len(get("/runs")), 1)
+        self.assertEqual(get(report_path), report)
 
     def test_bridge_expiry_scope_and_decision_recovery(self):
         job = JobRepository(self.path).claim("owner", lease_ms=30000)
