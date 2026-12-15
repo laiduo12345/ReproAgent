@@ -14,7 +14,7 @@ from reproagent.api.main import create_app
 from reproagent.domain.models import BudgetUsage
 from reproagent.domain.ports import BudgetExceeded
 from reproagent.infrastructure.agent.adapters import AgentTurn
-from reproagent.infrastructure.agent.metering import MeteredModel
+from reproagent.infrastructure.agent.metering import MeteredModel, MeteredSearch
 from reproagent.infrastructure.agent.outbound import TaskModel
 from reproagent.infrastructure.storage.budget_ledger import SQLiteBudgetLedger, job_operation
 from reproagent.infrastructure.storage.database import connect
@@ -190,6 +190,65 @@ class LedgerTests(TestCase):
         bill = self.client.get(self.url).json()
         self.assertEqual(len(bill["charges"]), 1)
         self.assertEqual(bill["used"]["tokens"], 90)
+
+    def test_lookup_stops_when_previous_model_turn_used_the_exact_remaining_budget(self):
+        from reproagent.infrastructure.agent.outbound import TaskSearch
+
+        other = self.client.post("/api/tasks", json={}).json()["id"]
+        cases = ((self.task, "tokens"), (other, "cost_usd_micros"))
+        for task_id, dimension in cases:
+            with self.subTest(dimension=dimension):
+                self.task = task_id
+                job, task_url = self.claim_research_job(**{"max_" + dimension: 6})
+                provider = AsyncMock()
+                provider.run.return_value = AgentTurn("draft", total_tokens=6)
+                policy = Mock(database=self.path)
+                model = MeteredModel(TaskModel(provider, policy, self.task), job)
+                with patch.dict(os.environ, {"REPROAGENT_MODEL_USD_MICROS_PER_1K_TOKENS": "1000"}):
+                    asyncio.run(model.run("ping"))
+                self.assertEqual(self.client.get(task_url).json()["status"], "RESEARCHING")
+                before = self.client.get(task_url + "/budget").json()
+                self.assertEqual(before["remaining"][dimension], 0)
+
+                lookup = AsyncMock()
+                metered = MeteredSearch(TaskSearch(lookup, policy, self.task), job)
+                with self.assertRaises(BudgetExceeded) as stopped:
+                    if dimension == "tokens":
+                        asyncio.run(metered.search("pandas nullable integers", limit=5))
+                    else:
+                        asyncio.run(metered.fetch("https://pandas.pydata.org/docs/user_guide/integer_na.html"))
+                self.assertEqual(stopped.exception.dimension, dimension)
+                lookup.search.assert_not_awaited()
+                lookup.fetch.assert_not_awaited()
+                policy.reserve.assert_called_once_with(self.task)
+                self.assertEqual(self.client.get(task_url + "/budget").json()["charges"], before["charges"])
+                self.assertEqual(self.client.get(task_url).json()["waiting_reason"], "budget_exhausted")
+                outcome = self.client.get(task_url + "/research-outcome").json()
+                self.assertEqual(outcome["status"], "budget_exhausted")
+                approval, = self.client.get(task_url + "/approvals").json()
+                self.assertIn(dimension, approval["reason"])
+
+    def test_model_can_use_results_after_the_last_search_round(self):
+        from reproagent.infrastructure.agent.outbound import TaskSearch
+
+        job, task_url = self.claim_research_job(max_search_rounds=1)
+        policy = Mock(database=self.path)
+        source = AsyncMock()
+        source.search.return_value = [{"excerpt": "Use nullable integers"}]
+        retrieval = MeteredSearch(TaskSearch(source, policy, self.task), job)
+        results = asyncio.run(retrieval.search("nullable integers", limit=1))
+        self.assertEqual(self.ledger.read(self.task).remaining.search_rounds, 0)
+
+        provider = AsyncMock()
+        provider.run.return_value = AgentTurn("candidate", total_tokens=6)
+        model = MeteredModel(TaskModel(provider, policy, self.task), job)
+        prompt = results[0]["excerpt"]
+        with patch.dict(os.environ, {"REPROAGENT_MODEL_USD_MICROS_PER_1K_TOKENS": "1000"}):
+            self.assertEqual(asyncio.run(model.run(prompt)).text, "candidate")
+        provider.run.assert_awaited_once_with(prompt)
+        bill = self.client.get(task_url + "/budget").json()
+        self.assertEqual((bill["used"]["search_rounds"], bill["used"]["tokens"]), (1, 6))
+        self.assertEqual(self.client.get(task_url).json()["status"], "RESEARCHING")
 
     def test_extension_requires_available_tokens_after_provider_overrun(self):
         job, task_url = self.claim_research_job(max_tokens=100)
