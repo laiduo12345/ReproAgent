@@ -10,6 +10,11 @@ export async function mockResource<T>(path: string, init?: RequestInit): Promise
   return (await fetchOk("/api/mock/" + path, init)).json();
 }
 
+export const sandboxLabels = {
+  CREATING: "创建中", READY: "就绪", ACTIVE: "活动中",
+  STOPPED: "已停止", EXPIRED: "已过期", DESTROYED: "已销毁",
+};
+
 export const sandboxes = {
   list: async (signal: AbortSignal): Promise<Sandbox[]> =>
     (await fetchOk("/api/sandboxes", { signal })).json(),

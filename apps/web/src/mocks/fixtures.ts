@@ -1,4 +1,5 @@
 import { registerSandbox, finishSandbox, snapshot } from "./sandboxes";
+import { goalReference } from "../api/contracts";
 import { defaultBudget } from "./model-settings";
 import type { Grant } from "../OutboundConsent";
 import type { Schema, TaskEvent, TaskStatus } from "../api/contracts";
@@ -25,6 +26,7 @@ type MockTask = {
   sampleLogs: number;
   sourceRunId?: string;
   earlier?: MockTask[];
+  cancelling?: Schema["CancelCommand"]["retention_policy"];
   resumeStage?: "RESEARCHING" | "EXECUTING";
   selected?: string[];
   draftHistory?: Schema["PlanDraft"][];
@@ -33,16 +35,29 @@ type MockTask = {
 
 export function mockControls(task: MockTask): Schema["Controls"] {
   const { status } = task.detail;
-  if (["CANCELLED", "FAILED", "COMPLETED", "CANCELLING"].includes(status)) return { allowed_actions: [] };
+  if (status === "CANCELLING") return { allowed_actions: [], pending_action: "cancel", retention_policy: task.cancelling };
+  if (["CANCELLED", "FAILED", "COMPLETED"].includes(status)) return { allowed_actions: [] };
   if (status === "PAUSED") return { allowed_actions: ["resume", "cancel"], resume_stage: task.resumeStage ?? "EXECUTING" };
   return { allowed_actions: status === "RESEARCHING" || status === "EXECUTING" ? ["pause", "cancel"] : ["cancel"] };
 }
 
-export function controlMock(task: MockTask, action: Schema["Controls"]["allowed_actions"][number]) {
+export function controlMock(task: MockTask, action: Schema["Controls"]["allowed_actions"][number],
+  policy: Schema["CancelCommand"]["retention_policy"] = "destroy_on_stop") {
   const { status } = task.detail;
   if (action === "pause") task.resumeStage = status === "RESEARCHING" ? "RESEARCHING" : "EXECUTING";
-  transition(task, action === "cancel" ? "CANCELLED" : action === "resume" ? task.resumeStage ?? "EXECUTING" : "PAUSED");
-  if (action === "cancel" && task.progress) task.progress.status = "CANCELLED";
+  if (action === "cancel") {
+    if (task.progress) task.progress.status = "CANCELLED";
+    const rows = snapshot().filter(s => s.task_id === task.detail.id && s.status !== "DESTROYED");
+    for (const row of rows) {
+      row.retention_policy = policy;
+      row.requested_action = policy === "retain_until_ttl" ? "stop" : "release";
+      row.action_requested_at = new Date().toISOString();
+    }
+    if (rows.length) task.cancelling = policy;
+    transition(task, rows.length ? "CANCELLING" : "CANCELLED");
+  } else {
+    transition(task, action === "resume" ? task.resumeStage ?? "EXECUTING" : "PAUSED");
+  }
   return { task_id: task.detail.id, status: task.detail.status, revision: task.detail.revision,
     waiting_reason: null, controls: mockControls(task) } satisfies Schema["ControlResult"];
 }
@@ -141,7 +156,13 @@ registerSandbox(tasks.get("demo-8")!.detail, "STOPPED");
 registerSandbox(tasks.get("demo-9")!.detail, "EXPIRED");
 
 export function taskFor(id: string) {
-  return tasks.get(id);
+  const task = tasks.get(id);
+  if (task?.cancelling && !snapshot().some(row => row.task_id === id &&
+      row.status !== "DESTROYED" && !(row.status === "STOPPED" && !row.requested_action))) {
+    task.cancelling = undefined;
+    transition(task, "CANCELLED");
+  }
+  return task;
 }
 
 export function listTasks(): Schema["TaskSummary"][] {
@@ -248,6 +269,43 @@ export function goalFor(task: MockTask) {
   return task.budget ? { ...goal, budget: task.budget } : goal;
 }
 
+export function editMockGoal(task: MockTask, input: Schema["GoalUpdateRequest"]) {
+  const previous = goalFor(task)!;
+  const card = structuredClone(previous);
+  const msg = addMessage(task, "user", "更新目标草稿");
+  const fact = (value: string | null, old?: Schema["GoalFact"]): Schema["GoalFact"] =>
+    old?.value === value ? old : { value, level: value === null ? "unknown" : "confirmed", source_refs: [msg.message_id] };
+  for (const name of ["goal", "observed_behavior", "expected_behavior"] as const) {
+    if (input[name] != null) card[name] = fact(input[name], card[name]);
+  }
+  if (input.environment) card.environment = input.environment.map(({ name, value }) =>
+    ({ ...fact(value, previous.environment.find(e => e.name === name)), name }));
+  for (const key of ["reproduction_steps", "constraints", "acceptance_criteria"] as const) {
+    const old = [...previous[key]];
+    if (input[key]) card[key] = input[key].map(value => {
+      const index = old.findIndex(entry => entry.value === value);
+      return fact(value, index < 0 ? undefined : old.splice(index, 1)[0]);
+    });
+  }
+  if (input.acceptance_criteria) card.independent_acceptance = true;
+  else if (input.expected_behavior && !previous.independent_acceptance) card.acceptance_criteria = [card.expected_behavior];
+  if (input.research_mode) {
+    card.research_mode = input.research_mode;
+    card.specified_solution = input.specified_solution ?? null;
+  }
+  if (input.budget) {
+    card.budget = input.budget;
+    task.budget = input.budget;
+  }
+  card.created_at = msg.created_at;
+  card.version++;
+  card.content_hash = card.version.toString(16).padStart(64, "0");
+  task.updatedGoal = card;
+  transition(task, "WAITING_USER", "confirm_goal");
+  appendEvent(task, { type: "goal.updated", payload: { version: goalReference(card) } });
+  return card;
+}
+
 export function planFor(task: MockTask) {
   const { id, waiting_reason, latest_run_id } = task.detail;
   if (waiting_reason !== "confirm_package" && !latest_run_id) return;
@@ -260,15 +318,21 @@ export function planFor(task: MockTask) {
   return task.budget ? { ...plan, budget: task.budget } : plan;
 }
 
+function reviseMockGoal(task: MockTask) {
+  const goal = goalFor(task)!;
+  const version = goal.version + 1;
+  task.updatedGoal = { ...goal, version, content_hash: version.toString(16).padStart(64, "0") };
+  transition(task, "WAITING_USER", "confirm_goal");
+  appendEvent(task, { type: "goal.updated", payload: { version: goalReference(task.updatedGoal) } });
+}
+
 export function reviewMock(task: MockTask, command: Schema["ResearchFeedback"]) {
   const plan = planFor(task);
   if (!plan || task.detail.waiting_reason !== "confirm_package" || command.expected_revision !== task.detail.revision ||
       command.draft_version?.content_hash !== plan.reference.content_hash) return;
   (task.draftHistory ??= []).unshift(plan);
   if (command.action === "revise_goal") {
-    const goal = goalFor(task)!;
-    task.updatedGoal = { ...goal, version: goal.version + 1, content_hash: (goal.version + 1).toString(16).padStart(64, "0") };
-    transition(task, "WAITING_USER", "confirm_goal");
+    reviseMockGoal(task);
   } else {
     transition(task, "RESEARCHING");
     transition(task, "WAITING_USER", "confirm_package");
@@ -345,7 +409,11 @@ export function recordDecision(task: MockTask, item: Schema["Approval"], cmd: Sc
     decision_reason: cmd.reason, decided_at: Date.now(), approved_limits: cmd.limits };
   (task.decisions ??= []).unshift(record);
   if (cmd.limits) task.budget = cmd.limits;
-  transition(task, cmd.action === "extend" || cmd.action === "retry" ? "RESEARCHING" : "FAILED");
+  if (cmd.action === "request_revision") {
+    reviseMockGoal(task);
+  } else {
+    transition(task, cmd.action === "extend" || cmd.action === "retry" ? "RESEARCHING" : "FAILED");
+  }
   return record;
 }
 

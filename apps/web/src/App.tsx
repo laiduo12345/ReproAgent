@@ -4,7 +4,7 @@ import { ConsentHistory } from "./OutboundConsent";
 import { TaskControls } from "./TaskControls";
 import { TaskEventProvider } from "./TaskEventProvider";
 import { EventConnectionStatus } from "./EventConnectionStatus";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   useMutation,
   useQuery,
@@ -43,7 +43,6 @@ import {
 import { Dashboard } from "./Dashboard";
 import { ExecutionWorkspace } from "./ExecutionWorkspace";
 import { Approvals } from "./Approvals";
-import { ReportWorkspace } from "./ReportWorkspace";
 import { ResearchWorkspace } from "./ResearchWorkspace";
 import { HomeChat, ManualOrchestratorModal } from "./HomeChat";
 import { GoalConversation } from "./GoalConversation";
@@ -64,6 +63,8 @@ import {
   waitingReasonLabels,
 } from "./components";
 import { useWorkspace } from "./store";
+
+const ReportWorkspace = lazy(() => import("./ReportWorkspace").then(module => ({ default: module.ReportWorkspace })));
 
 function statusDotColor(status: TaskStatus): string {
   const tone = statusTone(status);
@@ -576,7 +577,7 @@ function TaskLayout() {
     retry: false,
     refetchInterval: (q) => {
       const task = q.state.data;
-      if (task?.controls?.pending_action) return 1500;
+      if (task?.controls?.pending_action || task?.status === "CANCELLING") return 1500;
       if (isReportRoute && task?.status === "EXECUTING") return 3000;
       if (isResearchRoute && task?.status === "RESEARCHING") return 3000;
       if (isExecutionRoute && task?.status === "EXECUTING" && !task.latest_run_id) return 2000;
@@ -615,7 +616,7 @@ function TaskLayout() {
 
   const showTopWaitingBanner =
     Boolean(task.waiting_reason) &&
-    !(isExecutionRoute && !task.latest_run_id) &&
+    !(isExecutionRoute && !task.latest_run_id && task.waiting_reason?.startsWith("confirm_")) &&
     !(isResearchRoute &&
       (task.waiting_reason === "confirm_package" || task.waiting_reason === "confirm_goal")) &&
     !(isChatRoute && task.waiting_reason === "confirm_goal");
@@ -754,7 +755,11 @@ function TaskLayout() {
               {waitingReasonLabels[task.waiting_reason]}
             </strong>
             <span className="text-amber-200/80">
-              请核对下方信息后确认继续。{isMock && "（Mock 演示态）"}
+              {["plan_change", "recovery_uncertain", "budget_exhausted"].includes(task.waiting_reason)
+                ? "请打开顶栏的人工审批，核对请求并选择操作。"
+                : <Link className="underline underline-offset-4" to={taskPath(task)}>
+                    {task.waiting_reason === "confirm_goal" ? "前往对话审阅目标" : "前往研究页审阅"}
+                  </Link>}{isMock && "（Mock 演示态）"}
             </span>
           </div>
         </div>
@@ -829,7 +834,7 @@ export function App() {
           <Route path="chat" element={<Chat />} />
           <Route path="research" element={<Research />} />
           <Route path="execution" element={<Execution />} />
-          <Route path="report" element={<ReportWorkspace />} />
+          <Route path="report" element={<Suspense fallback={<Skeleton />}><ReportWorkspace /></Suspense>} />
         </Route>
         <Route
           path="settings"

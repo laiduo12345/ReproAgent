@@ -27,6 +27,7 @@ import { App } from "./App";
 import { api } from "./api/client";
 import { goalReference, type Schema } from "./api/contracts";
 import { sampleGoal } from "./mocks/pandas";
+import { handlers } from "./mocks/handlers";
 import { useWorkspace } from "./store";
 
 let task: Schema["TaskDetail"];
@@ -91,6 +92,7 @@ const server = setupServer(
   http.get("*/api/tasks", () => HttpResponse.json([task])),
   http.get("*/api/tasks/:id/events", () => HttpResponse.json({ items: [], next_cursor: null })),
   http.get("*/api/tasks/t17", () => HttpResponse.json(task)),
+  http.get("*/api/tasks/t17/approvals", () => HttpResponse.json([])),
   http.get("*/api/tasks/t17/messages", () => HttpResponse.json(messages)),
   http.get("*/api/tasks/t17/goal", () =>
     goal ? HttpResponse.json(goal) : new HttpResponse(null, { status: 404 }),
@@ -449,6 +451,113 @@ it("sends the extended goal contract with explicit unknowns and zero limits inta
   expect(goalPatches).toEqual([change]);
 });
 
+it("edits all goal fields, restores evidence on reload and confirms only the new reference", async () => {
+  server.use(...handlers);
+  const user = userEvent.setup();
+  const path = "/tasks/demo-2/chat";
+  const { view } = mountApp([path]);
+  await ready();
+  const patch = vi.spyOn(api, "updateGoal");
+  await user.click(screen.getByRole("button", { name: "编辑" }));
+  await screen.findByText("保存草稿");
+  const change = (label: string, value: string) =>
+    fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  change("环境名称 2", "pandas");
+  change("复现步骤 1", "先导入\n再运行");
+  await user.click(screen.getByLabelText("添加复现步骤"));
+  await user.click(screen.getByLabelText("添加约束条件"));
+  change("约束条件 1", "仅离线");
+  await user.click(screen.getByLabelText("独立设置验收条件"));
+  change("验收条件 1", "保留缺失值");
+  change("搜索轮次", "5");
+  change("迭代次数", "3");
+  change("执行时限（秒）", "7.009");
+  change("沙箱 TTL（秒）", "25.003");
+  change("Token 上限", "0");
+  change("费用上限（美元）", "0");
+  await user.click(screen.getByLabelText("验证指定方案"));
+  const save = screen.getByRole("button", { name: "保存草稿" });
+  await user.click(save);
+  await screen.findByText("指定方案必须填写核心方法。");
+  expect(patch).not.toHaveBeenCalled();
+  change("核心方法", "指定 dtype");
+  await user.click(save);
+  await screen.findByText("v2 · 草稿");
+  expect(patch).toHaveBeenCalledWith("demo-2", {
+    expected_revision: 0, research_mode: "specified", specified_solution: "指定 dtype",
+    environment: [expect.objectContaining({ name: "运行环境" }), { name: "pandas", value: null }],
+    reproduction_steps: ["先导入\n再运行", null], constraints: ["仅离线"], acceptance_criteria: ["保留缺失值"],
+    budget: { max_search_rounds: 5, max_iterations: 3, max_execution_ms: 7009,
+      sandbox_ttl_ms: 25003, max_tokens: 0, max_cost_usd_micros: 0 },
+  });
+  view.unmount();
+  mountApp([path]);
+  await ready();
+  expect(screen.getByText("独立验收条件")).toBeTruthy();
+  expect(screen.getAllByText("未知")).toHaveLength(2);
+  expect(screen.getAllByText(/来源：demo-2/).length).toBeGreaterThan(1);
+  expect(screen.getByText(/指定核心方法 · 指定 dtype/)).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: "编辑" }));
+  await user.click(screen.getByLabelText("自动研究"));
+  change("预期行为", "保留空值");
+  change("费用上限（美元）", "");
+  await user.click(screen.getByText("保存草稿"));
+  await screen.findByText("v3 · 草稿");
+  const result = await api.goal("demo-2");
+  expect(result.specified_solution).toBeNull();
+  expect(result.budget.max_cost_usd_micros).toBeNull();
+  expect(result.acceptance_criteria[0].value).toBe("保留缺失值");
+  const confirm = vi.spyOn(api, "confirmGoal");
+  await user.click(await ready());
+  await screen.findByText(/目标 v3 已冻结/);
+  expect(confirm).toHaveBeenCalledWith("demo-2", { expected_revision: 2, reviewed: goalReference(result) });
+  expect(screen.queryByRole("button", { name: "编辑" })).toBeNull();
+});
+
+it("blocks stale edits and an unsent confirmation when another tab changes the version", async () => {
+  const user = userEvent.setup();
+  mountStandalone();
+  await ready();
+  await user.type(screen.getByLabelText("补充问题"), "确认目标");
+  await user.click(screen.getByText("编辑"));
+  await user.type(await screen.findByLabelText("目标"), "旧内容");
+  goal = { ...goal!, version: 2, content_hash: "d".repeat(64) };
+  task = { ...task, revision: 5 };
+  Stream.instances[0].emit("goal.updated", 1);
+  await screen.findByText(/请关闭编辑并重新审阅/);
+  expect(screen.getByText("保存草稿").hasAttribute("disabled")).toBe(true);
+  screen.getByText("取消编辑").focus();
+  await user.keyboard("{Escape}");
+  await ready();
+  await user.click(screen.getByLabelText("发送"));
+  await screen.findByText(/重新输入确认内容/);
+  expect([...posts, ...goalPatches, ...confirmations]).toHaveLength(0);
+});
+
+it("refreshes a conflicting edit and omits the frozen budget and linked acceptance", async () => {
+  const user = userEvent.setup();
+  task.goal_version = goalReference(goal!);
+  goal = { ...goal!, version: 2, content_hash: "b".repeat(64) };
+  server.use(http.patch("*/api/tasks/t17/goal", async ({ request }) => {
+    goalPatches.push(await request.json() as Schema["GoalUpdateRequest"]);
+    goal = { ...goal!, version: 3, content_hash: "c".repeat(64) };
+    task.revision++;
+    return HttpResponse.json({ detail: { code: "stale_confirmation" } }, { status: 409 });
+  }));
+  mountStandalone();
+  await ready();
+  await user.click(screen.getByText("编辑"));
+  await screen.findByText("保存草稿");
+  expect(screen.queryByLabelText("Token 上限")).toBeNull();
+  fireEvent.change(screen.getByLabelText("预期行为"), { target: { value: "新的预期" } });
+  await user.click(screen.getByText("保存草稿"));
+  await screen.findByText(/请关闭编辑并重新审阅/);
+  expect(goalPatches).toEqual([{ expected_revision: 4, expected_behavior: "新的预期" }]);
+  await user.keyboard("{Escape}");
+  await screen.findByText("v3 · 草稿");
+  expect(confirmations).toHaveLength(0);
+});
+
 it("confirms the displayed version through explicit conversation phrase", async () => {
   mountApp(["/tasks/t17/chat"]);
   await ready();
@@ -616,7 +725,7 @@ it("renders partial CREATED goal, supports inline edit via PATCH, and updates fr
   expect(posts[0].reviewed_goal).toBeUndefined();
 
   await user.click(screen.getByRole("button", { name: "编辑" }));
-  await user.type(screen.getByLabelText("预期行为"), "保留 Int64");
+  await user.type(await screen.findByLabelText("预期行为"), "保留 Int64");
   await user.click(screen.getByRole("button", { name: "保存草稿" }));
   await waitFor(() => expect(goalPatches).toHaveLength(1));
   expect(goalPatches[0]).toMatchObject({

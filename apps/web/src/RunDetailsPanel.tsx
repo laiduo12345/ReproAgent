@@ -1,6 +1,6 @@
-import { Activity, Check, Cpu, FileDiff, PanelRightClose, Pause, Square, X } from "lucide-react";
+import { Activity, Check, Cpu, FileDiff, PanelRightClose, X } from "lucide-react";
 import type { Schema } from "./api/contracts";
-import { Button } from "./components";
+import { TaskControls } from "./TaskControls";
 import type { ExecutionRun } from "./useExecutionRun";
 
 const stages = [
@@ -16,7 +16,7 @@ const runLabels: Record<Schema["RunStatus"], string> = {
   RUNNING: "运行中",
   FINISHED: "已结束",
   FAILED: "失败",
-  CANCELLED: "已取消",
+  CANCELLED: "运行已撤销",
 };
 
 function currentStage(run: ExecutionRun) {
@@ -106,6 +106,7 @@ export function RunDetailsPanel({ task, run, close }: Props) {
     ],
     [
       "运行状态",
+      task.status === "CANCELLING" ? "已撤销排队，等待停止" :
       run.progress
         ? runLabels[run.progress.status]
         : run.mismatch
@@ -172,21 +173,9 @@ export function RunDetailsPanel({ task, run, close }: Props) {
                   : "报告发布后可查看补丁，运行期间不提供差异快照。"}
         </p>
       </section>
-      {!run.terminal && (
-        <div className="mt-auto space-y-3 border-t border-border py-4">
-          <p>任务控制 · M2 接入</p>
-          <div className="flex flex-wrap gap-2">
-            <Button size="sm" disabled>
-              <Pause className="size-3.5" />
-              {task.status === "PAUSED" ? "恢复" : "暂停"}
-            </Button>
-            <Button size="sm" disabled>
-              <Square className="size-3.5" />
-              取消
-            </Button>
-          </div>
-        </div>
-      )}
+      <div className="mt-auto border-t border-border py-4 empty:hidden">
+        <TaskControls task={task} inline />
+      </div>
     </aside>
   );
 }

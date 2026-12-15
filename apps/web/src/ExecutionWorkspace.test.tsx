@@ -72,6 +72,8 @@ let width = 1200;
 const server = setupServer(
   http.get("*/api/tasks", () => HttpResponse.json([task])),
   http.get("*/api/health", () => HttpResponse.json({ status: "ok" })),
+  http.get("*/api/tasks/task-19/approvals", () => HttpResponse.json([])),
+  http.get("*/api/tasks/task-19/runs", () => HttpResponse.json([])),
   http.get("*/api/tasks/task-19", () => HttpResponse.json(task)),
   http.get("*/api/tasks/task-19/progress", () => HttpResponse.json(progress)),
   http.get("*/api/tasks/task-19/events", ({ request }) => {
@@ -220,8 +222,7 @@ it("keeps native reconnect behavior and reopens manually after the last accepted
 it("updates progress from stage events and closes on terminal status without inventing metrics", async () => {
   mount();
   const stream = await connected();
-  expect(screen.getByRole("button", { name: "暂停" }).hasAttribute("disabled")).toBe(true);
-  expect(screen.getByRole("button", { name: "取消" }).hasAttribute("disabled")).toBe(true);
+  expect(screen.queryByRole("button", { name: "管理当前任务" })).toBeNull();
   progress = { ...progress, stage: "baseline_reproduction", status: "FAILED" };
   task = { ...task, status: "FAILED", revision: 5 };
   act(() =>
@@ -396,6 +397,15 @@ it("directs an unconfirmed task back to research without fetching a run", async 
   expect(screen.queryByLabelText("终端日志")).toBeNull();
   expect(requests).toEqual([]);
   expect(Stream.instances).toHaveLength(0);
+});
+
+it("keeps task and run in the waiting state when cancellation precedes sandbox cleanup", async () => {
+  task = { ...task, status: "CANCELLING", controls: { allowed_actions: [], pending_action: "cancel" } };
+  progress.status = "CANCELLED";
+  mount();
+  await screen.findByText("已撤销排队，等待停止");
+  expect(screen.queryByText("已取消")).toBeNull();
+  expect(screen.getByRole("button", { name: "管理当前任务" })).toBeTruthy();
 });
 
 it("opens the published report from history and links back to the execution logs", async () => {

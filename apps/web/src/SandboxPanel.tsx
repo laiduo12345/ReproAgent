@@ -2,14 +2,9 @@ import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Box, RefreshCw } from "lucide-react";
 import { Link } from "react-router-dom";
-import { sandboxes, type Retention, type Sandbox, type SandboxAction } from "./api/resources";
+import { sandboxes, sandboxLabels as labels, type Retention, type Sandbox, type SandboxAction } from "./api/resources";
 import { Button, EmptyState, ErrorNotice, Panel, Skeleton } from "./components";
 import { Dialog } from "./Dialog";
-
-const labels = {
-  CREATING: "创建中", READY: "就绪", ACTIVE: "活动中",
-  STOPPED: "已停止", EXPIRED: "已过期", DESTROYED: "已销毁",
-};
 
 function duration(ms: number) {
   const seconds = Math.max(0, Math.floor(ms / 1000));
