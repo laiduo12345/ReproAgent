@@ -110,7 +110,7 @@ URL 导入接受公开的 GitHub Issue（含 `#issuecomment-...`）和 Stack Ove
 
 ### 人工审批与追加预算
 
-`GET /api/tasks/{id}/approvals` 返回待决、已决、过期和已失效的记录。包含 request_id、source、revision、reason、到期时间（Unix 毫秒或 null）、冻结版本、证据、范围差异、预算及 allowed_actions。研究阶段桥接请求沿用作业上下文编号。客户端按允许动作展示按钮，关闭弹窗不提交。
+`GET /api/tasks/{id}/approvals` 返回待决、已决、过期和已失效的记录。包含 request_id、source、revision、reason、到期时间（Unix 毫秒或 null）、冻结版本、证据、范围差异、预算及 allowed_actions。研究阶段桥接请求沿用作业上下文编号。新登记的桥接请求在 `current_budget` 记录登记时的有效预算，包含已批准的追加。`requested_budget` 是请求方提交的拟议额度。客户端按允许动作展示按钮，关闭弹窗不提交。
 
 向 `POST /api/tasks/{id}/approvals/{request_id}/decision` 提交 `{"command_id":"decision-01","expected_revision":4,"action":"deny","reason":"不再追加预算"}`，成功返回 200，示例片段为 `{"status":"resolved","decision":"deny","allowed_actions":[]}`。同一意图重试使用相同标识和内容。不同内容复用标识返回 409 idempotency_conflict，旧版本、已处理、过期、动作越界分别为 stale_revision、approval_resolved、approval_expired、invalid_transition。跨任务返回 404。涉及继续执行的决议必须匹配外发范围，范围变化返回 403。
 

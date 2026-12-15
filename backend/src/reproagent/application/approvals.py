@@ -330,6 +330,7 @@ class SQLiteApprovalBridge:
                 status="pending", reason=request.description, allowed_actions=_ACTIONS[source],
                 goal_version=task.goal_version, package_version=task.package_version, run_id=context.run_id,
                 created_at=now, expires_at=now + self.lifetime_ms, requested_scope=request.requested_scope,
+                current_budget=_limits(db, task.task_id),
                 requested_budget=request.requested_budget, artifacts=list(request.artifacts),
             )
             put(db, key, item.model_dump(mode="json"), now)

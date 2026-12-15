@@ -130,6 +130,43 @@ class ApprovalTests(TestCase):
         self.assertTrue(asyncio.run(SQLiteApprovalBridge(self.path).request_approval(context, request)).approved)
 
 
+    def test_budget_approval_records_effective_limits_alongside_the_proposal(self):
+        from reproagent.domain.models import BudgetLimits
+
+        url, extension = self.exhausted()
+        resumed = self.client.post(url, json=extension)
+        self.assertEqual(resumed.status_code, 200, resumed.text)
+        job = JobRepository(self.path).claim("budget-review", lease_ms=30_000)
+        context = RunContext(task_id=self.task, run_id=job.job_id, emit_event=None)
+        effective = self.client.get(self.url + "/budget").json()["limits"]
+        self.assertEqual(effective, extension["limits"])
+        self.assertNotEqual(effective, self.goal.budget.model_dump())
+        proposed = {**effective, "max_search_rounds": effective["max_search_rounds"] + 1}
+        request = ApprovalRequest(request_id="research-budget", description="申请多一轮检索",
+                                  requested_budget=BudgetLimits.model_validate(proposed))
+        bridge = SQLiteApprovalBridge(self.path)
+        item = bridge.register(context, request)
+        self.assertEqual(bridge.register(context, request), item)
+
+        endpoint = self.api + "/research-budget/decision"
+        decision = {"expected_revision": item.revision, "action": "deny",
+                    "reason": "沿用已批准预算", "command_id": "deny-research-budget"}
+        with TestClient(create_app(self.path)) as restarted:
+            approvals = restarted.get(self.api)
+            self.assertEqual(approvals.status_code, 200, approvals.text)
+            pending = next(entry for entry in approvals.json() if entry["request_id"] == request.request_id)
+            self.assertEqual(pending["source"], "plan_change")
+            self.assertEqual(pending["goal_version"], self.goal.reference().model_dump())
+            self.assertEqual(pending["current_budget"], effective)
+            self.assertEqual(pending["requested_budget"], proposed)
+            denied = restarted.post(endpoint, json=decision)
+            self.assertEqual(denied.status_code, 200, denied.text)
+            self.assertEqual(denied.json()["current_budget"], effective)
+            self.assertEqual(denied.json()["requested_budget"], proposed)
+            self.assertEqual(restarted.post(endpoint, json=decision).json(), denied.json())
+            self.assertEqual(restarted.get(self.url + "/budget").json()["limits"], effective)
+
+
 class BudgetApprovalDrill(TestCase):
     def test_each_limit_supports_extension_and_refusal_after_restart(self):
         cases = {"search_rounds": 1, "iterations": 1, "execution_ms": 80,
