@@ -114,6 +114,18 @@ def _waiting(db, task):
         "recovery_uncertain": "原断点无法安全续接。重试将从已确认版本重新开始该阶段，可能产生新费用。",
         "plan_change": "变更超出已确认范围，需要建立新版本并重新确认。",
     }[source]
+    if source == "recovery_uncertain":
+        evidence = setting(db, "recovery:" + task.task_id)
+        if evidence:
+            detail = {
+                "missing_publication": "原 Worker 未保存完成结果",
+                "checkpoint_mismatch": "检查点与原作业摘要不一致",
+                "artifact_mismatch": "检查点引用的工件缺失或摘要不一致",
+                "invalid_publication": "保存的发布结果格式无效",
+            }[evidence["cause"]]
+            reason += f"{detail}。作业 {evidence['job_id']}，操作 {evidence['operation_id']}。"
+            if evidence["checkpoint_sha256"]:
+                reason += f"原检查点 SHA-256 为 {evidence['checkpoint_sha256']}。"
     latest = db.execute("SELECT run_id FROM runs WHERE task_id=? ORDER BY created_at DESC,rowid DESC LIMIT 1",
                         (task.task_id,)).fetchone()
     return Approval(

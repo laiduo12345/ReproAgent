@@ -16,8 +16,10 @@ from reproagent.domain.ports import BudgetExceeded
 from reproagent.infrastructure.agent.adapters import AgentTurn
 from reproagent.infrastructure.agent.metering import MeteredModel
 from reproagent.infrastructure.agent.outbound import TaskModel
-from reproagent.infrastructure.storage.budget_ledger import SQLiteBudgetLedger
+from reproagent.infrastructure.storage.budget_ledger import SQLiteBudgetLedger, job_operation
 from reproagent.infrastructure.storage.database import connect
+from reproagent.infrastructure.storage.jobs import JobRepository
+from reproagent.worker.__main__ import stub_worker
 
 
 class LedgerTests(TestCase):
@@ -89,6 +91,94 @@ class LedgerTests(TestCase):
                 detail = self.client.get("/api/tasks/" + task).json()
                 self.assertEqual((detail["status"], detail["waiting_reason"]), ("WAITING_USER", "budget_exhausted"))
                 self.assertIn(field, self.ledger.read(task).exhausted)
+
+    def reserve_worker_turn(self):
+        task = self.client.post("/api/tasks", json={"prompt": "目标：修复类型\n实际：浮点\n预期：整数"}).json()
+        self.task = task["id"]
+        task_url = f"/api/tasks/{self.task}"
+        self.url = task_url + "/budget"
+        goal = self.client.get(task_url + "/goal").json()
+        confirmed = self.client.post(task_url + "/goal/confirm", json={
+            "expected_revision": task["revision"],
+            "reviewed": {"object_id": goal["goal_id"], "version": goal["version"], "content_hash": goal["content_hash"]},
+        })
+        self.assertEqual(confirmed.status_code, 200, confirmed.text)
+        job = JobRepository(self.path).claim("interrupted-worker", lease_ms=60_000)
+        ticket = asyncio.run(self.ledger.reserve(
+            task_id=self.task, run_id=None, job=job, operation_id=job_operation(job, "model:1"),
+            estimate=BudgetUsage(tokens=90), category="model", cost_known=False,
+        ))
+        return job, ticket, task_url
+
+    def interrupt(self, job):
+        with closing(connect(self.path)) as db:
+            db.execute("UPDATE jobs SET lease_expires_at=0 WHERE job_id=?", (job.job_id,))
+        self.assertFalse(asyncio.run(stub_worker(self.path).run_once()))
+
+    def test_reconcile_estimate_unblocks_separate_recovery_and_keeps_late_measurement_on_same_charge(self):
+        job, ticket, task_url = self.reserve_worker_turn()
+        url = f"{self.url}/reservations/{ticket}/reconciliation"
+        command = {"command_id": "estimate-1", "expected_revision": self.client.get(task_url).json()["revision"],
+                   "reason": "供应商账单暂不可用"}
+        self.assertEqual(self.client.post(url, json=command).status_code, 409)
+        self.interrupt(job)
+        approval, = self.client.get(task_url + "/approvals").json()
+        self.assertEqual(approval["source"], "recovery_uncertain")
+        decision_url = f"{task_url}/approvals/{approval['request_id']}/decision"
+        decision = {"command_id": "retry-1", "expected_revision": approval["revision"],
+                    "action": "retry", "reason": "继续原研究"}
+        self.assertEqual(self.client.post(decision_url, json=decision).status_code, 409)
+        stale = self.client.post(url, json=command)
+        self.assertEqual(stale.json()["detail"]["code"], "stale_revision")
+        command["expected_revision"] = approval["revision"]
+        with closing(connect(self.path)) as db:
+            db.execute("""
+                INSERT INTO sandboxes(sandbox_id,task_id,job_id,quota,ttl_expires_at,created_at,updated_at)
+                VALUES ('billing-fixture',?,?,'{}',1,0,0)
+            """, (self.task, job.job_id))
+        self.assertEqual(self.client.post(url, json=command).status_code, 409)
+        self.assertEqual(self.ledger.read(self.task).reserved.tokens, 90)
+        with closing(connect(self.path)) as db:
+            db.execute("UPDATE sandboxes SET status='DESTROYED' WHERE sandbox_id='billing-fixture'")
+        actual = self.client.post(url, json=command)
+        self.assertEqual(actual.status_code, 200, actual.text)
+        estimated = actual.json()
+        self.assertEqual((estimated["status"], estimated["measurement"]), ("settled", "estimated"))
+        self.assertEqual(estimated["amounts"]["tokens"], 90)
+        self.assertIsNone(estimated["amounts"]["cost_usd_micros"])
+        self.assertEqual(estimated["reconciliation"]["reason"], command["reason"])
+        self.assertEqual(self.client.get(task_url).json()["waiting_reason"], "recovery_uncertain")
+        with TestClient(create_app(self.path)) as restarted:
+            self.assertEqual(restarted.post(url, json=command).json(), estimated)
+        self.assertEqual(self.client.post(url, json={**command, "reason": "changed"}).json()["detail"]["code"],
+                         "idempotency_conflict")
+        self.assertEqual(self.client.post(decision_url, json=decision).status_code, 200)
+        for _ in range(2):
+            asyncio.run(self.ledger.settle(ticket, BudgetUsage(tokens=106)))
+        with self.assertRaises(ValueError):
+            asyncio.run(self.ledger.settle(ticket, BudgetUsage(tokens=107)))
+        bill = self.client.get(self.url).json()
+        charge, = bill["charges"]
+        self.assertEqual((charge["reservation_id"], charge["measurement"]), (ticket, "actual"))
+        self.assertEqual(bill["used"]["tokens"], 106)
+        self.assertEqual(bill["reserved"]["tokens"], 0)
+        self.assertEqual(charge["reconciliation"]["reason"], command["reason"])
+        self.assertIsNotNone(charge["reconciliation"]["worker_settled_at"])
+
+    def test_reconcile_rejects_cross_task_and_competing_decisions(self):
+        job, ticket, task_url = self.reserve_worker_turn()
+        self.interrupt(job)
+        url = f"{self.url}/reservations/{ticket}/reconciliation"
+        revision = self.client.get(task_url).json()["revision"]
+        command = {"expected_revision": revision, "reason": "核对后按预留结算"}
+        other = self.client.post("/api/tasks", json={}).json()["id"]
+        self.assertEqual(self.client.post(url.replace(self.task, other), json={**command, "command_id": "other"}).status_code, 404)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            replies = list(pool.map(lambda key: self.client.post(url, json={**command, "command_id": key}), ("a", "b")))
+        self.assertEqual(sorted(reply.status_code for reply in replies), [200, 409])
+        bill = self.client.get(self.url).json()
+        self.assertEqual(len(bill["charges"]), 1)
+        self.assertEqual(bill["used"]["tokens"], 90)
 
     def test_real_turn_reports_exact_tokens_and_unknown_price_without_prompt(self):
         policy = AsyncMock()

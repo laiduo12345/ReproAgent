@@ -17,8 +17,9 @@ from pydantic import TypeAdapter, ValidationError
 
 from reproagent.application.blocker_research import BlockerResearch, enqueue_blocker_research, verify_blocker_source
 from reproagent.application.commands import put, setting
+from reproagent.application.recovery import RecoveryCoordinator
 from reproagent.application.research_review import next_plan, reviewed_plan
-from reproagent.application.task_control import park_if_requested, reconcile
+from reproagent.application.task_control import park_if_requested, park_uncertain, reconcile, verify_output_artifacts
 
 from reproagent.domain import research_events
 from reproagent.domain.models import BudgetLimits
@@ -28,7 +29,9 @@ from reproagent.domain.ports import BudgetExceeded, ResearchResult, RunContext, 
 from reproagent.domain.research_outcome import ResearchOutcome
 from reproagent.domain.state_machine import FinishTask, TransitionError
 from reproagent.infrastructure.storage.artifacts import LocalArtifactStore
-from reproagent.infrastructure.storage.budget_ledger import SQLiteBudgetLedger
+from reproagent.infrastructure.storage.budget_ledger import (
+    BudgetOperationReplay, SQLiteBudgetLedger, has_job_charges, job_operation,
+)
 from reproagent.infrastructure.storage.events import EventRepository
 from reproagent.infrastructure.storage.jobs import ClaimedJob, JobRepository, LeaseLost
 from reproagent.infrastructure.storage.task_repository import TaskRepository, record_research_outcome
@@ -50,6 +53,7 @@ class Worker:
             raise ValueError("Expected 0 < heartbeat_ms < lease_ms.")
         self.jobs = jobs
         self.tasks = tasks
+        self.recovery = RecoveryCoordinator(tasks.path)
         self.events = events
         self.workflow = workflow
         self.lease_ms = lease_ms
@@ -60,6 +64,7 @@ class Worker:
         """Consume one job if available, returning whether a job was claimed."""
 
         lease_owner = f"{self._worker_id}/{uuid4().hex}"
+        await asyncio.to_thread(self.recovery.scan)
         job = await asyncio.to_thread(self.jobs.claim, lease_owner, lease_ms=self.lease_ms)
         if job is None:
             return False
@@ -105,6 +110,10 @@ class Worker:
 
         try:
             result = await self._dispatch(job, task)
+        except BudgetOperationReplay:
+            with self.jobs.active_lease(job) as (db, now):
+                park_uncertain(self.tasks.path, db, job.task_id, now)
+            return
         except BudgetExceeded:
             # Admission already parked the task and retired the lease atomically.
             return
@@ -138,11 +147,28 @@ class Worker:
     async def _dispatch(self, job: ClaimedJob, task: Task) -> ResearchWork | RunOutput | None:
         with self.jobs.active_lease(job) as (db, now):
             output = setting(db, "checkpoint:" + job.job_id)
+            if not self.recovery.matches(db, task, job, output):
+                if self.tasks.get_task(task.task_id, connection=db).revision == task.revision:
+                    self.recovery.require_review(db, task.task_id, job.job_id, now, "checkpoint_mismatch")
+                return None
             if park_if_requested(self.tasks.path, db, task, job, now, lambda: output):
+                return None
+            if output is None and has_job_charges(db, job):
+                park_uncertain(self.tasks.path, db, job.task_id, now)
                 return None
         if output is not None:
             model = ResearchWork if job.kind == "research" else RunOutput
-            return TypeAdapter(model).validate_json(json.dumps(output))
+            try:
+                result = TypeAdapter(model).validate_python(output)
+            except ValidationError:
+                result = None
+            if result is not None and await verify_output_artifacts(self.tasks.path, output):
+                return result
+            with self.jobs.active_lease(job) as (db, now):
+                if self.tasks.get_task(task.task_id, connection=db).revision == task.revision:
+                    cause = "artifact_mismatch" if result is not None else "invalid_publication"
+                    self.recovery.require_review(db, task.task_id, job.job_id, now, cause)
+            return None
 
         def tool_call_allowed() -> bool:
             try:
@@ -154,12 +180,15 @@ class Worker:
 
         ledger = SQLiteBudgetLedger(self.tasks.path)
 
+        async def charge_iteration(candidate_id: str, round_number: int) -> None:
+            usage = BudgetUsage(iterations=1)
+            ticket = await ledger.reserve(
+                task_id=job.task_id, run_id=job.run_id, job=job,
+                operation_id=job_operation(job, f"iteration:{candidate_id}:{round_number}"), estimate=usage,
+            )
+            await ledger.settle(ticket, usage)
+
         async def emit(event: RunnerEvent) -> None:
-            if job.kind == "execute" and event.type == ExecutionStage.SOLUTION_EXECUTION:
-                usage = BudgetUsage(iterations=1)
-                ticket = await ledger.reserve(task_id=job.task_id, run_id=job.run_id, job=job,
-                                              operation_id="iteration:" + uuid4().hex, estimate=usage)
-                await ledger.settle(ticket, usage)
             if job.kind == "research":
                 progress = research_events.research_progress(event.type, event.message, job.job_id)
                 if progress is None:
@@ -197,6 +226,7 @@ class Worker:
             approved_budget=BudgetLimits.model_validate(payload["approved_budget"]) if "approved_budget" in payload else None,
             task_id=job.task_id, run_id=job.run_id or job.job_id,
             emit_event=emit, tool_call_allowed=tool_call_allowed,
+            charge_iteration=charge_iteration if job.kind == "execute" else None,
         )
         blocker_research = BlockerResearch.model_validate(payload["blocker_research"]) if "blocker_research" in payload else None
         if blocker_research:
@@ -240,7 +270,7 @@ class Worker:
             budget = ledger.read(task.task_id)
             allowance = max(1, budget.remaining.execution_ms)
             ticket = await ledger.reserve(
-                task_id=job.task_id, run_id=job.run_id, job=job, operation_id="execution:" + job.job_id,
+                task_id=job.task_id, run_id=job.run_id, job=job, operation_id=job_operation(job, "execution"),
                 estimate=BudgetUsage(execution_ms=allowance),
             )
             start = monotonic_ns()
@@ -265,17 +295,19 @@ class Worker:
         *, run_output: RunOutput | None = None, error: str | None = None,
         research: ResearchWork | None = None,
     ) -> None:
+        result = research or run_output
+        output = TypeAdapter(type(result)).dump_python(result, mode="json") if result is not None else None
+        if output is not None:
+            with self.jobs.active_lease(job) as (db, now):
+                self.recovery.remember(db, task, job, output, now)
+
         def checkpoint(db: sqlite3.Connection, now: int) -> bool:
-            result = research or run_output
-            if result is None:
-                return False
-            return park_if_requested(
-                self.tasks.path, db, task, job, now, lambda: TypeAdapter(type(result)).dump_python(result, mode="json"),
-            )
+            return output is not None and park_if_requested(self.tasks.path, db, task, job, now, lambda: output)
 
         def effects(db: sqlite3.Connection, now: int) -> None:
-            db.execute("DELETE FROM settings WHERE key IN (?,?)",
-                       ("checkpoint:" + job.job_id, "control:" + job.task_id))
+            db.execute("DELETE FROM settings WHERE key IN (?,?,?,?)",
+                       ("checkpoint:" + job.job_id, "publication:" + job.job_id,
+                        "control:" + job.task_id, "recovery:" + job.task_id))
             result = self.tasks.commit_transition(
                 job.task_id, task.revision, next_plan(db, change) if isinstance(change, PlanDraft) else change,
                 at=_EPOCH + timedelta(milliseconds=now), connection=db,
