@@ -651,9 +651,10 @@ class SupervisorDockerTests(unittest.IsolatedAsyncioTestCase):
             worker.kill()
             self.assertEqual(worker.wait(timeout=5), -signal.SIGKILL)
         await self.wait_for(lambda: self.state(sandbox) == "DESTROYED", timeout=15)
+        # Include physical absence in the deadline, not just the SQLite transition.
+        await self.assert_removed(container)
         elapsed = time.monotonic() - start
         self.assertLess(elapsed, 15)
-        await self.assert_removed(container)
         reason = "lease_expired" if mode == "crash" else "step_timeout"
         self.assertEqual(self.db.execute("SELECT reason, outcome FROM sandbox_cleanups").fetchall(),
                          [(reason, "destroyed")])
@@ -682,7 +683,9 @@ class SupervisorDockerTests(unittest.IsolatedAsyncioTestCase):
         async with asyncio.TaskGroup() as group:
             group.create_task(crash_and_reclaim())
             group.create_task(query_during_reclaim())
-        job, run = self.db.execute("SELECT job_id,run_id FROM jobs WHERE kind='execute'").fetchone()
+        job, run, operation = self.db.execute(
+            "SELECT job_id,run_id,operation_id FROM jobs WHERE kind='execute'"
+        ).fetchone()
         charges = self.db.execute("SELECT reservation_id,usage_json FROM budget_ledger ORDER BY rowid").fetchall()
         self.assertTrue(charges)
         recovery = await asyncio.create_subprocess_exec(
@@ -696,10 +699,20 @@ class SupervisorDockerTests(unittest.IsolatedAsyncioTestCase):
                 recovery.kill()
                 await recovery.wait()
         task = api.get("/api/tasks/task-1").json()
+        self.assertEqual(task["status"], "WAITING_USER")
         self.assertEqual((task["waiting_reason"], task["latest_run_id"]), ("recovery_uncertain", run))
-        self.assertEqual(self.db.execute("SELECT job_id,status FROM jobs WHERE kind='execute'").fetchall(), [(job, "FAILED")])
+        approval, = api.get("/api/tasks/task-1/approvals").json()
+        self.assertIn(operation, approval["reason"])
+        self.assertIn(job, approval["reason"])
+        self.assertEqual(api.get(f"/api/tasks/task-1/runs/{run}/report").status_code, 404)
+        self.assertEqual(self.db.execute(
+            "SELECT job_id,run_id,operation_id,status FROM jobs WHERE kind='execute'"
+        ).fetchall(), [(job, run, operation, "FAILED")])
+        self.assertEqual(self.db.execute("SELECT job_id,status FROM sandboxes").fetchall(), [(job, "DESTROYED")])
         self.assertEqual(self.db.execute("SELECT reservation_id,usage_json FROM budget_ledger ORDER BY rowid").fetchall(),
                          charges)
+        print(f"Restart: run={run}, job={job}, operation={operation}, WAITING_USER/recovery_uncertain, "
+              "no second execution, report or charge")
 
     async def test_step_deadline_despite_live_heartbeat(self):
         await self.run_failure("hang")
