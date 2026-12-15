@@ -36,3 +36,9 @@ REPROAGENT_DOCKER_TESTS=1 PYTHONPATH=tests uv run --locked python -m unittest -v
 ```
 
 前端断线交互、真实 Codex 审批及真实模型用量的验收继续由 [#62](https://github.com/laiduo12345/ReproAgent/issues/62) 跟踪。M2 关口按四方联合结果收口。
+
+## Part 3 复验
+
+在 a5f58cf 上复验多轮上下文下沉、五组额度的追加与拒绝、首次澄清、研究、执行、用户补研和阻塞回流。模型计量测试通过真实适配器解析固定 Chat Completions 响应，核对账单使用响应报告的 token、各操作只结算一次、执行计量绑定对应 Run，且耗时覆盖模型调用。计量使用高分辨率单调时钟，避免 Windows 把短请求记为 0 毫秒。真实供应商及 Codex 原生 RPC 属于独立联测。
+
+当前 Worker 在宿主启动 Codex App Server，运行时未绑定审批回调。宿主机进程的命令与写文件授权需要继续对接沙箱执行边界，原生审批允许、拒绝与重启续接仍待验收。现有测试覆盖预算审批和方案变更审批。
