@@ -752,9 +752,10 @@ class SupervisorDockerTests(unittest.IsolatedAsyncioTestCase):
             worker.kill()
             self.assertEqual(worker.wait(timeout=5), -signal.SIGKILL)
         await self.wait_for(lambda: self.state(sandbox) == "DESTROYED", timeout=15)
+        # Include physical absence in the deadline, not just the SQLite transition.
+        await self.assert_removed(container)
         elapsed = time.monotonic() - start
         self.assertLess(elapsed, 15)
-        await self.assert_removed(container)
         reason = "lease_expired" if mode == "crash" else "step_timeout"
         self.assertEqual(self.db.execute("SELECT reason, outcome FROM sandbox_cleanups").fetchall(),
                          [(reason, "destroyed")])
@@ -786,12 +787,23 @@ class SupervisorDockerTests(unittest.IsolatedAsyncioTestCase):
             response = await api.get("/api/tasks/task-1")
             self.assertEqual(response.status_code, 200, response.text)
             task = response.json()
+            self.assertEqual(task["status"], "WAITING_USER")
             self.assertEqual((task["waiting_reason"], task["latest_run_id"]), ("recovery_uncertain", run))
+            approvals = await api.get("/api/tasks/task-1/approvals")
+            self.assertEqual(approvals.status_code, 200, approvals.text)
+            approval, = approvals.json()
+            self.assertIn(operation, approval["reason"])
+            self.assertIn(job, approval["reason"])
+            report = await api.get(f"/api/tasks/task-1/runs/{run}/report")
+            self.assertEqual(report.status_code, 404, report.text)
             self.assertEqual(self.db.execute(
                 "SELECT job_id,operation_id,run_id,status FROM jobs WHERE kind='execute'"
             ).fetchall(), [(job, operation, run, "FAILED")])
+            self.assertEqual(self.db.execute("SELECT job_id,status FROM sandboxes").fetchall(), [(job, "DESTROYED")])
             self.assertEqual(self.db.execute("SELECT reservation_id,usage_json FROM budget_ledger ORDER BY rowid").fetchall(),
                              charges)
+            print(f"Restart: run={run}, job={job}, operation={operation}, WAITING_USER/recovery_uncertain, "
+                  "no second execution, report or charge", flush=True)
 
     async def test_step_deadline_despite_live_heartbeat(self):
         await self.run_failure("hang")

@@ -292,7 +292,29 @@ docker -H unix:///var/run/docker.sock ps -a --filter label=io.reproagent.sandbox
 
 在 `backend/` 执行 `uv run --locked python -m unittest discover -s tests -p test_task_controls.py`。用离线 Worker 验证排队、结果发布前暂停、重启后恢复、工件缺失与租约撤销。用模拟的 Supervisor 回写分别验证保留、释放及停止请求竞争。真实容器的生命周期另见 Supervisor 验收。
 
-手动联调时，先停止 Worker，确认目标后在任务顶栏打开“任务控制”并暂停。重启 Worker 应保持暂停，恢复后仅生成一份研究结果。运行中的暂停只在调度或阶段发布边界生效。取消时同时运行 Supervisor，核对活动容器收到停止或释放确认前保持 `CANCELLING`。通用进程强杀后的断点重建与孤儿文件清理仍由 #48 跟进。
+手动联调时，先停止 Worker，确认目标后在任务顶栏打开“任务控制”并暂停。重启 Worker 应保持暂停，恢复后仅生成一份研究结果。运行中的暂停只在调度或阶段发布边界生效。取消时同时运行 Supervisor，核对活动容器收到停止或释放确认前保持 `CANCELLING`。强杀后的恢复路径见[安全与韧性对抗验收](#安全与韧性对抗验收)。
+
+### 安全与韧性对抗验收
+
+在符合 [Docker 沙箱运行时](#docker-沙箱运行时)要求的 Linux 或 WSL 2 上，从仓库根目录执行[联测脚本](../tests/e2e_cases/verify_resilience.py)。测试使用临时数据库和独立容器，只向测试启动的 Worker 发送 SIGKILL。标准输出保留验收证据，诊断信息写入标准错误。未启用 Docker、跳过用例或断言失败时命令以非零状态退出。
+
+```sh
+docker image inspect python:3.11-slim-bookworm >/dev/null 2>&1 || docker pull python:3.11-slim-bookworm
+docker image inspect python:3.12-slim-bookworm >/dev/null 2>&1 || docker pull python:3.12-slim-bookworm
+mkdir -p var
+PYTHONPATH=backend/tests REPROAGENT_DOCKER_TESTS=1 uv run --locked --project backend \
+  python -u tests/e2e_cases/verify_resilience.py > var/resilience.log
+```
+
+| 场景 | 核对内容 |
+| --- | --- |
+| 只读判据 | 用 GBK 案例复现原始故障。尝试覆盖或删除判据均收到 `EROFS`。硬编码示例输出无法通过第二份输入的 `sales_amounts`，裁决均为 `REPRODUCED_UNRESOLVED`。正常补丁通过全部三项断言。临时工件被等长改写后，摘要复核给出 `INCONCLUSIVE`。 |
+| 网关与容器 | 按 Run 核对受保护测试写入及补丁、越界读写、禁用命令共 6 条拒绝审计。另行核对 Provider 拒绝越界读写、容器拒绝身份变更及外连路由。使用文档保留地址检查 UDP 路由，不发送数据。 |
+| 资源限额 | 在 250 毫核、96 MiB、无交换空间的独立容器内，检查短时负载使 `nr_throttled` 增长。一次 97 MiB 分配触发进程退出码 137，`oom_kill` 增加 1。 |
+| 执行中强杀 | 从 SIGKILL 计时至 Supervisor 记录销毁且 Docker 确认容器消失，须小于 15 秒。重启 Worker 后，缺失发布断点的任务进入 `WAITING_USER(recovery_uncertain)`。核对原 Run、作业、操作编号及预算记录，无重复执行或错误报告。 |
+| 发布断点 | 使用离线 Worker 在发布前强杀，完整断点只续发一次报告，原 Run 和扣费记录不变。工件受损时暂停并等待用户决定。 |
+
+2026-12-15 在 WSL 2 Ubuntu 22.04、Python 3.12.13、Docker Engine 29.1.3 下实测，[8 项均通过且无跳过](m2-e2e/resilience.log)。三种篡改场景均未获通过。CPU 限流计数增加 50，超限进程被终止一次。强杀 Worker 后 8.760 秒确认容器已销毁，重启后原任务等待恢复决策。
 
 ### 单机配额与多候选验收
 
