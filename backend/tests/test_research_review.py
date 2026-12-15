@@ -61,15 +61,27 @@ class ResearchReviewTests(TestCase):
         body = self.plan_command()
         self.assertEqual(self.client.post(self.url + "/messages", json={"text": "仅留言"}).status_code, 201)
         self.assertFalse(asyncio.run(stub_worker(self.db).run_once()))
+        previous_messages = self.get("/messages")
+        previous_events = self.get("/events")["items"]
         first = self.client.post(self.feedback, json=body)
         self.assertEqual(first.status_code, 200, first.text)
+        messages = self.get("/messages")
+        self.assertEqual(len(messages), len(previous_messages) + 1)
+        feedback = messages[-1]
+        self.assertEqual((feedback["role"], feedback["text"]), ("user", body["feedback"]))
+        events = self.get("/events")["items"][len(previous_events):]
+        self.assertEqual([event["type"] for event in events], ["message.added", "task.status_changed"])
+        self.assertEqual(events[0]["payload"]["message_id"], feedback["message_id"])
         self.assertEqual(self.client.get(self.url + "/plan").status_code, 404)
         self.assertFalse(self.get("/research/versions")["drafts"][0]["confirmable"])
         self.assertEqual(self.confirm(body).status_code, 409)
         self.assertEqual(self.get("/runs"), [])
         with TestClient(create_app(self.db)) as restarted:
+            self.assertEqual(restarted.get(self.url + "/messages").json(), messages)
             self.assertEqual(restarted.post(self.feedback, json=body).json(), first.json())
         self.assertEqual(self.client.post(self.feedback, json={**body, "feedback": "不同意图"}).status_code, 409)
+        self.assertEqual(self.get("/messages"), messages)
+        self.assertEqual(self.get("/events")["items"][len(previous_events):], events)
         worker = stub_worker(self.db)
         agent = worker.workflow.research
         agent.research = AsyncMock(wraps=agent.research)
@@ -151,9 +163,12 @@ class ResearchReviewTests(TestCase):
         asyncio.run(worker.run_once())
         body = dict(command_id="answer", goal_version=self.goal, expected_revision=self.get()["revision"],
                     research_job_id=self.get("/research-outcome")["job_id"], feedback="使用 pandas 1.5")
+        previous_messages = self.get("/messages")
         for change in ({"research_job_id":"other"}, {"keep_candidate_ids":["missing"]}):
             self.assertEqual(self.client.post(self.feedback, json={**body, **change}).status_code, 409)
+        self.assertEqual(self.get("/messages"), previous_messages)
         self.assertEqual(self.client.post(self.feedback, json=body).json()["status"], "RESEARCHING")
+        self.assertEqual(self.get("/messages")[-1]["text"], body["feedback"])
         self.work()
         self.assertEqual(self.get()["waiting_reason"], "confirm_package")
 
@@ -177,6 +192,11 @@ class ResearchReviewTests(TestCase):
         response = self.client.post(self.feedback, json=body).json()
         self.assertEqual(response["waiting_reason"], "budget_exhausted")
         self.assertFalse(asyncio.run(stub_worker(self.db).run_once()))
+        with TestClient(create_app(self.db)) as restarted:
+            messages = restarted.get(self.url + "/messages").json()
+            self.assertEqual(messages[-1]["text"], body["feedback"])
+            self.assertEqual(restarted.post(self.feedback, json=body).json(), response)
+        self.assertEqual(self.get("/messages"), messages)
         item, = self.get("/approvals")
         limits["max_search_rounds"] += 1
         decision = self.client.post(self.url + "/approvals/" + item["request_id"] + "/decision", json={
@@ -191,6 +211,7 @@ class ResearchReviewTests(TestCase):
         self.assertEqual(runner.research.await_args.args[0].remaining_searches, 1)
         self.assertEqual(runner.research.await_args.args[0].research_feedback, body["feedback"])
         self.assertEqual(self.get("/budget")["used"]["search_rounds"], usage.search_rounds)
+        self.assertEqual(self.get("/messages"), messages)
 
     def test_explicit_change_requires_reconfirmation_and_preserves_old_goal(self):
         body = self.plan_command()

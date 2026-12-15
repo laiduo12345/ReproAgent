@@ -88,6 +88,12 @@ def submit_feedback(path, task_id, command: ResearchFeedback, scope):
             feedback["draft_version"] = prior.get("draft_version")
             feedback["keep_candidate_ids"] = command.keep_candidate_ids or prior.get("keep_candidate_ids", [])
             feedback["feedback"] = (prior["feedback"] + "\n" + command.feedback)[-4000:]
+        at = datetime.fromtimestamp(now / 1000, UTC)
+        note = TaskMessage(message_id=uuid4().hex, created_at=at, role="user", text=command.feedback)
+        TaskRepository(path).add_message(task_id, note, connection=db)
+        events = EventRepository(path)
+        events.append(event_id=uuid4().hex, task_id=task_id, type="message.added",
+                      payload={"message_id": note.message_id}, timestamp=now, connection=db)
         job_id = None
         reason = None
         if command.action == "revise_goal":
@@ -95,15 +101,11 @@ def submit_feedback(path, task_id, command: ResearchFeedback, scope):
             if not current or current.reference() != task.goal_version:
                 raise CommandConflict("invalid_transition", "找不到原确认目标。")
             data = current.model_dump(exclude={"content_hash"})
-            data.update(version=current.version + 1, created_at=datetime.fromtimestamp(now / 1000, UTC))
+            data.update(version=current.version + 1, created_at=at)
             updated = GoalCardVersion.freeze(**data)
             _write_draft(db, updated)
-            note = TaskMessage(message_id=uuid4().hex, created_at=updated.created_at, role="user", text=command.feedback)
-            TaskRepository(path).add_message(task_id, note, connection=db)
-            EventRepository(path).append(event_id=uuid4().hex, task_id=task_id, type="message.added",
-                payload={"message_id": note.message_id}, timestamp=now, connection=db)
-            EventRepository(path).append(event_id=uuid4().hex, task_id=task_id, type="goal.updated",
-                payload={"version": updated.reference().model_dump()}, timestamp=now, connection=db)
+            events.append(event_id=uuid4().hex, task_id=task_id, type="goal.updated",
+                          payload={"version": updated.reference().model_dump()}, timestamp=now, connection=db)
             status, reason = "WAITING_USER", "confirm_goal"
         else:
             budget = _snapshot(db, task_id, None)
