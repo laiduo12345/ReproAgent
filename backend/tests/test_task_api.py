@@ -24,7 +24,7 @@ from reproagent.api.main import create_app
 from reproagent.application.agents.research import ResearchAgent
 from reproagent.application.clarification import clarify_offline
 from reproagent.domain.models import GoalCardVersion, GoalFact, canonical_json_sha256
-from reproagent.domain.ports import ClarificationResult, FactUpdate, RunnerError
+from reproagent.domain.ports import ClarificationResult, FactUpdate, RunnerError, RunnerEvent
 from reproagent.infrastructure.agent.adapters import AgentTurn
 from reproagent.infrastructure.mcp.gateway import PolicyGuard, ToolGateway
 from reproagent.infrastructure.mcp.research import create_research_server
@@ -33,6 +33,7 @@ from reproagent.infrastructure.storage.database import connect
 from reproagent.infrastructure.storage import EventRepository, LocalArtifactStore
 from reproagent.infrastructure.storage.jobs import JobRepository
 from reproagent.infrastructure.storage.task_repository import TaskRepository
+from reproagent.worker.__main__ import stub_worker
 from reproagent.worker.service import Worker
 from reproagent.worker.workflow import Workflow
 
@@ -480,6 +481,131 @@ class TaskApiTests(unittest.TestCase):
             )
             self.assertEqual(events[-2]["type"], "report.ready")
 
+    @patch("reproagent.api.tasks._HEARTBEAT_SECONDS", 0.05)
+    def test_long_research_and_execution_resume_without_lost_or_repeated_events(self):
+        client = self._live_client()
+        task, path = self._create(client, _PROMPT)
+        history_url = path + "/events"
+        stream_url = history_url + "/stream"
+        observed = client.get(history_url).json()["items"]
+        start_seq = observed[-1]["seq"]
+
+        with client.stream("GET", stream_url, params={"after_seq": start_seq},
+                           headers={"Connection": "close"}) as stream:
+            self.assertEqual(stream.status_code, 200)
+            review = _goal_review(client.get(path + "/goal").json(), task)
+            self.assertEqual(client.post(path + "/goal/confirm", json=review).status_code, 200)
+            running = _next_event(stream.iter_lines())
+            self.assertEqual(running["payload"]["status"], "RESEARCHING")
+            observed.append(running)
+
+        # The target connection is closed. Another task consumes global sequence numbers.
+        self._create(client, _PROMPT)
+        research = stub_worker(self.database)
+        original_research = research.workflow.research.research
+        research_count = 125
+
+        async def research_with_sources(context, goal):
+            for _ in range(research_count):
+                await context.emit_event(RunnerEvent(type="research_source", message="offline fixture source"))
+            return await original_research(context, goal)
+
+        research.workflow.research.research = research_with_sources
+        self.assertTrue(asyncio.run(research.run_once()))
+        pending = len(self._stored_event_keys(task["id"])) - len(observed)
+        replayed = self._resume_sse(client, stream_url, observed[-1]["event_id"], pending, after_seq=start_seq)
+        self.assertEqual(sum(item["type"] == "research.progress" for item in replayed), research_count)
+        self.assertEqual(replayed[-1]["payload"]["waiting_reason"], "confirm_package")
+        observed.extend(replayed)
+
+        plan = client.get(path + "/plan").json()
+        review = {"reviewed": plan["reference"], "expected_revision": client.get(path).json()["revision"],
+                  "selected_candidate_ids": [plan["candidates"][0]["candidate_id"]]}
+        with client.stream("GET", stream_url, headers={
+            "Last-Event-ID": observed[-1]["event_id"], "Connection": "close",
+        }) as stream:
+            self.assertEqual(stream.status_code, 200)
+            confirmation = client.post(path + "/plan/confirm", json=review)
+            self.assertEqual(confirmation.status_code, 200, confirmation.text)
+            run_id = confirmation.json()["task"]["latest_run_id"]
+            executing = _next_event(stream.iter_lines())
+            self.assertEqual(executing["payload"]["status"], "EXECUTING")
+            observed.append(executing)
+
+        self._create(client)
+        execution = stub_worker(self.database)
+        original_attempt = execution.workflow.execution.run_attempt
+        log_entries = [f"offline fixture execution log {index}" for index in range(143)]
+
+        async def execute_with_logs(context, package, attempt):
+            for entry in log_entries:
+                await context.emit_event(RunnerEvent(type="log", message=entry))
+            return await original_attempt(context, package, attempt)
+
+        execution.workflow.execution.run_attempt = execute_with_logs
+        self.assertTrue(asyncio.run(execution.run_once()))
+        backfill, pages = self._page_events(client, history_url, cursor=observed[-1]["event_id"])
+        self.assertGreater(pages, 1)
+        logs = [item for item in backfill if item["type"] == "log" and item["payload"]["message"] in log_entries]
+        self.assertEqual([item["payload"]["message"] for item in logs], log_entries)
+        self.assertTrue(all(item["run_id"] == run_id for item in logs))
+        observed.extend(backfill)
+
+        posted = client.post(path + "/messages", json={"text": "验收记录：已阅读本次报告。"})
+        self.assertEqual(posted.status_code, 201, posted.text)
+        late, = self._resume_sse(client, stream_url, observed[-1]["event_id"], 1)
+        self.assertEqual((late["type"], late["payload"]["message_id"]), ("message.added", posted.json()["message_id"]))
+        observed.append(late)
+        self.assertEqual(client.get(history_url, params={"cursor": late["event_id"]}).json(),
+                         {"items": [], "next_cursor": None})
+
+        reference, _ = self._page_events(client, history_url)
+        self.assertEqual(observed, reference)
+        self.assertEqual([(item["seq"], item["event_id"], item["type"], item["run_id"]) for item in observed],
+                         self._stored_event_keys(task["id"]))
+        self.assertTrue(all(item["task_id"] == task["id"] for item in observed))
+        self.assertEqual(len({item["event_id"] for item in observed}), len(observed))
+        self.assertTrue(any(b["seq"] > a["seq"] + 1 for a, b in zip(observed, observed[1:])))
+        report, = [item for item in observed if item["type"] == "report.ready"]
+        self.assertEqual(report["run_id"], run_id)
+        print(f"HTTP reconnect: {len(observed)} unique events in SQLite order, "
+              f"{len(replayed)} recovered by research SSE, {len(backfill)} in {pages} execution pages, "
+              "1 event after REST catch-up.", flush=True)
+
+    def _stored_event_keys(self, task_id):
+        with closing(connect(self.database)) as db:
+            return db.execute("SELECT seq,event_id,type,run_id FROM events WHERE task_id=? ORDER BY seq",
+                              (task_id,)).fetchall()
+
+    def _resume_sse(self, client, url, event_id, count, *, after_seq=None):
+        params = {"after_seq": after_seq} if after_seq is not None else {}
+        with client.stream("GET", url, params=params,
+                           headers={"Last-Event-ID": event_id, "Connection": "close"}) as stream:
+            self.assertEqual(stream.status_code, 200)
+            lines = stream.iter_lines()
+            self.assertEqual(next(lines), ": connected")
+            replayed = [_next_event(lines) for _ in range(count)]
+            self.assertEqual(next(line for line in lines if line), ": heartbeat")
+            return replayed
+
+    def _page_events(self, client, url, *, cursor=None):
+        events = []
+        for page_number in range(1, 25):
+            params = {"limit": 17}
+            if cursor is not None:
+                params["cursor"] = cursor
+            response = client.get(url, params=params)
+            self.assertEqual(response.status_code, 200, response.text)
+            page = response.json()
+            events.extend(page["items"])
+            next_cursor = page["next_cursor"]
+            if next_cursor is None:
+                return events, page_number
+            self.assertEqual(next_cursor, page["items"][-1]["event_id"])
+            self.assertNotEqual(cursor, next_cursor)
+            cursor = next_cursor
+        self.fail("Event pagination did not reach the history tail.")
+
     def test_research_audit_history_and_stream_survive_legacy_records(self):
         client = self._live_client()
         task, path = self._create(client, _PROMPT)
@@ -576,9 +702,17 @@ class TaskApiTests(unittest.TestCase):
 
 
 def _next_event(lines):
-    event_id = next(line[4:] for line in lines if line.startswith("id: "))
-    data = next(line[6:] for line in lines if line.startswith("data: "))
-    event = json.loads(data)
-    if event["event_id"] != event_id:
-        raise AssertionError("SSE id differs from event_id")
-    return event
+    deadline = monotonic() + 5
+    for line in lines:
+        if line.startswith("id: "):
+            event_id = line[4:]
+            data = next(lines)
+            if not data.startswith("data: ") or next(lines) != "":
+                raise AssertionError("Expected a complete SSE event frame")
+            event = json.loads(data[6:])
+            if event["event_id"] != event_id:
+                raise AssertionError("SSE id differs from event_id")
+            return event
+        if monotonic() >= deadline:
+            break
+    raise AssertionError("No SSE event arrived before the deadline")

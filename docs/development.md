@@ -194,7 +194,7 @@ uv run --locked python -m unittest discover -s tests -p test_attempt_artifacts.p
 uv run --locked python -m unittest discover -s tests -p test_research_outcomes.py
 ```
 
-装配联测同时检查研究游标及草稿发布、候选补丁从报告引用下载及与 ZIP 一致、跨任务工件拒绝，以及待补充时保留确认目标而不创建执行作业。真实 HTTP SSE 的断线续传在任务 API 回归中验证。
+装配联测同时检查研究游标及草稿发布、候选补丁从报告引用下载及与 ZIP 一致、跨任务工件拒绝，以及待补充时保留确认目标而不创建执行作业。真实 HTTP SSE 的断线续传在任务 API 回归中验证。 逐条对账和复跑方法见[事件游标续读验收记录](m2-e2e/part2-event-reconnect.md)。
 
 真实 Worker 验收使用新的 SQLite 路径，并在启动前从运行 Worker 的 Linux 或 WSL 终端执行 `docker -H unix:///var/run/docker.sock info`。API 和 Worker 使用同一模型、请求额度和数据库。授权后提交上文的 pandas 输入，记录任务编号、确认目标的版本及摘要、确认资料包的版本及摘要和运行编号。报告发布后，用报告索引中的编号读取报告和候选补丁，比对工件 SHA-256、ZIP 内的样本和补丁，保留 `VERIFIED_CONDITIONAL` 正例及故障输出不匹配的对照报告。把这些运行记录与 SSE 游标、代码版本和脱敏报告摘要一并交给 [#27](https://github.com/laiduo12345/ReproAgent/issues/27)。离线联测的裁决只用于回归。
 
