@@ -34,6 +34,8 @@ export function ReportWorkspace() {
     retry: false,
   });
   const runs = history.data ?? [];
+  const runLabel = (item: Schema["RunSummary"]) =>
+    task.status === "CANCELLING" && item.run_id === task.latest_run_id ? "等待停止" : runLabels[item.status];
   const active = runs.find((item) => item.run_id === runId);
   const archived = useQuery({
     queryKey: ["run", task.id, runId, active?.updated_at],
@@ -79,12 +81,12 @@ export function ReportWorkspace() {
               {runs.map((item) =>
                 <option key={item.run_id} value={item.run_id}>
                   {new Date(item.created_at).toLocaleString()} · {item.package_version ? "资料包 v" + item.package_version.version + " · " : ""}
-                  {item.verdict ? verdictLabels[item.verdict] : runLabels[item.status]} · {item.run_id}
+                  {item.verdict ? verdictLabels[item.verdict] : runLabel(item)} · {item.run_id}
                 </option>)}
             </select>
           </label>
           {selected && <p className="mt-2 text-ink-secondary">
-            {runLabels[selected.status]} · 已选方案 {selected.selected_candidate_ids.join("、") || "未记录"}
+            {runLabel(selected)} · 已选方案 {selected.selected_candidate_ids.join("、") || "未记录"}
           </p>}
           {active && <RunActions key={task.id + ":" + active.run_id} task={task} run={active} />}
           {unavailable.length > 0 && <details className="mt-2 text-amber-200">
@@ -114,7 +116,7 @@ export function ReportWorkspace() {
 }
 
 const runLabels: Record<Schema["RunStatus"], string> = {
-  QUEUED: "排队中", PROVISIONING: "准备环境", RUNNING: "运行中", FINISHED: "已完成", FAILED: "失败", CANCELLED: "已取消",
+  QUEUED: "排队中", PROVISIONING: "准备环境", RUNNING: "运行中", FINISHED: "已完成", FAILED: "失败", CANCELLED: "运行已撤销",
 };
 
 function RunReport({ task, report, archive }: { task: Task; report: Report; archive?: Schema["RunDetail"] }) {

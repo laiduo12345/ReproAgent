@@ -26,6 +26,8 @@ export function ExecutionWorkspace({ task }: { task: Task }) {
   const title =
     task.status === "FAILED"
       ? "任务在创建运行前失败"
+      : task.status === "CANCELLING"
+        ? "已撤销排队，等待工作进程或沙箱停止"
       : task.status === "CANCELLED"
         ? "任务已取消，未创建运行"
         : task.status === "EXECUTING"

@@ -1,8 +1,10 @@
-import { useRef, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useRef, useState } from "react";
+import { useMutation, useIsMutating, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ListChecks } from "lucide-react";
 import { api, ApiRequestError } from "./api/client";
 import type { Schema } from "./api/contracts";
+import { ApprovalContext } from "./ApprovalContext";
+import { BudgetFields, readBudget } from "./BudgetFields";
 import { Button, ErrorNotice, Skeleton } from "./components";
 import { Dialog } from "./Dialog";
 
@@ -12,87 +14,118 @@ const actions = { allow: "允许本次", deny: "拒绝", extend: "追加并重�
   request_revision: "要求换版" };
 const names = { codex: "Codex 请求", budget_exhausted: "追加预算", plan_change: "方案变更", recovery_uncertain: "恢复决策" };
 const states = { pending: "待处理", resolved: "已处理", expired: "已过期", superseded: "已失效" };
-const fields = { max_search_rounds: "搜索轮次", max_iterations: "迭代次数", max_execution_ms: "执行时限 (ms)",
-  max_tokens: "Token", max_cost_usd_micros: "费用 (微美元)" };
+
+function status(item: Item, revision: number) {
+  if (item.status !== "pending") return item.status;
+  if (item.revision !== revision) return "superseded";
+  return item.expires_at != null && Date.now() >= item.expires_at ? "expired" : "pending";
+}
 
 export function Approvals({ task }: { task: Schema["TaskDetail"] }) {
   const [open, setOpen] = useState(false);
   const waiting = ["budget_exhausted", "recovery_uncertain", "plan_change"].includes(task.waiting_reason ?? "");
+  const active = ["RESEARCHING", "EXECUTING"].includes(task.status);
   const query = useQuery({
     queryKey: ["approvals", task.id, task.revision],
     queryFn: ({ signal }) => api.approvals(task.id, signal),
-    enabled: open || waiting || ["RESEARCHING", "EXECUTING"].includes(task.status),
-    retry: false, refetchInterval: open || ["RESEARCHING", "EXECUTING"].includes(task.status) ? 5000 : false,
+    enabled: open || waiting || active,
+    retry: false, refetchInterval: open || active ? 5000 : false,
   });
-  const count = query.data?.filter((i) => i.status === "pending").length ?? 0;
+  const items = query.data ?? [];
+  const pending = items.filter(i => status(i, task.revision) === "pending");
+  const expires = Math.min(...pending.map(i => i.expires_at ?? Infinity));
+  const [, updateClock] = useState(0);
+  useEffect(() => {
+    if (!Number.isFinite(expires)) return;
+    const timer = window.setTimeout(() => updateClock(n => n + 1), Math.max(0, expires - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [expires]);
   return <>
     <Button variant="ghost" size="sm" aria-label="人工审批" title="人工审批" onClick={() => setOpen(true)}>
-      <ListChecks className="size-4" />{count > 0 && <span className="text-amber-200">{count}</span>}
+      <ListChecks className="size-4" />
+      {(waiting || pending.length > 0) && <span className="text-amber-200" aria-live="polite">
+        人工审批 {pending.length || ""}
+      </span>}
     </Button>
     {open && <Dialog title="人工审批" onDismiss={() => setOpen(false)}>
       {query.isError ? <ErrorNotice message="未能读取审批记录。" retry={() => void query.refetch()} />
-        : !query.data ? <Skeleton /> : !query.data.length ? <p>暂无审批请求</p>
-        : query.data.map((item) => <Decision key={item.request_id} item={item} />)}
+        : !query.data ? <Skeleton /> : !items.length ? <p>暂无审批请求</p>
+        : items.map(item => <Decision key={item.request_id} item={item} revision={task.revision} />)}
     </Dialog>}
   </>;
 }
 
-function Decision({ item }: { item: Item }) {
+function Decision({ item, revision }: { item: Item; revision: number }) {
   const client = useQueryClient();
   const [reason, setReason] = useState("");
-  const [amounts, setAmounts] = useState(item.current_budget);
-  const [pending, setPending] = useState(false);
   const [message, setMessage] = useState("");
+  const form = useRef<HTMLFormElement>(null);
   const intent = useRef({ fingerprint: "", id: "" });
+  const state = status(item, revision);
+  const mutationKey = ["decision", item.task_id, item.request_id];
+  const busy = useIsMutating({ mutationKey }) > 0;
+  const submit = useMutation({
+    mutationKey, retry: false,
+    mutationFn: (input: Schema["DecisionInput"]) => api.decide(item.task_id, item.request_id, input),
+    onSuccess: async record => {
+      const queryKey = ["approvals", item.task_id, revision];
+      await client.cancelQueries({ queryKey });
+      client.setQueryData<Item[]>(queryKey, old => old?.map(i => i.request_id === item.request_id ? record : i));
+    },
+    onError: error => setMessage(error instanceof ApiRequestError ? error.message : "提交结果未知，请核实记录后重试。"),
+    onSettled: async () => {
+      await Promise.all([
+        ...["task", "goal", "plan", "budget", "approvals", "research-versions", "progress", "runs"].map(key =>
+          client.invalidateQueries({ queryKey: [key, item.task_id] })),
+        client.invalidateQueries({ queryKey: ["tasks"] }),
+        client.invalidateQueries({ queryKey: ["dashboard"] }),
+      ]);
+    },
+  });
 
-  async function decide(action: Action) {
-    if (!reason.trim() || pending) return;
-    const input = { action, reason: reason.trim(), expected_revision: item.revision,
-      ...(action === "extend" ? { limits: amounts } : {}) };
+  function decide(action: Action) {
+    if (!reason.trim() || client.isMutating({ mutationKey }) || status(item, revision) !== "pending") return;
+    setMessage("");
+    const input: Omit<Schema["DecisionInput"], "command_id"> = {
+      action, reason: reason.trim(), expected_revision: item.revision,
+    };
+    if (action === "extend") {
+      if (!item.current_budget || !form.current) return;
+      try {
+        input.limits = readBudget(new FormData(form.current), item.current_budget, true);
+      } catch (error) {
+        setMessage((error as Error).message);
+        return;
+      }
+    }
     const fingerprint = JSON.stringify(input);
     if (intent.current.fingerprint !== fingerprint) intent.current = { fingerprint, id: crypto.randomUUID() };
-    setPending(true);
-    setMessage("");
-    try {
-      await api.decide(item.task_id, item.request_id, { ...input, command_id: intent.current.id });
-    } catch (error) {
-      setMessage(error instanceof ApiRequestError ? error.message : "提交结果未知，请核实记录后重试。");
-    } finally {
-      await Promise.all(["task", "tasks", "budget", "approvals", "dashboard"].map((key) =>
-        client.invalidateQueries({ queryKey: [key] })));
-      setPending(false);
-    }
+    submit.mutate({ ...input, command_id: intent.current.id });
   }
 
-  return <section className="space-y-3 border-b border-border pb-3 text-xs leading-5 [overflow-wrap:anywhere]">
-    <h3 className="text-sm font-medium">{names[item.source]} · {states[item.status]} · v{item.revision}</h3>
-    <p>{item.reason}</p>
-    <p className="text-ink-secondary">{item.request_id}
-      {item.expires_at && " · 截止 " + new Date(item.expires_at).toLocaleString()}</p>
-    {item.requested_scope && <p>请求范围 {JSON.stringify(item.requested_scope)}</p>}
-    {item.requested_budget && <p>申请上限 {JSON.stringify(item.requested_budget)}</p>}
-    {item.artifacts.map((file) => <p key={file.artifact_id}>证据 {file.artifact_id} · SHA-256 {file.sha256}</p>)}
-    {item.status === "resolved" && item.decision && <p>{actions[item.decision]} · {item.decision_reason}</p>}
-    {item.status === "pending" && <>
-      {item.source === "budget_exhausted" && amounts && <fieldset className="space-y-1" disabled={pending}>
-        <legend>填写新的任务总上限。已有消耗保留，重新开始本阶段可能产生额外费用。</legend>
-        {(Object.keys(fields) as (keyof typeof fields)[]).map((key) => amounts[key] != null &&
-          <label className="flex items-center justify-between gap-2" key={key}>
-            {fields[key]}（原 {item.current_budget?.[key]}）
-            <input className="settings-input max-w-32" type="number" min={item.current_budget?.[key] ?? 0}
-              value={amounts[key] ?? ""} onChange={(e) => setAmounts({ ...amounts, [key]: Number(e.target.value) })} />
-          </label>)}
-      </fieldset>}
-      {item.source === "plan_change" && <p>变更需另行换版并确认，本次决议不会扩大权限。</p>}
+  return <section className="space-y-3 border-b border-border pb-4 text-xs leading-5 [overflow-wrap:anywhere]">
+    <h3 className="text-sm font-medium">{names[item.source]} · {states[state]}</h3>
+    <p className="whitespace-pre-wrap rounded-lg bg-hover p-3">{item.reason}</p>
+    <ApprovalContext item={item} pending={state === "pending"} />
+    {state === "resolved" && item.decision && <p>{actions[item.decision]} · {item.decision_reason}
+      {item.resumed_run_id && " · 新运行 " + item.resumed_run_id}</p>}
+    {state === "pending" && <form className="space-y-3" ref={form} onSubmit={e => e.preventDefault()}>
+      {item.allowed_actions.includes("extend") && (item.current_budget ?
+        <fieldset className="grid grid-cols-2 gap-3" disabled={busy}>
+          <legend className="mb-2">填写新的任务总上限。已有消耗保留，重新开始可能产生额外费用。拒绝追加将终止任务。</legend>
+          <BudgetFields limits={item.current_budget} extend />
+        </fieldset> : <p>无法读取原上限，暂不能追加预算。</p>)}
       <label className="block">决策理由
-        <textarea className="settings-input block w-full" disabled={pending} maxLength={1000}
-          value={reason} onChange={(e) => setReason(e.target.value)} />
+        <textarea className="settings-input min-h-16 py-2" disabled={busy} maxLength={1000}
+          value={reason} onChange={e => setReason(e.target.value)} />
       </label>
       <div className="flex flex-wrap justify-end gap-2">
-        {item.allowed_actions.map((action) => <Button size="sm" key={action}
-          disabled={pending || !reason.trim()} onClick={() => void decide(action)}>{actions[action]}</Button>)}
+        {item.allowed_actions.map(action => <Button size="sm" key={action}
+          variant={action === "deny" || action === "abandon" ? "danger" : "primary"}
+          disabled={busy || !reason.trim() || (action === "extend" && !item.current_budget)}
+          onClick={() => decide(action)}>{actions[action]}</Button>)}
       </div>
-    </>}
-    {message && <p role="alert" className="text-amber-200">{message}</p>}
+    </form>}
+    {message && state === "pending" && <p role="alert" className="text-amber-200">{message}</p>}
   </section>;
 }

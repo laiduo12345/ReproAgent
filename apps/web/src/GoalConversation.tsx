@@ -1,6 +1,6 @@
 import { useOutboundConsent } from "./OutboundConsent";
 import { ResearchActivity } from "./ResearchActivity";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import {
@@ -20,10 +20,13 @@ import {
 import { api, ApiRequestError } from "./api/client";
 import { goalReference, type Schema } from "./api/contracts";
 import { ChatComposer, formatFileSize } from "./ChatComposer";
+import { Dialog } from "./Dialog";
 import { GoalArtifactPanel } from "./GoalArtifactPanel";
 import { MarkdownMessage } from "./MarkdownMessage";
 import { Button, ErrorNotice, Skeleton } from "./components";
 import { useWorkspace } from "./store";
+
+const GoalEditor = lazy(() => import("./GoalEditor"));
 
 const confirmationPhrases = new Set([
   "确认目标",
@@ -227,10 +230,12 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
   }, []);
 
   const [text, setText] = useState(carry?.draftText ?? "");
+  const typedReview = useRef<Schema["ConfirmationRequest"] | undefined>(undefined);
   const [stagedFile, setStagedFile] = useState<File | null>(null);
   const [url, setUrl] = useState(carry?.draftUrl ?? "");
   const [showUrl, setShowUrl] = useState(Boolean(carry?.draftShowUrl));
   const [inputError, setInputError] = useState(carry?.draftError ?? "");
+  const [editing, setEditing] = useState<{ card: Schema["GoalCardVersion"]; revision: number; locked: boolean }>();
   const [dragging, setDragging] = useState(false);
   const [pendingTurn, setPendingTurn] = useState<PendingTurn | null>(null);
 
@@ -407,14 +412,11 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
     task.data.goal_version.version === card.version &&
     task.data.status !== "CREATED" &&
     task.data.waiting_reason !== "confirm_goal";
-  const canConfirm =
-    !!card &&
-    !!task.data &&
-    task.data.waiting_reason === "confirm_goal" &&
-    !goal.isError &&
-    !goal.isFetching &&
-    !task.isFetching;
-  const busy = action.isPending;
+  const currentDraft = !!card && !!task.data && card.task_id === taskId &&
+    (!task.data.goal_version || card.version > task.data.goal_version.version);
+  const refreshing = goal.isFetching || task.isFetching || goal.isError || task.isError;
+  const canConfirm = currentDraft && !refreshing && !editing && task.data.waiting_reason === "confirm_goal";
+  const busy = action.isPending || !!editing;
   const readOnly =
     !!task.data &&
     task.data.status !== "CREATED" &&
@@ -451,8 +453,9 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
       !stagedFile &&
       confirmationPhrases.has(value.replace(/[.。!！]+$/, "").toLowerCase());
     const review = isConfirmation ? reviewed() : undefined;
-    if (isConfirmation && !review) {
-      setInputError("请先补全并审阅当前目标卡片，等待目标进入待确认状态。");
+    if (isConfirmation && (!review || review.expected_revision !== typedReview.current?.expected_revision ||
+        review.reviewed.content_hash !== typedReview.current.reviewed.content_hash)) {
+      setInputError("请先补全并审阅当前目标卡片，再重新输入确认内容。");
       return;
     }
     action.mutate({ kind: "send", text: value, file: stagedFile, review });
@@ -465,15 +468,13 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
     action.mutate({ kind: "url", url: value });
   }
 
-  async function handleEditGoal(
-    update: Omit<Schema["GoalUpdateRequest"], "expected_revision">,
-  ) {
-    if (!taskId || !task.data) return;
-    await api.updateGoal(taskId, {
-      ...update,
-      expected_revision: task.data.revision,
-    });
-    await refresh(taskId);
+  async function handleEditGoal(update: Schema["GoalUpdateRequest"]) {
+    try {
+      const saved = await api.updateGoal(taskId!, update);
+      client.setQueryData(["goal", taskId], saved);
+    } finally {
+      await refresh(taskId!);
+    }
   }
 
   const combinedError =
@@ -790,7 +791,10 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
               <ChatComposer
                 textareaRef={textareaRef}
                 text={text}
-                onTextChange={setText}
+                onTextChange={value => {
+                  typedReview.current = reviewed();
+                  setText(value);
+                }}
                 onSend={handleSend}
                 stagedFile={stagedFile}
                 onSelectFile={stageFiles}
@@ -809,6 +813,13 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
           </div>
         </div>
       </div>
+
+      {editing && card && (
+        <Suspense fallback={<Dialog title="编辑目标草稿" onDismiss={() => setEditing(undefined)}><Skeleton /></Dialog>}>
+          <GoalEditor base={editing} card={card} task={task.data} refreshing={refreshing}
+            onSave={handleEditGoal} onClose={() => setEditing(undefined)} />
+        </Suspense>
+      )}
 
       {/* Right Collapsible Artifact Drawer (Desktop Side-by-Side / Mobile Slide-Over) */}
       {goalPanelOpen && (
@@ -834,7 +845,8 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
                 const review = reviewed();
                 if (review) action.mutate({ kind: "confirm", review });
               }}
-              onEditGoal={handleEditGoal}
+              onEditGoal={currentDraft && !readOnly && !refreshing ? () =>
+                setEditing({ card, revision: task.data.revision, locked: !!task.data.goal_version }) : undefined}
               onClose={() => setGoalPanelOpen(false)}
             />
           </div>

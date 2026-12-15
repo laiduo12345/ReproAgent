@@ -138,7 +138,7 @@ export function ResearchWorkspace({ task }: { task: Schema["TaskDetail"] }) {
         <ResearchActivity />
         <EmptyState title={title} icon={<BookOpen className="size-5" />}>
           {result?.status === "needs_input" && <p>请根据下列问题补充条件后再发起下一轮研究。</p>}
-          {result?.status === "budget_exhausted" && <p>当前目标的研究预算包含零额度。继续研究需要先授权预算。</p>}
+          {result?.status === "budget_exhausted" && <p>请打开顶栏的人工审批，核对已用额度并决定是否追加预算。</p>}
           {result?.status === "failed" && <p>请检查研究服务的模型或检索配置。已确认的目标和输入仍保留。</p>}
           <Button className="mt-3" onClick={() => void refresh()}>
             刷新研究结果

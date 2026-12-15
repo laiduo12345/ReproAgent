@@ -19,6 +19,7 @@ import {
   controlMock,
   dashboardSummary,
   deleteTask,
+  editMockGoal,
   goalFor,
   listTasks,
   nextLiveEvent,
@@ -167,10 +168,11 @@ export const handlers = [
   ...(["cancel", "pause", "resume"] as const).map((action) => http.post(`${task}/${action}`, async ({ params, request }) => {
     const current = taskFor(String(params.id));
     if (!current) return notFound();
-    const body = await request.json() as Schema["TaskCommand"];
+    const body = await request.json() as Schema["CancelCommand"];
     if (current.detail.revision !== body.expected_revision) return error(409, "stale_revision", "任务已变化。");
     if (!mockControls(current).allowed_actions.includes(action)) return error(409, "invalid_transition", "操作不可用。");
-    return HttpResponse.json(controlMock(current, action));
+    const result = controlMock(current, action, body.retention_policy);
+    return HttpResponse.json(result, { status: result.controls.pending_action ? 202 : 200 });
   })),
   http.post("*/api/tasks/:id/*", ({ params }) => denied(String(params.id))),
   http.get(task, ({ params }) => {
@@ -244,6 +246,20 @@ export const handlers = [
     const current = taskFor(String(params.id));
     const goal = current && goalFor(current);
     return goal ? HttpResponse.json(goal) : notFound();
+  }),
+  http.patch(`${task}/goal`, async ({ params, request }) => {
+    const current = taskFor(String(params.id));
+    if (!current || !goalFor(current)) return notFound();
+    const deniedEdit = denied(current.detail.id);
+    if (deniedEdit) return deniedEdit;
+    const body = await request.json() as Schema["GoalUpdateRequest"];
+    if (current.detail.revision !== body.expected_revision)
+      return error(409, "stale_confirmation", "版本已变化，请重新审阅。");
+    if (current.detail.waiting_reason !== "confirm_goal" || (current.detail.goal_version && body.budget))
+      return error(409, "confirmation_conflict", "不能修改已授权的内容。");
+    if ((body.research_mode === "specified") !== isText(body.specified_solution))
+      return invalid("body", "specified_solution", "指定模式需要核心方法。");
+    return HttpResponse.json(editMockGoal(current, body));
   }),
   confirmRoute("goal"),
   http.get(`${task}/research/versions`, ({ params }) => {

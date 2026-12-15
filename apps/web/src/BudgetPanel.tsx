@@ -4,23 +4,7 @@ import { Gauge } from "lucide-react";
 import { ApiRequestError } from "./api/client";
 import { settings, type Defaults } from "./api/model-settings";
 import { Button, ErrorNotice, Panel, Skeleton } from "./components";
-
-const fields = [
-  ["max_search_rounds", "搜索轮次", 0],
-  ["max_iterations", "迭代次数", 0],
-  ["max_execution_ms", "执行时限（秒）", 3],
-  ["sandbox_ttl_ms", "沙箱 TTL（秒）", 3],
-  ["max_tokens", "Token 上限", 0],
-  ["max_cost_usd_micros", "费用上限（美元）", 6],
-] as const;
-
-// Convert the decimal text directly, without rounding fractional seconds or microdollars.
-function parseUnits(value: string, places: number) {
-  if (!/^\d+(\.\d+)?$/.test(value)) return NaN;
-  const [whole, fraction = ""] = value.split(".");
-  if (fraction.length > places) return NaN;
-  return Number(whole + fraction.padEnd(places, "0"));
-}
+import { BudgetFields, readBudget } from "./BudgetFields";
 
 const queryKey = ["settings", "defaults"];
 
@@ -56,22 +40,11 @@ function BudgetForm({ saved, written, onSave }: {
   const conflict = save.error instanceof ApiRequestError && save.error.status === 409;
 
   function submit(form: FormData) {
-    const budget = { ...saved.budget };
-    for (const [name, label, places] of fields) {
-      const text = String(form.get(name) ?? "").trim();
-      if (!text && name === "max_cost_usd_micros") {
-        budget[name] = null;
-        continue;
-      }
-      const value = parseUnits(text, places);
-      if (!Number.isSafeInteger(value) || (places === 3 && !value)) {
-        const limit = places === 3 ? "正数，最多三位小数" : places === 6 ? "非负数，最多六位小数" : "非负整数";
-        setError(label + "应为" + limit + "，换算结果须在安全整数范围内。");
-        return;
-      }
-      budget[name] = value;
+    try {
+      save.mutate(readBudget(form, saved.budget));
+    } catch (error) {
+      setError((error as Error).message);
     }
-    save.mutate(budget);
   }
   return (
     <form className="space-y-4 text-xs" onSubmit={(event) => {
@@ -79,17 +52,7 @@ function BudgetForm({ saved, written, onSave }: {
       if (!save.isPending && !conflict) submit(new FormData(event.currentTarget));
     }} onChange={() => { setDirty(true); setError(""); if (save.isError && !conflict) save.reset(); }}>
       <fieldset disabled={save.isPending || conflict} className="grid grid-cols-2 gap-4 sm:grid-cols-3 xl:grid-cols-6">
-        {fields.map(([name, label, places]) => {
-          const value = saved.budget[name];
-          return (
-            <label key={name}>{label}
-              <input className="settings-input tabular-nums" name={name}
-                inputMode={places ? "decimal" : "numeric"}
-                defaultValue={value == null ? "" : formatUnits(value, places)}
-                placeholder={name === "max_cost_usd_micros" ? "未设置" : undefined} />
-            </label>
-          );
-        })}
+        <BudgetFields limits={saved.budget} />
       </fieldset>
       {error && <ErrorNotice message={error} />}
       {save.isError && <ErrorNotice message={conflict ? "配额已变化，请重新读取后核对。" : "保存失败，请稍后重试。"}
@@ -105,11 +68,4 @@ function BudgetForm({ saved, written, onSave }: {
       </div>
     </form>
   );
-}
-
-function formatUnits(value: number, places: number) {
-  if (!places) return String(value);
-  const digits = String(value).padStart(places + 1, "0");
-  const fraction = digits.slice(-places).replace(/0+$/, "");
-  return digits.slice(0, -places) + (fraction ? "." + fraction : "");
 }

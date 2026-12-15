@@ -20,6 +20,7 @@ let sent: Schema["PlanConfirmationRequest"][];
 let width: number;
 let stream: { onmessage: ((event: MessageEvent) => void) | null };
 const server = setupServer(
+  http.get("*/api/tasks/review-18/approvals", () => HttpResponse.json([])),
   http.get("*/api/health", () => HttpResponse.json({ status: "ok" })),
   http.get("*/api/tasks", () => HttpResponse.json([task])),
   http.get("*/api/tasks/review-18/messages", () => HttpResponse.json([])),
