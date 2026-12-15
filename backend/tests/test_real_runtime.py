@@ -6,6 +6,7 @@ import unittest
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import sleep
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from urllib.parse import parse_qs, urlsplit
@@ -545,8 +546,10 @@ class RealRuntimeTests(unittest.TestCase):
                     self.assertEqual(data["model"], model)
                     self.assertEqual(request.get_header("Authorization"), f"Bearer {key}")
                     self.assertNotIn("fixture-key", prompt)
+                    sleep(0.005)
                     return io.BytesIO(json.dumps({
                         "choices": [{"message": {"content": respond(prompt).text}}],
+                        "usage": {"total_tokens": 23 if role == "execution" else 11},
                     }).encode())
 
                 with (patch.dict(os.environ, configured, clear=True),
@@ -614,6 +617,19 @@ class RealRuntimeTests(unittest.TestCase):
                     self.assertEqual(approved.status_code, 200, approved.text)
                     self.assertTrue(asyncio.run(worker.run_once()))
                     run_id = approved.json()["task"]["latest_run_id"]
+                    budget_response = client.get(path + "/budget")
+                    self.assertEqual(budget_response.status_code, 200, budget_response.text)
+                    budget = budget_response.json()
+                    model_charges = [charge for charge in budget["charges"] if charge["category"] == "model"]
+                    expected_tokens = sorted(23 if role == "execution" else 11 for role in calls)
+                    self.assertEqual(sorted(charge["amounts"]["tokens"] for charge in model_charges), expected_tokens)
+                    self.assertEqual(budget["used"]["tokens"], sum(expected_tokens))
+                    self.assertEqual(len({charge["operation_id"] for charge in model_charges}), len(calls))
+                    for charge in model_charges:
+                        self.assertEqual((charge["status"], charge["measurement"]), ("settled", "actual"))
+                        self.assertGreaterEqual(charge["elapsed_ms"], 5)
+                    self.assertEqual([charge["run_id"] for charge in model_charges if charge["amounts"]["tokens"] == 23],
+                                     [run_id] if verified else [])
                     summary = client.get(f"{path}/runs/{run_id}/report")
                     self.assertEqual(summary.status_code, 200, summary.text)
                     verdict = "VERIFIED_CONDITIONAL" if verified else "NOT_REPRODUCED"

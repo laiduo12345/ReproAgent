@@ -3,7 +3,7 @@
 from dataclasses import dataclass, field
 from itertools import count
 from os import getenv
-from time import monotonic_ns
+from time import perf_counter_ns
 from uuid import uuid4
 
 from reproagent.domain.models import BudgetUsage
@@ -45,7 +45,7 @@ class MeteredModel:
             if self.job:
                 raise
             raise OutboundDenied("澄清预算不足或缺少费用估价，请核对任务预算和宿主费率。") from error
-        started = monotonic_ns()
+        started = perf_counter_ns()
         tokens, fallback = None, estimate
         denied = False
         try:
@@ -67,7 +67,7 @@ class MeteredModel:
             if price is not None and not denied:
                 basis.append(f"宿主费率 {price} 微美元/千 Token")
             await ledger.settle(reservation, usage(fallback if tokens is None else tokens),
-                                elapsed_ms=(monotonic_ns() - started) // 1_000_000,
+                                elapsed_ms=(perf_counter_ns() - started) // 1_000_000,
                                 estimate_basis="；".join(basis) or None, cost_known=True if denied else None)
 
 
@@ -91,11 +91,11 @@ class MeteredSearch:
             operation_id=job_operation(self.job, f"retrieval:{next(self._sequence)}"),
             estimate=usage, category="search",
         )
-        start = monotonic_ns()
+        start = perf_counter_ns()
         try:
             return await call()
         except OutboundDenied:
             usage = BudgetUsage()
             raise
         finally:
-            await ledger.settle(reservation, usage, elapsed_ms=(monotonic_ns() - start) // 1_000_000)
+            await ledger.settle(reservation, usage, elapsed_ms=(perf_counter_ns() - start) // 1_000_000)
