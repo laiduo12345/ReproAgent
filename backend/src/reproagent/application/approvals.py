@@ -11,11 +11,11 @@ from uuid import uuid4
 
 from pydantic import BaseModel, Field, model_validator
 
-from reproagent.domain.enums import TaskStatus
+from reproagent.domain.enums import TaskStatus, WaitingReason
 from reproagent.domain.models import (
     ArtifactRef, BudgetLimits, ExecutionScope, GoalCardVersion, PlanDraft, VersionRef, canonical_json_sha256,
 )
-from reproagent.domain.ports import ApprovalDecision, ApprovalRequest, ApprovalUnavailable, RunContext
+from reproagent.domain.ports import ApprovalDecision, ApprovalRequest, ApprovalRevisionRequired, ApprovalUnavailable, RunContext
 from reproagent.domain.state_machine import ApprovedVersion, NotFound
 from reproagent.infrastructure.agent.outbound import OutboundDenied
 from reproagent.infrastructure.storage.budget_ledger import Amounts, _snapshot
@@ -95,12 +95,24 @@ def _live(db, task_id, run_id, now):
     """, (task_id, run_id, now)).fetchone()
 
 
+def _approval_run_id(db, task_id, context_id):
+    row = db.execute("SELECT run_id FROM jobs WHERE task_id=? AND coalesce(run_id,job_id)=? LIMIT 1",
+                     (task_id, context_id)).fetchone()
+    return row[0] if row else None
+
+
+def _parked_for_review(task, item):
+    return (item.source == "plan_change" and item.expires_at is None
+            and task.waiting_reason is WaitingReason.PLAN_CHANGE)
+
+
 def _current(item, task, now, db):
     if item.status != "pending":
         return item
     if item.expires_at is not None and now >= item.expires_at:
         item.status = "expired"
-    elif item.revision != task.revision or not _live(db, task.task_id, item.run_id, now):
+    elif (item.revision != task.revision
+          or (not _parked_for_review(task, item) and not _live(db, task.task_id, item.run_id, now))):
         item.status = "superseded"
     if item.status != "pending":
         item.allowed_actions = []
@@ -109,13 +121,12 @@ def _current(item, task, now, db):
 
 def _waiting(db, task):
     source = task.waiting_reason
-    if source not in ("budget_exhausted", "recovery_uncertain", "plan_change"):
+    if source not in ("budget_exhausted", "recovery_uncertain"):
         return None
     stop = setting(db, "budget_stop:" + task.task_id) or {}
     reason = {
         "budget_exhausted": "预算不足，请核对新上限。超限维度为 " + stop.get("dimension", "研究预算"),
         "recovery_uncertain": "原断点无法安全续接。重试将从已确认版本重新开始该阶段，可能产生新费用。",
-        "plan_change": "变更超出已确认范围，需要建立新版本并重新确认。",
     }[source]
     if source == "recovery_uncertain":
         evidence = setting(db, "recovery:" + task.task_id)
@@ -249,9 +260,19 @@ def apply_reviewed_budget(db: Connection, approved: ApprovedVersion, now: int) -
     put(db, "budget_extension:" + task_id, {"limits": proposed.model_dump()}, now)
 
 
+def _retire_for_review(db, task_id, now):
+    db.execute("""
+        UPDATE jobs SET status='CANCELLED',cancel_requested_at=?,worker_id=NULL,lease_expires_at=NULL,updated_at=?
+        WHERE task_id=? AND status IN ('QUEUED','RUNNING')
+    """, (now, now, task_id))
+    db.execute("""
+        UPDATE runs SET status='CANCELLED',updated_at=? WHERE task_id=? AND status IN ('QUEUED','PROVISIONING','RUNNING')
+    """, (now, task_id))
+
+
 def _revise(path, db, task, item, now):
-    # Blocker research retains its source package, but the active review starts at the goal.
-    if task.status is not TaskStatus.RESEARCHING and task.package_version is not None:
+    # Research uses a job ID even if the task still has a historical execution package.
+    if task.package_version is not None and _approval_run_id(db, task.task_id, item.run_id):
         kind, model = "plan", PlanDraft
     else:
         kind, model = "goal", GoalCardVersion
@@ -285,13 +306,7 @@ def _revise(path, db, task, item, now):
         event_id=uuid4().hex, task_id=task.task_id, type=f"{kind}.updated",
         timestamp=now, payload={"version": draft.reference().model_dump()}, connection=db,
     )
-    db.execute("""
-        UPDATE jobs SET status='CANCELLED',cancel_requested_at=?,worker_id=NULL,lease_expires_at=NULL,updated_at=?
-        WHERE task_id=? AND status IN ('QUEUED','RUNNING')
-    """, (now, now, task.task_id))
-    db.execute("""
-        UPDATE runs SET status='CANCELLED',updated_at=? WHERE task_id=? AND status IN ('QUEUED','PROVISIONING','RUNNING')
-    """, (now, task.task_id))
+    _retire_for_review(db, task.task_id, now)
     change_status(path, db, task.task_id, "WAITING_USER", now,
                   reason="confirm_package" if kind == "plan" else "confirm_goal")
 
@@ -336,8 +351,10 @@ class SQLiteApprovalBridge:
                 _restart(self.path, db, task, item, command, now)
             elif command.action == "request_revision":
                 _revise(self.path, db, task, item, now)
+            elif _parked_for_review(task, item):
+                run_id = _approval_run_id(db, task_id, item.run_id)
+                change_status(self.path, db, task_id, "FAILED", now, run_id=run_id)
             elif not saved:
-                # No failure or refusal may implicitly approve a modified plan.
                 change_status(self.path, db, task_id, "FAILED", now, run_id=item.run_id)
             item.status, item.allowed_actions = "resolved", []
             item.decision, item.decision_reason, item.decided_at = command.action, command.reason, now
@@ -360,18 +377,25 @@ class SQLiteApprovalBridge:
                     context.run_id,
                 ):
                     raise ApprovalUnavailable("The request ID is already bound to another request.")
-                if (item.revision != task.revision or not _live(db, task.task_id, item.run_id, now)
+                if (item.revision != task.revision
+                        or (not _parked_for_review(task, item) and not _live(db, task.task_id, item.run_id, now))
                         or (item.expires_at is not None and now >= item.expires_at)):
                     raise ApprovalUnavailable("The request is no longer active.")
                 return _current(item, task, now, db)
             if task.status not in ("RESEARCHING", "EXECUTING") or not _live(db, task.task_id, context.run_id, now):
                 raise ApprovalUnavailable("An active job is required.")
             source = "plan_change" if request.requested_scope or request.requested_budget else "codex"
+            revision, expires_at = task.revision, now + self.lifetime_ms
+            if source == "plan_change":
+                _retire_for_review(db, task.task_id, now)
+                revision = change_status(self.path, db, task.task_id, "WAITING_USER", now,
+                                         reason="plan_change", run_id=_approval_run_id(db, task.task_id, context.run_id))
+                expires_at = None
             item = Approval(
-                task_id=task.task_id, request_id=request.request_id, revision=task.revision, source=source,
+                task_id=task.task_id, request_id=request.request_id, revision=revision, source=source,
                 status="pending", reason=request.description, allowed_actions=_ACTIONS[source],
                 goal_version=task.goal_version, package_version=task.package_version, run_id=context.run_id,
-                created_at=now, expires_at=now + self.lifetime_ms, requested_scope=request.requested_scope,
+                created_at=now, expires_at=expires_at, requested_scope=request.requested_scope,
                 current_budget=_limits(db, task.task_id),
                 requested_budget=request.requested_budget, artifacts=list(request.artifacts),
             )
@@ -384,6 +408,8 @@ class SQLiteApprovalBridge:
             if context.tool_call_allowed and not context.tool_call_allowed():
                 raise ApprovalUnavailable("The job no longer owns its authorization.")
             item = await asyncio.to_thread(self.register, context, request)
+            if item.source == "plan_change" and item.expires_at is None:
+                raise ApprovalRevisionRequired("The task is waiting for a new goal or plan review.")
             if item.status != "pending":
                 return ApprovalDecision(approved=item.decision == "allow", detail=item.decision_reason or item.status)
             await asyncio.sleep(0.25)

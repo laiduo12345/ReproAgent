@@ -60,6 +60,10 @@ class ApprovalUnavailable(PortError):
     """The bridge could not obtain a decision for an approval request."""
 
 
+class ApprovalRevisionRequired(ApprovalUnavailable):
+    """The current job stopped for a durable goal or plan review."""
+
+
 class SandboxError(PortError):
     """A sandbox operation failed before returning a usable result."""
 
@@ -219,7 +223,7 @@ class ApprovalBridge(Protocol):
     async def request_approval(
         self, context: RunContext, request: ApprovalRequest
     ) -> ApprovalDecision:
-        """Wait for a grant or denial and resume by request ID after interruption."""
+        """Wait for a live decision or stop the current job for formal review."""
         ...
 
 
