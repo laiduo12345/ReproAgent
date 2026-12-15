@@ -1,6 +1,7 @@
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -10,8 +11,11 @@ from fastapi.testclient import TestClient
 
 from reproagent.api.main import create_app
 from reproagent.application.approvals import SQLiteApprovalBridge
+from reproagent.domain.enums import RunStatus
 from reproagent.domain.models import BudgetUsage, ExecutionScope, GoalCardVersion
-from reproagent.domain.ports import ApprovalRequest, BudgetExceeded, ResearchResult, RunContext
+from reproagent.domain.ports import (
+    ApprovalRequest, BudgetExceeded, ExecutionBlocker, ExecutionOutcome, ResearchResult, RunContext,
+)
 from reproagent.infrastructure.storage.budget_ledger import SQLiteBudgetLedger
 from reproagent.infrastructure.storage.database import connect
 from reproagent.infrastructure.storage.jobs import JobRepository, LeaseLost
@@ -41,11 +45,11 @@ class ResearchReviewTests(TestCase):
         self.assertEqual(result.status_code, 200, result.text)
         return goal.reference().model_dump()
 
-    def work(self):
-        self.assertTrue(asyncio.run(stub_worker(self.db).run_once()))
+    def work(self, worker=None):
+        self.assertTrue(asyncio.run((worker if worker is not None else stub_worker(self.db)).run_once()))
 
-    def plan_command(self):
-        self.work()
+    def plan_command(self, worker=None):
+        self.work(worker)
         draft = self.get("/plan")
         return dict(expected_revision=self.get()["revision"], command_id="attempt-a", goal_version=self.goal,
                     draft_version=draft["reference"], feedback="保留第一项，再找兼容的方案",
@@ -275,3 +279,149 @@ class ResearchReviewTests(TestCase):
         new, old = self.get("/research/versions")["goals"]
         self.assertEqual(old["content_hash"], self.goal["content_hash"])
         self.assertEqual(new["expected_behavior"]["value"], "始终为整数")
+
+
+    def _run_archive(self, run_id):
+        target = f"/runs/{run_id}"
+        history = self.get(target)
+        summary = self.get(target + "/report")
+        report = self.client.get(self.url + "/artifacts/" + summary["report"]["artifact_id"])
+        archive = self.client.get(self.url + target + "/reproduction-package")
+        self.assertEqual(report.status_code, 200)
+        self.assertEqual(archive.status_code, 200)
+        return history, report.content, archive.content
+
+    def test_goal_revision_after_archived_run_requires_fresh_execution_approval(self):
+        old_worker = stub_worker(self.db)
+        research = old_worker.workflow.research.research
+
+        async def integer_plan(context, goal):
+            result = await research(context, goal)
+            return replace(result, proposed_scope=ExecutionScope(writable_paths=("integers.csv",)))
+
+        async def blocked_attempt(_context, _package, attempt):
+            return ExecutionOutcome(
+                attempt=attempt.model_copy(update={"status": RunStatus.FAILED}),
+                blocker=ExecutionBlocker(attempt_id=attempt.attempt_id, description="离线样例缺少空值兼容方案。"),
+            )
+
+        async def supplementary_plan(_context, package, _blocker):
+            return ResearchResult(evidence=(), candidates=package.candidates)
+
+        old_worker.workflow.research.research = integer_plan
+        old_worker.workflow.execution.run_attempt = blocked_attempt
+        old_worker.workflow.research.research_blocker = supplementary_plan
+        first = self.plan_command(old_worker)
+        approved = self.confirm(first)
+        self.assertEqual(approved.status_code, 200, approved.text)
+        original = approved.json()["task"]
+        old_run_id = original["latest_run_id"]
+        old_package_ref = original["package_version"]
+        self.work(old_worker)
+        old_record = self._run_archive(old_run_id)
+        self.assertEqual(old_record[0]["status"], "FINISHED")
+        old_charges = self.get(f"/budget?run_id={old_run_id}")["charges"]
+        self.assertTrue(old_charges)
+        self.work(old_worker)
+        followup = self.get("/plan")
+        self.assertEqual(self.get()["waiting_reason"], "confirm_package")
+        self.assertEqual(followup["goal_version"], self.goal)
+        self.assertEqual(self.get("/research-outcome")["source_execution"]["run_id"], old_run_id)
+        old_package, = self.get("/research/versions")["packages"]
+        self.assertEqual(old_package["package"]["execution_scope"]["writable_paths"], ["integers.csv"])
+
+        criterion = "缺失的整数值在导出后仍为空。"
+        command = {"command_id": "revise-acceptance-after-run", "expected_revision": self.get()["revision"],
+                   "goal_version": self.goal, "draft_version": followup["reference"], "action": "revise_goal",
+                   "feedback": criterion}
+        revised = self.client.post(self.feedback, json=command)
+        self.assertEqual(revised.status_code, 200, revised.text)
+        revision = revised.json()
+        self.assertEqual(revision["waiting_reason"], "confirm_goal")
+        self.assertIsNone(revision["job_id"])
+        replay = self.client.post(self.feedback, json=command)
+        self.assertEqual(replay.status_code, 200, replay.text)
+        self.assertEqual(replay.json(), revision)
+        self.assertEqual(self.get()["goal_version"], self.goal)
+        self.assertEqual(self.client.get(self.url + "/plan").status_code, 404)
+        self.assertEqual(self.confirm({**first, "draft_version": followup["reference"],
+                                       "expected_revision": revision["revision"]}).status_code, 409)
+        edited = self.client.patch(self.url + "/goal", json={
+            "expected_revision": revision["revision"], "acceptance_criteria": [criterion],
+        })
+        self.assertEqual(edited.status_code, 200, edited.text)
+        goal_draft = edited.json()
+        self.assertGreater(goal_draft["version"], self.goal["version"])
+        self.assertEqual(goal_draft["acceptance_criteria"][0]["value"], criterion)
+        self.assertEqual([run["run_id"] for run in self.get("/runs")], [old_run_id])
+        stale_goal = self.client.post(self.url + "/goal/confirm", json={
+            "expected_revision": self.get()["revision"], "reviewed": self.goal,
+        })
+        self.assertEqual(stale_goal.status_code, 409, stale_goal.text)
+        self.assertIsNone(JobRepository(self.db).claim("revised-goal-unconfirmed", lease_ms=60000))
+        self.assertEqual(self._run_archive(old_run_id), old_record)
+
+        new_goal = self.confirm_goal()
+        self.assertNotEqual(new_goal, self.goal)
+        new_worker = stub_worker(self.db)
+        research = new_worker.workflow.research.research
+        execute = AsyncMock(wraps=new_worker.workflow.execution.run_attempt)
+
+        async def nullable_plan(context, goal):
+            self.assertEqual(goal.reference().model_dump(), new_goal)
+            result = await research(context, goal)
+            oracle = result.oracle_draft.model_copy(update={"acceptance_assertions": (criterion,)})
+            return replace(result, oracle_draft=oracle, proposed_scope=ExecutionScope(writable_paths=("nullable.csv",)))
+
+        new_worker.workflow.research.research = nullable_plan
+        new_worker.workflow.execution.run_attempt = execute
+        self.work(new_worker)
+        self.assertEqual(self.get()["waiting_reason"], "confirm_package")
+        new_draft = self.get("/plan")
+        self.assertEqual(new_draft["goal_version"], new_goal)
+        self.assertNotEqual(new_draft["reference"], followup["reference"])
+        self.assertEqual(self.get()["package_version"], old_package_ref)
+        review = {**first, "expected_revision": self.get()["revision"],
+                  "keep_candidate_ids": [new_draft["candidates"][0]["candidate_id"]]}
+        stale = self.confirm({**review, "draft_version": followup["reference"]})
+        self.assertEqual(stale.status_code, 409, stale.text)
+        self.assertIsNone(JobRepository(self.db).claim("revised-plan-unconfirmed", lease_ms=60000))
+        execute.assert_not_awaited()
+
+        confirmed = self.confirm({**review, "draft_version": new_draft["reference"]})
+        self.assertEqual(confirmed.status_code, 200, confirmed.text)
+        latest = confirmed.json()["task"]
+        new_run_id = latest["latest_run_id"]
+        self.assertNotEqual(new_run_id, old_run_id)
+        self.assertNotEqual(latest["package_version"], old_package_ref)
+        self.work(new_worker)
+        execute.assert_awaited_once()
+        context, package, _ = execute.await_args.args
+        self.assertEqual(context.run_id, new_run_id)
+        self.assertEqual(package.reference().model_dump(), latest["package_version"])
+        self.assertEqual(package.goal_version.model_dump(), new_goal)
+        self.assertEqual(package.execution_scope.writable_paths, ("nullable.csv",))
+        self.assertEqual(package.verification_oracle.acceptance_assertions, (criterion,))
+
+        goals = self.get("/research/versions")["goals"]
+        self.assertEqual(goals[1]["content_hash"], self.goal["content_hash"])
+        self.assertEqual(goals[0]["acceptance_criteria"][0]["value"], criterion)
+        new_package, previous_package = self.get("/research/versions")["packages"]
+        self.assertEqual(new_package["run_ids"], [new_run_id])
+        self.assertEqual(previous_package, old_package)
+        self.assertEqual(self._run_archive(old_run_id), old_record)
+        self.assertEqual(self.get(f"/budget?run_id={old_run_id}")["charges"], old_charges)
+        self.assertEqual(self.get()["status"], "COMPLETED")
+        stale_run = self.client.post(f"{self.url}/runs/{old_run_id}/rerun", json={
+            "command_id": "old-authorization", "expected_revision": self.get()["revision"],
+            "package_version": old_package_ref,
+        })
+        self.assertEqual(stale_run.status_code, 409, stale_run.text)
+        self.assertIn("当前确认版本", stale_run.json()["detail"]["message"])
+        self.assertEqual([run["run_id"] for run in self.get("/runs")], [new_run_id, old_run_id])
+        with TestClient(create_app(self.db)) as reopened:
+            historical = reopened.get(f"{self.url}/runs/{old_run_id}")
+            self.assertEqual(historical.status_code, 200, historical.text)
+            self.assertEqual(historical.json(), old_record[0])
+        print("Goal change drill: fresh goal and package confirmed, new scope consumed by one new Run, "
+              "old report, ZIP and charges preserved, stale rerun rejected.", flush=True)
