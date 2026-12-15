@@ -109,8 +109,7 @@ def submit_feedback(path, task_id, command: ResearchFeedback, scope):
             status, reason = "WAITING_USER", "confirm_goal"
         else:
             budget = _snapshot(db, task_id, None)
-            exhausted = next((k for k in ("tokens", "search_rounds", "iterations", "cost_usd_micros")
-                              if k in budget.exhausted), None)
+            exhausted = budget.research_exhausted_dimension
             if exhausted:
                 put(db, "budget_stop:" + task_id, {"stage": "RESEARCHING", "dimension": exhausted,
                                                   "research_feedback": feedback}, now)

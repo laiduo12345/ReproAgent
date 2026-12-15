@@ -73,24 +73,23 @@ class JobRepository:
                 admit = limits is not None and fits_host(db, scope, limits, now, idle=not used)
             row = db.execute(
                 """
-                UPDATE jobs
-                   SET status = 'RUNNING', worker_id = ?, lease_expires_at = ?, updated_at = ?
-                 WHERE job_id = (
-                    SELECT j.job_id FROM jobs j
-                      LEFT JOIN settings s ON s.key = 'outbound:' || j.task_id
-                     WHERE j.status = 'QUEUED' AND j.cancel_requested_at IS NULL
+                SELECT j.job_id, j.task_id, j.run_id, j.kind, j.payload_json, j.updated_at
+                  FROM jobs j
+                  LEFT JOIN settings s ON s.key = 'outbound:' || j.task_id
+                 WHERE j.status = 'QUEUED' AND j.cancel_requested_at IS NULL
                    AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.task_id=j.task_id AND t.status='PAUSED')
-                       AND json_extract(s.value_json, '$.scope') IS ?
-                       AND (j.kind != 'execute' OR ?)
-                     ORDER BY j.created_at, j.job_id LIMIT 1
-                 )
-                RETURNING job_id, task_id, run_id, kind, payload_json, worker_id, created_at
-                """,
-                (worker_id, now + lease_ms, now, scope, admit),
+                   AND json_extract(s.value_json, '$.scope') IS ?
+                   AND (j.kind != 'execute' OR ?)
+                 ORDER BY j.created_at, j.job_id LIMIT 1
+                """, (scope, admit),
             ).fetchone()
             if row is None:
                 return None
-            job = ClaimedJob(*row[:-1], scheduling_ms=max(0, now - row[-1]))
+            job = ClaimedJob(*row[:-1], worker_id=worker_id, scheduling_ms=max(0, now - row[-1]))
+            db.execute(
+                """UPDATE jobs SET status='RUNNING',worker_id=?,lease_expires_at=?,updated_at=?
+                   WHERE job_id=?""", (worker_id, now + lease_ms, now, job.job_id),
+            )
             if job.kind == "execute":
                 db.execute(
                     """UPDATE runs SET status = 'RUNNING', updated_at = ?
@@ -98,7 +97,7 @@ class JobRepository:
                     (now, job.run_id),
                 )
             db.execute("COMMIT")
-            LOG.info("Job=%s queue_wait_ms=%d", job.job_id, max(0, now - row[-1]))
+            LOG.info("Job=%s queue_wait_ms=%d", job.job_id, job.scheduling_ms)
             return job
 
     def renew(self, job: ClaimedJob, *, lease_ms: int) -> None:
