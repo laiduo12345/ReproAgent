@@ -50,16 +50,34 @@ def change_status(path: Path, db: Connection, task_id: str, status: str, now: in
     return revision
 
 
-def perform(path: Path, task_id: str, action: str, command: TaskCommand, apply, *, target: str | None = None):
+def _command_identity(task_id: str, action: str, command: TaskCommand, target: str | None) -> tuple[str, str]:
     key = "command:" + canonical_json_sha256([task_id, action, command.command_id])
     digest = canonical_json_sha256([target, command.model_dump(mode="json")])
+    return key, digest
+
+
+def _stored_command(db: Connection, key: str, digest: str) -> dict | None:
+    previous = setting(db, key)
+    if previous is not None and previous["digest"] != digest:
+        raise CommandConflict("idempotency_conflict", "同一命令编号不能用于不同内容。")
+    return previous
+
+
+def replay_command(path: Path, task_id: str, action: str, command: TaskCommand, *,
+                   target: str | None = None) -> dict | None:
+    key, digest = _command_identity(task_id, action, command, target)
+    with closing(connect(path)) as db:
+        previous = _stored_command(db, key, digest)
+    return previous["result"] if previous is not None else None
+
+
+def perform(path: Path, task_id: str, action: str, command: TaskCommand, apply, *, target: str | None = None):
+    key, digest = _command_identity(task_id, action, command, target)
     with closing(connect(path)) as db:
         db.execute("BEGIN IMMEDIATE")
         task = TaskRepository(path).get_task(task_id, connection=db)
-        previous = setting(db, key)
-        if previous:
-            if previous["digest"] != digest:
-                raise CommandConflict("idempotency_conflict", "同一命令编号不能用于不同内容。")
+        previous = _stored_command(db, key, digest)
+        if previous is not None:
             return previous["result"]
         now = time_ns() // 1_000_000
         result = apply(db, task, now)

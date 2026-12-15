@@ -17,9 +17,12 @@ from reproagent.infrastructure.storage.database import connect
 from reproagent.infrastructure.storage.events import EventRepository
 from reproagent.infrastructure.storage.task_repository import TaskRepository, _at_to_millis
 
-from .commands import CommandConflict, TaskCommand, change_status, check_revision, perform, put, setting
+from .commands import CommandConflict, TaskCommand, change_status, check_revision, perform, put, replay_command, setting
 from .verification.oracle import MANIFEST
 from .workspace_inputs import workspace_inputs
+
+
+_CLONE_ACTION = "clone"
 
 
 class RunReplay(TaskCommand):
@@ -145,6 +148,10 @@ def _new_goal(original, task_id, message_id, at, budget):
     return GoalCardVersion.freeze(**data)
 
 
+def replay_clone(tasks: TaskRepository, source_id: str, command: CloneCommand) -> dict | None:
+    return replay_command(tasks.path, source_id, _CLONE_ACTION, command)
+
+
 def clone(tasks: TaskRepository, store, source_id, command, policy):
     ref = command.goal_version
     original = tasks.get_goal_version(source_id, ref)
@@ -208,4 +215,4 @@ def clone(tasks: TaskRepository, store, source_id, command, policy):
         return CloneReceipt(task_id=task_id, revision=result.task.revision, origin=origin).model_dump(mode="json")
 
     with store.stage_inputs(inputs) as (prepared, skipped):
-        return perform(tasks.path, source_id, "clone", command, apply)
+        return perform(tasks.path, source_id, _CLONE_ACTION, command, apply)
