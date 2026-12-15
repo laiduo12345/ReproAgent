@@ -120,6 +120,19 @@ class ResearchReviewTests(TestCase):
             ApprovalRequest(request_id="scope", description="需要新增写入权限",
                             requested_scope=ExecutionScope(writable_paths=("changed.py",))),
         )
+        waiting = self.get()
+        self.assertEqual((waiting["status"], waiting["waiting_reason"]), ("WAITING_USER", "plan_change"))
+        self.assertEqual(waiting["revision"], approval.revision)
+        self.assertEqual(waiting["package_version"], original["package_version"])
+        self.assertEqual(self.get("/runs")[0]["status"], "CANCELLED")
+        self.assertIsNone(jobs.claim("before-decision", lease_ms=60000))
+        with TestClient(create_app(self.db)) as restarted:
+            response = restarted.get(self.url + "/approvals")
+            self.assertEqual(response.status_code, 200, response.text)
+            saved, = response.json()
+        self.assertEqual(saved["request_id"], approval.request_id)
+        self.assertEqual(saved["status"], "pending")
+        self.assertEqual(saved["run_id"], job.run_id)
         url = self.url + "/approvals/scope/decision"
         command = dict(expected_revision=approval.revision, command_id="change",
                        action="request_revision", reason="重新核对权限")

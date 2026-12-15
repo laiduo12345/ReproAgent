@@ -179,6 +179,49 @@ class ApprovalTests(TestCase):
         self.assertEqual(len(get("/runs")), 1)
         self.assertEqual(get(report_path), report)
 
+    def test_live_worker_stops_for_plan_change_and_restart_can_deny_the_request(self):
+        url, extension = self.exhausted()
+        extended = self.client.post(url, json=extension)
+        self.assertEqual(extended.status_code, 200, extended.text)
+        worker = stub_worker(self.path)
+        bridge = SQLiteApprovalBridge(self.path, lifetime_ms=0)
+
+        async def ask(context, _goal):
+            await bridge.request_approval(context, ApprovalRequest(
+                request_id="parked-scope", description="需要重新审阅执行范围",
+                requested_scope=ExecutionScope(writable_paths=("alternative.py",)),
+            ))
+            self.fail("The previous research job continued after handing off its proposal")
+
+        worker.workflow.research.research = ask
+        self.assertTrue(asyncio.run(worker.run_once()))
+        self.assertFalse(asyncio.run(stub_worker(self.path).run_once()))
+        task = self.client.get(self.url).json()
+        self.assertEqual((task["status"], task["waiting_reason"]), ("WAITING_USER", "plan_change"))
+        self.assertEqual(task["goal_version"], self.goal.reference().model_dump())
+        self.assertIsNone(task["latest_run_id"])
+        self.assertEqual(self.client.get(self.url + "/plan").status_code, 404)
+        events = self.client.get(self.url + "/events").json()["items"]
+        self.assertEqual(events[-1]["type"], "task.status_changed")
+        self.assertEqual(events[-1]["payload"]["waiting_reason"], "plan_change")
+
+        with TestClient(create_app(self.path)) as restarted:
+            approvals = restarted.get(self.api).json()
+            pending, = [item for item in approvals if item["status"] == "pending"]
+            self.assertEqual(pending["request_id"], "parked-scope")
+            self.assertEqual(pending["revision"], task["revision"])
+            self.assertIsNone(pending["expires_at"])
+            self.assertEqual(pending["allowed_actions"], ["request_revision", "deny"])
+            command = {"expected_revision": task["revision"], "command_id": "deny-parked-scope",
+                       "action": "deny", "reason": "不扩大授权"}
+            endpoint = self.api + "/parked-scope/decision"
+            deny = restarted.post(endpoint, json=command)
+            self.assertEqual(deny.status_code, 200, deny.text)
+            self.assertEqual(restarted.post(endpoint, json=command).json(), deny.json())
+            self.assertEqual(restarted.get(self.url).json()["status"], "FAILED")
+            self.assertEqual(restarted.get(self.url + "/runs").json(), [])
+        self.assertFalse(asyncio.run(stub_worker(self.path).run_once()))
+
     def test_bridge_expiry_scope_and_decision_recovery(self):
         job = JobRepository(self.path).claim("owner", lease_ms=30000)
         context = RunContext(task_id=self.task, run_id=job.job_id, emit_event=None)
@@ -190,11 +233,13 @@ class ApprovalTests(TestCase):
         expired.register(context, ApprovalRequest(request_id="expired", description="expired"))
         self.assertEqual(self.client.post(self.api + "/expired/decision", json=cmd).json()["detail"]["code"],
                          "approval_expired")
-        bridge.register(context, ApprovalRequest(request_id="formal", description="新增可写路径",
-                                                 requested_scope=ExecutionScope(writable_paths=("a.py",))))
-        self.assertEqual(self.client.post(self.api + "/formal/decision", json=cmd).status_code, 409)
+        self.assertEqual(self.client.get(self.url).json()["status"], "RESEARCHING")
         self.assertEqual(self.client.post(self.api + "/plain/decision", json=cmd).status_code, 200)
         self.assertTrue(asyncio.run(SQLiteApprovalBridge(self.path).request_approval(context, request)).approved)
+        formal = bridge.register(context, ApprovalRequest(request_id="formal", description="新增可写路径",
+                                                          requested_scope=ExecutionScope(writable_paths=("a.py",))))
+        direct = {**cmd, "expected_revision": formal.revision, "command_id": "formal-allow"}
+        self.assertEqual(self.client.post(self.api + "/formal/decision", json=direct).status_code, 409)
 
 
     def test_budget_approval_records_effective_limits_alongside_the_proposal(self):
