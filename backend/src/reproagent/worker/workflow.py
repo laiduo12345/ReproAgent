@@ -89,7 +89,9 @@ class Workflow:
             return ResearchWork("budget_exhausted", ResearchResult(evidence=(), candidates=()))
         result = await self.research.research(context, goal)
         if result.budget_exhausted:
-            return ResearchWork("budget_exhausted", result)
+            # Feedback can use its final search without making another reservation.
+            dimension = "search_rounds" if context.research_feedback else None
+            return ResearchWork("budget_exhausted", result, exhausted_dimension=dimension)
         if not result.candidates and result.no_solution:
             return ResearchWork("not_found", result)
         if (

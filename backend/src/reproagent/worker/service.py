@@ -321,7 +321,7 @@ class Worker:
                 status = research.status if research else "failed"
                 blocker_payload = json.loads(job.payload_json).get("blocker_research")
                 followup = BlockerResearch.model_validate(blocker_payload) if blocker_payload else None
-                if followup and research and research.exhausted_dimension:
+                if research and research.exhausted_dimension:
                     put(db, "budget_stop:" + job.task_id, {
                         "dimension": research.exhausted_dimension, "stage": "RESEARCHING", "job_id": job.job_id,
                     }, now)

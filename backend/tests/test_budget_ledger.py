@@ -92,15 +92,15 @@ class LedgerTests(TestCase):
                 self.assertEqual((detail["status"], detail["waiting_reason"]), ("WAITING_USER", "budget_exhausted"))
                 self.assertIn(field, self.ledger.read(task).exhausted)
 
-    def claim_research_job(self, *, max_tokens=None):
-        task = self.client.post("/api/tasks", json={"prompt": "目标：修复类型\n实际：浮点\n预期：整数"}).json()
-        self.task = task["id"]
+    def claim_research_job(self, **limits):
         task_url = f"/api/tasks/{self.task}"
-        self.url = task_url + "/budget"
+        sent = self.client.post(task_url + "/messages", json={"text": "目标：修复类型\n实际：浮点\n预期：整数"})
+        self.assertEqual(sent.status_code, 201, sent.text)
+        task = self.client.get(task_url).json()
         goal = self.client.get(task_url + "/goal").json()
-        if max_tokens is not None:
+        if limits:
             updated = self.client.patch(task_url + "/goal", json={
-                "expected_revision": task["revision"], "budget": {**goal["budget"], "max_tokens": max_tokens},
+                "expected_revision": task["revision"], "budget": {**goal["budget"], **limits},
             })
             self.assertEqual(updated.status_code, 200, updated.text)
             goal = updated.json()
@@ -240,6 +240,62 @@ class LedgerTests(TestCase):
         next_job = JobRepository(self.path).claim("resume-research", lease_ms=60_000)
         self.assertIsNotNone(next_job)
         self.assertNotEqual(next_job.job_id, job.job_id)
+
+    def test_extension_requires_room_for_both_tokens_and_cost_after_one_model_turn(self):
+        job, url = self.claim_research_job(max_tokens=100, max_cost_usd_micros=100)
+        backend = AsyncMock()
+        backend.run.return_value = AgentTurn("answer", total_tokens=120)
+        model = MeteredModel(TaskModel(backend, Mock(database=self.path), self.task), job)
+        with patch.dict(os.environ, {"REPROAGENT_MODEL_USD_MICROS_PER_1K_TOKENS": "1000"}):
+            asyncio.run(model.run("short prompt"))
+        bill = self.client.get(self.url).json()
+        self.assertCountEqual(bill["exhausted"], ["tokens", "cost_usd_micros"])
+        approval, = self.client.get(url + "/approvals").json()
+        decision = f"{url}/approvals/{approval['request_id']}/decision"
+        limits = {**approval["current_budget"], "max_tokens": 140, "max_cost_usd_micros": 120}
+        command = dict(command_id="extend", expected_revision=approval["revision"],
+                       action="extend", reason="继续研究", limits=limits)
+        rejected = self.client.post(decision, json=command)
+        self.assertEqual(rejected.status_code, 409, rejected.text)
+        self.assertEqual(rejected.json()["detail"]["code"], "invalid_transition")
+        self.assertEqual(self.client.get(url + "/approvals").json(), [approval])
+        self.assertEqual(self.client.get(self.url).json(), bill)
+        self.assertFalse(asyncio.run(stub_worker(self.path).run_once()))
+
+        limits["max_cost_usd_micros"] = 140
+        accepted = self.client.post(decision, json=command)
+        self.assertEqual(accepted.status_code, 200, accepted.text)
+        remaining = self.client.get(self.url).json()["remaining"]
+        self.assertEqual((remaining["tokens"], remaining["cost_usd_micros"]), (20, 20))
+        self.assertTrue(asyncio.run(stub_worker(self.path).run_once()))
+
+    def test_finite_cost_extension_cannot_resolve_an_unpriced_clarification(self):
+        # The user can set a cost ceiling after clarification was settled without a rate.
+        ticket = asyncio.run(self.ledger.reserve(
+            task_id=self.task, run_id=None, operation_id="clarification", category="model",
+            estimate=BudgetUsage(tokens=10), cost_known=False,
+        ))
+        asyncio.run(self.ledger.settle(ticket, BudgetUsage(tokens=10)))
+        job, url = self.claim_research_job(max_cost_usd_micros=100)
+        with self.assertRaises(BudgetExceeded):
+            asyncio.run(self.ledger.reserve(
+                task_id=self.task, run_id=None, job=job, operation_id=job_operation(job, "search"),
+                estimate=BudgetUsage(search_rounds=1), category="search",
+            ))
+        bill = self.client.get(self.url).json()
+        self.assertIsNone(bill["used"]["cost_usd_micros"])
+        approval, = self.client.get(url + "/approvals").json()
+        rejected = self.client.post(f"{url}/approvals/{approval['request_id']}/decision", json={
+            "command_id": "extend", "expected_revision": approval["revision"],
+            "action": "extend", "reason": "提高费用上限",
+            "limits": {**approval["current_budget"], "max_cost_usd_micros": 10000},
+        })
+        self.assertEqual(rejected.status_code, 409, rejected.text)
+        self.assertEqual(rejected.json()["detail"]["code"], "invalid_transition")
+        self.assertIn("费用未知", rejected.json()["detail"]["message"])
+        self.assertEqual(self.client.get(url + "/approvals").json(), [approval])
+        self.assertEqual(self.client.get(self.url).json(), bill)
+        self.assertFalse(asyncio.run(stub_worker(self.path).run_once()))
 
     def test_real_turn_reports_exact_tokens_and_unknown_price_without_prompt(self):
         policy = AsyncMock()

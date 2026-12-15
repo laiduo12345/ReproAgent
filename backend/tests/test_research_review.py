@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 from reproagent.api.main import create_app
 from reproagent.application.approvals import SQLiteApprovalBridge
 from reproagent.domain.models import BudgetUsage, ExecutionScope, GoalCardVersion
-from reproagent.domain.ports import ApprovalRequest, ResearchResult, RunContext
+from reproagent.domain.ports import ApprovalRequest, BudgetExceeded, ResearchResult, RunContext
 from reproagent.infrastructure.storage.budget_ledger import SQLiteBudgetLedger
 from reproagent.infrastructure.storage.database import connect
 from reproagent.infrastructure.storage.jobs import JobRepository, LeaseLost
@@ -191,6 +191,74 @@ class ResearchReviewTests(TestCase):
         self.assertEqual(runner.research.await_args.args[0].remaining_searches, 1)
         self.assertEqual(runner.research.await_args.args[0].research_feedback, body["feedback"])
         self.assertEqual(self.get("/budget")["used"]["search_rounds"], usage.search_rounds)
+
+    def test_feedback_spending_last_search_requires_another_round_to_resume(self):
+        body = self.plan_command()
+        submitted = self.client.post(self.feedback, json=body)
+        self.assertEqual(submitted.status_code, 200, submitted.text)
+        ledger = SQLiteBudgetLedger(self.db)
+        worker = stub_worker(self.db)
+
+        async def exhaust_searches(context, goal):
+            usage = BudgetUsage(search_rounds=context.remaining_searches)
+            ticket = await ledger.reserve(task_id=self.task, run_id=None, operation_id="feedback-search",
+                                          estimate=usage, category="search")
+            await ledger.settle(ticket, usage)
+            return ResearchResult(evidence=(), candidates=(), budget_exhausted=True)
+
+        worker.workflow.research.research = exhaust_searches
+        self.assertTrue(asyncio.run(worker.run_once()))
+        item, = self.get("/approvals")
+        self.assertIn("search_rounds", item["reason"])
+        bill = self.get("/budget")
+        decision = f"{self.url}/approvals/{item['request_id']}/decision"
+        limits = item["current_budget"].copy()
+        limits["max_tokens"] += 100
+        command = dict(command_id="extend", expected_revision=item["revision"],
+                       action="extend", reason="继续补研", limits=limits)
+        rejected = self.client.post(decision, json=command)
+        self.assertEqual(rejected.status_code, 409, rejected.text)
+        self.assertEqual(rejected.json()["detail"]["code"], "invalid_transition")
+        self.assertEqual(self.get("/approvals"), [item])
+        self.assertEqual(self.get("/budget"), bill)
+        self.assertFalse(asyncio.run(worker.run_once()))
+
+        limits["max_search_rounds"] += 1
+        accepted = self.client.post(decision, json=command)
+        self.assertEqual(accepted.status_code, 200, accepted.text)
+        resumed = stub_worker(self.db)
+        agent = resumed.workflow.research
+        agent.research = AsyncMock(wraps=agent.research)
+        self.assertTrue(asyncio.run(resumed.run_once()))
+        context = agent.research.await_args.args[0]
+        self.assertEqual((context.remaining_searches, context.research_feedback), (1, body["feedback"]))
+        self.assertEqual(self.get()["waiting_reason"], "confirm_package")
+
+    def test_execution_extension_needs_time_but_not_unused_searches(self):
+        body = self.plan_command()
+        ledger = SQLiteBudgetLedger(self.db)
+        limits = self.get("/budget")["limits"]
+        usage = BudgetUsage(search_rounds=limits["max_search_rounds"], execution_ms=limits["max_execution_ms"])
+        ticket = asyncio.run(ledger.reserve(task_id=self.task, run_id=None, operation_id="prior", estimate=usage))
+        asyncio.run(ledger.settle(ticket, usage))
+        original = self.confirm(body).json()["task"]["latest_run_id"]
+        with self.assertRaises(BudgetExceeded):
+            asyncio.run(ledger.reserve(task_id=self.task, run_id=original, operation_id="model",
+                                       estimate=BudgetUsage(tokens=limits["max_tokens"] + 1)))
+        item, = self.get("/approvals")
+        decision = f"{self.url}/approvals/{item['request_id']}/decision"
+        limits["max_tokens"] += 100
+        command = dict(command_id="extend", expected_revision=item["revision"],
+                       action="extend", reason="继续执行", limits=limits)
+        rejected = self.client.post(decision, json=command)
+        self.assertEqual(rejected.status_code, 409, rejected.text)
+        self.assertEqual(len(self.get("/runs")), 1)
+        limits["max_execution_ms"] += 10000
+        accepted = self.client.post(decision, json=command)
+        self.assertEqual(accepted.status_code, 200, accepted.text)
+        self.assertNotEqual(accepted.json()["resumed_run_id"], original)
+        self.work()
+        self.assertEqual(self.get()["status"], "COMPLETED")
 
     def test_explicit_change_requires_reconfirmation_and_preserves_old_goal(self):
         body = self.plan_command()
