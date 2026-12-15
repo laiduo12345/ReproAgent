@@ -11,7 +11,9 @@ from reproagent.infrastructure.storage.jobs import ClaimedJob
 from reproagent.infrastructure.storage.task_repository import TaskRepository
 
 from .commands import put, setting
-from .task_control import _job, park_if_requested, park_uncertain, publication_marker
+from .task_control import (
+    _job, park_if_requested, park_publication_failure, publication_marker, publication_matches,
+)
 
 
 _EXPIRED = """
@@ -38,23 +40,14 @@ class RecoveryCoordinator:
         put(db, "publication:" + job.job_id, publication_marker(task.task_id, task.status, task.revision, row, output), now)
 
     def matches(self, db: Connection, task: Task, job: ClaimedJob, output: dict | None) -> bool:
-        marker = setting(db, "publication:" + job.job_id)
-        if marker is None:
-            # A user-resumed pause already checked the checkpoint envelope.
-            return True
         row = _job(db, task.task_id)
-        return (output is not None and row is not None and row[0] == job.job_id
-                and marker == publication_marker(task.task_id, task.status, task.revision, row, output))
+        return row is not None and row[0] == job.job_id and publication_matches(db, task, row, output)
 
     def require_review(self, db: Connection, task_id: str, job_id: str, now: int, cause: str) -> None:
         row = _job(db, task_id)
         if row is None or row[0] != job_id:
             return
-        marker = setting(db, "publication:" + job_id)
-        park_uncertain(self.database, db, task_id, now, evidence={
-            "job_id": job_id, "operation_id": row[1], "run_id": row[2], "cause": cause,
-            "checkpoint_sha256": marker.get("sha256") if isinstance(marker, dict) else None,
-        })
+        park_publication_failure(self.database, db, task_id, row, now, cause)
 
     def scan(self) -> None:
         """Requeue only a complete publication checkpoint once the old sandbox is gone."""
@@ -69,8 +62,7 @@ class RecoveryCoordinator:
                 if row is None or row[0] != job_id:
                     continue
                 output = setting(db, "checkpoint:" + job_id)
-                marker = setting(db, "publication:" + job_id)
-                if output is None or marker != publication_marker(task_id, task.status, task.revision, row, output):
+                if output is None or not publication_matches(db, task, row, output):
                     cause = "missing_publication" if output is None else "checkpoint_mismatch"
                     self.require_review(db, task_id, job_id, now, cause)
                     continue

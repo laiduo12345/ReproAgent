@@ -87,6 +87,22 @@ def publication_marker(task_id, stage, revision, row, output):
     }
 
 
+def publication_matches(db, task, row, output):
+    marker = setting(db, "publication:" + row[0])
+    if output is None:
+        return marker is None  # A new dispatch has neither persisted result nor marker.
+    return marker == publication_marker(task.task_id, task.status, task.revision, row, output)
+
+
+def park_publication_failure(path, db, task_id, row, now, cause):
+    marker = setting(db, "publication:" + row[0])
+    put(db, "recovery:" + task_id, {
+        "job_id": row[0], "operation_id": row[1], "run_id": row[2], "cause": cause,
+        "checkpoint_sha256": marker.get("sha256") if isinstance(marker, dict) else None,
+    }, now)
+    _uncertain(path, db, task_id, now)
+
+
 def _park(path, db, task, row, now, output):
     job_id, operation_id, run_id = row[:3]
     if output is not None:
@@ -167,10 +183,8 @@ def _discard_pending_output(db, task_id):
     """, (task_id,))
 
 
-def park_uncertain(path, db, task_id, now, *, evidence=None):
+def _uncertain(path, db, task_id, now):
     _discard_pending_output(db, task_id)
-    if evidence is not None:
-        put(db, "recovery:" + task_id, evidence, now)
     db.execute("""
         UPDATE jobs SET status='FAILED',worker_id=NULL,lease_expires_at=NULL,updated_at=?
         WHERE task_id=? AND status IN ('QUEUED','RUNNING')
@@ -218,8 +232,8 @@ def reconcile(path, *, acknowledged=None, task_id=None):
                 row = _job(db, key)
                 record = setting(db, "control:" + key)
                 if status in _ACTIVE and row and row[0] == record["job_id"]:
-                    if not setting(db, "publication:" + row[0]):
-                        park_uncertain(path, db, key, params["now"])
+                    if setting(db, "publication:" + row[0]) is None:
+                        park_publication_failure(path, db, key, row, params["now"], "missing_publication")
                 else:
                     # Another transition (e.g. a budget stop) already retired the job.
                     db.execute("DELETE FROM settings WHERE key=?", ("control:" + key,))
@@ -274,10 +288,15 @@ async def control_task(path: Path, task_id: str, action: Action, command: TaskCo
             if not row:
                 raise CommandConflict("invalid_transition", "任务没有可暂停的作业。")
             if row[3] == "QUEUED":
-                _park(path, db, task, row, now, setting(db, "checkpoint:" + row[0]))
-            elif row[5] <= now:
-                park_uncertain(path, db, task_id, now)
+                output = setting(db, "checkpoint:" + row[0])
+                if publication_matches(db, task, row, output):
+                    _park(path, db, task, row, now, output)
+                else:
+                    park_publication_failure(path, db, task_id, row, now, "checkpoint_mismatch")
+            elif row[5] <= now and setting(db, "publication:" + row[0]) is None:
+                park_publication_failure(path, db, task_id, row, now, "missing_publication")
             else:
+                # Recovery handles an expired publisher after the supervisor has reclaimed its sandbox.
                 put(db, key, {"pending_action": "pause", "resume_stage": task.status, "job_id": row[0]}, now)
         else:
             grant = setting(db, "outbound:" + task_id)
@@ -287,7 +306,7 @@ async def control_task(path: Path, task_id: str, action: Action, command: TaskCo
             if (not verified or not point or not row or point["expires_at"] <= now
                     or verified != point["sha256"] or row[3] != "QUEUED"
                     or verified != _digest(task_id, record["resume_stage"], row, setting(db, "checkpoint:" + row[0]))):
-                park_uncertain(path, db, task_id, now)
+                _uncertain(path, db, task_id, now)
             else:
                 db.execute("DELETE FROM settings WHERE key=?", (key,))
                 stage = record["resume_stage"]

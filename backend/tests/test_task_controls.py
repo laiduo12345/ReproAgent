@@ -216,7 +216,7 @@ class ControlTests(TestCase):
         self.assertIn(operation, approval["reason"])
         self.assertIn(job.job_id, approval["reason"])
 
-    def test_changed_artifact_never_reposts_a_saved_result(self):
+    def interrupted_publication(self):
         self.assertTrue(asyncio.run(stub_worker(self.database).run_once()))
         run = self.execution()
         interrupted = stub_worker(self.database)
@@ -225,10 +225,44 @@ class ControlTests(TestCase):
         result = asyncio.run(interrupted._dispatch(job, task))
         with self.jobs.active_lease(job) as (db, now):
             interrupted.recovery.remember(db, task, job, TypeAdapter(type(result)).dump_python(result, mode="json"), now)
+        self.expire(job.job_id)
+        return run, job, result
+
+    def test_pause_after_expiry_keeps_completed_run_until_resume(self):
+        run, job, _ = self.interrupted_publication()
+        paused = self.client.post(self.url + "/pause", json=self.command("pause"))
+        self.assertEqual(paused.status_code, 202, paused.text)
+        SandboxControl(self.database).pending()
+        self.assertFalse(asyncio.run(stub_worker(self.database).run_once()))
+        point = self.detail()["controls"]["checkpoint"]
+        self.assertEqual((point["boundary"], point["job_id"]), ("publication", job.job_id))
+        self.publish("EXECUTING")
+        self.assertEqual(self.client.get(self.url + "/runs/" + run + "/report").status_code, 200)
+
+    def remove_requeued_marker(self):
+        run, job, _ = self.interrupted_publication()
+        stub_worker(self.database).recovery.scan()
+        with closing(connect(self.database)) as db:
+            db.execute("DELETE FROM settings WHERE key=?", ("publication:" + job.job_id,))
+        return run, job
+
+    def test_requeued_output_requires_publication_marker(self):
+        run, job = self.remove_requeued_marker()
+        self.assertTrue(asyncio.run(stub_worker(self.database).run_once()))
+        self.assertEqual(self.detail()["waiting_reason"], "recovery_uncertain")
+        self.assertEqual(self.client.get(self.url + "/runs/" + run + "/report").status_code, 404)
+        self.assertIn(job.job_id, self.client.get(self.url + "/approvals").json()[0]["reason"])
+
+    def test_pause_cannot_certify_output_without_marker(self):
+        self.remove_requeued_marker()
+        paused = self.client.post(self.url + "/pause", json=self.command("pause"))
+        self.assertEqual(paused.json()["waiting_reason"], "recovery_uncertain")
+
+    def test_changed_artifact_never_reposts_a_saved_result(self):
+        run, _, result = self.interrupted_publication()
         artifact = self.database.parent / "artifacts" / result.report.artifact_id
         original = artifact.read_bytes()
         artifact.write_bytes(bytes((original[0] ^ 1,)) + original[1:])
-        self.expire(job.job_id)
         restarted = stub_worker(self.database)
         restarted.workflow = Mock(side_effect=AssertionError("must not redo uncertain work"))
         self.assertTrue(asyncio.run(restarted.run_once()))

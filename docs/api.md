@@ -82,7 +82,7 @@ URL 导入接受公开的 GitHub Issue（含 `#issuecomment-...`）和 Stack Ove
 ```
 
 - 恢复需新的命令编号和暂停后的修订。断点保留 24 小时，`expires_at` 为 Unix 毫秒。`dispatch` 从排队位置继续，`publication` 直接发布已保存的阶段结果。断点失效或工件缺失时返回 200 和 `WAITING_USER(recovery_uncertain)`，等待人工决策。授权范围变更时恢复返回 403 `outbound_denied`，仍可取消。
-- Worker 租约过期后，恢复继续沿用原作业和运行编号。完整检查点只补做发布并校验工件摘要。缺失或受损时，在原任务的恢复审批中显示原因及 `job_id`、`operation_id`。
+- Worker 租约过期后，恢复继续沿用原作业和运行编号。已有发布标记时请求暂停返回 202，待沙箱回收和检查点核验后进入暂停。完整检查点只补做发布并校验工件摘要。已有结果但标记缺失或摘要不符时，即使重新入队或再次暂停也转入恢复审批，显示原因及 `job_id`、`operation_id`。
 - 取消可另传 `"retention_policy":"retain_until_ttl"`，默认 `destroy_on_stop`。无活动作业及资源时返回 200 和 `CANCELLED`。正在等待 Worker 退出、租约失效或 Supervisor 回写时返回 202 和 `CANCELLING`。失联和超时强制销毁。历史报告和证据保留。
 - 同任务、同动作、同编号和内容的重试返回原响应，包含最初的 202。改内容复用编号返回 409 `idempotency_conflict`，终态操作返回 409 `invalid_transition`。旧修订返回 409，例如 `{"detail":{"code":"stale_revision","message":"任务已变化，请刷新后重新核对。"}}`。
 
