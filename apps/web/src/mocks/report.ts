@@ -23,7 +23,8 @@ const patches: Record<string, string> = {
   ].join("\n"),
 };
 
-export async function buildReport(taskId: string, runId: string, selected = Object.keys(patches), separateFiles = false) {
+export async function buildReport(taskId: string, runId: string, selected = Object.keys(patches), separateFiles = false,
+  version = sampleVersion(taskId, "package")) {
   const files = new Map<string, string>();
   async function publish(id: string, content: string): Promise<Schema["ArtifactRef"]> {
     if (separateFiles) id = runId + "-" + id;
@@ -38,7 +39,7 @@ export async function buildReport(taskId: string, runId: string, selected = Obje
   }
   const baseline = {
     task_id: taskId, run_id: runId, baseline_id: runId + "-baseline",
-    package_version: sampleVersion(taskId, "package"),
+    package_version: version,
     artifacts: [await publish("baseline.log", "id.dtype = float64")],
   };
   const attempts = await Promise.all(

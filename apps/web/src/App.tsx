@@ -1,5 +1,4 @@
 import { SettingsWorkspace } from "./SettingsWorkspace";
-import { TaskBudget } from "./TaskBudget";
 import { ConsentHistory } from "./OutboundConsent";
 import { TaskControls } from "./TaskControls";
 import { TaskEventProvider } from "./TaskEventProvider";
@@ -65,6 +64,7 @@ import {
 import { useWorkspace } from "./store";
 
 const ReportWorkspace = lazy(() => import("./ReportWorkspace").then(module => ({ default: module.ReportWorkspace })));
+const TaskBudget = lazy(() => import("./TaskBudget").then(module => ({ default: module.TaskBudget })));
 
 function statusDotColor(status: TaskStatus): string {
   const tone = statusTone(status);
@@ -688,7 +688,7 @@ function TaskLayout() {
 
           {/* Stage actions */}
           <div className="flex shrink-0 items-center gap-2">
-            <TaskBudget key={`budget:${id}`} task={task} />
+            <Suspense fallback={null}><TaskBudget key={`budget:${id}`} task={task} /></Suspense>
             <ConsentHistory key={id} taskId={id} />
             <Approvals key={`approvals:${id}`} task={task} />
             {showEvents && <EventConnectionStatus task={task} execution={isExecutionRoute} />}

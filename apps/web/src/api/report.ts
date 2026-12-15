@@ -34,9 +34,26 @@ function isVerification(v: unknown): v is Verification {
     isStage(v.environment_setup) && isStage(v.baseline_reproduction) && isStage(v.fix_verification);
 }
 
-function sameVersion(value: unknown, ref?: Version | null) {
+export function sameVersion(value: unknown, ref?: Version | null) {
   return !!ref && isRecord(value) && value.object_id === ref.object_id &&
     value.version === ref.version && value.content_hash === ref.content_hash;
+}
+
+export function frozenOracle(run: Schema["RunSummary"], versions?: Schema["ResearchVersions"]) {
+  const ref = run.package_version;
+  return versions?.packages.find(({ package: pkg, run_ids }) =>
+    ref && pkg.task_id === run.task_id && run_ids.includes(run.run_id) &&
+    pkg.package_id === ref.object_id && pkg.version === ref.version && pkg.content_hash === ref.content_hash
+  )?.package.verification_oracle;
+}
+
+export function archivedAttempts(run: Schema["RunDetail"]) {
+  return run.attempts.flatMap(({ attempt, verification }) =>
+    verification && attempt.run_id === run.run_id && verification.attempt_id === attempt.attempt_id &&
+    verification.baseline_id === attempt.baseline_id && verification.baseline_id === run.verification?.baseline_id
+      ? [{ attemptId: attempt.attempt_id, candidateId: attempt.candidate_id, result: verification,
+        artifact: attempt.patch ?? null, logs: attempt.artifacts, error: undefined }]
+      : []);
 }
 
 export function matchingPlan(task: Schema["TaskDetail"], plan?: Schema["PlanDraft"] | null) {

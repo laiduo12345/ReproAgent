@@ -3,13 +3,16 @@ import { useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "react-router-dom";
 import { api } from "./api/client";
 import type { Schema } from "./api/contracts";
+import { sameVersion } from "./api/report";
 import { Button } from "./components";
 import { Dialog } from "./Dialog";
 import { useOutboundConsent } from "./OutboundConsent";
 
 type Action = "rerun" | "clone";
 
-export function RunActions({ task, run }: { task: Schema["TaskDetail"]; run: Schema["RunSummary"] }) {
+export function RunActions({ task, run, pinRun }: {
+  task: Schema["TaskDetail"]; run: Schema["RunSummary"]; pinRun?: () => void;
+}) {
   const [action, setAction] = useState<Action>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -27,9 +30,11 @@ export function RunActions({ task, run }: { task: Schema["TaskDetail"]; run: Sch
   if (!pkg || !goal || run.task_id !== task.id) return null;
   const canRerun = ["COMPLETED", "FAILED", "CANCELLED"].includes(task.status) &&
     ["FINISHED", "FAILED", "CANCELLED"].includes(run.status) &&
-    task.package_version?.content_hash === pkg.content_hash;
+    sameVersion(task.package_version, pkg) && sameVersion(task.goal_version, goal);
 
   function open(kind: Action) {
+    // A successful POST with a lost receipt can change latest_run_id before the user retries.
+    pinRun?.();
     intent.current = { id: crypto.randomUUID(), revision: task.revision };
     setAction(kind);
     setError("");
