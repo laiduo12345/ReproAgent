@@ -4,6 +4,7 @@ import asyncio
 from contextlib import closing
 import json
 from pathlib import Path
+from sqlite3 import Connection
 from time import time_ns
 from typing import Literal
 from uuid import uuid4
@@ -14,7 +15,7 @@ from reproagent.domain.models import (
     ArtifactRef, BudgetLimits, ExecutionScope, GoalCardVersion, PlanDraft, VersionRef, canonical_json_sha256,
 )
 from reproagent.domain.ports import ApprovalDecision, ApprovalRequest, ApprovalUnavailable, RunContext
-from reproagent.domain.state_machine import NotFound
+from reproagent.domain.state_machine import ApprovedVersion, NotFound
 from reproagent.infrastructure.agent.outbound import OutboundDenied
 from reproagent.infrastructure.storage.budget_ledger import Amounts, _snapshot
 from reproagent.infrastructure.storage.database import connect
@@ -146,6 +147,8 @@ def _require_scope(db, task_id, expected):
 def _check_extension(previous, proposed, dimension, used: Amounts, *, execution: bool):
     if not previous or previous.sandbox_ttl_ms != proposed.sandbox_ttl_ms:
         raise CommandConflict("invalid_transition", "追加预算不能改变沙箱保留时间。")
+    if any(n is not None and n > 2**53 - 1 for n in proposed.model_dump().values()):
+        raise CommandConflict("invalid_transition", "预算上限超出支持范围。")
     increased = set()
     for key, amount in previous.model_dump().items():
         new = getattr(proposed, key)
@@ -225,6 +228,26 @@ def _restart(path, db, task, item, command, now):
     change_status(path, db, task_id, stage, now, run_id=run_id)
 
 
+def apply_reviewed_budget(db: Connection, approved: ApprovedVersion, now: int) -> None:
+    confirmation = approved.confirmation
+    task_id, target = confirmation.task_id, confirmation.target
+    key = "budget_review:" + task_id
+    review = setting(db, key)
+    if review is None:
+        return
+    db.execute("DELETE FROM settings WHERE key=?", (key,))
+    draft = VersionRef.model_validate(review["draft"])
+    proposed = BudgetLimits.model_validate(review["limits"])
+    if (confirmation.target_kind != review["kind"] or target.object_id != draft.object_id
+            or target.version < draft.version or approved.snapshot.budget != proposed):
+        return
+
+    previous = BudgetLimits.model_validate(review["previous"])
+    used = _snapshot(db, task_id, None).used
+    _check_extension(previous, proposed, None, used, execution=confirmation.target_kind == "package")
+    put(db, "budget_extension:" + task_id, {"limits": proposed.model_dump()}, now)
+
+
 def _revise(path, db, task, item, now):
     # Never apply proposed scope changes silently. Reopen a new reviewable copy.
     kind, model = ("plan", PlanDraft) if task.package_version else ("goal", GoalCardVersion)
@@ -237,8 +260,23 @@ def _revise(path, db, task, item, now):
     fields["version"] += 1
     if kind == "plan" and item.requested_scope is not None:
         fields["execution_scope"] = item.requested_scope.model_dump()
+    budget = _snapshot(db, task.task_id, None)
+    proposed = item.requested_budget
+    if proposed == budget.limits:
+        proposed = None
+    if proposed is not None:
+        _check_extension(budget.limits, proposed, None, budget.used, execution=kind == "plan")
+    fields["budget"] = (proposed or budget.limits).model_dump()
     draft = model.freeze(**fields)
     _write_draft(db, draft)
+    budget_review = "budget_review:" + task.task_id
+    if proposed is not None:
+        put(db, budget_review, {
+            "kind": "package" if kind == "plan" else "goal", "draft": draft.reference().model_dump(),
+            "previous": budget.limits.model_dump(), "limits": proposed.model_dump(),
+        }, now)
+    else:
+        db.execute("DELETE FROM settings WHERE key=?", (budget_review,))
     EventRepository(path).append(
         event_id=uuid4().hex, task_id=task.task_id, type=f"{kind}.updated",
         timestamp=now, payload={"version": draft.reference().model_dump()}, connection=db,

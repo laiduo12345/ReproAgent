@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from reproagent.api.main import create_app
 from reproagent.application.approvals import SQLiteApprovalBridge
 from reproagent.domain.enums import RunStatus
-from reproagent.domain.models import BudgetUsage, ExecutionScope, GoalCardVersion
+from reproagent.domain.models import BudgetLimits, BudgetUsage, ExecutionScope, GoalCardVersion
 from reproagent.domain.ports import (
     ApprovalRequest, BudgetExceeded, ExecutionBlocker, ExecutionOutcome, ResearchResult, RunContext,
 )
@@ -159,6 +159,120 @@ class ResearchReviewTests(TestCase):
         self.assertEqual(new_package["package"]["execution_scope"], draft["execution_scope"])
         self.assertEqual(new_package["run_ids"], [confirmed.json()["task"]["latest_run_id"]])
         self.assertNotIn(job.run_id, new_package["run_ids"])
+
+    def test_execution_budget_proposal_takes_effect_only_on_new_package_confirmation(self):
+        first = self.plan_command()
+        original = self.confirm(first)
+        self.assertEqual(original.status_code, 200, original.text)
+        original_run = original.json()["task"]["latest_run_id"]
+        frozen, = self.get("/research/versions")["packages"]
+        current = self.get("/budget")["limits"]
+        proposed = {**current, "max_iterations": current["max_iterations"] + 1}
+        job = JobRepository(self.db).claim("worker", lease_ms=60_000)
+        request = SQLiteApprovalBridge(self.db).register(
+            RunContext(task_id=self.task, run_id=job.run_id, emit_event=None),
+            ApprovalRequest(request_id="iteration-budget", description="申请追加一次修复迭代",
+                            requested_budget=BudgetLimits.model_validate(proposed)),
+        )
+        endpoint = self.url + "/approvals/iteration-budget/decision"
+        command = {"expected_revision": request.revision, "command_id": "budget-review-plan",
+                   "action": "request_revision", "reason": "先重新审阅资料包"}
+        self.assertEqual(self.client.post(endpoint, json={**command, "action": "allow"}).status_code, 409)
+        opened = self.client.post(endpoint, json=command)
+        self.assertEqual(opened.status_code, 200, opened.text)
+        self.assertEqual(self.client.post(endpoint, json=command).json(), opened.json())
+        self.assertEqual(self.get()["waiting_reason"], "confirm_package")
+        revised = self.get("/plan")
+        self.assertEqual(revised["budget"], proposed)
+        self.assertEqual(self.get("/budget")["limits"], current)
+        self.assertEqual(len(self.get("/runs")), 1)
+        latest = {**first, "expected_revision": self.get()["revision"]}
+        self.assertEqual(self.confirm(latest).status_code, 409)
+        self.assertEqual(self.get("/budget")["limits"], current)
+
+        confirmed = self.confirm({**latest, "draft_version": revised["reference"]})
+        self.assertEqual(confirmed.status_code, 200, confirmed.text)
+        self.assertEqual(self.get("/budget")["limits"], proposed)
+        new, old = self.get("/research/versions")["packages"]
+        self.assertEqual(old, frozen)
+        self.assertEqual(new["package"]["budget"], proposed)
+        self.assertNotEqual(confirmed.json()["task"]["latest_run_id"], original_run)
+        self.assertEqual(len(self.get("/runs")), 2)
+
+    def test_research_budget_proposal_survives_goal_edit_and_replaces_previous_extension(self):
+        initial = self.get("/budget")["limits"]
+        ledger = SQLiteBudgetLedger(self.db)
+        with self.assertRaises(BudgetExceeded):
+            asyncio.run(ledger.reserve(task_id=self.task, run_id=None, operation_id="old-limit",
+                                       estimate=BudgetUsage(search_rounds=initial["max_search_rounds"] + 1)))
+        stopped, = self.get("/approvals")
+        existing = {**initial, "max_search_rounds": initial["max_search_rounds"] + 1}
+        extended = self.client.post(self.url + f'/approvals/{stopped["request_id"]}/decision', json={
+            "expected_revision": stopped["revision"], "command_id": "previous-extension",
+            "action": "extend", "reason": "先追加一轮", "limits": existing,
+        })
+        self.assertEqual(extended.status_code, 200, extended.text)
+        job = JobRepository(self.db).claim("research", lease_ms=60_000)
+        proposed = {**existing, "max_search_rounds": existing["max_search_rounds"] + 2}
+        approval = SQLiteApprovalBridge(self.db).register(
+            RunContext(task_id=self.task, run_id=job.job_id, emit_event=None),
+            ApprovalRequest(request_id="research-budget", description="申请两轮补充检索",
+                            requested_budget=BudgetLimits.model_validate(proposed)),
+        )
+        opened = self.client.post(self.url + "/approvals/research-budget/decision", json={
+            "expected_revision": approval.revision, "command_id": "budget-review-goal",
+            "action": "request_revision", "reason": "先重新审阅目标",
+        })
+        self.assertEqual(opened.status_code, 200, opened.text)
+        self.assertEqual(self.get()["waiting_reason"], "confirm_goal")
+        self.assertEqual(self.get("/goal")["budget"], proposed)
+        self.assertEqual(self.get("/budget")["limits"], existing)
+        edited = self.client.patch(self.url + "/goal", json={
+            "expected_revision": self.get()["revision"], "goal": "保留空值和整数",
+        })
+        self.assertEqual(edited.status_code, 200, edited.text)
+        self.assertEqual(edited.json()["budget"], proposed)
+        with TestClient(create_app(self.db)) as restarted:
+            confirmed = restarted.post(self.url + "/goal/confirm", json={
+                "expected_revision": self.get()["revision"],
+                "reviewed": GoalCardVersion.model_validate(edited.json()).reference().model_dump(),
+            })
+        self.assertEqual(confirmed.status_code, 200, confirmed.text)
+        self.assertEqual(self.get("/budget")["limits"], proposed)
+        self.assertEqual(self.get("/runs"), [])
+        self.work()
+        self.assertEqual(self.get("/plan")["budget"], proposed)
+
+    def test_budget_revision_keeps_review_pending_if_a_late_charge_consumes_the_new_limit(self):
+        prior = self.get("/budget")["limits"]
+        proposed = {**prior, "max_tokens": prior["max_tokens"] + 10}
+        ledger = SQLiteBudgetLedger(self.db)
+        ticket = asyncio.run(ledger.reserve(task_id=self.task, run_id=None, operation_id="pending-model-charge",
+                                            estimate=BudgetUsage(tokens=1), category="model"))
+        job = JobRepository(self.db).claim("research", lease_ms=60_000)
+        approval = SQLiteApprovalBridge(self.db).register(
+            RunContext(task_id=self.task, run_id=job.job_id, emit_event=None),
+            ApprovalRequest(request_id="late-charge-budget", description="申请追加 Token",
+                            requested_budget=BudgetLimits.model_validate(proposed)),
+        )
+        opened = self.client.post(self.url + "/approvals/late-charge-budget/decision", json={
+            "expected_revision": approval.revision, "command_id": "review-late-charge-budget",
+            "action": "request_revision", "reason": "先审阅新增额度",
+        })
+        self.assertEqual(opened.status_code, 200, opened.text)
+        asyncio.run(ledger.settle(ticket, BudgetUsage(tokens=proposed["max_tokens"])))
+        task = self.get()
+        draft = GoalCardVersion.model_validate(self.get("/goal"))
+        response = self.client.post(self.url + "/goal/confirm", json={
+            "expected_revision": task["revision"], "reviewed": draft.reference().model_dump(),
+        })
+        self.assertEqual(response.status_code, 409, response.text)
+        self.assertEqual(self.get(), task)
+        self.assertEqual(task["goal_version"], self.goal)
+        bill = self.get("/budget")
+        self.assertEqual(bill["limits"], prior)
+        self.assertEqual(bill["used"]["tokens"], proposed["max_tokens"])
+        self.assertIsNone(JobRepository(self.db).claim("must-not-start", lease_ms=60_000))
 
     def test_followup_without_previous_draft_and_bad_target(self):
         worker = stub_worker(self.db)
