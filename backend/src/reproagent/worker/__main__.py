@@ -42,6 +42,9 @@ def main() -> None:
     except RuntimeConfigurationError as error:
         parser.error(str(error))
     migrate(database)
+    removed = LocalArtifactStore(database).reap_abandoned_temporary_files()
+    if removed:
+        logging.info("Removed %d abandoned artifact temporary entries", removed)
     logging.info("Worker started in %s mode using %s", args.mode, database)
     try:
         asyncio.run(_run(worker, once=args.once))

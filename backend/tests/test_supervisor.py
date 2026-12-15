@@ -664,7 +664,42 @@ class SupervisorDockerTests(unittest.IsolatedAsyncioTestCase):
         print(f"Docker {mode}: {reason}, removed in {elapsed:.3f}s, no container remains.", flush=True)
 
     async def test_worker_sigkill_reclaimed_within_fifteen_seconds(self):
-        await self.run_failure("crash")
+        api = self.enterContext(TestClient(create_app(self.path)))
+        recovered = asyncio.Event()
+
+        async def query_during_reclaim():
+            while not recovered.is_set():
+                response = await asyncio.to_thread(api.get, "/api/tasks/task-1/events")
+                self.assertEqual(response.status_code, 200, response.text)
+                await asyncio.sleep(0.05)
+
+        async def crash_and_reclaim():
+            try:
+                await self.run_failure("crash")
+            finally:
+                recovered.set()
+
+        async with asyncio.TaskGroup() as group:
+            group.create_task(crash_and_reclaim())
+            group.create_task(query_during_reclaim())
+        job, run = self.db.execute("SELECT job_id,run_id FROM jobs WHERE kind='execute'").fetchone()
+        charges = self.db.execute("SELECT reservation_id,usage_json FROM budget_ledger ORDER BY rowid").fetchall()
+        self.assertTrue(charges)
+        recovery = await asyncio.create_subprocess_exec(
+            sys.executable, "-m", "reproagent.worker", "--mode", "stub", "--db-path", str(self.path), "--once",
+            stdout=self.log, stderr=self.log,
+        )
+        try:
+            self.assertEqual(await asyncio.wait_for(recovery.wait(), 15), 0)
+        finally:
+            if recovery.returncode is None:
+                recovery.kill()
+                await recovery.wait()
+        task = api.get("/api/tasks/task-1").json()
+        self.assertEqual((task["waiting_reason"], task["latest_run_id"]), ("recovery_uncertain", run))
+        self.assertEqual(self.db.execute("SELECT job_id,status FROM jobs WHERE kind='execute'").fetchall(), [(job, "FAILED")])
+        self.assertEqual(self.db.execute("SELECT reservation_id,usage_json FROM budget_ledger ORDER BY rowid").fetchall(),
+                         charges)
 
     async def test_step_deadline_despite_live_heartbeat(self):
         await self.run_failure("hang")
