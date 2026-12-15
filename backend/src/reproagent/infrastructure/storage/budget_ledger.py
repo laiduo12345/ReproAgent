@@ -193,7 +193,10 @@ class SQLiteBudgetLedger:
                 left = getattr(budget.remaining, key)
                 unpriced = (key == "cost_usd_micros" and budget.limits.max_cost_usd_micros is not None
                             and (not cost_known or left is None))
-                if unpriced or (left is not None and amount > left):
+                # Retrieved material still needs a model turn. Do not send another lookup
+                # if the task cannot reserve any tokens or priced usage for that turn.
+                no_model_budget = category == "search" and key in ("tokens", "cost_usd_micros") and left == 0
+                if unpriced or no_model_budget or (left is not None and amount > left):
                     self._stop(db, task_id, key, now)
                     db.execute("COMMIT")
                     raise BudgetExceeded(key)
