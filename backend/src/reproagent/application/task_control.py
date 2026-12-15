@@ -100,7 +100,7 @@ def park_publication_failure(path, db, task_id, row, now, cause):
         "job_id": row[0], "operation_id": row[1], "run_id": row[2], "cause": cause,
         "checkpoint_sha256": marker.get("sha256") if isinstance(marker, dict) else None,
     }, now)
-    _uncertain(path, db, task_id, now)
+    park_uncertain(path, db, task_id, now)
 
 
 def _park(path, db, task, row, now, output):
@@ -183,7 +183,7 @@ def _discard_pending_output(db, task_id):
     """, (task_id,))
 
 
-def _uncertain(path, db, task_id, now):
+def park_uncertain(path, db, task_id, now):
     _discard_pending_output(db, task_id)
     db.execute("""
         UPDATE jobs SET status='FAILED',worker_id=NULL,lease_expires_at=NULL,updated_at=?
@@ -306,7 +306,7 @@ async def control_task(path: Path, task_id: str, action: Action, command: TaskCo
             if (not verified or not point or not row or point["expires_at"] <= now
                     or verified != point["sha256"] or row[3] != "QUEUED"
                     or verified != _digest(task_id, record["resume_stage"], row, setting(db, "checkpoint:" + row[0]))):
-                _uncertain(path, db, task_id, now)
+                park_uncertain(path, db, task_id, now)
             else:
                 db.execute("DELETE FROM settings WHERE key=?", (key,))
                 stage = record["resume_stage"]

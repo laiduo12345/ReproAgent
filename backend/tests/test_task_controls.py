@@ -14,7 +14,8 @@ from fastapi.testclient import TestClient
 from pydantic import TypeAdapter
 
 from reproagent.api.main import create_app
-from reproagent.domain.models import GoalCardVersion
+from reproagent.domain.models import BudgetUsage, GoalCardVersion
+from reproagent.infrastructure.storage.budget_ledger import SQLiteBudgetLedger, job_operation
 from reproagent.infrastructure.storage.database import connect
 from reproagent.infrastructure.storage.jobs import JobRepository, LeaseLost
 from reproagent.infrastructure.storage.sandbox_control import SandboxControl
@@ -309,6 +310,29 @@ class ControlTests(TestCase):
             """, (self.task, run, job.job_id, now + 60000, now, now))
             db.execute("INSERT INTO settings VALUES (?, ?, ?)", ("outbound:" + self.task, '{"scope":"old"}', now))
         return job
+
+    def test_expired_metered_job_preserves_lease_until_retained_sandbox_is_destroyed(self):
+        job = self.active_sandbox()
+        ledger = SQLiteBudgetLedger(self.database)
+        ticket = asyncio.run(ledger.reserve(
+            task_id=self.task, run_id=job.run_id, job=job, operation_id=job_operation(job, "execution"),
+            estimate=BudgetUsage(execution_ms=100),
+        ))
+        control = SandboxControl(self.database)
+        control.request("box", "stop", "retain_until_ttl")
+        control.complete(control.claim("box"), "retained")
+        with closing(connect(self.database)) as db:
+            db.execute("UPDATE jobs SET lease_expires_at=1 WHERE job_id=?", (job.job_id,))
+        worker = stub_worker(self.database)
+        self.assertFalse(asyncio.run(worker.run_once()))
+        self.assertEqual(self.detail()["status"], "EXECUTING")
+        cleanup = control.claim("box")
+        self.assertEqual((cleanup.reason, cleanup.retain), ("lease_expired", False))
+        control.complete(cleanup, "destroyed")
+        self.assertFalse(asyncio.run(worker.run_once()))
+        self.assertEqual(self.detail()["waiting_reason"], "recovery_uncertain")
+        charge, = ledger.read(self.task).charges
+        self.assertEqual((charge.reservation_id, charge.status), (ticket, "reserved"))
 
     def test_cancellation_wins_over_an_earlier_manual_retention_in_flight(self):
         self.active_sandbox()

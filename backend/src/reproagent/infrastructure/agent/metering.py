@@ -1,13 +1,14 @@
 """Meter real model and retrieval operations. Never persist prompts or provider bodies."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from itertools import count
 from os import getenv
 from time import monotonic_ns
 from uuid import uuid4
 
 from reproagent.domain.models import BudgetUsage
 from reproagent.domain.ports import BudgetExceeded
-from reproagent.infrastructure.storage.budget_ledger import SQLiteBudgetLedger
+from reproagent.infrastructure.storage.budget_ledger import SQLiteBudgetLedger, job_operation
 from reproagent.infrastructure.storage.jobs import ClaimedJob
 
 from .adapters import AgentBackendError, AgentTurn
@@ -22,6 +23,7 @@ def _tokens(text: str) -> int:
 class MeteredModel:
     model: TaskModel
     job: ClaimedJob | None = None
+    _sequence: count = field(default_factory=lambda: count(1), init=False, repr=False, compare=False)
 
     async def run(self, prompt: str) -> AgentTurn:
         ledger = SQLiteBudgetLedger(self.model.policy.database)
@@ -32,10 +34,11 @@ class MeteredModel:
             return BudgetUsage(tokens=tokens, cost_usd_micros=(tokens * (price or 0) + 999) // 1000)
 
         estimate = _tokens(prompt) + 1
+        operation = job_operation(self.job, f"model:{next(self._sequence)}") if self.job else "model:" + uuid4().hex
         try:
             reservation = await ledger.reserve(
                 task_id=self.model.task_id, run_id=self.job.run_id if self.job else None, job=self.job,
-                operation_id="model:" + uuid4().hex, estimate=usage(estimate), category="model",
+                operation_id=operation, estimate=usage(estimate), category="model",
                 cost_known=price is not None,
             )
         except BudgetExceeded as error:
@@ -70,6 +73,7 @@ class MeteredModel:
 class MeteredSearch:
     source: TaskSearch
     job: ClaimedJob
+    _sequence: count = field(default_factory=lambda: count(1), init=False, repr=False, compare=False)
 
     async def search(self, query: str, *, limit: int):
         return await self._measure(True, lambda: self.source.search(query, limit=limit))
@@ -82,7 +86,8 @@ class MeteredSearch:
         usage = BudgetUsage(search_rounds=int(search))
         reservation = await ledger.reserve(
             task_id=self.job.task_id, run_id=self.job.run_id, job=self.job,
-            operation_id=("search:" if search else "fetch:") + uuid4().hex, estimate=usage, category="search",
+            operation_id=job_operation(self.job, f"retrieval:{next(self._sequence)}"),
+            estimate=usage, category="search",
         )
         start = monotonic_ns()
         try:

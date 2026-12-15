@@ -18,7 +18,7 @@ from pydantic import TypeAdapter, ValidationError
 from reproagent.application.commands import setting
 from reproagent.application.recovery import RecoveryCoordinator
 from reproagent.application.research_review import next_plan, reviewed_plan
-from reproagent.application.task_control import park_if_requested, reconcile, verify_output_artifacts
+from reproagent.application.task_control import park_if_requested, park_uncertain, reconcile, verify_output_artifacts
 
 from reproagent.domain import research_events
 from reproagent.domain.models import BudgetLimits
@@ -27,7 +27,9 @@ from reproagent.domain.models import BudgetUsage, PlanDraft, Task, VersionRef
 from reproagent.domain.ports import BudgetExceeded, RunContext, RunnerError, RunnerEvent
 from reproagent.domain.research_outcome import ResearchOutcome
 from reproagent.domain.state_machine import FinishTask, TransitionError
-from reproagent.infrastructure.storage.budget_ledger import SQLiteBudgetLedger
+from reproagent.infrastructure.storage.budget_ledger import (
+    BudgetOperationReplay, SQLiteBudgetLedger, has_job_charges, job_operation,
+)
 from reproagent.infrastructure.storage.events import EventRepository
 from reproagent.infrastructure.storage.jobs import ClaimedJob, JobRepository, LeaseLost
 from reproagent.infrastructure.storage.task_repository import TaskRepository
@@ -106,6 +108,10 @@ class Worker:
 
         try:
             result = await self._dispatch(job, task)
+        except BudgetOperationReplay:
+            with self.jobs.active_lease(job) as (db, now):
+                park_uncertain(self.tasks.path, db, job.task_id, now)
+            return
         except BudgetExceeded:
             # Admission already parked the task and retired the lease atomically.
             return
@@ -144,6 +150,9 @@ class Worker:
                 return None
             if park_if_requested(self.tasks.path, db, task, job, now, lambda: output):
                 return None
+            if output is None and has_job_charges(db, job):
+                park_uncertain(self.tasks.path, db, job.task_id, now)
+                return None
         if output is not None:
             model = ResearchWork if job.kind == "research" else RunOutput
             try:
@@ -168,12 +177,15 @@ class Worker:
 
         ledger = SQLiteBudgetLedger(self.tasks.path)
 
+        async def charge_iteration(candidate_id: str, round_number: int) -> None:
+            usage = BudgetUsage(iterations=1)
+            ticket = await ledger.reserve(
+                task_id=job.task_id, run_id=job.run_id, job=job,
+                operation_id=job_operation(job, f"iteration:{candidate_id}:{round_number}"), estimate=usage,
+            )
+            await ledger.settle(ticket, usage)
+
         async def emit(event: RunnerEvent) -> None:
-            if job.kind == "execute" and event.type == ExecutionStage.SOLUTION_EXECUTION:
-                usage = BudgetUsage(iterations=1)
-                ticket = await ledger.reserve(task_id=job.task_id, run_id=job.run_id, job=job,
-                                              operation_id="iteration:" + uuid4().hex, estimate=usage)
-                await ledger.settle(ticket, usage)
             if job.kind == "research":
                 progress = research_events.research_progress(event.type, event.message, job.job_id)
                 if progress is None:
@@ -211,6 +223,7 @@ class Worker:
             approved_budget=BudgetLimits.model_validate(payload["approved_budget"]) if "approved_budget" in payload else None,
             task_id=job.task_id, run_id=job.run_id or job.job_id,
             emit_event=emit, tool_call_allowed=tool_call_allowed,
+            charge_iteration=charge_iteration if job.kind == "execute" else None,
         )
         resources = self.workflow(job) if callable(self.workflow) else nullcontext(self.workflow)
         async with resources as workflow:
@@ -237,7 +250,7 @@ class Worker:
             budget = ledger.read(task.task_id)
             allowance = max(1, budget.remaining.execution_ms)
             ticket = await ledger.reserve(
-                task_id=job.task_id, run_id=job.run_id, job=job, operation_id="execution:" + job.job_id,
+                task_id=job.task_id, run_id=job.run_id, job=job, operation_id=job_operation(job, "execution"),
                 estimate=BudgetUsage(execution_ms=allowance),
             )
             start = monotonic_ns()

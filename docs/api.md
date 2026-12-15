@@ -150,7 +150,13 @@ URL 导入接受公开的 GitHub Issue（含 `#issuecomment-...`）和 Stack Ove
 
 以一笔模型结算为例，响应片段为 `{"category":"model","status":"settled","measurement":"actual","amounts":{"tokens":27,"cost_usd_micros":null,"search_rounds":0,"iterations":0,"execution_ms":0}}`。reserved 为未结算，estimated 表示含估算并由 estimate_basis 解释。无报价时模型费用为 null，不能当免费。金额为微美元，时间均为毫秒，reserved_at 与 settled_at 为 Unix 毫秒。计算记录分列 download_ms、scheduling_ms 和 elapsed_ms，后者是工作流墙钟耗时，不要与其内部模型耗时相加。
 
-任务目标草稿可调整预算，确认后沿用冻结目标和明确批准的追加，不按每个 Run 重置。授权中的外发次数另行限制。Worker 超限后转入 WAITING_USER/budget_exhausted，停止发出新请求。草稿澄清不足时可先编辑目标预算。
+任务目标草稿可调整预算，确认后沿用冻结目标和明确批准的追加，不按每个 Run 重置。授权中的外发次数另行限制。每个候选在克隆沙箱前计入首轮迭代，后续每轮在读取工作区前计入一次迭代。全部候选以及同一任务的重跑共用余额。超限时转入 WAITING_USER/budget_exhausted，停止发出新请求。草稿澄清不足时可先编辑目标预算。
+
+如果 Worker 租约过期，已有绑定作业编号的预算记录且尚无可发布检查点，等待 Supervisor 销毁该作业的全部沙箱后，任务转入 WAITING_USER/recovery_uncertain。已结算项和未结算预留留在原账单，等待人工核对。迟到的 Worker 用量仍可对原预留结算。未结算预留存在时，审批重试保持阻塞。
+
+供应商用量暂时不可查时，可通过 `POST /api/tasks/{id}/budget/reservations/{reservation_id}/reconciliation` 确认按原预留金额核销。提交 `command_id`、`expected_revision` 和非空 `reason`。任务须处于预算或恢复决策、失败或取消状态，原作业已失败或取消，且任务无排队或运行作业和活动沙箱。接口返回原账单项，`status` 为 `settled`，`measurement` 为 `estimated`，`reconciliation` 记录原因与核销时间。原费用未知时金额继续显示为 `null`。
+
+核销独立于审批，恢复任务仍需单独提交原审批决议。同一请求可用相同的 `command_id` 重试。其他任务的预留返回 404，修订过期、已结算或仍有活动负载返回 409。若 Worker 后续提交用量，同一笔账单以该用量更新一次，`reconciliation.worker_settled_at` 记录更新时间并保留人工核销原因。
 
 ### 运行历史与归档证据
 
