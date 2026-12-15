@@ -7,7 +7,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, model_validator
 
-from reproagent.domain.models import GoalCardVersion, TaskMessage, VersionRef
+from reproagent.domain.models import GoalCardVersion, OracleFile, TaskMessage, VersionRef
 from reproagent.domain.ports import ArtifactIntegrityError, ArtifactNotFound
 from reproagent.domain.state_machine import NotFound
 from reproagent.infrastructure.agent.outbound import OutboundDenied
@@ -156,20 +156,28 @@ def clone(tasks: TaskRepository, store, source_id, command, policy):
             if package.goal_version != ref:
                 raise NotFound("运行与目标版本不匹配。")
         row = db.execute("""
-            SELECT confirmed_at FROM confirmations WHERE task_id=? AND goal_id=?
+            SELECT confirmation_id, confirmed_at FROM confirmations WHERE task_id=? AND goal_id=?
               AND target_version=? AND target_content_hash=?
         """, (source_id, ref.object_id, ref.version, ref.content_hash)).fetchone()
         if not row:
             raise NotFound("未找到已确认的来源目标。")
-        messages = [message for message in tasks.list_messages(source_id, connection=db) if message.role == "user"]
-        if package is not None and any(file.path == MANIFEST for file in package.verification_oracle.files):
-            # The bundle records exact uploaded versions. Match source attachments to exclude generated Oracle files.
-            uploaded = {(attachment.filename, attachment.artifact_id)
-                        for message in messages for attachment in message.attachments}
-            inputs = tuple(file for file in package.verification_oracle.files
-                           if (file.path, file.artifact.artifact_id) in uploaded)
+        confirmation_id, confirmed_at = row
+        run_inputs = package is not None and any(file.path == MANIFEST for file in package.verification_oracle.files)
+        frozen = None if run_inputs else setting(db, "goal-inputs:" + confirmation_id)
+        if frozen is not None:
+            inputs = tuple(OracleFile.model_validate(item) for item in frozen["files"])
         else:
-            inputs = workspace_inputs(message for message in messages if _at_to_millis(message.created_at) <= row[0])
+            messages = [message for message in tasks.list_messages(source_id, connection=db) if message.role == "user"]
+            if run_inputs:
+                # Match uploaded files from the bundle using both the path and artifact ID.
+                uploaded = {(attachment.filename, attachment.artifact_id)
+                            for message in messages for attachment in message.attachments}
+                inputs = tuple(file for file in package.verification_oracle.files
+                               if (file.path, file.artifact.artifact_id) in uploaded)
+            else:
+                # Older goal confirmations have only a timestamp.
+                inputs = workspace_inputs(message for message in messages
+                                          if _at_to_millis(message.created_at) <= confirmed_at)
 
     def apply(db, task, now):
         check_revision(task, command)

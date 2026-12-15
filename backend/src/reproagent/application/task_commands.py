@@ -20,6 +20,7 @@ from reproagent.infrastructure.storage.database import connect
 from reproagent.infrastructure.storage.events import EventRepository
 from reproagent.infrastructure.storage.task_repository import TaskRepository, _at_to_millis
 
+from .commands import put
 from .orchestrator import ReviewContext, TaskOrchestrator
 from .workspace_inputs import workspace_inputs
 
@@ -215,11 +216,17 @@ class _TaskWrite:
     def commit_transition(
         self, task_id: str, expected_revision: int, change: TaskChange, *, at: datetime,
     ) -> Transition:
+        confirmed_inputs = None
         if isinstance(change, ConfirmGoal):
-            workspace_inputs(self.tasks.list_messages(task_id, connection=self.db))
+            messages = self.tasks.list_messages(task_id, connection=self.db)
+            confirmed_inputs = workspace_inputs(message for message in messages if message.role == "user")
         result = self.tasks.commit_transition(
             task_id, expected_revision, change, at=at, connection=self.db,
         )
+        if confirmed_inputs is not None:
+            confirmation = result.approved.confirmation
+            put(self.db, "goal-inputs:" + confirmation.confirmation_id,
+                {"files": [item.model_dump(mode="json") for item in confirmed_inputs]}, _at_to_millis(at))
         if isinstance(result.draft, GoalCardVersion):
             self.emit(task_id, "goal.updated", {"version": result.draft.reference().model_dump()}, at)
         self.status_event(result.task, at)
