@@ -75,7 +75,6 @@ class Workflow:
         verification: VerificationRunner,
         reports: ReportBuilder,
         packager: ReproductionPackager,
-        share_blocker_evidence: bool = True,
     ) -> None:
         self.research = research
         self.execution = execution
@@ -83,7 +82,6 @@ class Workflow:
         self.verification = verification
         self.reports = reports
         self.packager = packager
-        self.share_blocker_evidence = share_blocker_evidence
 
     async def draft_plan(self, context: RunContext, goal: GoalCardVersion) -> ResearchWork:
         limits = context.approved_budget or goal.budget
@@ -126,8 +124,10 @@ class Workflow:
             return ResearchWork("needs_input", ResearchResult(evidence=(), candidates=(), questions=(
                 "指定方法执行受阻。请补充实现条件，或重新确认其他方法。",
             )))
-        if not self.share_blocker_evidence:
-            blocker = replace(blocker, description="The approved candidate was blocked during execution.", artifacts=())
+        # The research grant does not include execution logs, even with a shared model endpoint.
+        summary = ("Independent verification failed." if blocker.kind == "verification_failed"
+                   else "The approved candidate was blocked during execution.")
+        blocker = replace(blocker, description=summary, artifacts=())
         result = await self.research.research_blocker(context, package, blocker)
         if result.budget_exhausted:
             return ResearchWork("budget_exhausted", result, exhausted_dimension="search_rounds")

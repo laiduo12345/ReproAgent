@@ -11,12 +11,14 @@ from pydantic import BaseModel
 
 from reproagent.domain.models import BudgetLimits, BudgetUsage
 from reproagent.domain.ports import BudgetDimension, BudgetExceeded
+from reproagent.domain.research_outcome import ExecutionResearchSource, ResearchOutcome
 from reproagent.domain.state_machine import NotFound
 
 from .budget_defaults import initial_budget
 from .database import connect
 from .events import EventRepository
 from .jobs import LeaseLost
+from .task_repository import _from_millis, record_research_outcome
 
 
 Category = Literal["model", "search", "compute"]
@@ -207,7 +209,8 @@ class SQLiteBudgetLedger:
             return
         job = db.execute("""
             UPDATE jobs SET status='FAILED', worker_id=NULL, lease_expires_at=NULL, updated_at=?
-            WHERE task_id=? AND status IN ('QUEUED','RUNNING') RETURNING job_id,run_id
+            WHERE task_id=? AND status IN ('QUEUED','RUNNING')
+            RETURNING job_id,run_id,kind,json_extract(payload_json,'$.blocker_research.source')
         """, (now, task_id)).fetchone()
         if job and job[1]:
             db.execute("UPDATE runs SET status='FAILED',updated_at=? WHERE run_id=? AND task_id=?",
@@ -219,7 +222,16 @@ class SQLiteBudgetLedger:
         db.execute("""
             INSERT OR REPLACE INTO settings VALUES (?,json_object('dimension',?,'stage',?,'job_id',?),?)
         """, ("budget_stop:" + task_id, dimension, row[0], job[0] if job else None, now))
-        EventRepository(self.path).append(
+        events = EventRepository(self.path)
+        if job and job[2] == "research":
+            # Budget admission and provider overruns retire the lease before Worker._finish.
+            outcome = ResearchOutcome(
+                job_id=job[0], status="budget_exhausted", created_at=_from_millis(now),
+                retry_reason="budget_authorization",
+                source_execution=ExecutionResearchSource.model_validate_json(job[3]) if job[3] else None,
+            )
+            record_research_outcome(db, events, task_id, revision, outcome)
+        events.append(
             event_id=uuid4().hex, task_id=task_id, run_id=job[1] if job else None, type="task.status_changed",
             payload={"status": "WAITING_USER", "waiting_reason": "budget_exhausted", "revision": revision},
             timestamp=now, connection=db,

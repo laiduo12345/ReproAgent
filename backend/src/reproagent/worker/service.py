@@ -31,7 +31,7 @@ from reproagent.infrastructure.storage.artifacts import LocalArtifactStore
 from reproagent.infrastructure.storage.budget_ledger import SQLiteBudgetLedger
 from reproagent.infrastructure.storage.events import EventRepository
 from reproagent.infrastructure.storage.jobs import ClaimedJob, JobRepository, LeaseLost
-from reproagent.infrastructure.storage.task_repository import TaskRepository
+from reproagent.infrastructure.storage.task_repository import TaskRepository, record_research_outcome
 
 from .workflow import ResearchWork, RunOutput, Workflow
 
@@ -305,12 +305,7 @@ class Worker:
                     warnings=research.result.warnings if research else (),
                     retry_reason=retry_reason,
                 )
-                db.execute(
-                    "INSERT INTO research_outcomes VALUES (?, ?, ?, ?)",
-                    (job.job_id, job.task_id, next_task.revision, outcome.model_dump_json()),
-                )
-                if status != "reviewable":
-                    self._append(job, "research.outcome", {"job_id": job.job_id, "status": status}, db, now)
+                record_research_outcome(db, self.events, job.task_id, next_task.revision, outcome)
             if run_output is not None:
                 self._append(job, "report.ready", {"report": run_output.report.model_dump()}, db, now)
                 if run_output.blocker_research:

@@ -185,10 +185,11 @@ def _restart(path, db, task, item, command, now):
         """, (task_id,)).fetchone()
         previous_payload = json.loads(previous[0]) if previous else {}
         feedback = stop.get("research_feedback") or previous_payload.get("research_feedback")
-        if previous_payload.get("goal_version") == version.model_dump() and "blocker_research" in previous_payload:
-            payload["blocker_research"] = previous_payload["blocker_research"]
+        # A pending user request can exhaust the budget before a new job is inserted.
         if feedback and feedback["goal_version"] == version.model_dump():
             payload["research_feedback"] = feedback
+        elif previous_payload.get("goal_version") == version.model_dump() and "blocker_research" in previous_payload:
+            payload["blocker_research"] = previous_payload["blocker_research"]
     if item.approved_limits or item.current_budget:
         payload["approved_budget"] = (item.approved_limits or item.current_budget).model_dump()
     db.execute("""
