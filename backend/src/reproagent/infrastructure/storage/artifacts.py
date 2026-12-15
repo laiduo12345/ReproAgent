@@ -3,13 +3,17 @@
 import asyncio
 import json
 import os
+import re
+import shutil
 import sqlite3
+import stat
 from collections.abc import AsyncIterable, AsyncIterator, Iterator
 from contextlib import closing, contextmanager
+from errno import EACCES, EAGAIN
 from hashlib import sha256
 from itertools import islice
 from pathlib import Path
-from tempfile import NamedTemporaryFile, TemporaryDirectory
+from tempfile import TemporaryDirectory
 from time import time_ns
 from typing import BinaryIO, Literal
 from uuid import uuid4
@@ -20,6 +24,27 @@ from reproagent.domain.ports import ArtifactFileMissing, ArtifactIntegrityError,
 from .database import connect, resolve_database_path
 
 _CHUNK_SIZE = 64 * 1024
+_STALE_AFTER_NS = 60 * 1_000_000_000
+_PART = re.compile(r"artifact-[0-9a-f]{32}\.part")
+_STAGING = re.compile(r"inputs-[a-z0-9_]{8}")
+_OWNER = ".owner"
+
+
+def _try_lock(stream: BinaryIO) -> bool:
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as error:
+        if error.errno in (EACCES, EAGAIN):
+            return False
+        raise
+    return True
 
 
 def _chunks(source: BinaryIO) -> Iterator[bytes]:
@@ -42,16 +67,20 @@ class LocalArtifactStore:
         digest = sha256()
         size = 0
 
-        temporary = NamedTemporaryFile(dir=self._temporary_dir, suffix=".part", delete=False)
-        temporary_path = Path(temporary.name)
+        temporary_path = self._temporary_dir / f"artifact-{artifact_id}.part"
+        temporary = temporary_path.open("xb")
         try:
             with temporary:
+                if not _try_lock(temporary):
+                    raise OSError("Could not lock a new artifact temporary file.")
                 async for chunk in data:
                     temporary.write(chunk)
                     digest.update(chunk)
                     size += len(chunk)
                 temporary.flush()
                 os.fsync(temporary.fileno())
+                # Keep the completed part fresh during the short close-to-rename interval.
+                os.utime(temporary_path, None)
 
             ref = ArtifactRef(artifact_id=artifact_id, sha256=digest.hexdigest(), size_bytes=size)
             final_path = self._artifact_dir / artifact_id
@@ -60,6 +89,46 @@ class LocalArtifactStore:
             return ref
         finally:
             temporary_path.unlink(missing_ok=True)
+
+    def reap_abandoned_temporary_files(self) -> int:
+        """Remove stale, unlocked store-owned temporary data without touching live publishers."""
+        try:
+            root = self._temporary_dir.resolve(strict=True)
+        except FileNotFoundError:
+            return 0
+        # A symlink or junction must not relocate the cleanup target.
+        if root.parent != self._root.resolve() or root.name != "tmp":
+            return 0
+        cutoff = time_ns() - _STALE_AFTER_NS
+        removed = 0
+        for target in root.iterdir():
+            part = _PART.fullmatch(target.name) is not None
+            staging = _STAGING.fullmatch(target.name) is not None
+            if not (part or staging):
+                continue
+            try:
+                original = target.lstat()
+                if original.st_mtime_ns >= cutoff or target.resolve().parent != root or target.is_junction():
+                    continue
+                if part and not stat.S_ISREG(original.st_mode):
+                    continue
+                if staging and not stat.S_ISDIR(original.st_mode):
+                    continue
+                guard = target if part else target / _OWNER
+                if not stat.S_ISREG(guard.lstat().st_mode):
+                    continue
+                with guard.open("r+b") as stream:
+                    if not _try_lock(stream) or target.lstat().st_mtime_ns >= cutoff:
+                        continue
+                if part:
+                    target.unlink()
+                else:
+                    shutil.rmtree(target)
+            except (FileNotFoundError, PermissionError):
+                # Another process completed the publish or acquired the file first.
+                continue
+            removed += 1
+        return removed
 
     def _commit_index(self, ref: ArtifactRef, path: Path, media_type: str) -> None:
         commit_attempted = False
@@ -96,39 +165,48 @@ class LocalArtifactStore:
         """Copy and validate bounded input files before opening a write transaction."""
         self._temporary_dir.mkdir(parents=True, exist_ok=True)
         self._artifact_dir.mkdir(parents=True, exist_ok=True)
-        with TemporaryDirectory(dir=self._temporary_dir) as staging:
-            prepared, skipped = [], []
-            for item in inputs:
-                ref = item.artifact
-                target = Path(staging) / uuid4().hex
-                try:
-                    indexed, relative_path = self._lookup(ref.artifact_id)
-                    if indexed != ref:
-                        raise ArtifactIntegrityError("Input metadata changed")
-                    digest = sha256()
-                    with self._open(ref.artifact_id, relative_path) as src, target.open("xb") as dest:
-                        for chunk in _chunks(src):
-                            if dest.tell() + len(chunk) > ref.size_bytes:
-                                raise ArtifactIntegrityError("Input size changed")
-                            digest.update(chunk)
-                            dest.write(chunk)
-                        if dest.tell() != ref.size_bytes or digest.hexdigest() != ref.sha256:
-                            raise ArtifactIntegrityError("Input digest changed")
-                        dest.flush()
-                        os.fsync(dest.fileno())
-                except (ArtifactNotFound, ArtifactIntegrityError, PermissionError):
-                    skipped.append(item.path)
-                    continue
-                prepared.append((target, MessageAttachment(artifact_id=target.name, filename=item.path,
-                                                           sha256=ref.sha256, size_bytes=ref.size_bytes)))
+        with TemporaryDirectory(dir=self._temporary_dir, prefix="inputs-") as staging:
+            with (Path(staging) / _OWNER).open("xb") as owner:
+                if not _try_lock(owner):
+                    raise OSError("Could not lock a new artifact staging directory.")
+                with self._stage_inputs_in(Path(staging), inputs) as result:
+                    yield result
+                os.utime(staging, None)
+
+    @contextmanager
+    def _stage_inputs_in(self, staging: Path, inputs: tuple[OracleFile, ...]):
+        prepared, skipped = [], []
+        for item in inputs:
+            ref = item.artifact
+            target = staging / uuid4().hex
             try:
-                yield prepared, skipped
-            except BaseException:
-                # An interrupted commit may already have made the new references visible.
-                for target, item in prepared:
-                    if not target.exists() and self._index_is_absent(item.artifact_id):
-                        (self._artifact_dir / item.artifact_id).unlink(missing_ok=True)
-                raise
+                indexed, relative_path = self._lookup(ref.artifact_id)
+                if indexed != ref:
+                    raise ArtifactIntegrityError("Input metadata changed")
+                digest = sha256()
+                with self._open(ref.artifact_id, relative_path) as src, target.open("xb") as dest:
+                    for chunk in _chunks(src):
+                        if dest.tell() + len(chunk) > ref.size_bytes:
+                            raise ArtifactIntegrityError("Input size changed")
+                        digest.update(chunk)
+                        dest.write(chunk)
+                    if dest.tell() != ref.size_bytes or digest.hexdigest() != ref.sha256:
+                        raise ArtifactIntegrityError("Input digest changed")
+                    dest.flush()
+                    os.fsync(dest.fileno())
+            except (ArtifactNotFound, ArtifactIntegrityError, PermissionError):
+                skipped.append(item.path)
+                continue
+            prepared.append((target, MessageAttachment(artifact_id=target.name, filename=item.path,
+                                                       sha256=ref.sha256, size_bytes=ref.size_bytes)))
+        try:
+            yield prepared, skipped
+        except BaseException:
+            # An interrupted commit may already have made the new references visible.
+            for target, item in prepared:
+                if not target.exists() and self._index_is_absent(item.artifact_id):
+                    (self._artifact_dir / item.artifact_id).unlink(missing_ok=True)
+            raise
 
     def install_inputs(self, db: sqlite3.Connection, prepared, now: int) -> tuple[MessageAttachment, ...]:
         for source, item in prepared:

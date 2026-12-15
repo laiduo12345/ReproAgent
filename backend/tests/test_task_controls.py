@@ -1,13 +1,17 @@
 import asyncio
+import subprocess
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from time import time_ns
+from textwrap import dedent
+from time import monotonic, sleep, time_ns
 from unittest import TestCase
 from unittest.mock import Mock
 
 from fastapi.testclient import TestClient
+from pydantic import TypeAdapter
 
 from reproagent.api.main import create_app
 from reproagent.domain.models import GoalCardVersion
@@ -135,6 +139,138 @@ class ControlTests(TestCase):
         self.assertIsNone(self.jobs.claim("another", lease_ms=60000))
         with self.assertRaises(LeaseLost):
             self.jobs.finish(job, "SUCCEEDED")
+
+    def expire(self, job_id):
+        with closing(connect(self.database)) as db:
+            db.execute("UPDATE jobs SET lease_expires_at=0 WHERE job_id=?", (job_id,))
+
+    def test_killed_worker_publishes_same_run_without_repeating_experiment(self):
+        self.assertTrue(asyncio.run(stub_worker(self.database).run_once()))
+        run = self.execution()
+        report = self.url + "/runs/" + run + "/report"
+        boundary = self.database.with_name("before-publication")
+        code = dedent("""
+            import asyncio, sys, time
+            from pathlib import Path
+            from reproagent.worker.__main__ import stub_worker
+
+            worker = stub_worker(Path(sys.argv[1]))
+
+            def stop_at_publication(job, *_args, **_kwargs):
+                Path(sys.argv[2]).write_text(job.job_id, encoding='utf-8')
+                time.sleep(30)
+
+            worker.jobs.finish = stop_at_publication
+            asyncio.run(worker.run_once())
+        """)
+        child = subprocess.Popen([sys.executable, "-c", code, str(self.database), str(boundary)],
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            deadline = monotonic() + 15
+            while not boundary.exists() and child.poll() is None and monotonic() < deadline:
+                sleep(0.025)
+            self.assertTrue(boundary.exists(), "Worker did not reach the durable publication boundary.")
+            job_id = boundary.read_text(encoding="utf-8")
+            self.assertEqual(self.client.get(report).status_code, 404)
+        finally:
+            if child.poll() is None:
+                child.kill()
+            child.communicate(timeout=5)
+
+        with closing(connect(self.database)) as db:
+            charges = db.execute("SELECT reservation_id,usage_json FROM budget_ledger ORDER BY rowid").fetchall()
+        self.assertTrue(charges)
+        self.expire(job_id)
+        worker = stub_worker(self.database)
+        worker.workflow = Mock(side_effect=AssertionError("must not redo a completed experiment"))
+        self.assertTrue(asyncio.run(worker.run_once()))
+        self.assertFalse(asyncio.run(worker.run_once()))
+        worker.workflow.assert_not_called()
+        self.assertEqual(self.detail()["status"], "COMPLETED")
+        published = self.client.get(report)
+        self.assertEqual(published.status_code, 200, published.text)
+        self.assertEqual(self.client.get(self.url + "/runs/" + run + "/reproduction-package").status_code, 200)
+        events = self.client.get(self.url + "/events", params={"limit": 100}).json()["items"]
+        self.assertEqual([event["run_id"] for event in events if event["type"] == "report.ready"], [run])
+        with closing(connect(self.database)) as db:
+            self.assertEqual(db.execute("SELECT reservation_id,usage_json FROM budget_ledger ORDER BY rowid").fetchall(),
+                             charges)
+
+    def test_missing_publication_enters_review_with_operation_id(self):
+        job = self.jobs.claim("interrupted", lease_ms=60000)
+        self.expire(job.job_id)
+        with closing(connect(self.database)) as db:
+            db.execute("""
+                INSERT INTO sandboxes(sandbox_id,task_id,job_id,quota,ttl_expires_at,created_at,updated_at)
+                VALUES ('awaiting-supervisor',?,?,'{}',1,0,0)
+            """, (self.task, job.job_id))
+        self.assertFalse(asyncio.run(stub_worker(self.database).run_once()))
+        self.assertEqual(self.detail()["status"], "RESEARCHING")
+        with closing(connect(self.database)) as db:
+            db.execute("UPDATE sandboxes SET status='DESTROYED' WHERE sandbox_id='awaiting-supervisor'")
+        self.assertFalse(asyncio.run(stub_worker(self.database).run_once()))
+        self.assertEqual(self.detail()["waiting_reason"], "recovery_uncertain")
+        with closing(connect(self.database)) as db:
+            operation, = db.execute("SELECT operation_id FROM jobs WHERE job_id=?", (job.job_id,)).fetchone()
+        approval, = self.client.get(self.url + "/approvals").json()
+        self.assertIn(operation, approval["reason"])
+        self.assertIn(job.job_id, approval["reason"])
+
+    def interrupted_publication(self):
+        self.assertTrue(asyncio.run(stub_worker(self.database).run_once()))
+        run = self.execution()
+        interrupted = stub_worker(self.database)
+        job = self.jobs.claim("interrupted", lease_ms=60000)
+        task = interrupted.tasks.get_task(self.task)
+        result = asyncio.run(interrupted._dispatch(job, task))
+        with self.jobs.active_lease(job) as (db, now):
+            interrupted.recovery.remember(db, task, job, TypeAdapter(type(result)).dump_python(result, mode="json"), now)
+        self.expire(job.job_id)
+        return run, job, result
+
+    def test_pause_after_expiry_keeps_completed_run_until_resume(self):
+        run, job, _ = self.interrupted_publication()
+        paused = self.client.post(self.url + "/pause", json=self.command("pause"))
+        self.assertEqual(paused.status_code, 202, paused.text)
+        SandboxControl(self.database).pending()
+        self.assertFalse(asyncio.run(stub_worker(self.database).run_once()))
+        point = self.detail()["controls"]["checkpoint"]
+        self.assertEqual((point["boundary"], point["job_id"]), ("publication", job.job_id))
+        self.publish("EXECUTING")
+        self.assertEqual(self.client.get(self.url + "/runs/" + run + "/report").status_code, 200)
+
+    def remove_requeued_marker(self):
+        run, job, _ = self.interrupted_publication()
+        stub_worker(self.database).recovery.scan()
+        with closing(connect(self.database)) as db:
+            db.execute("DELETE FROM settings WHERE key=?", ("publication:" + job.job_id,))
+        return run, job
+
+    def test_requeued_output_requires_publication_marker(self):
+        run, job = self.remove_requeued_marker()
+        self.assertTrue(asyncio.run(stub_worker(self.database).run_once()))
+        self.assertEqual(self.detail()["waiting_reason"], "recovery_uncertain")
+        self.assertEqual(self.client.get(self.url + "/runs/" + run + "/report").status_code, 404)
+        self.assertIn(job.job_id, self.client.get(self.url + "/approvals").json()[0]["reason"])
+
+    def test_pause_cannot_certify_output_without_marker(self):
+        self.remove_requeued_marker()
+        paused = self.client.post(self.url + "/pause", json=self.command("pause"))
+        self.assertEqual(paused.json()["waiting_reason"], "recovery_uncertain")
+
+    def test_changed_artifact_never_reposts_a_saved_result(self):
+        run, _, result = self.interrupted_publication()
+        artifact = self.database.parent / "artifacts" / result.report.artifact_id
+        original = artifact.read_bytes()
+        artifact.write_bytes(bytes((original[0] ^ 1,)) + original[1:])
+        restarted = stub_worker(self.database)
+        restarted.workflow = Mock(side_effect=AssertionError("must not redo uncertain work"))
+        self.assertTrue(asyncio.run(restarted.run_once()))
+        restarted.workflow.assert_not_called()
+        self.assertEqual(self.detail()["waiting_reason"], "recovery_uncertain")
+        self.assertEqual(self.client.get(self.url + "/runs/" + run + "/report").status_code, 404)
+        approval, = self.client.get(self.url + "/approvals").json()
+        self.assertIn("工件缺失或摘要不一致", approval["reason"])
 
     def test_two_cancel_intents_have_one_winner_and_no_queued_work(self):
         bodies = [self.command("intent-a"), self.command("intent-b")]

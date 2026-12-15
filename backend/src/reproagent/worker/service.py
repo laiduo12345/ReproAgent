@@ -16,8 +16,9 @@ from uuid import uuid4
 from pydantic import TypeAdapter, ValidationError
 
 from reproagent.application.commands import setting
+from reproagent.application.recovery import RecoveryCoordinator
 from reproagent.application.research_review import next_plan, reviewed_plan
-from reproagent.application.task_control import park_if_requested, reconcile
+from reproagent.application.task_control import park_if_requested, reconcile, verify_output_artifacts
 
 from reproagent.domain import research_events
 from reproagent.domain.models import BudgetLimits
@@ -48,6 +49,7 @@ class Worker:
             raise ValueError("Expected 0 < heartbeat_ms < lease_ms.")
         self.jobs = jobs
         self.tasks = tasks
+        self.recovery = RecoveryCoordinator(tasks.path)
         self.events = events
         self.workflow = workflow
         self.lease_ms = lease_ms
@@ -58,6 +60,7 @@ class Worker:
         """Consume one job if available, returning whether a job was claimed."""
 
         lease_owner = f"{self._worker_id}/{uuid4().hex}"
+        await asyncio.to_thread(self.recovery.scan)
         job = await asyncio.to_thread(self.jobs.claim, lease_owner, lease_ms=self.lease_ms)
         if job is None:
             return False
@@ -135,11 +138,25 @@ class Worker:
     async def _dispatch(self, job: ClaimedJob, task: Task) -> ResearchWork | RunOutput | None:
         with self.jobs.active_lease(job) as (db, now):
             output = setting(db, "checkpoint:" + job.job_id)
+            if not self.recovery.matches(db, task, job, output):
+                if self.tasks.get_task(task.task_id, connection=db).revision == task.revision:
+                    self.recovery.require_review(db, task.task_id, job.job_id, now, "checkpoint_mismatch")
+                return None
             if park_if_requested(self.tasks.path, db, task, job, now, lambda: output):
                 return None
         if output is not None:
             model = ResearchWork if job.kind == "research" else RunOutput
-            return TypeAdapter(model).validate_json(json.dumps(output))
+            try:
+                result = TypeAdapter(model).validate_python(output)
+            except ValidationError:
+                result = None
+            if result is not None and await verify_output_artifacts(self.tasks.path, output):
+                return result
+            with self.jobs.active_lease(job) as (db, now):
+                if self.tasks.get_task(task.task_id, connection=db).revision == task.revision:
+                    cause = "artifact_mismatch" if result is not None else "invalid_publication"
+                    self.recovery.require_review(db, task.task_id, job.job_id, now, cause)
+            return None
 
         def tool_call_allowed() -> bool:
             try:
@@ -245,17 +262,19 @@ class Worker:
         *, run_output: RunOutput | None = None, error: str | None = None,
         research: ResearchWork | None = None,
     ) -> None:
+        result = research or run_output
+        output = TypeAdapter(type(result)).dump_python(result, mode="json") if result is not None else None
+        if output is not None:
+            with self.jobs.active_lease(job) as (db, now):
+                self.recovery.remember(db, task, job, output, now)
+
         def checkpoint(db: sqlite3.Connection, now: int) -> bool:
-            result = research or run_output
-            if result is None:
-                return False
-            return park_if_requested(
-                self.tasks.path, db, task, job, now, lambda: TypeAdapter(type(result)).dump_python(result, mode="json"),
-            )
+            return output is not None and park_if_requested(self.tasks.path, db, task, job, now, lambda: output)
 
         def effects(db: sqlite3.Connection, now: int) -> None:
-            db.execute("DELETE FROM settings WHERE key IN (?,?)",
-                       ("checkpoint:" + job.job_id, "control:" + job.task_id))
+            db.execute("DELETE FROM settings WHERE key IN (?,?,?,?)",
+                       ("checkpoint:" + job.job_id, "publication:" + job.job_id,
+                        "control:" + job.task_id, "recovery:" + job.task_id))
             result = self.tasks.commit_transition(
                 job.task_id, task.revision, next_plan(db, change) if isinstance(change, PlanDraft) else change,
                 at=_EPOCH + timedelta(milliseconds=now), connection=db,
