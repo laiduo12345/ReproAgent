@@ -150,6 +150,7 @@ function seedExecution(id: string, status: "RUNNING" | "FINISHED" | "FAILED") {
 }
 seedExecution("demo-4", "RUNNING");
 seedExecution("demo-8", "FINISHED");
+tasks.get("demo-8")!.budget = { ...defaultBudget(), max_iterations: 12 };
 seedExecution("demo-9", "FAILED");
 registerSandbox(tasks.get("demo-4")!.detail);
 registerSandbox(tasks.get("demo-8")!.detail, "STOPPED");
@@ -352,13 +353,15 @@ export function versionsMock(task: MockTask) {
     task_id: task.detail.id, created_at: task.detail.updated_at, schema_version: 1,
     selected_candidate_ids: task.selected ?? plan.candidates.map(c => c.candidate_id),
     verification_oracle: { ...plan.verification_oracle, oracle_id: "sample", bundle_hash: ref.content_hash, schema_version: 1 },
-  }, run_ids: run ? [run] : [] }] : [];
+  }, run_ids: run ? [run, ...(task.earlier ?? []).map(item => item.detail.latest_run_id!)] : [] }] : [];
   return { revision, goals: goal ? [goal] : [], drafts, packages };
 }
 
 export function reportFor(task: MockTask) {
   const { latest_run_id, status } = task.detail;
-  if (latest_run_id && status === "COMPLETED") return buildReport(task.detail.id, latest_run_id, task.selected, true);
+  if (latest_run_id && status === "COMPLETED") {
+    return buildReport(task.detail.id, latest_run_id, task.selected, true, task.detail.package_version!);
+  }
 }
 
 export async function runFor(task: MockTask): Promise<Schema["RunDetail"] | null> {
@@ -524,7 +527,7 @@ const nextStage: Partial<Record<Schema["ExecutionStage"], Schema["ExecutionStage
 
 async function finishRun(task: MockTask) {
   const run_id = task.detail.latest_run_id!;
-  const { response } = await buildReport(task.detail.id, run_id, task.selected, true);
+  const { response } = await buildReport(task.detail.id, run_id, task.selected, true, task.detail.package_version!);
   if (task.detail.status !== "EXECUTING") return;
   finishSandbox(task.detail.id);
   setStage(task, "independent_verification", "FINISHED");

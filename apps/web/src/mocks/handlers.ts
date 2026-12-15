@@ -4,6 +4,8 @@ import { sandboxHandlers } from "./sandboxes";
 import { consentFor, policy } from "./consent";
 import { http, HttpResponse } from "msw";
 import type { Schema } from "../api/contracts";
+import { sameVersion } from "../api/report";
+import { demoBudget } from "./budget";
 import { demoActions, type DemoAction } from "../api/demo";
 import {
   addMessage,
@@ -103,6 +105,20 @@ function denied(id: string) {
   }
 }
 
+const receipts = new Map<string, { request: string; receipt: Schema["CloneReceipt"] | Schema["RunReceipt"] }>();
+
+function historyCommand(taskId: string, action: string, body: Schema["CloneCommand"] | Schema["RunReplay"],
+  apply: () => Response | Schema["CloneReceipt"] | Schema["RunReceipt"]) {
+  const key = JSON.stringify([taskId, body.command_id]);
+  const request = JSON.stringify([action, body]);
+  const saved = receipts.get(key);
+  if (saved && saved.request !== request) return error(409, "idempotency_conflict", "命令编号已用于其他请求。");
+  const receipt = saved?.receipt ?? apply();
+  if (receipt instanceof Response) return receipt;
+  receipts.set(key, { request, receipt });
+  return HttpResponse.json(receipt, { status: 201 });
+}
+
 export const handlers = [
   ...sandboxHandlers,
   ...settingsHandlers,
@@ -125,26 +141,34 @@ export const handlers = [
   http.post(`${task}/clone`, async ({ params, request }) => {
     const current = taskFor(String(params.id));
     if (!current) return notFound();
-    const grant = policy();
-    if (request.headers.get("X-ReproAgent-Consent") !== grant.scope) {
-      return HttpResponse.json({ detail: { code: "outbound_consent_required", message: grant.notice, scope: grant.scope } },
-        { status: 403 });
-    }
     const body = await request.json() as Schema["CloneCommand"];
-    if (body.expected_revision !== current.detail.revision) return error(409, "stale_revision", "请刷新任务。");
-    if (body.source_run_id && !versionFor(current, body.source_run_id)) return notFound();
-    return HttpResponse.json(cloneMock(current, body, { ...grant, at: new Date().toISOString(), used: 0 }), { status: 201 });
+    return historyCommand(current.detail.id, "clone", body, () => {
+      const grant = policy();
+      if (request.headers.get("X-ReproAgent-Consent") !== grant.scope) {
+        return HttpResponse.json({ detail: { code: "outbound_consent_required", message: grant.notice, scope: grant.scope } },
+          { status: 403 });
+      }
+      if (body.expected_revision !== current.detail.revision) return error(409, "stale_revision", "请刷新任务。");
+      const source = body.source_run_id ? versionFor(current, body.source_run_id) : current;
+      if (!source || !sameVersion(body.goal_version, source.detail.goal_version) ||
+          (body.source_run_id && !sameVersion(body.package_version, source.detail.package_version))) return notFound();
+      return cloneMock(current, body, { ...grant, at: new Date().toISOString(), used: 0 });
+    });
   }),
   http.post(`${task}/runs/:runId/rerun`, async ({ params, request }) => {
     const current = taskFor(String(params.id));
     const run = String(params.runId);
-    if (!current || !versionFor(current, run)) return notFound();
+    const source = current && versionFor(current, run);
+    if (!current || !source) return notFound();
     const body = await request.json() as Schema["RunReplay"];
-    if (current.detail.revision !== body.expected_revision) return error(409, "stale_revision", "请刷新任务。");
-    if (!["COMPLETED", "FAILED", "CANCELLED"].includes(current.detail.status) ||
-        current.detail.package_version?.content_hash !== body.package_version.content_hash)
-      return error(409, "invalid_transition", "无法重跑。");
-    return HttpResponse.json(rerunMock(current, run), { status: 201 });
+    return historyCommand(current.detail.id, "rerun:" + run, body, () => {
+      if (!sameVersion(body.package_version, source.detail.package_version)) return notFound();
+      if (current.detail.revision !== body.expected_revision) return error(409, "stale_revision", "请刷新任务。");
+      if (!["COMPLETED", "FAILED", "CANCELLED"].includes(current.detail.status) ||
+          !sameVersion(body.package_version, current.detail.package_version))
+        return error(409, "invalid_transition", "无法重跑。");
+      return rerunMock(current, run);
+    });
   }),
   http.post(tasks, async ({ request }) => {
     const input = await readBody<Schema["TaskCreateRequest"]>(request);
@@ -305,6 +329,11 @@ export const handlers = [
     const run_id = new URL(request.url).searchParams.get("run_id");
     if (!current || (run_id && !versionFor(current, run_id))) return notFound();
     const limits = current.budget ?? defaultBudget();
+    if (current.detail.id === "demo-8") {
+      const finished = [current, ...current.earlier ?? []]
+        .filter(item => item.detail.status === "COMPLETED").map(item => item.detail.latest_run_id!);
+      return HttpResponse.json(demoBudget(limits, finished.reverse(), run_id));
+    }
     const empty = { search_rounds: 0, iterations: 0, execution_ms: 0, tokens: 0, cost_usd_micros: 0 };
     return HttpResponse.json({ task_id: current.detail.id, run_id, limits, used: empty, reserved: empty,
       remaining: { search_rounds: limits.max_search_rounds, iterations: limits.max_iterations,

@@ -72,7 +72,7 @@ TanStack Query 管理请求和缓存，Zustand 保存任务列表的搜索和筛
 
 ### 历史操作联调
 
-在 `backend/` 执行 `uv run --locked python -m unittest discover -s tests -p test_run_actions.py`。离线 Worker 完成一个候选后，在报告页选择该次运行并点击“重跑此版本”。核对新运行的来源以及旧报告和账单，再从历史运行“克隆任务”。新任务应进入对话页待确认，使用当前默认预算。联调失效输入时使用临时数据库并核对跳过的文件名。外发模式下单独确认新任务授权。 两个候选的报告、ZIP 和原记录回读见[多候选、重跑与克隆验收记录](m2-e2e/part2-multicandidate-run-history.md)。
+在 `backend/` 执行 `uv run --locked python -m unittest discover -s tests -p test_run_actions.py`。离线 Worker 完成一次运行后，在报告页选择“重跑此版本”。确认后按原判据和执行权限创建新 Run，沿用任务剩余额度。若回执丢失，在同一弹窗内重试，核对只生成一个新 Run。再从原报告“克隆任务”，确认对话页显示来源和附件清单，新目标从 v1 开始，待确认并使用当前默认预算。外发模式下单独确认新任务授权。两个候选的报告、ZIP 和原记录回读见[多候选、重跑与克隆验收记录](m2-e2e/part2-multicandidate-run-history.md)。
 
 ### 契约生成
 
@@ -390,13 +390,17 @@ python3 "$replay_dir/replay.py"
 
 ### 任务账单联调
 
-数据库从 v8 起保留已有预留与结算并允许尚无 Run 的记录。启动 API、Worker 后在任务顶栏打开“任务预算”，核对目标上限、实际消耗、预留与筛选前后的总额。MSW 提供空账单。使用 test_budget_ledger.py 验证并发、冲突、重启、耗尽与未知费用。
+任务顶栏的“任务预算”始终显示整个任务的上限、已用、预留与剩余。勾选“仅看所选运行”只筛选明细。报告默认按本次 Run 的逐笔记录分项汇总，勾选“查看整个任务”可包含运行前的检索与历次消耗。展开“逐笔明细与计算依据”核对预估、实测、未结算预留和人工核销。工作流耗时已包含内部调用，下载或调度未记录时不按零计算。MSW 的 `/tasks/demo-8/report` 提供示例。账单存储验证见 `backend/tests/test_budget_ledger.py`。
 
 模型服务提供总 Token 时按实结算，否则按 UTF-8 字节估算。若有明确的费用上限，API 与 Worker 需设置相同的 `REPROAGENT_MODEL_USD_MICROS_PER_1K_TOKENS` 非负整数费率，只有确认免费时才填 0。无报价时拒绝有限金额下的模型预留。估算不能保证单次返回量，超额仍完整记录。检索与本机计算仅统计轮次、耗时及迭代，不引入第三方价格。未结算记录保留预留，人工核实后再结算。
 
 ### 运行历史联调
 
-在报告页选择一次历史运行并刷新，核对 URL、冻结版本、验证结果和复现包均属于同一 Run。选择“跟随最新运行”切回实时状态。新运行仍在执行时应能读取既有报告。离线 MSW 默认只生成一次运行，多次运行、同毫秒顺序、跨任务拒绝和文件丢失由 test_run_history.py、test_attempt_artifacts.py 和 ReportWorkspace.test.tsx 的固定样例覆盖。
+在 `apps/web/` 运行 `npm test -- RunHistory ReportWorkspace RunActions`。浏览器打开报告，选择“运行记录”与“并排对比”后刷新。URL 的 `run` 和 `compare` 分别固定同一任务的两次运行。左右可独立切换尝试，主裁决保持不变。按阶段和断言编号核对预期、实际值、通过状态及单侧缺失。判据通过任务、资料包编号、版本、摘要和所属 Run 匹配。选择“跟随最新运行”退出历史视图。
+
+使用临时库清理报告、补丁、复现包或冻结附件后重新打开报告。核对归档摘要、文件大小和 SHA-256，确认失效文件没有预览和下载入口。再克隆任务，核对缺失附件的重传提示及源任务状态。跨任务读取必须返回 404。
+
+2026-12-15 使用生产构建、Chromium、真实 API 和 `CandidateHistoryDrill` 离线 Worker 联调。重跑请求重放后只新增一次运行，旧账单与报告未变。[两次运行并排对比](m2-e2e/part1-run-comparison.png)时，右侧选择未解决的候选，独立验证的实际值从 1 变为 2，两侧主裁决保持不变。两侧下载的补丁、报告和 ZIP 共六份，SHA-256 均匹配。[清理四份文件后](m2-e2e/part1-run-archive.png)仍能回读归档。清理前克隆的草稿有独立附件，清理后克隆提示补传 `reproduce.py`。两次克隆均无法读取原任务的运行、账单和报告工件。此样例不调用外部模型与 Docker。
 
 ### NumPy 与 OpenCV 双候选报告页联测
 

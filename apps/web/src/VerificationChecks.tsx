@@ -3,7 +3,7 @@ import { Panel } from "./components";
 import { FileList, ReportFile } from "./ReportFile";
 
 type Assertion = Schema["AssertionResult"];
-const stageLabels = {
+export const stageLabels = {
   PASSED: "通过",
   FAILED: "失败",
   INCONCLUSIVE: "证据不足",
@@ -16,7 +16,7 @@ const stageColors = {
   NOT_RUN: "text-ink-muted",
 };
 
-function AssertionCell({ item, baseline }: { item?: Assertion; baseline?: boolean }) {
+export function AssertionCell({ item, baseline }: { item?: Assertion; baseline?: boolean }) {
   if (!item) return <td className="p-3 text-ink-muted">无此项</td>;
   return (
     <td className="space-y-1 p-3 align-top">

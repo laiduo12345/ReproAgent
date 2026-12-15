@@ -38,12 +38,16 @@ it("honors cancelled consent and opens an independent draft after explicit conse
   const ask = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
   await expect(api.clone(task.id, body, ask)).rejects.toThrow(/已取消/);
   const receipt = await api.clone(task.id, body, ask);
+  expect(await api.clone(task.id, body, ask)).toEqual(receipt);
   expect(ask).toHaveBeenCalledTimes(2);
   const copy = await api.task(receipt.task_id);
   expect(copy.origin?.source_run_id).toBe(run.run_id);
   expect(copy.waiting_reason).toBe("confirm_goal");
   expect(copy.package_version).toBeFalsy();
   expect(await api.runs(copy.id)).toEqual([]);
+  expect((await api.budget(copy.id)).charges).toEqual([]);
+  await expect(api.run(copy.id, run.run_id)).rejects.toMatchObject({ status: 404 });
+  await expect(api.budget(copy.id, run.run_id)).rejects.toMatchObject({ status: 404 });
   expect(await api.task(task.id)).toEqual(task);
 });
 
@@ -58,9 +62,13 @@ it("leaves the selected report available while the next run starts", async () =>
     registerSandbox(saved.detail, "STOPPED");
   });
   const original = await api.report(task.id, run.run_id);
-  const receipt = await api.rerun(task.id, run.run_id, {
+  const command = {
     command_id: "new", expected_revision: task.revision, package_version: run.package_version!,
-  });
+  };
+  const receipt = await api.rerun(task.id, run.run_id, command);
+  expect(await api.rerun(task.id, run.run_id, command)).toEqual(receipt);
+  await expect(api.rerun(task.id, run.run_id, { ...command, expected_revision: receipt.revision }))
+    .rejects.toMatchObject({ status: 409, detail: { code: "idempotency_conflict" } });
   const [latest, previous] = await api.runs(task.id);
   expect(latest.source_run_id).toBe(run.run_id);
   expect(receipt.run_id).toBe(latest.run_id);
