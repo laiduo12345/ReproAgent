@@ -165,7 +165,7 @@ class BudgetApprovalDrill(TestCase):
             }))
         return url
 
-    def run_research_to_limit(self, path, dimension):
+    def run_research(self, path, dimension, *, resumed):
         worker = stub_worker(path)
         flow = worker.workflow
         draft = flow.research.research
@@ -185,7 +185,8 @@ class BudgetApprovalDrill(TestCase):
             async def consume(job):
                 model = MeteredModel(TaskModel(backend, policy, job.task_id), job)
                 await model.run("ok")
-                await model.run("second fixture turn exceeds the remaining allowance")
+                # Reserve 6 units against 4 remaining initially, 8 after restarting with a cap of 20.
+                await model.run("second fixture query")
 
         @asynccontextmanager
         async def metered_flow(job):
@@ -199,9 +200,9 @@ class BudgetApprovalDrill(TestCase):
         worker.workflow = metered_flow
         with patch.dict(os.environ, {"REPROAGENT_MODEL_USD_MICROS_PER_1K_TOKENS": "1000"}):
             self.assertTrue(asyncio.run(worker.run_once()))
-        contact.assert_awaited_once()
+        self.assertEqual(contact.await_count, 2 if resumed else 1)
 
-    def run_execution_to_limit(self, path, dimension):
+    def run_execution(self, path, dimension, *, resumed):
         worker = stub_worker(path)
         if dimension == "iterations":
             attempt = worker.workflow.execution.run_attempt
@@ -212,20 +213,29 @@ class BudgetApprovalDrill(TestCase):
 
             worker.workflow.execution.run_attempt = second_round
         else:
-            async def wait_for_workflow_deadline(_context, _package):
-                await asyncio.sleep(2)
-                self.fail("The execution should have stopped at the budget deadline.")
+            execute = worker.workflow.execute
+            cancelled = False
 
-            worker.workflow.execute = wait_for_workflow_deadline
+            async def slow_execution(context, package):
+                nonlocal cancelled
+                try:
+                    await asyncio.sleep(2)
+                except asyncio.CancelledError:
+                    cancelled = True
+                    raise
+                return await execute(context, package)
+
+            worker.workflow.execute = slow_execution
         self.assertTrue(asyncio.run(worker.run_once()))
+        if dimension == "execution_ms":
+            # Worker handles exceptions from execute, so assert cancellation outside the workflow.
+            self.assertEqual(cancelled, not resumed, "Expected only the initial execution to be cancelled.")
 
     def exercise(self, path, dimension, limit, action):
+        run_stage = self.run_execution if dimension in ("iterations", "execution_ms") else self.run_research
         with TestClient(create_app(path)) as api:
             url = self.confirm_task(api, path, dimension, limit)
-            if dimension in ("iterations", "execution_ms"):
-                self.run_execution_to_limit(path, dimension)
-            else:
-                self.run_research_to_limit(path, dimension)
+            run_stage(path, dimension, resumed=False)
             paused = self.read_json(api.get(url))
             self.assertEqual((paused["status"], paused["waiting_reason"]), ("WAITING_USER", "budget_exhausted"))
             approval, = self.read_json(api.get(url + "/approvals"))
@@ -233,7 +243,10 @@ class BudgetApprovalDrill(TestCase):
             self.assertIn(dimension, approval["reason"])
             bill = self.read_json(api.get(url + "/budget"))
             self.assertEqual(bill["limits"]["max_" + dimension], limit)
-            self.assertGreater(bill["used"][dimension], 0)
+            if dimension == "execution_ms":
+                self.assertGreater(bill["used"][dimension], 0)
+            else:
+                self.assertEqual(bill["used"][dimension], 6 if dimension in ("tokens", "cost_usd_micros") else 1)
             self.assertEqual({item["status"] for item in bill["charges"]}, {"settled"})
             events = self.read_json(api.get(url + "/events"))["items"]
             self.assertEqual(len([event for event in events
@@ -257,7 +270,8 @@ class BudgetApprovalDrill(TestCase):
             self.assertEqual(self.read_json(restarted.post(endpoint, json=decision)), receipt)
             self.assertEqual(self.read_json(restarted.get(url + "/events"))["items"], decided_events)
 
-            self.assertEqual(asyncio.run(stub_worker(path).run_once()), action == "extend")
+            if action == "extend":
+                run_stage(path, dimension, resumed=True)
             self.assertFalse(asyncio.run(stub_worker(path).run_once()))
             final = self.read_json(restarted.get(url))
             self.assertEqual(final["goal_version"], paused["goal_version"])
@@ -281,5 +295,13 @@ class BudgetApprovalDrill(TestCase):
                 self.assertEqual(closed_bill, bill)
             else:
                 self.assertEqual(closed_bill["limits"], decision["limits"])
+                self.assertEqual({item["status"] for item in closed_bill["charges"]}, {"settled"})
+                self.assertNotIn(dimension, closed_bill["exhausted"])
+                if dimension == "execution_ms":
+                    self.assertGreater(closed_bill["used"][dimension], bill["used"][dimension])
+                else:
+                    # One call before the stop and two on the restarted stage.
+                    self.assertEqual(closed_bill["used"][dimension], 3 * bill["used"][dimension])
             print(f"{dimension} limit={limit} settled={bill['used'][dimension]} "
-                  f"decision={action} final={final['waiting_reason'] or final['status']}", flush=True)
+                  f"decision={action} total={closed_bill['used'][dimension]} "
+                  f"final={final['waiting_reason'] or final['status']}", flush=True)
