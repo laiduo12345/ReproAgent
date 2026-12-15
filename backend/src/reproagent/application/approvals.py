@@ -16,6 +16,7 @@ from reproagent.domain.models import (
 from reproagent.domain.ports import ApprovalDecision, ApprovalRequest, ApprovalUnavailable, RunContext
 from reproagent.domain.state_machine import NotFound
 from reproagent.infrastructure.agent.outbound import OutboundDenied
+from reproagent.infrastructure.storage.budget_ledger import Amounts, _snapshot
 from reproagent.infrastructure.storage.database import connect
 from reproagent.infrastructure.storage.events import EventRepository
 from reproagent.infrastructure.storage.task_repository import TaskRepository, _write_draft
@@ -142,7 +143,7 @@ def _require_scope(db, task_id, expected):
         raise OutboundDenied("外发配置已变化，无法恢复或批准请求。")
 
 
-def _check_extension(previous, proposed, dimension):
+def _check_extension(previous, proposed, dimension, used: Amounts):
     if not previous or previous.sandbox_ttl_ms != proposed.sandbox_ttl_ms:
         raise CommandConflict("invalid_transition", "追加预算不能改变沙箱保留时间。")
     increased = set()
@@ -155,6 +156,10 @@ def _check_extension(previous, proposed, dimension):
         increased.add(key)
     if not proposed.research_round_limit or not increased or (dimension and "max_" + dimension not in increased):
         raise CommandConflict("invalid_transition", "请提高耗尽维度的上限并确保各项额度可用。")
+    for key, consumed in used.model_dump().items():
+        limit = getattr(proposed, "max_" + key)
+        if consumed is not None and limit is not None and (limit < consumed or (key == dimension and limit == consumed)):
+            raise CommandConflict("invalid_transition", "新上限须覆盖已结算用量，并给触发熔断的维度留出余额。")
 
 
 def _restart(path, db, task, item, command, now):
@@ -167,7 +172,8 @@ def _restart(path, db, task, item, command, now):
         raise CommandConflict("invalid_transition", "请先核实活动负载和未结算预留。")
     stop = setting(db, "budget_stop:" + task_id) or {}
     if command.action == "extend":
-        _check_extension(item.current_budget, command.limits, stop.get("dimension"))
+        budget = _snapshot(db, task_id, None)
+        _check_extension(item.current_budget, command.limits, stop.get("dimension"), budget.used)
         put(db, "budget_extension:" + task_id, {"limits": command.limits.model_dump()}, now)
         db.execute("DELETE FROM settings WHERE key=?", ("budget_stop:" + task_id,))
         item.approved_limits = command.limits

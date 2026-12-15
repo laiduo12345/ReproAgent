@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 import os
 
 from fastapi.testclient import TestClient
@@ -18,7 +18,7 @@ from reproagent.infrastructure.agent.metering import MeteredModel
 from reproagent.infrastructure.agent.outbound import TaskModel
 from reproagent.infrastructure.storage.budget_ledger import SQLiteBudgetLedger, job_operation
 from reproagent.infrastructure.storage.database import connect
-from reproagent.infrastructure.storage.jobs import JobRepository
+from reproagent.infrastructure.storage.jobs import JobRepository, LeaseLost
 from reproagent.worker.__main__ import stub_worker
 
 
@@ -92,18 +92,29 @@ class LedgerTests(TestCase):
                 self.assertEqual((detail["status"], detail["waiting_reason"]), ("WAITING_USER", "budget_exhausted"))
                 self.assertIn(field, self.ledger.read(task).exhausted)
 
-    def reserve_worker_turn(self):
+    def claim_research_job(self, *, max_tokens=None):
         task = self.client.post("/api/tasks", json={"prompt": "目标：修复类型\n实际：浮点\n预期：整数"}).json()
         self.task = task["id"]
         task_url = f"/api/tasks/{self.task}"
         self.url = task_url + "/budget"
         goal = self.client.get(task_url + "/goal").json()
+        if max_tokens is not None:
+            updated = self.client.patch(task_url + "/goal", json={
+                "expected_revision": task["revision"], "budget": {**goal["budget"], "max_tokens": max_tokens},
+            })
+            self.assertEqual(updated.status_code, 200, updated.text)
+            goal = updated.json()
+            task = self.client.get(task_url).json()
         confirmed = self.client.post(task_url + "/goal/confirm", json={
             "expected_revision": task["revision"],
             "reviewed": {"object_id": goal["goal_id"], "version": goal["version"], "content_hash": goal["content_hash"]},
         })
         self.assertEqual(confirmed.status_code, 200, confirmed.text)
-        job = JobRepository(self.path).claim("interrupted-worker", lease_ms=60_000)
+        job = JobRepository(self.path).claim("research-worker", lease_ms=60_000)
+        return job, task_url
+
+    def reserve_worker_turn(self):
+        job, task_url = self.claim_research_job()
         ticket = asyncio.run(self.ledger.reserve(
             task_id=self.task, run_id=None, job=job, operation_id=job_operation(job, "model:1"),
             estimate=BudgetUsage(tokens=90), category="model", cost_known=False,
@@ -179,6 +190,56 @@ class LedgerTests(TestCase):
         bill = self.client.get(self.url).json()
         self.assertEqual(len(bill["charges"]), 1)
         self.assertEqual(bill["used"]["tokens"], 90)
+
+    def test_extension_requires_available_tokens_after_provider_overrun(self):
+        job, task_url = self.claim_research_job(max_tokens=100)
+        policy = Mock(database=self.path)
+        backend = AsyncMock()
+        backend.run.return_value = AgentTurn("answer", total_tokens=120)
+        model = MeteredModel(TaskModel(backend, policy, self.task), job)
+        with patch.dict(os.environ, {"REPROAGENT_MODEL_USD_MICROS_PER_1K_TOKENS": ""}):
+            asyncio.run(model.run("short prompt"))
+            with self.assertRaises(LeaseLost):
+                asyncio.run(model.run("second attempt"))
+        backend.run.assert_awaited_once_with("short prompt")
+        policy.reserve.assert_called_once_with(self.task)
+
+        exhausted = self.client.get(task_url).json()
+        self.assertEqual((exhausted["status"], exhausted["waiting_reason"]), ("WAITING_USER", "budget_exhausted"))
+        bill = self.client.get(self.url).json()
+        self.assertEqual(bill["used"]["tokens"], 120)
+        self.assertEqual(bill["remaining"]["tokens"], 0)
+        charge, = bill["charges"]
+        self.assertEqual((charge["status"], charge["measurement"]), ("settled", "actual"))
+
+        approval, = self.client.get(task_url + "/approvals").json()
+        self.assertIn("tokens", approval["reason"])
+        decision_url = f"{task_url}/approvals/{approval['request_id']}/decision"
+        for new_limit in (110, 120):
+            with self.subTest(new_limit=new_limit):
+                response = self.client.post(decision_url, json={
+                    "command_id": f"extend-{new_limit}", "expected_revision": approval["revision"],
+                    "action": "extend", "reason": "继续研究",
+                    "limits": {**approval["current_budget"], "max_tokens": new_limit},
+                })
+                self.assertEqual(response.status_code, 409, response.text)
+                self.assertEqual(response.json()["detail"]["code"], "invalid_transition")
+                self.assertEqual(self.client.get(task_url).json(), exhausted)
+                self.assertEqual(self.client.get(self.url).json(), bill)
+                self.assertIsNone(JobRepository(self.path).claim("must-not-restart", lease_ms=60_000))
+
+        extended = self.client.post(decision_url, json={
+            "command_id": "extend-140", "expected_revision": approval["revision"],
+            "action": "extend", "reason": "批准余量",
+            "limits": {**approval["current_budget"], "max_tokens": 140},
+        })
+        self.assertEqual(extended.status_code, 200, extended.text)
+        bill_after_extension = self.client.get(self.url).json()
+        self.assertEqual(bill_after_extension["charges"], bill["charges"])
+        self.assertEqual(bill_after_extension["remaining"]["tokens"], 20)
+        next_job = JobRepository(self.path).claim("resume-research", lease_ms=60_000)
+        self.assertIsNotNone(next_job)
+        self.assertNotEqual(next_job.job_id, job.job_id)
 
     def test_real_turn_reports_exact_tokens_and_unknown_price_without_prompt(self):
         policy = AsyncMock()

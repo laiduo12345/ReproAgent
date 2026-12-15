@@ -114,7 +114,7 @@ URL 导入接受公开的 GitHub Issue（含 `#issuecomment-...`）和 Stack Ove
 
 向 `POST /api/tasks/{id}/approvals/{request_id}/decision` 提交 `{"command_id":"decision-01","expected_revision":4,"action":"deny","reason":"不再追加预算"}`，成功返回 200，示例片段为 `{"status":"resolved","decision":"deny","allowed_actions":[]}`。同一意图重试使用相同标识和内容。不同内容复用标识返回 409 idempotency_conflict，旧版本、已处理、过期、动作越界分别为 stale_revision、approval_resolved、approval_expired、invalid_transition。跨任务返回 404。涉及继续执行的决议必须匹配外发范围，范围变化返回 403。
 
-- budget_exhausted 允许 extend 或 deny。extend 另传完整的 limits 新总上限，不能缩减、改变费用限制方式或沙箱 TTL。新授权只应用于此任务，保留用量，重新开始已确认阶段。执行重试保留旧 Run 并另建 Run。仍有活动负载或未结算预留时拒绝启动。拒绝追加会停止任务，状态记为 FAILED。
+- budget_exhausted 允许 extend 或 deny。extend 另传完整的 limits 新总上限，不能缩减、改变费用限制方式或沙箱 TTL。新上限必须覆盖已结算用量，并给触发熔断的维度留出余额。追加不足返回 `409 invalid_transition`，审批仍待处理，任务不会重新入队。批准后保留用量，重新开始已确认阶段。执行重试保留旧 Run 并另建 Run。仍有活动负载或未结算预留时拒绝启动。拒绝追加会停止任务，状态记为 FAILED。
 - recovery_uncertain 允许 retry 或 abandon。重试沿用已确认版本，会产生新的消耗。放弃终止任务。
 - Codex 桥接请求仅允许在当前授权内 allow 或 deny。涉及变更执行范围或预算时转为 `plan_change`，只允许 `request_revision` 或 `deny`。换版在同一事务中保存新草稿，先发布带新版引用的 `goal.updated` 或 `plan.updated`，再发布 `task.status_changed`。决议本身不授权变更。
 - 执行中要求换版后，任务进入 `WAITING_USER(confirm_package)`。`package_version` 保留上次冻结包，`GET /plan` 返回待审阅的更高版本。客户端清空旧勾选，核对目标和新版引用。早期换版缺少新版事件时，按 `GET /research/versions` 中相同任务修订、`confirmable=true` 的草稿核对完整引用。旧稿确认返回 409，显式确认新稿后才创建新运行，旧包及运行归属不变。
