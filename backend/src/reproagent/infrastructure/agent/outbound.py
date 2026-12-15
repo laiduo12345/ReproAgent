@@ -31,7 +31,7 @@ def check_task_scope(database: Path, task_id: str, expected: str | None) -> None
         row = db.execute("SELECT json_extract(value_json, '$.scope') FROM settings WHERE key = ?",
                          ("outbound:" + task_id,)).fetchone()
     if (row[0] if row else None) != expected:
-        raise OutboundDenied("任务的外发授权与当前运行配置不一致，请使用原配置打开任务。")
+        raise OutboundDenied("外发范围已变更。请查看原授权记录，新建任务时重新确认。")
 
 
 class OutboundDenied(RunnerError):
@@ -55,31 +55,19 @@ class OutboundPolicy:
                 raise ValueError
         except ValueError:
             raise RuntimeConfigurationError("Set a positive per-task REPROAGENT_REQUEST_LIMIT.") from None
-        kind = getenv("REPROAGENT_MODEL_BACKEND", "").strip()
-        base = getenv("REPROAGENT_MODEL_BASE_URL", "").strip().rstrip("/")
-        model = getenv("REPROAGENT_MODEL", "").strip()
-        executable = getenv("REPROAGENT_CODEX_EXECUTABLE")
-        legacy_scope = (kind, "", model, executable or None) if kind == "codex" else (kind, base, model, None)
         roles = roles or runtime_roles(database)
         research, execution = (role.config for role in roles)
-        if research.public_scope == execution.public_scope == legacy_scope:
-            destination = research.destination
-            model_scope = [kind, base, model, executable]
-            data_notice = f"本任务将向 {destination} 发送对话、附件片段、公开资料和可写文件片段，用于澄清、研究与修复。"
-        else:
-            model_scope = [{"research": research.public_scope, "execution": execution.public_scope}]
-            data_notice = (
-                f"本任务将向 {research.destination} 发送澄清与研究所需的对话、附件片段和公开资料，"
-                f"向 {execution.destination} 发送执行修复所需的候选方案、可写文件片段和检查输出。"
-            )
         notice = (
-            data_notice
-            + "公开讨论链接和目标检索词可能发送给 GitHub 和 Stack Overflow，"
-            "并可能读取 Python、pandas、NumPy 和 OpenCV 的官方文档。"
-            f"本任务最多使用 {limit} 次模型调用或资料请求，失败和重试也计数。"
+            f"Research · {research.destination}\n"
+            "用于澄清、研究和补研。发送对话、附件片段、目标与环境、公开资料、方案、反馈、阻塞描述和工件摘录。\n\n"
+            f"Execution · {execution.destination}\n"
+            "用于执行与修复。发送候选方案、目标与环境、复现步骤、验收条件、可写文件路径与片段、检查输出和工件引用。\n\n"
+            "公开资料 · 导入链接时向 GitHub 或 Stack Exchange 提交资源标识。检索时向两者发送目标检索词，"
+            "并可能读取 Python、pandas、NumPy 和 OpenCV 官方文档。\n\n"
+            f"模型请求使用各自的鉴权信息。本任务最多使用 {limit} 次模型调用或资料请求，失败和重试也计数。"
             "该额度仅统计请求次数。是否允许本任务按以上范围发送数据？"
         )
-        scope = canonical_json_sha256([notice, *model_scope])
+        scope = canonical_json_sha256([notice, research.public_scope, execution.public_scope])
         return cls(database, scope, notice, limit, (roles[0].revision, roles[1].revision))
 
     def grant(self, db: Connection, task_id: str) -> None:

@@ -14,7 +14,7 @@ from unittest.mock import patch
 from urllib.error import HTTPError
 
 from reproagent.infrastructure.agent.adapters import AgentBackendError, ModelAgentBackend
-from reproagent.infrastructure.agent.codex import CodexAppServerClient, _windows_codex_executable
+from reproagent.infrastructure.agent.codex import CodexAppServerClient, LoginRequired, _windows_codex_executable
 from reproagent.infrastructure.agent.connection_check import check_connection
 from reproagent.infrastructure.agent.openai_compatible import OpenAICompatibleModel
 from reproagent.infrastructure.agent.runtime import ModelConfiguration
@@ -38,6 +38,9 @@ def fake_codex_server():
     respond(request)
     assert receive() == {"method": "initialized"}
     request = receive()
+    if request["method"] == "account/read":
+        respond(request, requiresOpenaiAuth=True, account={"type": "chatgpt"})
+        request = receive()
     assert request["method"] == "thread/start"
     assert request["params"]["ephemeral"]
     assert request["params"]["sandbox"] == "read-only"
@@ -56,6 +59,13 @@ def fake_codex_server():
     ids = {"threadId": "thread-1", "turnId": "turn-1"}
     notify("item/started", **ids, item={"type": "agentMessage"})
     respond(request, turn={"id": "turn-1"})
+
+    if prompt == "expired":
+        notify("turn/completed", threadId="thread-1", turn={
+            "id": "turn-1", "status": "failed",
+            "error": {"codexErrorInfo": "unauthorized", "message": "private refresh failure"},
+        })
+        return
 
     send(id=9, method="item/commandExecution/requestApproval", params=ids)
     expected_decision = "accept" if prompt == "approve" else "decline"
@@ -135,6 +145,12 @@ class CodexAdapterTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(AgentBackendError) as rejected:
             await client.run("failed usage")
         self.assertEqual(rejected.exception.total_tokens, 19)
+
+    async def test_signed_in_account_can_still_fail_auth_during_turn(self):
+        client = CodexAppServerClient(executable=sys.executable, model="test-model", check_login=True)
+        with self.assertRaises(LoginRequired) as failure:
+            await client.run("expired")
+        self.assertNotIn("private refresh failure", str(failure.exception))
 
     async def test_items_and_approval(self):
         events = []

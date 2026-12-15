@@ -46,7 +46,7 @@ async def check_connection(
     if consent is None:
         return ConnectionCheck(
             "outbound_consent_required",
-            f"{role} 将向 {config.destination} 发送模型名、固定消息“ping”及已配置的鉴权信息，用于测试连通性。",
+            f"{role} 将向 {config.destination} 发送固定消息“ping”及已配置的鉴权信息，用于测试连通性。",
             scope,
         )
     if consent != scope:

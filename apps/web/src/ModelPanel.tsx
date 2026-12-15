@@ -148,9 +148,13 @@ function ModelForm({ role, saved, written, onSave }: {
               <span className="inline-flex items-center gap-1.5"><KeyRound className="size-3.5 text-ink-muted" />API Key</span>
               <input ref={key} type="password" autoComplete="off" disabled={clear}
                 onChange={(event) => { setTestedKey(false); setHasInput(Boolean(event.target.value)); }}
-                placeholder={testedKey ? "临时密钥已清除，保存前请重新输入" : reusable ? saved.masked_key + "  留空保留，输入以更换" : "仅填演示值，请勿输入真实密钥"}
+                placeholder={testedKey ? "临时密钥已清除，保存前请重新输入" : reusable ? saved.masked_key + "  留空保留，输入以更换" :
+                  isMock ? "仅填演示值，请勿输入真实密钥" : "输入新密钥，或选择不使用凭据"}
                 className="settings-input" />
             </label>
+            {!isMock && <p className="text-ink-secondary">
+              本机服务在保存时将密钥写入系统凭据库。测试连接会向所选端点发送凭据，测试后需重新输入临时密钥。
+            </p>}
             <label className="flex items-center gap-2 text-ink-secondary">
               <input type="checkbox" checked={clear} onChange={(event) => {
                 discardKey();

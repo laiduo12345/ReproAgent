@@ -31,6 +31,8 @@ it("simulates rotation without forwarding the key, and preserves the other role'
   change(research.getByLabelText("服务端点"), next);
   await user.click(research.getByText("保存配置"));
   expect(research.getByRole("alert").textContent).toContain("新密钥");
+  expect(research.getByPlaceholderText(/仅填演示值/)).toBeTruthy();
+  expect(research.queryByText(/本机服务在保存时/)).toBeNull();
   const key = "private-fixture-never-sent";
   const capture = vi.spyOn(globalThis, "fetch");
   change(research.getByLabelText("API Key"), key);
