@@ -9,6 +9,12 @@ _NOTICES = {
     "research_empty": ("empty", "本轮未取得可用公开资料。"),
     "research_failed": ("lookup_failed", "公开资料检索失败。"),
 }
+_COUNTED_NOTICES = {
+    "research_round": ("round", re.compile(r"补充检索第 [1-9][0-9]* 轮")),
+    "research_feedback_summary": (
+        "feedback_summary", re.compile(r"补研方案：新增 [0-9]+，保留 [0-9]+，排除 [0-9]+"),
+    ),
+}
 
 
 def research_progress(kind: str, message: str, job_id: str | None) -> dict | None:
@@ -22,8 +28,11 @@ def research_progress(kind: str, message: str, job_id: str | None) -> dict | Non
             **payload, "kind": "tool", "summary": "研究工具调用已记录。",
             "tool": match[1] if match else None, "outcome": match[2] if match else None,
         }
-    notice = _NOTICES.get(kind)
-    if notice is None:
-        return None
-    category, summary = notice
-    return {**payload, "kind": category, "summary": summary}
+    if notice := _NOTICES.get(kind):
+        category, summary = notice
+        return {**payload, "kind": category, "summary": summary}
+    if counted := _COUNTED_NOTICES.get(kind):
+        category, pattern = counted
+        if pattern.fullmatch(message):
+            return {**payload, "kind": category, "summary": message}
+    return None

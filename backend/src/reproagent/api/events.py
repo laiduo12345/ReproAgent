@@ -103,7 +103,7 @@ class LogEvent(_RunEnvelope):
 class ResearchProgressPayload(BaseModel):
     job_id: NonEmptyStr | None
     stage: Literal["research"]
-    kind: Literal["tool", "source", "degraded", "empty", "lookup_failed"]
+    kind: Literal["tool", "source", "degraded", "empty", "lookup_failed", "round", "feedback_summary"]
     summary: NonEmptyStr
     tool: Literal["search_public", "fetch_public", "read_artifact_slice", "unknown"] | None = None
     outcome: Literal["completed", "denied", "failed"] | None = None

@@ -1,13 +1,28 @@
+import asyncio
+from contextlib import asynccontextmanager
 import json
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from dataclasses import replace
 import unittest
-from unittest.mock import AsyncMock, call
+from unittest.mock import AsyncMock, call, patch
 
+from fastapi.testclient import TestClient
+
+from reproagent.api.main import create_app
 from reproagent.application.agents.research import ResearchAgent
 from reproagent.domain.enums import ResearchMode
+from reproagent.domain.models import GoalCardVersion, SourceEvidence
 from reproagent.domain.ports import ArtifactStore, RunContext, RunnerError
+from reproagent.domain.research_events import research_progress
 from reproagent.infrastructure.agent.adapters import AgentBackendAdapter, AgentBackendError, AgentTurn
+from reproagent.infrastructure.agent.metering import MeteredModel, MeteredSearch
+from reproagent.infrastructure.agent.outbound import OutboundPolicy, TaskModel, TaskSearch
 from reproagent.infrastructure.mcp.research import PublicResearch
+from reproagent.infrastructure.storage import LocalArtifactStore
+from reproagent.infrastructure.storage.jobs import JobRepository
+from reproagent.worker.__main__ import stub_worker
 
 from test_domain_contracts import BUDGET, make_goal
 from test_task_orchestration import make_plan
@@ -252,3 +267,131 @@ class FeedbackResearchTests(unittest.IsolatedAsyncioTestCase):
             await self.research(keep_ids=("missing",))
         self.source.search.assert_not_awaited()
         self.model.run.assert_not_awaited()
+
+
+class SameGoalFeedbackDrill(unittest.TestCase):
+    def setUp(self):
+        self.path = Path(self.enterContext(TemporaryDirectory())) / "tasks.db"
+        self.app = create_app(self.path)
+        self.client = self.enterContext(TestClient(self.app))
+        self.policy = OutboundPolicy(self.path, "feedback-fixture", "固定资料补研验收", 12)
+        services = self.app.state.services()
+        self.app.state.services = lambda: replace(services, outbound=self.policy)
+
+    def json_response(self, response, status=200):
+        self.assertEqual(response.status_code, status, response.text)
+        return response.json()
+
+    def test_saved_feedback_rounds_and_changes_replay_under_same_goal(self):
+        created = self.json_response(self.client.post("/api/tasks", json={
+            "prompt": "目标：修复 pandas CSV 整数类型\n实际：整数被读成浮点\n预期：保留整数和空值",
+        }, headers={"X-ReproAgent-Consent": self.policy.scope}), 201)
+        task_id = created["id"]
+        url = "/api/tasks/" + task_id
+
+        def get(suffix=""):
+            return self.json_response(self.client.get(url + suffix))
+
+        goal = GoalCardVersion.model_validate(get("/goal")).reference().model_dump()
+        self.json_response(self.client.post(url + "/goal/confirm", json={
+            "expected_revision": created["revision"], "reviewed": goal,
+        }))
+
+        worker = stub_worker(self.path)
+        worker.jobs = JobRepository(self.path, outbound_scope=self.policy.scope)
+        fixture = worker.workflow
+        initial = fixture.research.research
+
+        async def first_draft(context, approved_goal):
+            result = await initial(context, approved_goal)
+            first, = result.candidates
+            prior = SourceEvidence(evidence_id="prior-source", source_url="https://example.org/prior-fixture",
+                                   retrieved_at=approved_goal.created_at, excerpt="pandas 1.5 read_csv nullable Int64")
+            return replace(result, evidence=(prior,), candidates=(first, first.model_copy(update={
+                "candidate_id": "legacy-only", "title": "Legacy fixture",
+            })))
+
+        fixture.research.research = first_draft
+        self.assertTrue(asyncio.run(worker.run_once()))
+        old = get("/plan")
+        first = old["candidates"][0]["candidate_id"]
+        before_budget = get("/budget")
+        before_consent = get("/consent")
+        feedback = {"command_id": "same-goal-uc02", "expected_revision": get()["revision"], "goal_version": goal,
+                    "draft_version": old["reference"], "feedback": "保留第一项，再找兼容 pandas 1.5 的方案",
+                    "keep_candidate_ids": [first]}
+        endpoint = url + "/research/feedback"
+        receipt = self.json_response(self.client.post(endpoint, json=feedback))
+        self.assertEqual(receipt["status"], "RESEARCHING")
+        self.assertEqual(self.json_response(self.client.post(endpoint, json=feedback)), receipt)
+        self.assertEqual(self.client.get(url + "/plan").status_code, 404)
+
+        source = AsyncMock(spec=PublicResearch)
+        source.search.side_effect = [[], [FINDING]]
+        model = AsyncMock(spec=AgentBackendAdapter)
+        model.run.side_effect = [
+            AgentTurn(json.dumps({"next_query": REFINED}), total_tokens=11),
+            AgentTurn(json.dumps({"sufficient": True, "candidates": [{
+                "candidate_id": "compat", "title": "pandas 1.5 approach", "steps": ["Use nullable Int64"],
+                "prerequisites": ["pandas 1.5"], "evidence_ids": ["feedback-source-2"],
+            }], "excluded": {"legacy-only": "Needs a different version"}}), total_tokens=17),
+        ]
+
+        @asynccontextmanager
+        async def metered_workflow(job):
+            fixture.research = ResearchAgent(
+                MeteredModel(TaskModel(model, self.policy, task_id), job),
+                MeteredSearch(TaskSearch(source, self.policy, task_id), job), LocalArtifactStore(self.path),
+            )
+            yield fixture
+
+        worker.workflow = metered_workflow
+        with patch.dict(os.environ, {"REPROAGENT_MODEL_USD_MICROS_PER_1K_TOKENS": ""}):
+            self.assertTrue(asyncio.run(worker.run_once()))
+        source.search.assert_has_awaits([call("pandas read_csv dtype nullable Int64", limit=5), call(REFINED, limit=5)])
+        self.assertEqual(source.search.await_count, 2)
+        self.assertEqual(model.run.await_count, 2)
+        self.assertFalse(asyncio.run(worker.run_once()))
+
+        progress = [event["payload"] for event in get("/events")["items"] if event["type"] == "research.progress"
+                    and event["payload"]["job_id"] == receipt["job_id"]]
+        self.assertEqual([item["kind"] for item in progress],
+                         ["round", "tool", "round", "tool", "source", "feedback_summary"])
+        self.assertEqual([item["summary"] for item in progress if item["kind"] == "round"],
+                         ["补充检索第 1 轮", "补充检索第 2 轮"])
+        self.assertEqual(progress[-1]["summary"], "补研方案：新增 1，保留 1，排除 1")
+        self.assertIsNone(research_progress("research_round", "补充检索第 1 轮：样例内部详情", receipt["job_id"]))
+        self.assertIsNone(research_progress("research_feedback_summary", "样例内部说明", receipt["job_id"]))
+
+        after_budget = get("/budget")
+        self.assertEqual(after_budget["used"]["search_rounds"] - before_budget["used"]["search_rounds"], 2)
+        self.assertEqual(after_budget["used"]["tokens"] - before_budget["used"]["tokens"], 28)
+        self.assertEqual(len(after_budget["charges"]) - len(before_budget["charges"]), 4)
+        self.assertEqual(get("/consent")["used"] - before_consent["used"], 6)
+        self.assertEqual(get("/consent")["scope"], before_consent["scope"])
+
+        current = get("/plan")
+        self.assertEqual(current["goal_version"], goal)
+        self.assertGreater(current["reference"]["version"], old["reference"]["version"])
+        self.assertEqual(current["execution_scope"], old["execution_scope"])
+        self.assertEqual(current["verification_oracle"], old["verification_oracle"])
+        self.assertEqual([item["candidate_id"] for item in current["candidates"]], [first, "compat"])
+        self.assertIn(FINDING["url"], [item["source_url"] for item in current["source_evidence"]])
+        history = get("/research/versions")
+        self.assertEqual([row["confirmable"] for row in history["drafts"]], [True, False])
+        self.assertEqual(history["drafts"][1]["draft"], old)
+        self.assertEqual(get("/runs"), [])
+        self.assertEqual(self.json_response(self.client.post(endpoint, json=feedback)), receipt)
+        self.assertEqual(get("/budget"), after_budget)
+
+        confirm = {"expected_revision": get()["revision"], "selected_candidate_ids": ["compat"]}
+        stale = self.client.post(url + "/plan/confirm", json={**confirm, "reviewed": old["reference"]})
+        self.assertEqual(stale.status_code, 409, stale.text)
+        self.assertEqual(get("/runs"), [])
+        final = self.json_response(self.client.post(url + "/plan/confirm", json={
+            **confirm, "reviewed": current["reference"],
+        }))["task"]
+        package, = get("/research/versions")["packages"]
+        self.assertEqual(package["package"]["selected_candidate_ids"], ["compat"])
+        self.assertEqual(package["run_ids"], [final["latest_run_id"]])
+        print("UC-02: two search rounds, 28 fixture Tokens, one added/kept/excluded, old draft rejected.", flush=True)

@@ -1694,7 +1694,7 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "tool" | "source" | "degraded" | "empty" | "lookup_failed";
+            kind: "tool" | "source" | "degraded" | "empty" | "lookup_failed" | "round" | "feedback_summary";
             /** Outcome */
             outcome?: ("completed" | "denied" | "failed") | null;
             /**

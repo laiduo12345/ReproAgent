@@ -205,7 +205,7 @@ URL 导入接受公开的 GitHub Issue（含 `#issuecomment-...`）和 Stack Ove
 | `task.status_changed` | `status`、`waiting_reason`（可选）、`revision` | 同步任务状态和修订号。 |
 | `message.added` | `message_id` | 读取当前对话消息。 |
 | `goal.updated` | `version`（`VersionRef`） | 刷新目标卡片详情。 |
-| `research.progress` | `job_id`、`stage`（`research`）、`kind`、`summary`，工具审计另有 `tool` 和 `outcome` | 研究工具审计、来源、降级、无来源及检索失败。任务级事件，`run_id` 为 null。 |
+| `research.progress` | `job_id`、`stage`（`research`）、`kind`、`summary`，工具审计另有 `tool` 和 `outcome` | 研究工具审计、来源、降级、无来源及检索失败。`round` 显示补研轮次，`feedback_summary` 显示新增、保留及排除数量。任务级事件，`run_id` 为 null。 |
 | `plan.updated` | `version`（`VersionRef`） | 刷新方案草案详情。 |
 | `research.outcome` | `job_id`、`status` | 研究结束但没有发布可执行草稿时，读取研究结果。发布草稿时由 `plan.updated` 通知。 |
 | `execution.stage_changed` | `stage`、`status`（`RunStatus`） | 更新该运行的执行阶段。 |

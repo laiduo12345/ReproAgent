@@ -3222,7 +3222,9 @@
               "source",
               "degraded",
               "empty",
-              "lookup_failed"
+              "lookup_failed",
+              "round",
+              "feedback_summary"
             ],
             "title": "Kind",
             "type": "string"
