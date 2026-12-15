@@ -16,6 +16,7 @@ from reproagent.domain.models import (
 from reproagent.domain.ports import ApprovalDecision, ApprovalRequest, ApprovalUnavailable, RunContext
 from reproagent.domain.state_machine import NotFound
 from reproagent.infrastructure.agent.outbound import OutboundDenied
+from reproagent.infrastructure.storage.budget_ledger import Amounts, _snapshot
 from reproagent.infrastructure.storage.database import connect
 from reproagent.infrastructure.storage.events import EventRepository
 from reproagent.infrastructure.storage.task_repository import TaskRepository, _write_draft
@@ -142,7 +143,7 @@ def _require_scope(db, task_id, expected):
         raise OutboundDenied("外发配置已变化，无法恢复或批准请求。")
 
 
-def _check_extension(previous, proposed, dimension):
+def _check_extension(previous, proposed, dimension, used: Amounts, *, execution: bool):
     if not previous or previous.sandbox_ttl_ms != proposed.sandbox_ttl_ms:
         raise CommandConflict("invalid_transition", "追加预算不能改变沙箱保留时间。")
     increased = set()
@@ -153,8 +154,18 @@ def _check_extension(previous, proposed, dimension):
         if new is None or amount is None or new < amount:
             raise CommandConflict("invalid_transition", "不能调低上限或改变计费限制方式。")
         increased.add(key)
-    if not proposed.research_round_limit or not increased or (dimension and "max_" + dimension not in increased):
+    if not increased or (dimension and "max_" + dimension not in increased):
         raise CommandConflict("invalid_transition", "请提高耗尽维度的上限并确保各项额度可用。")
+    # A single settlement can exhaust multiple limits, but the stop records only the first.
+    required = {"tokens", "cost_usd_micros", "iterations", "execution_ms" if execution else "search_rounds"}
+    for key, consumed in used.model_dump().items():
+        limit = getattr(proposed, "max_" + key)
+        if limit is None:
+            continue
+        if consumed is None:
+            raise CommandConflict("invalid_transition", "历史模型费用未知，无法核对费用上限。请配置费率后新建任务。")
+        if limit < consumed or (limit == consumed and (key in required or key == dimension)):
+            raise CommandConflict("invalid_transition", f"请提高 {key} 上限，覆盖已结算用量并为恢复留出余额。")
 
 
 def _restart(path, db, task, item, command, now):
@@ -166,11 +177,6 @@ def _restart(path, db, task, item, command, now):
     """, (task_id, task_id, task_id)).fetchone():
         raise CommandConflict("invalid_transition", "请先核实活动负载和未结算预留。")
     stop = setting(db, "budget_stop:" + task_id) or {}
-    if command.action == "extend":
-        _check_extension(item.current_budget, command.limits, stop.get("dimension"))
-        put(db, "budget_extension:" + task_id, {"limits": command.limits.model_dump()}, now)
-        db.execute("DELETE FROM settings WHERE key=?", ("budget_stop:" + task_id,))
-        item.approved_limits = command.limits
     latest = db.execute("""
         SELECT kind FROM jobs WHERE task_id=? ORDER BY created_at DESC,rowid DESC LIMIT 1
     """, (task_id,)).fetchone()
@@ -180,6 +186,12 @@ def _restart(path, db, task, item, command, now):
     version = task.package_version if execution else task.goal_version
     if not version:
         raise CommandConflict("invalid_transition", "没有可重试的已确认版本。")
+    if command.action == "extend":
+        budget = _snapshot(db, task_id, None)
+        _check_extension(item.current_budget, command.limits, stop.get("dimension"), budget.used, execution=execution)
+        put(db, "budget_extension:" + task_id, {"limits": command.limits.model_dump()}, now)
+        db.execute("DELETE FROM settings WHERE key=?", ("budget_stop:" + task_id,))
+        item.approved_limits = command.limits
     run_id = None
     if execution:
         run_id = "run-" + uuid4().hex
