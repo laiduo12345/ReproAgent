@@ -239,6 +239,48 @@ class RunActionsTests(TestCase):
         self.assertEqual((grant["used"],grant["scope"]),(0,"new-scope"))
         self.assertEqual(self.get("/consent"),{"state":"offline"})
 
+    def test_clone_replay_returns_original_receipt_after_runtime_scope_changes(self):
+        from unittest.mock import patch
+
+        self.prepare_run()
+        endpoint = self.url + "/clone"
+        services = self.app.state.services()
+        before = OutboundPolicy(self.db, "old-scope", "Original destination", 10)
+        self.app.state.services = lambda: replace(services, outbound=before)
+        old_header = {"X-ReproAgent-Consent": before.scope}
+        created = self.client.post(endpoint, json=self.copy, headers=old_header)
+        self.assertEqual(created.status_code, 201, created.text)
+        receipt = created.json()
+
+        app = create_app(self.db)
+        with TestClient(app) as restarted:
+            services = app.state.services()
+            current = OutboundPolicy(self.db, "changed-scope", "Updated destination", 10)
+            app.state.services = lambda: replace(services, outbound=current)
+            with patch.object(LocalArtifactStore, "stage_inputs", side_effect=AssertionError("Unexpected copy")):
+                replay = restarted.post(endpoint, json=self.copy, headers=old_header)
+            self.assertEqual(replay.status_code, 201, replay.text)
+            self.assertEqual(replay.json(), receipt)
+            old_clone = "/api/tasks/" + receipt["task_id"]
+            grant = restarted.get(old_clone + "/consent").json()
+            self.assertEqual((grant["state"], grant["scope"], grant["used"]), ("mismatch", before.scope, 0))
+
+            changed = {**self.copy, "expected_revision": self.copy["expected_revision"] + 1}
+            conflict = restarted.post(endpoint, json=changed, headers=old_header)
+            self.assertEqual(conflict.status_code, 409, conflict.text)
+            self.assertEqual(conflict.json()["detail"]["code"], "idempotency_conflict")
+            new_intent = {**self.copy, "command_id": "copy-with-current-config"}
+            challenge = restarted.post(endpoint, json=new_intent, headers=old_header)
+            self.assertEqual(challenge.status_code, 403, challenge.text)
+            self.assertEqual(challenge.json()["detail"]["scope"], current.scope)
+            self.assertEqual(len(restarted.get("/api/tasks").json()), 2)
+            fresh = restarted.post(endpoint, json=new_intent, headers={"X-ReproAgent-Consent": current.scope})
+            self.assertEqual(fresh.status_code, 201, fresh.text)
+            self.assertNotEqual(fresh.json()["task_id"], receipt["task_id"])
+            new_clone = "/api/tasks/" + fresh.json()["task_id"]
+            new_grant = restarted.get(new_clone + "/consent").json()
+            self.assertEqual((new_grant["state"], new_grant["scope"], new_grant["used"]), ("active", current.scope, 0))
+
     def test_no_remaining_iterations_rejects_before_enqueue(self):
         self.prepare_run()
         with closing(connect(self.db)) as db:
