@@ -154,7 +154,7 @@ URL 导入接受公开的 GitHub Issue（含 `#issuecomment-...`）和 Stack Ove
 
 `GET /api/tasks/{id}/budget` 返回任务总上限 limits、已用 used、未结算预留 reserved、剩余 remaining、耗尽维度 exhausted 及逐笔 charges。可用 `?run_id=run-01` 只筛选明细，任务总额始终包含澄清、研究和历次运行。任务或所属运行不存在返回 404，例如 `{"detail":{"code":"not_found","message":"The run does not belong to this task."}}`。运行前的 run_id 为 null。
 
-以一笔模型结算为例，响应片段为 `{"category":"model","status":"settled","measurement":"actual","amounts":{"tokens":27,"cost_usd_micros":null,"search_rounds":0,"iterations":0,"execution_ms":0}}`。reserved 为未结算，estimated 表示含估算并由 estimate_basis 解释。无报价时模型费用为 null，不能当免费。金额为微美元，时间均为毫秒，reserved_at 与 settled_at 为 Unix 毫秒。计算记录分列 download_ms、scheduling_ms 和 elapsed_ms，后者是工作流墙钟耗时，不要与其内部模型耗时相加。
+以一笔模型结算为例，响应片段为 `{"category":"model","status":"settled","measurement":"actual","amounts":{"tokens":27,"cost_usd_micros":null,"search_rounds":0,"iterations":0,"execution_ms":0}}`。reserved 为未结算，estimated 表示含估算并由 estimate_basis 解释。已发出请求且无报价的模型费用为 null。外发授权在调用供应商前拒绝请求时，该笔结算保留记录，Token 和费用均为 0。金额为微美元，时间均为毫秒，reserved_at 与 settled_at 为 Unix 毫秒。计算记录分列 download_ms、scheduling_ms 和 elapsed_ms，后者是工作流墙钟耗时，不要与其内部模型耗时相加。
 
 任务目标草稿可调整预算，确认后沿用冻结目标和明确批准的追加，不按每个 Run 重置。授权中的外发次数另行限制。每个候选在克隆沙箱前计入首轮迭代，后续每轮在读取工作区前计入一次迭代。全部候选以及同一任务的重跑共用余额。超限时转入 WAITING_USER/budget_exhausted，停止发出新请求。草稿澄清不足时可先编辑目标预算。
 

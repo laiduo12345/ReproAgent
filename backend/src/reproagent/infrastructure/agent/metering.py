@@ -47,6 +47,7 @@ class MeteredModel:
             raise OutboundDenied("澄清预算不足或缺少费用估价，请核对任务预算和宿主费率。") from error
         started = monotonic_ns()
         tokens, fallback = None, estimate
+        denied = False
         try:
             turn = await self.model.run(prompt)
             tokens = turn.total_tokens
@@ -56,17 +57,18 @@ class MeteredModel:
             tokens = error.total_tokens
             raise
         except OutboundDenied:
+            denied = True
             tokens = 0
             raise
         finally:
             basis = []
             if tokens is None:
                 basis.append("按 UTF-8 每 4 字节约 1 Token 估算，失败时沿用预留")
-            if price is not None:
+            if price is not None and not denied:
                 basis.append(f"宿主费率 {price} 微美元/千 Token")
             await ledger.settle(reservation, usage(fallback if tokens is None else tokens),
                                 elapsed_ms=(monotonic_ns() - started) // 1_000_000,
-                                estimate_basis="；".join(basis) or None)
+                                estimate_basis="；".join(basis) or None, cost_known=True if denied else None)
 
 
 @dataclass(frozen=True)

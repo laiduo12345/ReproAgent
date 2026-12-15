@@ -119,7 +119,7 @@ def _snapshot(db: Connection, task_id: str, run_id: str | None) -> TaskBudget:
     charges = []
     for row in db.execute("""
         SELECT reservation_id,operation_id,run_id,category,estimate_basis,coalesce(usage_json,estimate_json),
-               reserved_at,settled_at,cost_known,elapsed_ms,download_ms,scheduling_ms,r.value_json
+               reserved_at,settled_at,COALESCE(settled_cost_known,cost_known),elapsed_ms,download_ms,scheduling_ms,r.value_json
           FROM budget_ledger b LEFT JOIN settings r ON r.key='budget-reconciliation:' || b.reservation_id
          WHERE task_id=? ORDER BY reserved_at,b.rowid
     """, (task_id,)):
@@ -233,21 +233,24 @@ class SQLiteBudgetLedger:
 
     async def settle(self, reservation_id: str, usage: BudgetUsage, *, estimate_basis: str | None = None,
                      elapsed_ms: int | None = None, download_ms: int | None = None,
-                     scheduling_ms: int | None = None, timed_out: bool = False) -> None:
+                     scheduling_ms: int | None = None, timed_out: bool = False,
+                     cost_known: bool | None = None) -> None:
         with closing(connect(self.path)) as db:
             db.execute("BEGIN IMMEDIATE")
             reconciliation_key = "budget-reconciliation:" + reservation_id
             row = db.execute("""
-                SELECT task_id,usage_json,estimate_basis,r.value_json FROM budget_ledger
+                SELECT task_id,usage_json,estimate_basis,COALESCE(settled_cost_known,cost_known),r.value_json
+                  FROM budget_ledger
                   LEFT JOIN settings r ON r.key=? WHERE reservation_id=?
             """, (reconciliation_key, reservation_id)).fetchone()
             if not row:
                 raise NotFound("Unknown budget reservation.")
-            task_id, previous_usage, previous_basis, raw = row
+            task_id, previous_usage, previous_basis, previous_cost_known, raw = row
             reconciliation = BudgetReconciliation.model_validate_json(raw) if raw else None
             awaiting_worker = reconciliation is not None and reconciliation.worker_settled_at is None
             if previous_usage is not None and not awaiting_worker:
-                if BudgetUsage.model_validate_json(previous_usage) != usage or previous_basis != estimate_basis:
+                if (BudgetUsage.model_validate_json(previous_usage) != usage or previous_basis != estimate_basis
+                        or (cost_known is not None and bool(previous_cost_known) != cost_known)):
                     raise ValueError("Conflicting budget settlement.")
                 return
             now = time_ns() // 1_000_000
@@ -256,8 +259,9 @@ class SQLiteBudgetLedger:
                            (now, now, reconciliation_key))
             db.execute("""
                 UPDATE budget_ledger SET usage_json=?,estimate_basis=?,settled_at=?,elapsed_ms=?,
-                       download_ms=?,scheduling_ms=? WHERE reservation_id=?
-            """, (usage.model_dump_json(), estimate_basis, now, elapsed_ms, download_ms, scheduling_ms, reservation_id))
+                       download_ms=?,scheduling_ms=?,settled_cost_known=? WHERE reservation_id=?
+            """, (usage.model_dump_json(), estimate_basis, now, elapsed_ms, download_ms, scheduling_ms,
+                  cost_known, reservation_id))
             # Keep a provider overrun in full. It cannot be erased by rejecting the bill.
             budget = _snapshot(db, task_id, None)
             if timed_out:
