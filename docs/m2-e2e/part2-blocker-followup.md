@@ -18,4 +18,14 @@ PYTHONPATH=tests uv run --locked python -m unittest -v \
   test_research_review.ResearchReviewTests.test_execution_scope_revision_requires_explicit_review_of_the_published_plan
 ```
 
-本次记录提供 Part 2 离线证据。真实供应商检索及工具审批由 [#55](https://github.com/laiduo12345/ReproAgent/issues/55)、[#56](https://github.com/laiduo12345/ReproAgent/issues/56) 联验，工作台操作由 [#51](https://github.com/laiduo12345/ReproAgent/issues/51) 联验。
+## Part 3 复验
+
+基于 main 的 a5f58cf 重新跑通 #55 的三个路径。
+
+| 路径 | 离线验收 |
+| --- | --- |
+| 检索与证据 | GitHub、Stack Exchange 和 pandas 官方文档的固定材料覆盖单源降级、为同一修复合并三条原始引用、保留适用前提不同的候选。合并后可同时追溯原始引用和 Agent 推导。无证据时保留解释和追问。 |
+| 双模式 | 自动研究保留多个独立候选。指定模式保留冻结目标中的核心方法，受阻时追问，变更范围进入新版确认。工作台读取目标的研究模式。 |
+| 执行阻塞 | API、SQLite、Worker 与 ResearchAgent 通过冻结的 Run、尝试和证据交接联测。额度不足时外部调用为零，批准增加一轮后使用同一阻塞记录完成补研，原报告、判据和范围保持可读。确认新版后才创建新 Run。 |
+
+在 backend/ 复跑 test_research_agent、test_feedback_research、test_worker 和 test_research_review。真实供应商和四方端到端联验归 [#62](https://github.com/laiduo12345/ReproAgent/issues/62)，Codex 工具审批由 [#56](https://github.com/laiduo12345/ReproAgent/issues/56) 跟踪。

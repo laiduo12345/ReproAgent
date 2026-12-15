@@ -111,7 +111,8 @@ class ResearchAgentTests(unittest.IsolatedAsyncioTestCase):
         first = {"candidate_id": "dtype", "title": "Use nullable dtype", "steps": ["Specify dtype"],
                  "equivalent_fix": "nullable dtype", "prerequisites": ["pandas 2"], "evidence_ids": ["source-1"]}
         second = {**first, "candidate_id": "dtype-overlap", "steps": ["Set dtype to Int64"],
-                  "evidence_ids": ["source-2", "source-3"]}
+                  "evidence_ids": ["source-2", "source-3"],
+                  "derivation": "Explicit dtype avoids inference before parsing missing integers"}
         third = {**first, "prerequisites": ["pandas 1"], "evidence_ids": ["source-2"]}
         derived = {"candidate_id": "derived", "title": "Validate first", "steps": ["Check the CSV header"],
                    "derivation": "The failing column must exist before validating its dtype"}
@@ -121,6 +122,13 @@ class ResearchAgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(result.evidence), 3)
         self.assertEqual(len(result.candidates), 3)
         self.assertEqual(result.candidates[0].evidence_ids, ("source-1", "source-2", "source-3"))
+        evidence_urls = {item.evidence_id: item.source_url for item in result.evidence}
+        self.assertEqual(
+            {evidence_urls[item] for item in result.candidates[0].evidence_ids},
+            {"https://github.com/example/sample/issues/1", "https://stackoverflow.com/questions/1", doc},
+        )
+        self.assertEqual(result.candidates[0].derivation,
+                         "Explicit dtype avoids inference before parsing missing integers")
         self.assertEqual(result.candidates[1].prerequisites, ("pandas 1",))
         self.assertTrue(result.candidates[2].derivation)
         self.assertEqual(result.candidates[2].evidence_ids, ())
