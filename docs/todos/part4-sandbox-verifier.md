@@ -63,10 +63,7 @@
   - 按配置 TTL 自动清理过期沙箱与临时容器并留存清理日志，同时确保历史报告元数据不受影响（SRS 7.3/7.6）。
 - [x] **单机配额排队、隔离副本与缓存加速（`sandbox`）** 已按默认并发 `1` 验证排队、基础镜像与离线 wheel 安装缓存、同一 Baseline 的双候选正反序隔离和工件归属。见[实测与复验命令](../development.md#单机配额与多候选验收)。
 - [x] **扩展黄金案例集（`e2e`）** 已补齐 `case_numpy_opencv_compat` 与 `case_encoding_or_config`。真实 Docker 下验证保留 OpenCV 回退 NumPy、交换候选顺序和 GBK 文件读取修复，见[验收与重演](../development.md#m2-依赖兼容与编码黄金案例)。
-- [ ] **安全与韧性对抗测试集（`e2e`）**：
-  - 篡改断言对抗测试：模拟方案尝试修改/绕过测试用例，验证 `IndependentVerifier` 识破并拒绝给出 `VERIFIED_CONDITIONAL`（判 `INCONCLUSIVE` 或 `REPRODUCED_UNRESOLVED`）；
-  - 沙箱安全对抗测试：验证路径越界读写、非特权提权、运行期外网出站与资源超限均被容器与策略拦截；
-  - 崩溃恢复对抗测试：实验执行中途向 Worker 发送 `SIGKILL`，验证 `Resource Supervisor` 在规定时间内回收容器无残留，重启后配合 Part 2 恢复流程正确对齐状态。
+- [x] **安全与韧性对抗测试集（`e2e`）** 已覆盖只读判据与摘要复核、网关越界拒绝与容器资源限制，以及强杀 Worker 后的容器回收、发布断点续接和异常挂起。见[复验命令](../development.md#安全与韧性对抗验收)和[脱敏日志](../m2-e2e/resilience.log)。
 
 ### 跨部分配合
 - **配合 Part 2**：联调三进程（API + Worker + Supervisor）共用 SQLite WAL 的租约续期、取消接管、并发配额与重启恢复闭环。
