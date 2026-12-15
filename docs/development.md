@@ -46,19 +46,13 @@ TanStack Query 管理请求和缓存，Zustand 保存任务列表的搜索和筛
 
 普通模式进入任务，打开顶栏“外发授权”并刷新。核对 [授权记录](api.md#外发授权回读)与建单告知、请求次数一致。重启服务后记录应保留，修改模型配置后旧任务应显示原告知及范围变更。离线任务显示无记录，读取失败可重试。
 
-### UI-06 待联调接口
+### UI-06 资源与模型
 
-[#50](https://github.com/laiduo12345/ReproAgent/issues/50) 的授权与资源页面按 [#46](https://github.com/laiduo12345/ReproAgent/issues/46) 分批联调。正式接口见 [API 契约](api.md)。使用合成输入核对授权范围、确认时间和请求上限。检查沙箱状态时同时核对任务与 Run 归属、用量与配额、起止时间、保留策略及清理结果。
+普通模式在 `/settings` 管理本机沙箱、双模型及新任务默认配额。三个面板独立读取[正式接口](api.md#本地沙箱)。使用合成数据和回环模型服务，勿将凭据写入 URL。核对[浏览器及 Docker 验收记录](m2-e2e/part1-settings-consent.md)时关闭 MSW。
 
-普通模式按已交付的接口读取宿主机设置，未开放的操作会在相应面板提示。MSW 仅模拟交互，使用合成值验证错误和冲突处理。
+`npm run dev:mock` 用于演示交互。沙箱指令约 1.2 秒后模拟回写，过期示例保留 30 秒。模型名 `demo-auth`、`demo-timeout`、`demo-missing` 分别模拟鉴权、网络和模型错误。Codex CLI 下用 `demo-expired` 模拟登录过期。MSW 仅接收 `keep`、`replace`、`clear` 操作标记，勿输入真实密钥。
 
-在演示模式进入 `/settings`，对活动沙箱选择停止后保留，再执行释放。确认等待期间操作锁定，已停止的时长固定，任务总览的沙箱占用同步变化。刷新页面可重新验证默认销毁。MSW 延迟约 1.2 秒模拟回写，过期示例保留 30 秒后模拟到期回收，这些时间仅供界面演示。
-
-双模型测试只模拟连接。模型名分别填 `demo-auth`、`demo-timeout`、`demo-missing`，检查鉴权、网络和模型错误。切换 Codex CLI 后填 `demo-expired` 模拟登录过期。其余有效草稿模拟成功。输入临时密钥后只传 `replace` 操作，保留和清除分别用 `keep`、`clear`。临时值提交即清除，测试后保存须重新输入。更换端点不沿用旧凭据。测试不保存，保存不触发测试。
-
-先创建任务，再更改任一角色端点或模型并保存。从历史会话打开旧任务，核对“外发授权”仍显示原范围并提示范围变化。新建任务时核对新告知。调整默认配额前后各创建一份任务，再生成目标卡，核对只有新任务采用新值。MSW 的次数与状态仅用于交互演示，真实接收端、Worker、密钥隔离、重启回读和 Docker 回收仍需联合验证。
-
-在 `apps/web/` 执行 `npm test -- src/GoalConversation.test.tsx src/SandboxPanel.test.tsx src/ModelPanel.test.tsx src/BudgetPanel.test.tsx src/SettingsWorkspace.test.tsx src/mocks/handlers.test.ts` 可回归相关交互和模拟接口。
+在 `apps/web/` 运行 `npm test -- GoalConversation RunActions SandboxPanel ModelPanel BudgetPanel SettingsWorkspace handlers`。普通模式与演示模式的凭据处理分别由 `ModelPanel.live.test.tsx` 和 `ModelPanel.test.tsx` 回归。
 
 ### 默认配额联调
 
@@ -72,7 +66,7 @@ TanStack Query 管理请求和缓存，Zustand 保存任务列表的搜索和筛
 
 ### 模型设置联调
 
-在设置页分别保存研究与执行模型。使用两个回环端点，检查取消外发不产生探测，确认只发送一次 ping，换地址后必须重新选择凭据动作。保存后新建任务应展示新范围，旧任务仍能查看原授权。离线 API 可预填设置，禁用外发探测。下文 CLI 诊断只读取宿主环境变量。
+在设置页分别保存研究与执行模型。使用两个回环端点，检查取消外发不产生探测，确认只发送一次 ping，换地址后必须重新选择凭据动作。保存后新建任务应展示新范围，旧任务仍能查看原授权。保存不探测，测试不保存。普通模式的临时密钥在首次请求时提交给本机 API，经确认才随探测发送给指定服务。测试后保存需重新输入。离线 API 可预填设置，禁用外发探测。下文 CLI 诊断只读取宿主环境变量。
 
 替换密钥需要 API 和 Worker 在同一账户下访问同一系统凭据库（Windows 凭据管理器、macOS 钥匙串或 Linux Secret Service / KWallet）。无可用后端时拒绝写入，不降级到明文文件。在无桌面 WSL 中可沿用完全匹配的宿主环境凭据或选择无密钥本地服务。不要把管理 API 暴露给不可信网络。CI 使用模拟凭据库和本地接收端。
 
@@ -172,7 +166,7 @@ API 和 Worker 的真实运行时默认启用，两个进程应使用相同的�
 - Codex CLI 模式设置 `REPROAGENT_MODEL_BACKEND=codex`。进程使用宿主机登录，找不到可执行文件时可用 `REPROAGENT_CODEX_EXECUTABLE` 指定。
 - 兼容服务模式设置 `REPROAGENT_MODEL_BACKEND=openai-compatible`、`REPROAGENT_MODEL_BASE_URL`、`REPROAGENT_MODEL` 和服务需要的 `REPROAGENT_MODEL_API_KEY`。凭据只配置在宿主进程。
 - 如需给澄清与研究、执行修复分别选用模型，使用 `REPROAGENT_RESEARCH_` 或 `REPROAGENT_EXECUTION_` 前缀加上 `MODEL_BACKEND`、`MODEL_BASE_URL`、`MODEL`、`MODEL_API_KEY` 或 `CODEX_EXECUTABLE`。未设置的字段沿用共享配置。共享 API Key 仅用于共享 API 地址，切换地址时为目标角色单独配置密钥。Codex CLI 沿用宿主机登录。
-- 未在界面保存的角色由环境变量初始化，环境变化需重启。界面保存的配置优先，API 按请求、Worker 按领取和作业加载。任务授权绑定两种角色所选的后端、地址和模型，变更配置时使用新任务取得授权，已有任务仍需原配置。
+- 未在界面保存的角色由环境变量初始化，环境变化需重启。界面保存的配置优先，API 按请求、Worker 按领取和作业加载。任务授权绑定两种角色所选的后端、地址和模型，配置或告知范围变化后，应核对原授权并为新任务重新确认。
 
 在 `backend/` 下可测试宿主机配置的 OpenAI-compatible 模型。先运行第一条命令查看外发说明和对应的 `scope`，再确认是否用第二条命令发送一次测试请求。将 `research` 改为 `execution` 可检查执行模型。测试只发送模型名、固定消息和配置的鉴权信息，使用本地回环服务可离线验证。
 
@@ -183,7 +177,7 @@ uv run --locked python -m reproagent.infrastructure.agent.connection_check resea
 
 输出的 `result` 区分 `connected`、`auth_failed`、`unreachable`、`model_not_found` 和 `provider_error`。仅在模型服务明确返回 `model_not_found` 时报告模型不存在。设置页对接及 Codex 登录诊断仍在规划中。
 - API 使用 `REPROAGENT_API_MODE=real`，运行 `uv run --locked uvicorn reproagent.api.main:app --port 8010`。Worker 运行 `uv run --locked python -m reproagent.worker --mode real`。缺少模型配置、Docker CLI、套接字或显式指定的 wheel 目录时直接报错。仍可显式选用离线模式。
-- 在网页上创建真实任务时，先核对服务、数据范围和请求上限，再决定是否授权。API 调用方见[任务输入](api.md#任务输入)。离线与真实 Worker 只领取与各自配置匹配的作业。修改模型、服务地址、CLI 配置或额度后，请恢复原配置再继续旧任务。Codex CLI 使用宿主当前登录，进程不会验证登录账号。
+- 在网页上创建真实任务时，先核对服务、数据范围和请求上限，再决定是否授权。API 调用方见[任务输入](api.md#任务输入)。离线与真实 Worker 只领取与各自配置匹配的作业。仅当配置与告知范围都能恢复时，旧任务才可继续。升级改变告知范围时，旧记录保留，须新建任务或从报告克隆并重新授权。Codex CLI 使用宿主当前登录，进程不会验证登录账号。
 - API 与 Worker 共用持久化的任务额度。模型每回合、URL 导入及文档读取各占一次，社区搜索同时访问 GitHub 和 Stack Overflow，占两次。调用前扣减，失败不退，重试另计。该额度不统计 CLI 内部 HTTP 请求、Token 或费用。
 - M1 真实冒烟前，核对 [#50](https://github.com/laiduo12345/ReproAgent/issues/50) 的首次外发告知和 [#47](https://github.com/laiduo12345/ReproAgent/issues/47) 的请求次数保护。用隔离数据库验证拒绝授权时无外发，确认后使用匹配的范围标识，额度耗尽时停止出站请求。完整资源设置和四维账本在 M2 验收。
 

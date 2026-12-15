@@ -49,6 +49,10 @@ API 启动后可在 FastAPI 的交互式文档中查看接口结构并发起请�
 
 当前配置与原范围不符时优先返回 `mismatch`，仍可查看原告知。范围一致时，次数用完返回 `exhausted`，否则返回 `active`。单次操作可消耗多次请求，是否放行由服务端在调用前检查。请求次数与 Token 和费用分开计算。
 
+授权告知分别列出 Research 和 Execution 的用途、数据类别、服务、路径标识和模型。路径标识为端点路径或 CLI 可执行路径字符串的 SHA-256 前 12 位十六进制字符。它仅供辨别同一服务下的不同配置。服务端使用完整角色配置范围和告知文本计算 `scope`，不包含密钥。单纯轮换密钥不会扩大授权，旧修订的调用仍会被拦截。
+
+升级到分角色告知后，旧版授权返回 `mismatch`。系统保留原告知和计数，不自动扩大授权。使用新范围时新建任务或从报告克隆并确认。原任务仅在完整范围匹配时允许继续外发。
+
 ### 任务输入
 
 真实模式下，首次 `POST /api/tasks`（含空白任务）返回 `403 outbound_consent_required`，不会建单或外发。客户端向用户显示 `detail.message`，仅在同意后携带 `X-ReproAgent-Consent: <detail.scope>` 重试本次建单。每个任务单独征求授权。模式或授权范围不匹配时，追加内容、编辑与确认会返回 `403 outbound_denied`。外发额度不足时，模型与资料调用也会被拦截。离线模式无需授权，默认禁止联网导入 URL。
@@ -262,7 +266,7 @@ SSE 的 `id` 等于 `event_id`，客户端可通过标准 `message` 事件接收
 
 PUT 请求示例为 `{"expected_revision":1,"provider":"openai-compatible","model":"local","endpoint":"http://127.0.0.1:9000/v1","credential":"clear"}`，返回版本递增的配置。只允许 HTTPS 或回环 HTTP，禁止 URL 内凭据、查询串和片段。`keep` 仅保留同角色、提供方及完全相同端点的凭据，`replace` 须额外提交只写字段 `api_key`，`clear` 清除引用且不会再继承环境密钥。Codex 使用宿主登录和可执行路径，提交空端点与 clear，可留空模型。保存不探测。版本过期返回 409 model_revision_conflict，非法输入返回 422 invalid_model_settings，不回显输入，凭据库不可用返回 503 credential_unavailable。
 
-真实模式可向同一路径追加 `/test` 并 POST 相同草稿。首次返回 403 和 `{"detail":{"code":"outbound_consent_required","scope":"<一次性值>","message":"<目的地、探测内容与费用告知>"}}`。确认后 120 秒内向同一 API 进程原样重试，携带 `X-ReproAgent-Consent`。取消无需重试。跨角色、改动草稿或凭据、过期、重放、混用建单授权或离线模式均不探测。一次探测不会写入设置或使用任何任务的请求额度。200 示例为 `{"result":"connected"}`，其他结果包括 auth_failed、login_expired、model_not_found、unreachable、provider_error，不返回上游正文。
+真实模式可向同一路径追加 `/test` 并 POST 相同草稿。首次返回 403 和 `{"detail":{"code":"outbound_consent_required","scope":"<一次性值>","message":"<目的地、探测内容与费用告知>"}}`。确认后 120 秒内向同一 API 进程原样重试，携带 `X-ReproAgent-Consent`。取消无需重试。跨角色、改动草稿或凭据、过期、重放、混用建单授权或离线模式均不探测。一次探测不会写入设置或使用任何任务的请求额度。200 示例为 `{"result":"connected"}`，其他结果包括 auth_failed、login_expired、model_not_found、unreachable、provider_error，不返回上游正文。Codex CLI 无登录账户或已登录但回合返回结构化 `unauthorized` 时报告 `login_expired`，其他未分类的 CLI 故障报告 `provider_error`。
 
 ## 导出 OpenAPI 和生成类型
 
