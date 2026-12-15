@@ -213,7 +213,8 @@ class BudgetApprovalDrill(TestCase):
             worker.workflow.execution.run_attempt = second_round
         else:
             async def wait_for_workflow_deadline(_context, _package):
-                await asyncio.Future()
+                await asyncio.sleep(2)
+                self.fail("The execution should have stopped at the budget deadline.")
 
             worker.workflow.execute = wait_for_workflow_deadline
         self.assertTrue(asyncio.run(worker.run_once()))
