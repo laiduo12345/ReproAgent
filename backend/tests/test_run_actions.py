@@ -2,6 +2,7 @@ import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import replace
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -9,7 +10,10 @@ from unittest import TestCase
 from fastapi.testclient import TestClient
 
 from reproagent.api.main import create_app
-from reproagent.domain.models import GoalCardVersion
+from reproagent.application.verification.oracle import MANIFEST
+from reproagent.application.verification.report import chunks
+from reproagent.domain.models import ArtifactRef, GoalCardVersion, OracleFile
+from reproagent.infrastructure.storage import LocalArtifactStore
 from reproagent.infrastructure.agent.outbound import OutboundPolicy
 from reproagent.infrastructure.storage.database import connect
 from reproagent.worker.__main__ import stub_worker
@@ -20,6 +24,8 @@ class RunActionsTests(TestCase):
         self.db = Path(self.enterContext(TemporaryDirectory())) / "tasks.db"
         self.app = create_app(self.db)
         self.client = self.enterContext(TestClient(self.app))
+
+    def confirm_source_goal(self):
         self.task = self.client.post("/api/tasks", json={
             "prompt":"目标：保留整数\n实际：浮点\n预期：整数",
         }).json()["id"]
@@ -37,7 +43,9 @@ class RunActionsTests(TestCase):
         self.assertEqual(self.client.post(self.url + "/goal/confirm", json={
             "expected_revision": self.get()["revision"], "reviewed": self.goal,
         }).status_code, 200)
-        self.work()
+
+    def complete_run(self, research_worker=None):
+        self.work(research_worker)
         draft = self.get("/plan")
         self.oracle = draft["verification_oracle"]["files"][0]["artifact"]["artifact_id"]
         result = self.client.post(self.url + "/plan/confirm", json={
@@ -56,10 +64,15 @@ class RunActionsTests(TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         return response.json()
 
-    def work(self):
-        self.assertTrue(asyncio.run(stub_worker(self.db).run_once()))
+    def work(self, worker=None):
+        self.assertTrue(asyncio.run((worker if worker is not None else stub_worker(self.db)).run_once()))
+
+    def prepare_run(self):
+        self.confirm_source_goal()
+        self.complete_run()
 
     def test_two_distinct_intents_keep_original_report_and_bill(self):
+        self.prepare_run()
         original = "/runs/" + self.run_id
         before = self.get(original)
         report = self.get(original + "/report")
@@ -92,6 +105,7 @@ class RunActionsTests(TestCase):
         self.assertEqual(self.get("/budget")["used"]["iterations"], 3)
 
     def test_cross_task_invalid_and_expired_sources_are_blocked(self):
+        self.prepare_run()
         other = self.client.post("/api/tasks", json={}).json()["id"]
         url = "/api/tasks/" + other
         self.assertEqual(self.client.post(self.rerun.replace(self.task, other), json=self.intent).status_code, 404)
@@ -102,6 +116,7 @@ class RunActionsTests(TestCase):
         self.assertEqual(len(self.get("/runs")), 1)
 
     def test_clone_resets_confirmation_limits_and_artifact_ownership(self):
+        self.prepare_run()
         before = self.get()
         with ThreadPoolExecutor(max_workers=2) as pool:
             a, b = pool.map(lambda _: self.client.post(self.url + "/clone", json=self.copy), range(2))
@@ -134,6 +149,7 @@ class RunActionsTests(TestCase):
         self.assertEqual(self.get("/goal")["content_hash"],self.goal["content_hash"])
 
     def test_goal_only_clone_uses_original_input_and_does_not_copy_late_upload(self):
+        self.prepare_run()
         later = self.client.post(self.url + "/attachments", files={"file": ("input.csv", b"later")})
         self.assertEqual(later.status_code, 201, later.text)
         body = {"command_id": "goal-only", "expected_revision": self.get()["revision"], "goal_version": self.goal}
@@ -148,7 +164,61 @@ class RunActionsTests(TestCase):
         self.assertEqual(self.client.delete(url).status_code, 204)
         self.assertEqual(self.get()["status"], "COMPLETED")
 
+    def test_report_clone_copies_frozen_input_versions_and_skips_expired_ones(self):
+        self.confirm_source_goal()
+        frozen = []
+        for name, content in (("input.csv", b"i\n2\n"), ("notes.txt", b"run notes")):
+            uploaded = self.client.post(self.url + "/attachments", files={"file": (name, content)})
+            self.assertEqual(uploaded.status_code, 201, uploaded.text)
+            attachment, = uploaded.json()["attachments"]
+            ref = ArtifactRef(**{field: attachment[field] for field in ArtifactRef.model_fields})
+            frozen.append(OracleFile(path=name, artifact=ref))
+
+        worker = stub_worker(self.db)
+        agent = worker.workflow.research
+        draft = agent.research
+        store = LocalArtifactStore(self.db)
+
+        async def research_with_frozen_inputs(context, goal):
+            result = await draft(context, goal)
+            oracle = result.oracle_draft
+            content = json.dumps({
+                "schema_version": 1, "script": oracle.files[0].path, "inputs": [item.path for item in frozen],
+            }).encode()
+            manifest = await store.publish(chunks(content), media_type="application/json")
+            return replace(result, oracle_draft=oracle.model_copy(update={
+                "files": (*oracle.files, OracleFile(path=MANIFEST, artifact=manifest), *frozen),
+            }))
+
+        agent.research = research_with_frozen_inputs
+        self.complete_run(worker)
+        latest = self.client.post(self.url + "/attachments", files={"file": ("input.csv", b"i\n3\n")})
+        self.assertEqual(latest.status_code, 201, latest.text)
+        self.copy["expected_revision"] = self.get()["revision"]
+
+        created = self.client.post(self.url + "/clone", json=self.copy)
+        self.assertEqual(created.status_code, 201, created.text)
+        clone = created.json()
+        self.assertEqual(clone["origin"]["source_run_id"], self.run_id)
+        self.assertEqual(clone["origin"]["package_version"], self.pkg)
+        self.assertEqual(clone["origin"]["copied_inputs"], ["input.csv", "notes.txt"])
+        base = "/api/tasks/" + clone["task_id"]
+        attachments = self.get("/messages", base)[0]["attachments"]
+        copied = {item["filename"]: self.client.get(base + "/artifacts/" + item["artifact_id"]).content
+                  for item in attachments}
+        self.assertEqual(copied, {"input.csv": b"i\n2\n", "notes.txt": b"run notes"})
+
+        (self.db.parent / "artifacts" / frozen[0].artifact.artifact_id).unlink()
+        replay = self.client.post(self.url + "/clone", json=self.copy)
+        self.assertEqual(replay.status_code, 201, replay.text)
+        self.assertEqual(replay.json(), clone)
+        expired = self.client.post(self.url + "/clone", json={**self.copy, "command_id": "copy-expired"})
+        self.assertEqual(expired.status_code, 201, expired.text)
+        self.assertEqual(expired.json()["origin"]["copied_inputs"], ["notes.txt"])
+        self.assertEqual(expired.json()["origin"]["skipped_inputs"], ["input.csv"])
+
     def test_missing_input_is_explained_and_not_copied(self):
+        self.prepare_run()
         (self.db.parent / "artifacts" / self.input).unlink()
         reply = self.client.post(self.url + "/clone",json=self.copy).json()
         self.assertEqual(reply["origin"]["skipped_inputs"], ["input.csv"])
@@ -156,6 +226,7 @@ class RunActionsTests(TestCase):
         self.assertEqual(self.get("/messages","/api/tasks/" + reply["task_id"])[0]["attachments"], [])
 
     def test_clone_needs_fresh_grant_and_rerun_checks_existing_authorization(self):
+        self.prepare_run()
         services = self.app.state.services()
         policy = OutboundPolicy(self.db, "new-scope", "new consent", 10)
         self.app.state.services = lambda: replace(services, outbound=policy)
@@ -169,6 +240,7 @@ class RunActionsTests(TestCase):
         self.assertEqual(self.get("/consent"),{"state":"offline"})
 
     def test_no_remaining_iterations_rejects_before_enqueue(self):
+        self.prepare_run()
         with closing(connect(self.db)) as db:
             db.execute("""UPDATE budget_ledger SET usage_json=json_set(usage_json,'$.iterations',6)
                           WHERE task_id=? AND json_extract(usage_json,'$.iterations')=1""", (self.task,))
