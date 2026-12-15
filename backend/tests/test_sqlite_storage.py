@@ -41,7 +41,7 @@ class SQLiteStorageTests(unittest.TestCase):
         ]
         first = subprocess.run(command, capture_output=True, text=True, timeout=15)
         self.assertEqual(first.returncode, 0, first.stderr)
-        self.assertIn("schema version 9", first.stdout)
+        self.assertIn("schema version 10", first.stdout)
 
         with closing(connect(self.database)) as db:
             self.assertEqual(table_names(db), TABLES)
@@ -51,7 +51,7 @@ class SQLiteStorageTests(unittest.TestCase):
         second = subprocess.run(command, capture_output=True, text=True, timeout=15)
         self.assertEqual(second.returncode, 0, second.stderr)
         with closing(connect(self.database)) as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (9,))
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (10,))
             self.assertEqual(db.execute("SELECT value_json FROM settings").fetchall(), [("true",)])
 
     def test_v1_upgrade_preserves_tasks_and_adds_review_drafts(self) -> None:
@@ -62,7 +62,7 @@ class SQLiteStorageTests(unittest.TestCase):
             db.execute("INSERT INTO tasks (task_id, revision, created_at, updated_at) VALUES ('old', 4, 10, 30)")
             db.execute("PRAGMA user_version = 1")
 
-        self.assertEqual(migrate(self.database), 9)
+        self.assertEqual(migrate(self.database), 10)
         with closing(connect(self.database)) as db:
             self.assertEqual(db.execute("SELECT task_id, revision FROM tasks").fetchall(), [("old", 4)])
             self.assertEqual(db.execute("SELECT count(*) FROM review_drafts").fetchone(), (0,))
@@ -112,11 +112,33 @@ class SQLiteStorageTests(unittest.TestCase):
                 INSERT INTO sandboxes (sandbox_id,task_id,status,quota,ttl_expires_at,created_at,updated_at,retained_at)
                 VALUES ('active','task','ACTIVE','{}',100,1,30,NULL), ('kept','task','STOPPED','{}',100,1,40,20)
             """)
-        self.assertEqual(migrate(self.database), 9)
+        self.assertEqual(migrate(self.database), 10)
         with closing(connect(self.database)) as db:
             self.assertEqual(db.execute(
                 "SELECT sandbox_id, started_at, stopped_at FROM sandboxes ORDER BY sandbox_id"
             ).fetchall(), [("active", None, None), ("kept", None, 20)])
+
+    def test_v9_upgrade_preserves_unknown_cost_on_existing_model_charges(self):
+        from reproagent.infrastructure.storage.budget_ledger import SQLiteBudgetLedger
+
+        self.database.parent.mkdir()
+        migrations = files("reproagent.infrastructure.storage").joinpath("migrations")
+        with closing(sqlite3.connect(self.database, autocommit=True)) as db:
+            for migration in sorted(migrations.iterdir(), key=lambda path: path.name):
+                if migration.name.endswith(".sql") and migration.name[:4] <= "0009":
+                    db.executescript(migration.read_text(encoding="utf-8"))
+            db.execute("PRAGMA user_version = 9")
+            db.execute("INSERT INTO tasks (task_id,created_at,updated_at) VALUES ('task',0,0)")
+            db.execute("""
+                INSERT INTO budget_ledger (reservation_id,task_id,operation_id,estimate_json,usage_json,
+                                           reserved_at,settled_at,category,cost_known)
+                VALUES ('ticket','task','op','{"tokens":5}','{"tokens":4}',1,2,'model',0)
+            """)
+        self.assertEqual(migrate(self.database), 10)
+        bill = SQLiteBudgetLedger(self.database).read("task")
+        self.assertEqual(bill.used.tokens, 4)
+        self.assertIsNone(bill.used.cost_usd_micros)
+        self.assertEqual(bill.charges[0].reservation_id, "ticket")
 
     def test_connections_share_data_and_apply_pragmas(self) -> None:
         migrate(self.database)
@@ -231,16 +253,16 @@ class SQLiteStorageTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT original FROM events").fetchall(), [("preserve",)])
             self.assertEqual(db.execute("SELECT name FROM sqlite_schema WHERE type = 'index'").fetchall(), [])
             db.execute("DROP TABLE events")
-        self.assertEqual(migrate(self.database), 9)
+        self.assertEqual(migrate(self.database), 10)
 
     def test_newer_schema_is_rejected(self) -> None:
         migrate(self.database)
         with closing(connect(self.database)) as db:
-            db.execute("PRAGMA user_version = 10")
-        with self.assertRaisesRegex(sqlite3.OperationalError, "Unsupported database schema version 10"):
+            db.execute("PRAGMA user_version = 11")
+        with self.assertRaisesRegex(sqlite3.OperationalError, "Unsupported database schema version 11"):
             migrate(self.database)
         with closing(connect(self.database)) as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (10,))
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (11,))
 
     def test_concurrent_initializers_serialize_migration(self) -> None:
         def initialize(database: Path, barrier: Barrier) -> int:
@@ -252,6 +274,6 @@ class SQLiteStorageTests(unittest.TestCase):
                 database = self.temp / str(trial) / "var" / "reproagent.sqlite3"
                 barrier = Barrier(2)
                 attempts = [pool.submit(initialize, database, barrier) for _ in range(2)]
-                self.assertEqual([attempt.result(timeout=15) for attempt in attempts], [9, 9])
+                self.assertEqual([attempt.result(timeout=15) for attempt in attempts], [10, 10])
                 with closing(connect(database)) as db:
                     self.assertEqual(table_names(db), TABLES)

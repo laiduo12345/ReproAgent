@@ -15,7 +15,7 @@ from reproagent.domain.models import BudgetUsage
 from reproagent.domain.ports import BudgetExceeded
 from reproagent.infrastructure.agent.adapters import AgentTurn
 from reproagent.infrastructure.agent.metering import MeteredModel
-from reproagent.infrastructure.agent.outbound import TaskModel
+from reproagent.infrastructure.agent.outbound import OutboundDenied, OutboundPolicy, TaskModel
 from reproagent.infrastructure.storage.budget_ledger import SQLiteBudgetLedger, job_operation
 from reproagent.infrastructure.storage.database import connect
 from reproagent.infrastructure.storage.jobs import JobRepository, LeaseLost
@@ -357,6 +357,38 @@ class LedgerTests(TestCase):
         self.assertEqual(self.client.get(url + "/approvals").json(), [approval])
         self.assertEqual(self.client.get(self.url).json(), bill)
         self.assertFalse(asyncio.run(stub_worker(self.path).run_once()))
+
+    def test_outbound_denial_leaves_known_zero_cost_and_allows_a_later_cost_ceiling(self):
+        backend = AsyncMock()
+        policy = OutboundPolicy(self.path, "denied-fixture", "Fixture authorization", 1)
+        model = MeteredModel(TaskModel(backend, policy, self.task))
+        with patch.dict(os.environ, {"REPROAGENT_MODEL_USD_MICROS_PER_1K_TOKENS": ""}):
+            with self.assertRaises(OutboundDenied):
+                asyncio.run(model.run("blocked"))
+        backend.run.assert_not_awaited()
+        bill = self.client.get(self.url).json()
+        charge, = bill["charges"]
+        self.assertEqual((charge["status"], charge["measurement"]), ("settled", "actual"))
+        self.assertIsNone(charge["estimate_basis"])
+        self.assertEqual(charge["amounts"]["cost_usd_micros"], 0)
+        self.assertEqual(bill["used"]["cost_usd_micros"], 0)
+        self.assertEqual(bill["used"]["tokens"], 0)
+
+        replay = asyncio.run(self.ledger.reserve(
+            task_id=self.task, run_id=None, operation_id=charge["operation_id"],
+            estimate=BudgetUsage(tokens=3), category="model", cost_known=False,
+        ))
+        self.assertEqual(replay, charge["reservation_id"])
+        self.assertEqual(self.client.get(self.url).json(), bill)
+
+        job, _ = self.claim_research_job(max_cost_usd_micros=100)
+        ticket = asyncio.run(self.ledger.reserve(
+            task_id=self.task, run_id=None, job=job, operation_id=job_operation(job, "priced-model"),
+            estimate=BudgetUsage(tokens=5, cost_usd_micros=10), category="model",
+        ))
+        self.assertEqual(self.ledger.read(self.task).remaining.cost_usd_micros, 90)
+        asyncio.run(self.ledger.settle(ticket, BudgetUsage(tokens=5, cost_usd_micros=10)))
+        self.assertEqual(self.ledger.read(self.task).used.cost_usd_micros, 10)
 
     def test_real_turn_reports_exact_tokens_and_unknown_price_without_prompt(self):
         policy = AsyncMock()
