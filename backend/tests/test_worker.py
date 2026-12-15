@@ -1,12 +1,13 @@
 
 import asyncio
 import json
+import os
 import sqlite3
 import subprocess
 import sys
 import unittest
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import asynccontextmanager, closing
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from io import BytesIO
@@ -15,7 +16,7 @@ from tempfile import TemporaryDirectory
 from threading import Barrier, Event
 from time import monotonic
 from zipfile import ZipFile
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 from fastapi.testclient import TestClient
 from fastmcp import Client
@@ -24,13 +25,14 @@ from fastmcp.exceptions import ToolError
 from reproagent.api.events import TaskEvent
 from reproagent.api.main import create_app
 from reproagent.application.agents.research import ResearchAgent
-from reproagent.application.approvals import DecisionInput, SQLiteApprovalBridge
 from reproagent.application.orchestrator import TaskOrchestrator
 from reproagent.domain.enums import RunStatus, TaskStatus, WaitingReason
 from reproagent.domain.models import BudgetUsage, ExecutionScope
 from reproagent.domain.ports import ExecutionBlocker, ExecutionOutcome, RunnerError
 from reproagent.domain.state_machine import FinishTask, StaleConfirmation
-from reproagent.infrastructure.agent.adapters import AgentTurn
+from reproagent.infrastructure.agent.adapters import AgentBackendAdapter, AgentTurn
+from reproagent.infrastructure.agent.metering import MeteredModel, MeteredSearch
+from reproagent.infrastructure.agent.outbound import OutboundPolicy, TaskModel, TaskSearch
 from reproagent.infrastructure.mcp.gateway import PolicyGuard, ToolGateway
 from reproagent.infrastructure.mcp.research import PublicResearch, create_research_server
 from reproagent.infrastructure.storage import EventRepository, LocalArtifactStore, connect, migrate
@@ -577,29 +579,113 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(client.get(url + "/runs/" + run_id + "/report").status_code, 200)
 
     async def test_blocker_followup_waits_for_budget_then_resumes_same_handoff(self):
-        worker, task, package, _, blockers = await self.queue_blocked_execution()
+        worker, task, package, original, blockers = await self.queue_blocked_execution()
+        policy = OutboundPolicy(self.database, "blocker-fixture", "固定资料补研验收", 8)
+        with closing(connect(self.database)) as db:
+            policy.grant(db, task.task_id)
+        worker.jobs = JobRepository(self.database, outbound_scope=policy.scope)
+
         ledger = SQLiteBudgetLedger(self.database)
-        usage = BudgetUsage(search_rounds=package.budget.max_search_rounds)
-        reservation = await ledger.reserve(task_id=task.task_id, run_id=None, operation_id="old-research", estimate=usage)
-        await ledger.settle(reservation, usage)
-        self.agent.research_blocker = AsyncMock(wraps=self.agent.research_blocker)
-        self.assertTrue(await worker.run_once())
-        self.assertTrue(await worker.run_once())
-        self.agent.research_blocker.assert_not_called()
-        stopped = self.tasks.get_task(task.task_id)
-        self.assertEqual(stopped.waiting_reason, WaitingReason.BUDGET_EXHAUSTED)
-        bridge = SQLiteApprovalBridge(self.database)
-        item, = bridge.list(task.task_id)
-        command = DecisionInput(command_id="retry-blocker", expected_revision=item.revision, action="extend",
-                                reason="追加一轮", limits=package.budget.model_copy(update={
-                                    "max_search_rounds": package.budget.max_search_rounds + 1,
-                                }))
-        bridge.decide(task.task_id, item.request_id, command)
-        self.assertTrue(await worker.run_once())
-        self.agent.research_blocker.assert_awaited_once()
-        self.assertEqual(self.agent.research_blocker.await_args.args[2].attempt_id, blockers[0].attempt_id)
-        self.assertEqual(self.tasks.get_task(task.task_id).waiting_reason, WaitingReason.RESEARCH_FOLLOWUP)
-        self.assertEqual(self.query("SELECT count(*) FROM runs"), [(1,)])
+        used = BudgetUsage(search_rounds=package.budget.max_search_rounds)
+        reservation = await ledger.reserve(task_id=task.task_id, run_id=None, operation_id="prior-research", estimate=used)
+        await ledger.settle(reservation, used)
+
+        model = AsyncMock(spec=AgentBackendAdapter)
+        model.run.return_value = AgentTurn(json.dumps({"candidates": [{
+            "candidate_id": "nullable-int", "title": "Use nullable integers",
+            "steps": ["Preserve missing integer values"], "evidence_ids": ["source-1"],
+        }]}), total_tokens=17)
+        source = AsyncMock(spec=PublicResearch)
+        source_url = "https://pandas.pydata.org/docs/user_guide/integer_na.html"
+        source.search.return_value = [{"url": source_url, "excerpt": "Nullable integers preserve missing values."}]
+
+        @asynccontextmanager
+        async def metered_workflow(job):
+            research = ResearchAgent(MeteredModel(TaskModel(model, policy, task.task_id), job),
+                                     MeteredSearch(TaskSearch(source, policy, task.task_id), job), self.artifacts)
+            self.workflow.research = research
+            yield self.workflow
+
+        app = create_app(self.database)
+        url = f"/api/tasks/{task.task_id}"
+        with TestClient(app) as client:
+            services = replace(app.state.services(), outbound=policy)
+            app.state.services = lambda: services
+
+            def get(path=""):
+                response = client.get(url + path)
+                self.assertEqual(response.status_code, 200, response.text)
+                return response.json()
+
+            self.assertTrue(await worker.run_once())
+            run_id = get()["latest_run_id"]
+            report_path = f"/runs/{run_id}/report"
+            report = get(report_path)
+            before = get("/budget")
+            grant = get("/consent")
+            self.assertEqual(before["remaining"]["search_rounds"], 0)
+            worker.workflow = metered_workflow
+            self.assertTrue(await worker.run_once())
+            self.assertFalse(await worker.run_once())
+            self.assertEqual(get()["waiting_reason"], "budget_exhausted")
+            stopped = get("/research-outcome")
+            self.assertEqual(stopped["status"], "budget_exhausted")
+            handoff = {"run_id": run_id, "attempt_id": blockers[0].attempt_id, "kind": "candidate_blocked"}
+            self.assertEqual(stopped["source_execution"], handoff)
+            self.assertEqual(get("/budget")["used"], before["used"])
+            self.assertEqual(get("/consent"), grant)
+            source.search.assert_not_awaited()
+            model.run.assert_not_awaited()
+
+            approval, = get("/approvals")
+            decision_url = f'{url}/approvals/{approval["request_id"]}/decision'
+            decision = {
+                "command_id": "retry-blocker", "expected_revision": approval["revision"],
+                "action": "extend", "reason": "Approve one additional search round",
+                "limits": {**before["limits"], "max_search_rounds": used.search_rounds + 1},
+            }
+            response = client.post(decision_url, json=decision)
+            self.assertEqual(response.status_code, 200, response.text)
+            self.assertEqual(response.json()["status"], "resolved")
+            self.assertEqual(client.post(decision_url, json=decision).json(), response.json())
+            self.assertEqual(get("/budget")["remaining"]["search_rounds"], 1)
+
+            with patch.dict(os.environ, {"REPROAGENT_MODEL_USD_MICROS_PER_1K_TOKENS": "1000"}):
+                self.assertTrue(await worker.run_once())
+            self.assertFalse(await worker.run_once())
+            source.search.assert_awaited_once()
+            model.run.assert_awaited_once()
+            prompt = model.run.await_args.args[0]
+            self.assertIn(handoff["attempt_id"], prompt)
+            self.assertNotIn(blockers[0].description, prompt)
+            self.assertNotIn(blockers[0].artifacts[0].artifact_id, prompt)
+            after = get("/budget")
+            self.assertEqual(after["used"]["search_rounds"], used.search_rounds + 1)
+            self.assertEqual(after["used"]["tokens"] - before["used"]["tokens"], 17)
+            self.assertEqual(after["used"]["cost_usd_micros"] - before["used"]["cost_usd_micros"], 17)
+            self.assertEqual(len(after["charges"]) - len(before["charges"]), 2)
+            self.assertEqual(get("/consent")["used"], grant["used"] + 3)
+            self.assertEqual(get("/consent")["scope"], grant["scope"])
+
+            outcome = get("/research-outcome")
+            self.assertEqual(outcome["status"], "reviewable")
+            self.assertEqual(outcome["source_execution"], handoff)
+            self.assertEqual([item["source_url"] for item in outcome["sources"]], [source_url])
+            self.assertEqual(get()["waiting_reason"], "confirm_package")
+            self.assertEqual(get(report_path), report)
+            self.assertEqual(len(get("/runs")), 1)
+            new_draft = get("/plan")
+            self.assertEqual(new_draft["reference"]["version"], original.version + 1)
+            self.assertEqual(new_draft["goal_version"], package.goal_version.model_dump())
+            self.assertEqual(new_draft["execution_scope"], package.execution_scope.model_dump(mode="json"))
+            self.assertEqual(new_draft["verification_oracle"], original.verification_oracle.model_dump(mode="json"))
+            review_command = {"expected_revision": get()["revision"], "selected_candidate_ids": ["nullable-int"]}
+            stale = client.post(url + "/plan/confirm", json={**review_command, "reviewed": original.reference().model_dump()})
+            self.assertEqual(stale.status_code, 409, stale.text)
+            confirmed = client.post(url + "/plan/confirm", json={**review_command, "reviewed": new_draft["reference"]})
+            self.assertEqual(confirmed.status_code, 200, confirmed.text)
+            self.assertEqual(len(get("/runs")), 2)
+            self.assertEqual(get(report_path), report)
 
     async def test_stale_task_revision_cannot_publish_worker_plan(self):
         class SupersededResearch:
