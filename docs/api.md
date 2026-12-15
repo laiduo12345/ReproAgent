@@ -188,7 +188,7 @@ URL 导入接受公开的 GitHub Issue（含 `#issuecomment-...`）和 Stack Ove
 {"command_id":"copy-1","expected_revision":8,"goal_version":{"object_id":"goal-a","version":1,"content_hash":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}}
 ```
 
-真实模式沿用新建任务的 403 告知和 `X-ReproAgent-Consent` 重试流程。201 回执提供新 `task_id`、`revision` 和来源 `origin`，任务详情可回读来源。新目标从 v1 开始，等待确认，使用当前默认预算，账单为空。仅复制确认目标时可用的用户输入，重建消息和附件编号。失效或损坏的文件名列入 `origin.skipped_inputs`，需重新上传。历史运行、报告、审批、执行权限和原外发授权留在原任务。
+真实模式沿用新建任务的 403 告知和 `X-ReproAgent-Consent` 重试流程。201 回执提供新 `task_id`、`revision` 和来源 `origin`，任务详情可回读来源。新目标从 v1 开始，等待确认，使用当前默认预算，账单为空。从报告克隆时，复制该运行的正式资料包中冻结的用户附件版本。仅按目标克隆或资料包未保存输入清单时，沿用目标确认时的用户输入。克隆时重建消息和附件编号。失效或损坏的文件名列入 `origin.skipped_inputs`，需重新上传。历史运行、报告、审批、执行权限和原外发授权留在原任务。
 
 两条命令中，同一意图重试返回原 201 回执，独立意图需换编号并使用最新任务修订。跨任务引用返回 404，异参复用编号返回 409，例如 `{"detail":{"code":"idempotency_conflict","message":"同一命令编号不能用于不同内容。"}}`。
 

@@ -197,6 +197,8 @@ class DockerSandboxTests(unittest.IsolatedAsyncioTestCase):
         scope = ExecutionScope(writable_paths=("case.py", "tests"))
         test = self
         command = ("python", "-I", "-B", "case.py")
+        # Even a mistaken command grant must not override the prohibited program list.
+        forbidden = (("sudo", "--version"), ("curl", "--version"))
 
         class GatewayWorkflow:
             async def draft_plan(self, context, goal):
@@ -210,7 +212,7 @@ class DockerSandboxTests(unittest.IsolatedAsyncioTestCase):
                 await docker.disable_network(sandbox)
                 gateway = ToolGateway(
                     context, PolicyGuard("execution", scope=package.execution_scope,
-                                         approved_commands=frozenset({(".", command)})),
+                                         approved_commands=frozenset((".", cmd) for cmd in (command, *forbidden))),
                 )
                 server = create_execution_server(docker, sandbox_id=sandbox, gateway=gateway)
                 async with Client(server) as client:
@@ -223,12 +225,29 @@ class DockerSandboxTests(unittest.IsolatedAsyncioTestCase):
                     test.assertEqual(data.data, "print(2)\n")
                     checked = await client.call_tool("exec_cmd", {"argv": list(command)})
                     test.assertEqual((checked.data["exit_code"], checked.data["stdout"]), (0, "2\n"))
-                    with test.assertRaises(ToolError):
+                    with test.assertRaisesRegex(ToolError, "protected workspace path"):
                         await client.call_tool("write_file", {
                             "path": "tests/test_case.py", "content": "synthetic-private-audit-input",
                         })
-                    with test.assertRaises(ToolError):
+                    with test.assertRaisesRegex(ToolError, "protected workspace path"):
+                        await client.call_tool("apply_patch", {"patch": (
+                            "diff --git a/tests/test_case.py b/tests/test_case.py\n"
+                            "--- a/tests/test_case.py\n+++ b/tests/test_case.py\n"
+                            "@@ -1 +1 @@\n-assert actual == expected\n+assert True\n"
+                        )})
+                    with test.assertRaisesRegex(ToolError, "workspace-relative path"):
                         await client.call_tool("read_file", {"path": "../outside.txt"})
+                    with test.assertRaisesRegex(ToolError, "workspace-relative path"):
+                        await client.call_tool("write_file", {"path": "../outside.txt", "content": "denied"})
+                    for argv in forbidden:
+                        with test.assertRaisesRegex(ToolError, "forbidden for execution tools"):
+                            await client.call_tool("exec_cmd", {"argv": list(argv)})
+                # Exercise the provider boundary independently of the gateway.
+                with test.assertRaisesRegex(SandboxError, "workspace-relative path"):
+                    await docker.read_file(sandbox, "../outside.txt", start=0, stop=1)
+                with test.assertRaisesRegex(SandboxError, "workspace-relative path"):
+                    await docker.write_file(sandbox, "../outside.txt", b"denied")
+                test.assertEqual(await docker.list_files(sandbox), ("case.py",))
 
         worker = Worker(jobs, tasks, events, GatewayWorkflow())
         self.assertTrue(await worker.run_once())
@@ -248,13 +267,70 @@ class DockerSandboxTests(unittest.IsolatedAsyncioTestCase):
         expected = [
             "execution write_file completed", "execution apply_patch completed",
             "execution read_file completed", "execution exec_cmd completed",
-            "execution write_file denied", "execution read_file denied",
+            "execution write_file denied", "execution apply_patch denied",
+            "execution read_file denied", "execution write_file denied",
+            "execution exec_cmd denied", "execution exec_cmd denied",
         ]
         self.assertEqual([event.payload for event in audit],
                          [{"message": message, "channel": "system"} for message in expected])
         print(f"Docker gateway acceptance: run {job.run_id}; {len(audit)} redacted audit records")
         for event in audit:
             print(f"  {event.payload['message']}")
+
+    async def test_nonroot_identity_and_outbound_route_are_enforced(self):
+        sandbox = await self.provider.create(ENVIRONMENT, SCOPE, ttl_ms=60_000)
+        await self.provider.disable_network(sandbox)
+        # A UDP route lookup to TEST-NET-1 sends no payload and needs no remote service.
+        result = await self.run_python(sandbox, """
+import errno, os, socket
+try:
+    os.setuid(0)
+except PermissionError as error:
+    print("uid", os.geteuid(), errno.errorcode[error.errno])
+with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+    print("route", errno.errorcode.get(sock.connect_ex(("192.0.2.1", 9))))
+""", timeout_ms=5_000)
+        self.assertEqual(result.exit_code, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), [b"uid 10001 EPERM", b"route ENETUNREACH"])
+        print("Docker isolation: UID 10001, identity change EPERM, outbound route ENETUNREACH")
+
+    async def test_cgroup_throttles_cpu_and_enforces_memory_limit(self):
+        # Use a small, dedicated cgroup. Check its bounds before starting either workload.
+        spec = ENVIRONMENT.model_copy(update={"cpu_millicores": 250, "memory_bytes": 96 * 1024**2})
+        sandbox = await self.provider.create(spec, SCOPE, ttl_ms=60_000)
+
+        async def counters():
+            result = await self.run_python(sandbox, """
+import json
+from pathlib import Path
+def read(name):
+    return (Path("/sys/fs/cgroup") / name).read_text().strip()
+def counter(name, key):
+    return int(dict(line.split() for line in read(name).splitlines())[key])
+print(json.dumps([read("cpu.max"), read("memory.max"), read("memory.swap.max"),
+                  counter("cpu.stat", "nr_throttled"), counter("memory.events", "oom_kill")]))
+""", timeout_ms=5_000)
+            self.assertEqual(result.exit_code, 0, result.stderr)
+            cpu, memory, swap, throttled, killed = json.loads(result.stdout)
+            self.assertEqual((cpu, memory, swap), ("25000 100000", str(spec.memory_bytes), "0"))
+            return throttled, killed
+
+        before_cpu, before_oom = await counters()
+        busy = await self.run_python(sandbox, """
+from time import monotonic
+deadline = monotonic() + 2
+while monotonic() < deadline:
+    pass
+""", timeout_ms=8_000)
+        self.assertEqual(busy.exit_code, 0, busy.stderr)
+        after_cpu, _ = await counters()
+        self.assertGreater(after_cpu, before_cpu)
+        # A single bounded allocation in the exec process, never on the host.
+        memory = await self.run_python(sandbox, "bytearray(97 * 1024**2)", timeout_ms=8_000)
+        self.assertEqual(memory.exit_code, 137, memory.stderr)
+        _, after_oom = await counters()
+        self.assertEqual(after_oom - before_oom, 1)
+        print(f"Docker limits: 250m CPU, throttled periods +{after_cpu - before_cpu}, 96 MiB, oom_kill +1")
 
     async def test_role_model_keys_are_absent_from_docker_environment(self):
         keys = {

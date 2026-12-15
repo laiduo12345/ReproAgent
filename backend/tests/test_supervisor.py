@@ -1,10 +1,11 @@
 """SQLite hand-off tests and opt-in Linux tests with independent processes and Docker."""
 
 import asyncio
-from contextlib import asynccontextmanager, closing
+from contextlib import asynccontextmanager, closing, suppress
 import os
 from pathlib import Path
 import signal
+import socket
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
@@ -13,6 +14,7 @@ import unittest
 from unittest.mock import AsyncMock
 
 from fastapi.testclient import TestClient
+from httpx import AsyncClient, ConnectError
 
 from reproagent.api.events import TaskEvent
 from reproagent.api.main import create_app
@@ -396,7 +398,8 @@ async def worker_process(database: Path, mode: str):
 
             class LongStep:
                 async def execute(self, context, package):
-                    sandbox = await provider.create(IMAGE, ExecutionScope(), ttl_ms=90_000)
+                    ttl_ms = 20_000 if mode == "retain" else 90_000
+                    sandbox = await provider.create(IMAGE, ExecutionScope(), ttl_ms=ttl_ms)
 
                     async def ready(event):
                         if b"running" in event.data:
@@ -590,16 +593,114 @@ class SupervisorDockerTests(unittest.IsolatedAsyncioTestCase):
                 await serving
             self.assertEqual(self.state(slow), "DESTROYED")
 
+    async def start_api(self):
+        log = self.enterContext((self.root / "api.log").open("wb"))
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            port = listener.getsockname()[1]
+            fd = listener.fileno()
+            service = subprocess.Popen(
+                [sys.executable, "-m", "uvicorn", "reproagent.api.main:app", "--fd", str(fd), "--no-access-log"],
+                env={**os.environ, "REPROAGENT_DB_PATH": str(self.path), "REPROAGENT_API_MODE": "stub"},
+                pass_fds=(fd,), stdout=log, stderr=log,
+            )
+            self.addCleanup(self.stop_process, service)
+        api = await self.enterAsyncContext(AsyncClient(base_url=f"http://127.0.0.1:{port}", trust_env=False))
+        async with asyncio.timeout(15):
+            while True:
+                self.assertIsNone(service.poll(), (self.root / "api.log").read_text())
+                with suppress(ConnectError):
+                    response = await api.get("/api/health")
+                    self.assertEqual(response.status_code, 200, response.text)
+                    return api
+                await asyncio.sleep(0.05)
+
+    @asynccontextmanager
+    async def concurrent_api_traffic(self, api):
+        ready = asyncio.Event()
+        done = asyncio.Event()
+        batches = 0
+
+        async def traffic():
+            nonlocal batches
+            while not done.is_set():
+                created = await asyncio.gather(*(api.post("/api/tasks", json={}) for _ in range(3)))
+                for response in created:
+                    self.assertEqual(response.status_code, 201, response.text)
+                response = await api.get("/api/tasks/task-1/events")
+                self.assertEqual(response.status_code, 200, response.text)
+                batches += 1
+                ready.set()
+                await asyncio.sleep(0.05)
+
+        async with asyncio.TaskGroup() as group:
+            group.create_task(traffic())
+            await ready.wait()
+            try:
+                yield
+            finally:
+                done.set()
+        self.assertGreater(batches, 1)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM tasks").fetchone(), (1 + batches * 3,))
+        self.assertEqual(self.db.execute("PRAGMA journal_mode").fetchone(), ("wal",))
+        self.assertEqual(self.db.execute("PRAGMA quick_check").fetchall(), [("ok",)])
+        for name in ("api.log", "supervisor.log"):
+            self.assertNotRegex((self.root / name).read_text().lower(), r"database(?: table)? is locked")
+        print(f"SQLite WAL: {batches * 3} HTTP writes and {batches} event reads succeeded.", flush=True)
+
     async def test_default_cancellation_confirms_absence(self):
-        async with DockerSandboxProvider(owner=SandboxOwner(self.path, "task-1")) as provider:
-            sandbox = await provider.create(IMAGE, ExecutionScope(), ttl_ms=60_000)
-            await provider.exec_cmd(sandbox, ("python", "-V"), timeout_ms=5000)
-            container, = self.db.execute("SELECT provider_ref FROM sandboxes").fetchone()
-            self.db.execute("UPDATE tasks SET status = 'CANCELLING'")
-            await self.wait_for(lambda: self.state(sandbox) == "DESTROYED")
+        await self.cancel_running_worker(retain=False)
+
+    async def test_retained_cancellation_stops_container_until_ttl(self):
+        await self.cancel_running_worker(retain=True)
+
+    async def cancel_running_worker(self, *, retain):
+        api = await self.start_api()
+        url = "/api/tasks/task-1"
+        async with self.concurrent_api_traffic(api):
+            worker = self.start_worker("retain" if retain else "crash")
+            await self.wait_for(lambda: (self.root / "running").exists(), timeout=30)
+            sandbox, container = self.db.execute("SELECT sandbox_id,provider_ref FROM sandboxes").fetchone()
+            job, run = self.db.execute("SELECT job_id,run_id FROM jobs WHERE kind='execute'").fetchone()
+            reservations = self.db.execute("SELECT reservation_id FROM budget_ledger ORDER BY rowid").fetchall()
+            self.assertTrue(reservations)
+            task = await api.get(url)
+            self.assertEqual(task.status_code, 200, task.text)
+            command = {"command_id": "cancel-test-run", "expected_revision": task.json()["revision"]}
+            if retain:
+                command["retention_policy"] = "retain_until_ttl"
+            cancellation = await api.post(f"{url}/cancel", json=command)
+            self.assertEqual(cancellation.status_code, 202, cancellation.text)
+            self.assertEqual(cancellation.json()["status"], "CANCELLING")
+            state = "STOPPED" if retain else "DESTROYED"
+            await self.wait_for(lambda: self.state(sandbox) == state, timeout=15)
+            self.assertEqual(await asyncio.to_thread(worker.wait, timeout=15), 0)
+            task = await api.get(url)
+            self.assertEqual(task.status_code, 200, task.text)
+            self.assertEqual((task.json()["status"], task.json()["latest_run_id"]), ("CANCELLED", run))
+            if retain:
+                stopped = await self.client.run("container", "inspect", "--format", "{{.State.Running}}", container)
+                self.assertEqual(stopped.stdout.strip(), b"false")
+                ttl, = self.db.execute(
+                    "SELECT ttl_expires_at FROM sandbox_cleanups WHERE reason='cancel' AND outcome='retained'"
+                ).fetchone()
+                self.assertGreater(ttl, now_ms())
+                await self.wait_for(lambda: self.state(sandbox) == "DESTROYED", timeout=25)
             await self.assert_removed(container)
-            self.assertEqual(self.db.execute("SELECT reason, outcome FROM sandbox_cleanups").fetchone(),
-                             ("cancel", "destroyed"))
+            charges = self.db.execute("SELECT reservation_id,usage_json FROM budget_ledger ORDER BY rowid").fetchall()
+            self.assertEqual([(reservation,) for reservation, _ in charges], reservations)
+            replay = await api.post(f"{url}/cancel", json=command)
+            self.assertEqual(replay.status_code, 202, replay.text)
+            self.assertEqual(replay.json(), cancellation.json())
+            outcomes = [("cancel", "retained"), ("ttl_expired", "destroyed")] if retain else [("cancel", "destroyed")]
+            self.assertEqual(self.db.execute("SELECT reason,outcome FROM sandbox_cleanups ORDER BY seq").fetchall(),
+                             outcomes)
+            self.assertEqual(self.db.execute("SELECT job_id,status FROM jobs WHERE kind='execute'").fetchall(),
+                             [(job, "CANCELLED")])
+            self.assertEqual(self.db.execute("SELECT run_id,status,result_json FROM runs").fetchall(),
+                             [(run, "CANCELLED", None)])
+            self.assertEqual(self.db.execute("SELECT reservation_id,usage_json FROM budget_ledger ORDER BY rowid").fetchall(),
+                             charges)
 
     def start_worker(self, mode):
         goal = make_goal()
@@ -651,9 +752,10 @@ class SupervisorDockerTests(unittest.IsolatedAsyncioTestCase):
             worker.kill()
             self.assertEqual(worker.wait(timeout=5), -signal.SIGKILL)
         await self.wait_for(lambda: self.state(sandbox) == "DESTROYED", timeout=15)
+        # Include physical absence in the deadline, not just the SQLite transition.
+        await self.assert_removed(container)
         elapsed = time.monotonic() - start
         self.assertLess(elapsed, 15)
-        await self.assert_removed(container)
         reason = "lease_expired" if mode == "crash" else "step_timeout"
         self.assertEqual(self.db.execute("SELECT reason, outcome FROM sandbox_cleanups").fetchall(),
                          [(reason, "destroyed")])
@@ -664,42 +766,44 @@ class SupervisorDockerTests(unittest.IsolatedAsyncioTestCase):
         print(f"Docker {mode}: {reason}, removed in {elapsed:.3f}s, no container remains.", flush=True)
 
     async def test_worker_sigkill_reclaimed_within_fifteen_seconds(self):
-        api = self.enterContext(TestClient(create_app(self.path)))
-        recovered = asyncio.Event()
-
-        async def query_during_reclaim():
-            while not recovered.is_set():
-                response = await asyncio.to_thread(api.get, "/api/tasks/task-1/events")
-                self.assertEqual(response.status_code, 200, response.text)
-                await asyncio.sleep(0.05)
-
-        async def crash_and_reclaim():
+        api = await self.start_api()
+        async with self.concurrent_api_traffic(api):
+            await self.run_failure("crash")
+            job, operation, run = self.db.execute(
+                "SELECT job_id,operation_id,run_id FROM jobs WHERE kind='execute'"
+            ).fetchone()
+            charges = self.db.execute("SELECT reservation_id,usage_json FROM budget_ledger ORDER BY rowid").fetchall()
+            self.assertTrue(charges)
+            recovery = await asyncio.create_subprocess_exec(
+                sys.executable, "-m", "reproagent.worker", "--mode", "stub", "--db-path", str(self.path), "--once",
+                stdout=self.log, stderr=self.log,
+            )
             try:
-                await self.run_failure("crash")
+                self.assertEqual(await asyncio.wait_for(recovery.wait(), 15), 0)
             finally:
-                recovered.set()
-
-        async with asyncio.TaskGroup() as group:
-            group.create_task(crash_and_reclaim())
-            group.create_task(query_during_reclaim())
-        job, run = self.db.execute("SELECT job_id,run_id FROM jobs WHERE kind='execute'").fetchone()
-        charges = self.db.execute("SELECT reservation_id,usage_json FROM budget_ledger ORDER BY rowid").fetchall()
-        self.assertTrue(charges)
-        recovery = await asyncio.create_subprocess_exec(
-            sys.executable, "-m", "reproagent.worker", "--mode", "stub", "--db-path", str(self.path), "--once",
-            stdout=self.log, stderr=self.log,
-        )
-        try:
-            self.assertEqual(await asyncio.wait_for(recovery.wait(), 15), 0)
-        finally:
-            if recovery.returncode is None:
-                recovery.kill()
-                await recovery.wait()
-        task = api.get("/api/tasks/task-1").json()
-        self.assertEqual((task["waiting_reason"], task["latest_run_id"]), ("recovery_uncertain", run))
-        self.assertEqual(self.db.execute("SELECT job_id,status FROM jobs WHERE kind='execute'").fetchall(), [(job, "FAILED")])
-        self.assertEqual(self.db.execute("SELECT reservation_id,usage_json FROM budget_ledger ORDER BY rowid").fetchall(),
-                         charges)
+                if recovery.returncode is None:
+                    recovery.kill()
+                    await recovery.wait()
+            response = await api.get("/api/tasks/task-1")
+            self.assertEqual(response.status_code, 200, response.text)
+            task = response.json()
+            self.assertEqual(task["status"], "WAITING_USER")
+            self.assertEqual((task["waiting_reason"], task["latest_run_id"]), ("recovery_uncertain", run))
+            approvals = await api.get("/api/tasks/task-1/approvals")
+            self.assertEqual(approvals.status_code, 200, approvals.text)
+            approval, = approvals.json()
+            self.assertIn(operation, approval["reason"])
+            self.assertIn(job, approval["reason"])
+            report = await api.get(f"/api/tasks/task-1/runs/{run}/report")
+            self.assertEqual(report.status_code, 404, report.text)
+            self.assertEqual(self.db.execute(
+                "SELECT job_id,operation_id,run_id,status FROM jobs WHERE kind='execute'"
+            ).fetchall(), [(job, operation, run, "FAILED")])
+            self.assertEqual(self.db.execute("SELECT job_id,status FROM sandboxes").fetchall(), [(job, "DESTROYED")])
+            self.assertEqual(self.db.execute("SELECT reservation_id,usage_json FROM budget_ledger ORDER BY rowid").fetchall(),
+                             charges)
+            print(f"Restart: run={run}, job={job}, operation={operation}, WAITING_USER/recovery_uncertain, "
+                  "no second execution, report or charge", flush=True)
 
     async def test_step_deadline_despite_live_heartbeat(self):
         await self.run_failure("hang")
