@@ -58,7 +58,7 @@ describe("M0 OpenAPI mock contract", () => {
       "CANCELLING", "CANCELLED", "COMPLETED", "FAILED",
     ]));
     expect(tasks.filter((task) => task.status === "WAITING_USER").map((task) => task.waiting_reason))
-      .toEqual(["confirm_goal", "confirm_package", "budget_exhausted", "plan_change", "recovery_uncertain"]);
+      .toEqual(["confirm_goal", "confirm_package", "budget_exhausted", "plan_change", "recovery_uncertain", "research_followup"]);
     expect(await get<Schema["TaskSummary"][]>("/tasks?search=DEMO-4&status=EXECUTING"))
       .toMatchObject([{ id: "demo-4" }]);
     expect(await get<Schema["TaskSummary"][]>("/tasks?search=DEMO-4&status=FAILED")).toEqual([]);
@@ -152,6 +152,53 @@ describe("M0 OpenAPI mock contract", () => {
       "message.added", "task.status_changed", "goal.updated", "plan.updated",
       "execution.stage_changed", "log", "report.ready", "research.progress",
     ]));
+  });
+
+  it("separates acceptance, publication and explicit authorization and replays a single receipt", async () => {
+    const path = "/tasks/waiting-0";
+    const old = await get<Schema["PlanDraft"]>(path + "/plan");
+    const body: Schema["ResearchFeedback"] = {
+      action: "research", command_id: "uc02", expected_revision: 0, feedback: "保留第一项，再找兼容 pandas 1.5 的方案",
+      draft_version: old.reference, goal_version: old.goal_version, keep_candidate_ids: [old.candidates[0].candidate_id],
+    };
+    const send = (input = body) => post(path + "/research/feedback", input);
+    const receipt = await read<Schema["ResearchReceipt"]>(send());
+    expect(receipt).toMatchObject({ status: "RESEARCHING", revision: 1, job_id: expect.any(String) });
+    expect((await fetch(base + path + "/plan")).status).toBe(404);
+    expect(await get(path + "/research/versions")).toMatchObject({ drafts: [{ confirmable: false, draft: old }] });
+    expect((await send({ ...body, feedback: "其他要求" })).status).toBe(409);
+    const choose = { reviewed: old.reference, expected_revision: 0, selected_candidate_ids: ["convert-int64"] };
+    expect((await post(path + "/plan/confirm", choose)).status).toBe(409);
+    await read(advance("waiting-0", 1, "prepare_plan"));
+    expect(await read(send())).toEqual(receipt);
+    expect(await get(path + "/messages")).toMatchObject([{ text: body.feedback }]);
+    expect(await get(path + "/runs")).toEqual([]);
+    expect(await get(path + "/research-outcome")).toMatchObject({ job_id: receipt.job_id, status: "reviewable" });
+    const next = await get<Schema["PlanDraft"]>(path + "/plan");
+    expect(next.reference.version).toBe(2);
+    const current = { ...choose, expected_revision: 2, reviewed: next.reference };
+    expect((await post(path + "/plan/confirm", current)).status).toBe(409);
+    const confirmed = await read<Schema["ConfirmationResponse"]>(post(path + "/plan/confirm", {
+      ...current, selected_candidate_ids: ["array-int64"],
+    }));
+    expect((await send({ ...body, command_id: "late", expected_revision: 2, draft_version: next.reference })).status).toBe(409);
+    expect(await get(path + "/research/versions")).toMatchObject({
+      drafts: [{ confirmable: false }, { draft: old, confirmable: false }],
+      packages: [{ package: { selected_candidate_ids: ["array-int64"] }, run_ids: [confirmed.task.latest_run_id] }],
+    });
+  });
+
+  it("accepts an answer only for the current unanswered job", async () => {
+    const path = "/tasks/waiting-4";
+    const result = await get<Schema["ResearchOutcome"]>(path + "/research-outcome");
+    const task = await get<Schema["TaskDetail"]>(path);
+    const body = { command_id: "response", expected_revision: task.revision, feedback: "pandas 1.5",
+      action: "research", goal_version: task.goal_version, keep_candidate_ids: [] };
+    const send = (research_job_id: string) => post(path + "/research/feedback", { ...body, research_job_id });
+    expect((await send("old")).status).toBe(409);
+    expect(await read(send(result.job_id))).toMatchObject({ status: "RESEARCHING" });
+    await read(advance(task.id, 1, "prepare_plan"));
+    expect(await get(path + "/plan")).toMatchObject({ goal_version: task.goal_version });
   });
 
   it("uses the same events for opaque pagination, SSE resume and deduplication", async () => {

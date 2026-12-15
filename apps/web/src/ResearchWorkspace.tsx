@@ -48,14 +48,20 @@ export function ResearchWorkspace({ task }: { task: Schema["TaskDetail"] }) {
     historyError,
     reviewKey,
     review,
+    feedback,
+    feedbackDisabled,
     refreshTask,
     refresh,
   } = useResearchReview(task);
   const frozen = <FrozenPackage task={task} />;
+  const notice = feedback.waitingForTask
+    ? <p role="status">补充要求已受理，正在核对任务状态。<Button size="sm" onClick={() => void refresh()}>重新读取</Button></p>
+    : feedback.conflict ? <p role="alert">反馈未生效，任务状态或版本已变化。请重新核对当前记录。</p> : null;
 
   if (beforeGoal)
     return (
       <ResearchStatus>
+        {notice}
         <EmptyState title="请先确认研究目标" icon={<Lock className="size-5" />}>
           <Link
             className="text-indigo-300 underline underline-offset-4"
@@ -69,6 +75,7 @@ export function ResearchWorkspace({ task }: { task: Schema["TaskDetail"] }) {
   if (researching)
     return (
       <ResearchStatus>
+        {notice}
         <div className="flex items-center gap-2 text-sm text-indigo-300">
           <ScanSearch className="size-4" aria-hidden="true" />
           {goal.data?.research_mode === "specified" ? "验证指定方案" : "方案研究"}
@@ -122,7 +129,10 @@ export function ResearchWorkspace({ task }: { task: Schema["TaskDetail"] }) {
   }
   if (!plan.data) {
     const result = outcome.data;
-    const title = result?.status === "not_found" ? "Not found · 未找到可用方案"
+    const budget = task.waiting_reason === "budget_exhausted";
+    const title = budget ? "研究等待预算授权"
+      : task.waiting_reason === "plan_change" ? "方案变更等待人工审批"
+      : result?.status === "not_found" ? "Not found · 未找到可用方案"
       : result?.status === "needs_input" ? "研究等待补充条件"
       : result?.status === "budget_exhausted" ? "研究等待预算授权"
       : result?.status === "failed" ? "研究因技术故障中止"
@@ -135,18 +145,22 @@ export function ResearchWorkspace({ task }: { task: Schema["TaskDetail"] }) {
     return (
       <ResearchStatus>
         {frozen}
+        {notice}
         <ResearchActivity />
         <EmptyState title={title} icon={<BookOpen className="size-5" />}>
-          {result?.status === "needs_input" && <p>请根据下列问题补充条件后再发起下一轮研究。</p>}
-          {result?.status === "budget_exhausted" && <p>请打开顶栏的人工审批，核对已用额度并决定是否追加预算。</p>}
+          {!budget && result?.status === "needs_input" && <p>请根据下列问题补充条件后再发起下一轮研究。</p>}
+          {budget && feedback.receipt && <p>已记录要求，等待预算审批。无需再次提交。</p>}
+          {(budget || result?.status === "budget_exhausted") && <p>请打开顶栏的人工审批，核对已用额度并决定是否追加预算。</p>}
           {result?.status === "failed" && <p>请检查研究服务的模型或检索配置。已确认的目标和输入仍保留。</p>}
           <Button className="mt-3" onClick={() => void refresh()}>
             刷新研究结果
           </Button>
         </EmptyState>
-        {result && <ResearchOutcomeDetails result={result} />}
-        {result && task.waiting_reason === "research_followup" &&
-          <ResearchReviewActions key={result.job_id} task={task} job={result.job_id} />}
+        {result && (!budget || result.status === "budget_exhausted") && <ResearchOutcomeDetails result={result} />}
+        {task.status === "WAITING_USER" && task.waiting_reason === "research_followup" && task.goal_version &&
+          (result?.status === "needs_input" || result?.status === "not_found") &&
+          <ResearchReviewActions key={reviewKey} feedback={feedback} job={result.job_id}
+            disabled={feedbackDisabled || outcome.isFetching} />}
       </ResearchStatus>
     );
   }
@@ -163,8 +177,10 @@ export function ResearchWorkspace({ task }: { task: Schema["TaskDetail"] }) {
       frozenVersion={isFrozen ? frozenRef.version : undefined}
     >
       {frozen}
+      {notice}
       <ResearchActivity />
-      {review.editable && <ResearchReviewActions key={reviewKey} task={task} draft={plan.data} />}
+      {review.editable && <ResearchReviewActions key={reviewKey} feedback={feedback}
+        disabled={feedbackDisabled} draft={plan.data} />}
       {checkingPlan && <p role="status">正在核对新版草稿…</p>}
       {!checkingPlan && !matchingPlan && (
         <ErrorNotice

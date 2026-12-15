@@ -23,7 +23,9 @@ const patches: Record<string, string> = {
   ].join("\n"),
 };
 
-export async function buildReport(taskId: string, runId: string, selected = Object.keys(patches), separateFiles = false,
+patches["array-int64"] = patches["convert-int64"].replace('df["id"].astype("Int64")', 'pd.array(df["id"], dtype="Int64")');
+
+export async function buildReport(taskId: string, runId: string, selected = ["read-int64", "convert-int64"], separateFiles = false,
   version = sampleVersion(taskId, "package")) {
   const files = new Map<string, string>();
   async function publish(id: string, content: string): Promise<Schema["ArtifactRef"]> {

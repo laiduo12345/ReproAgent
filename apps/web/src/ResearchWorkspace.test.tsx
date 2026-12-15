@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
@@ -499,6 +499,88 @@ it.each([true, false])(
     expect(screen.queryByText("冻结资料包并执行")).toBeNull();
   },
 );
+
+it("targets a candidate without silently keeping or approving it, locks while sending and handles budget wait", async () => {
+  const submitted: Schema["ResearchFeedback"][] = [];
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  server.use(http.post("*/api/tasks/review-18/research/feedback", async ({ request }) => {
+    submitted.push(await request.json() as Schema["ResearchFeedback"]);
+    await gate;
+    plan = null;
+    task = { ...task, revision: 5, waiting_reason: "budget_exhausted" };
+    return HttpResponse.json({ task_id: task.id, revision: 5, status: task.status, waiting_reason: task.waiting_reason, job_id: null });
+  }));
+  mount();
+  const user = userEvent.setup();
+  const [first, second] = plan!.candidates;
+  await user.click((await boxes())[1]);
+  await click("针对这项补充 · " + first.title);
+  const dialog = within(screen.getByRole("dialog"));
+  const field = dialog.getByLabelText<HTMLTextAreaElement>("补充要求");
+  expect(field.value).toContain(first.candidate_id);
+  expect(dialog.getAllByRole<HTMLInputElement>("checkbox").every(c => !c.checked)).toBe(true);
+  await user.type(field, "再找兼容 1.5 的方案");
+  await user.click(dialog.getByLabelText(second.title));
+  await user.dblClick(dialog.getByRole("button", { name: "提交补研" }));
+  await waitFor(() => expect(submitted).toHaveLength(1));
+  expect(submitted[0]).toEqual({ action: "research", command_id: expect.any(String), feedback: field.value,
+    draft_version: plan!.reference, goal_version: task.goal_version, expected_revision: 4,
+    keep_candidate_ids: [second.candidate_id] });
+  await user.keyboard("{Escape}");
+  expect(button().disabled).toBe(true);
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "补充研究" }).disabled).toBe(true);
+  release();
+  await screen.findByText(/已记录要求，等待预算审批/);
+  expect(screen.queryByText("冻结资料包并执行")).toBeNull();
+  expect(sent).toHaveLength(0);
+});
+
+it.each(["needs_input", "not_found"] as const)("answers %s by job, without authorizing a candidate", async status => {
+  task = { ...task, waiting_reason: "research_followup", research_status: status };
+  plan = null;
+  let body: Schema["ResearchFeedback"] | undefined;
+  server.use(
+    http.get("*/api/tasks/review-18/research-outcome", () => HttpResponse.json({
+      job_id: "unanswered", status, questions: ["兼容版本？"], sources: [], warnings: [],
+    })),
+    http.post("*/api/tasks/review-18/research/feedback", async ({ request }) => {
+      body = await request.json() as Schema["ResearchFeedback"];
+      task = { ...task, status: "RESEARCHING", revision: 5, waiting_reason: null };
+      return HttpResponse.json({ task_id: task.id, revision: 5, status: task.status, waiting_reason: null, job_id: "new" });
+    }),
+  );
+  mount();
+  await screen.findByText("兼容版本？");
+  await click("补充条件并继续研究");
+  await userEvent.type(screen.getByLabelText("补充要求"), "pandas 1.5");
+  await click("提交补研");
+  await screen.findByText(/正在研究/);
+  expect(body).toEqual({ action: "research", command_id: expect.any(String), feedback: "pandas 1.5",
+    research_job_id: "unanswered", goal_version: task.goal_version, expected_revision: 4, keep_candidate_ids: [] });
+  expect(sent).toHaveLength(0);
+});
+
+it("invalidates both decisions when a feedback submission loses a race", async () => {
+  let posts = 0;
+  server.use(http.post("*/api/tasks/review-18/research/feedback", () => {
+    posts++;
+    task.revision++;
+    plan!.reference.version++;
+    return HttpResponse.json({ detail: { code: "stale_revision", message: "版本冲突" } }, { status: 409 });
+  }));
+  mount();
+  await userEvent.click((await boxes())[0]);
+  await click("补充研究");
+  await userEvent.type(screen.getByLabelText("补充要求"), "请重查");
+  await click("提交补研");
+  await screen.findByText(/反馈未生效/);
+  await screen.findByText("v2 · 草稿");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect((await boxes()).every(box => !box.checked)).toBe(true);
+  expect(posts).toBe(1);
+  expect(sent).toHaveLength(0);
+});
 
 it("isolates another task from a late confirmation response", async () => {
   let release!: () => void;

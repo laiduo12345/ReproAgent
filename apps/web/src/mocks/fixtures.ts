@@ -1,5 +1,6 @@
 import { registerSandbox, finishSandbox, snapshot } from "./sandboxes";
 import { goalReference } from "../api/contracts";
+import { sameVersion } from "../api/report";
 import { defaultBudget } from "./model-settings";
 import type { Grant } from "../OutboundConsent";
 import type { Schema, TaskEvent, TaskStatus } from "../api/contracts";
@@ -30,6 +31,10 @@ type MockTask = {
   resumeStage?: "RESEARCHING" | "EXECUTING";
   selected?: string[];
   draftHistory?: Schema["PlanDraft"][];
+  goalHistory?: Schema["GoalCardVersion"][];
+  outcome?: Schema["ResearchOutcome"];
+  pendingFeedback?: Schema["ResearchFeedback"];
+  publishedPlan?: Schema["PlanDraft"];
   updatedGoal?: Schema["GoalCardVersion"];
 };
 
@@ -104,6 +109,7 @@ const samples = [
   ["等待追加预算", "WAITING_USER", "budget_exhausted"],
   ["等待确认方案变更", "WAITING_USER", "plan_change"],
   ["等待确认恢复", "WAITING_USER", "recovery_uncertain"],
+  ["等待补充 pandas 版本", "WAITING_USER", "research_followup"],
 ] as const satisfies readonly [string, TaskStatus, Schema["WaitingReason"]?][];
 
 const tasks = new Map<string, MockTask>([
@@ -114,7 +120,12 @@ for (const [index, [title, status, waiting_reason]] of samples.entries()) {
   const task = makeTask({
     id, title, status, waiting_reason, revision: 0, created_at: createdAt, updated_at: createdAt,
   });
-  if (status === "RESEARCHING" || waiting_reason === "confirm_package" || status === "EXECUTING" || status === "COMPLETED") {
+  if (waiting_reason === "research_followup") {
+    task.detail.research_status = "needs_input";
+    task.outcome = { status: "needs_input", job_id: "job-followup", created_at: createdAt,
+      questions: ["请补充 pandas 版本。"], sources: [], warnings: [], retry_reason: "additional_context" };
+  }
+  if (status === "RESEARCHING" || waiting_reason === "research_followup" || waiting_reason === "confirm_package" || status === "EXECUTING" || status === "COMPLETED") {
     task.detail.goal_version = sampleVersion(id, "goal");
   }
   if (status === "EXECUTING" || status === "COMPLETED") {
@@ -310,6 +321,7 @@ export function editMockGoal(task: MockTask, input: Schema["GoalUpdateRequest"])
 export function planFor(task: MockTask) {
   const { id, waiting_reason, latest_run_id } = task.detail;
   if (waiting_reason !== "confirm_package" && !latest_run_id) return;
+  if (task.publishedPlan) return task.publishedPlan;
   const plan = samplePlan(id);
   if (task.detail.goal_version) plan.goal_version = task.detail.goal_version;
   if (task.draftHistory?.length) {
@@ -321,26 +333,35 @@ export function planFor(task: MockTask) {
 
 function reviseMockGoal(task: MockTask) {
   const goal = goalFor(task)!;
+  if (task.detail.goal_version) (task.goalHistory ??= []).unshift(goal);
   const version = goal.version + 1;
   task.updatedGoal = { ...goal, version, content_hash: version.toString(16).padStart(64, "0") };
   transition(task, "WAITING_USER", "confirm_goal");
   appendEvent(task, { type: "goal.updated", payload: { version: goalReference(task.updatedGoal) } });
 }
 
-export function reviewMock(task: MockTask, command: Schema["ResearchFeedback"]) {
+export function reviewMock(task: MockTask, command: Schema["ResearchFeedback"]): Schema["ResearchReceipt"] | undefined {
+  const { id, goal_version, revision, waiting_reason } = task.detail;
   const plan = planFor(task);
-  if (!plan || task.detail.waiting_reason !== "confirm_package" || command.expected_revision !== task.detail.revision ||
-      command.draft_version?.content_hash !== plan.reference.content_hash) return;
-  (task.draftHistory ??= []).unshift(plan);
+  if (command.expected_revision !== revision || !sameVersion(command.goal_version, goal_version)) return;
+  if (plan && waiting_reason === "confirm_package") {
+    if (!sameVersion(command.draft_version, plan.reference) ||
+        command.keep_candidate_ids.some(id => !plan.candidates.some(c => c.candidate_id === id))) return;
+    (task.draftHistory ??= []).unshift(plan);
+    task.publishedPlan = undefined;
+  } else if (waiting_reason !== "research_followup" || command.research_job_id !== task.outcome?.job_id ||
+             command.keep_candidate_ids.length) return;
+  addMessage(task, "user", command.feedback);
   if (command.action === "revise_goal") {
     reviseMockGoal(task);
   } else {
-    transition(task, "RESEARCHING");
-    transition(task, "WAITING_USER", "confirm_package");
-    appendEvent(task, { type: "plan.updated", payload: { version: planFor(task)!.reference } });
+    task.pendingFeedback = command;
+    if (task.budget?.max_search_rounds === 0) transition(task, "WAITING_USER", "budget_exhausted");
+    else transition(task, "RESEARCHING");
   }
-  return { task_id: task.detail.id, revision: task.detail.revision, status: task.detail.status,
-    waiting_reason: task.detail.waiting_reason, job_id: null };
+  return { task_id: id, revision: task.detail.revision, status: task.detail.status,
+    waiting_reason: task.detail.waiting_reason ?? null,
+    job_id: task.detail.status === "RESEARCHING" ? id + "-job-" + task.detail.revision : null };
 }
 
 export function versionsMock(task: MockTask) {
@@ -354,7 +375,8 @@ export function versionsMock(task: MockTask) {
     selected_candidate_ids: task.selected ?? plan.candidates.map(c => c.candidate_id),
     verification_oracle: { ...plan.verification_oracle, oracle_id: "sample", bundle_hash: ref.content_hash, schema_version: 1 },
   }, run_ids: run ? [run, ...(task.earlier ?? []).map(item => item.detail.latest_run_id!)] : [] }] : [];
-  return { revision, goals: goal ? [goal] : [], drafts, packages };
+  const goals = goal && sameVersion(goalReference(goal), task.detail.goal_version) ? [goal] : [];
+  return { revision, goals: [...goals, ...task.goalHistory ?? []], drafts, packages };
 }
 
 export function reportFor(task: MockTask) {
@@ -436,18 +458,43 @@ export async function advanceDemo(task: MockTask, action: DemoAction) {
       transition(task, "WAITING_USER", "confirm_goal");
       appendEvent(task, { type: "goal.updated", payload: { version: sampleVersion(id, "goal") } });
       break;
-    case "prepare_plan":
+    case "prepare_plan": {
       if (status !== "RESEARCHING") return;
-      appendEvent(task, { type: "research.progress", payload: {
-        job_id: `${id}-research`, stage: "research", kind: "tool",
-        summary: "研究工具调用已记录。", tool: "search_public", outcome: "completed",
-      } });
-      appendEvent(task, { type: "research.progress", payload: {
-        job_id: `${id}-research`, stage: "research", kind: "source", summary: "已记录一条公开来源。",
-      } });
-      appendEvent(task, { type: "plan.updated", payload: { version: sampleVersion(id, "plan") } });
+      const job_id = id + "-job-" + task.detail.revision;
+      const command = task.pendingFeedback;
+      const previous = task.draftHistory?.[0];
+      const progress = (kind: Schema["ResearchProgressPayload"]["kind"], summary: string) =>
+        appendEvent(task, { type: "research.progress", payload: { job_id, stage: "research", kind, summary,
+          ...(kind === "tool" && { tool: "search_public", outcome: "completed" }),
+        } });
+      if (command) progress("round", "补充检索第 1 轮");
+      progress("tool", "研究工具调用已记录。");
+      if (command) {
+        progress("round", "补充检索第 2 轮");
+        progress("tool", "研究工具调用已记录。");
+      }
+      progress("source", "已记录一条公开来源。");
       transition(task, "WAITING_USER", "confirm_package");
+      const draft = planFor(task)!;
+      if (previous && command?.draft_version) {
+        const kept = previous.candidates.filter(c => command.keep_candidate_ids.includes(c.candidate_id));
+        const extra = { candidate_id: "array-int64", title: "用 pandas.array 构造可空整数列（演示）",
+          evidence_ids: ["nullable-int64"], steps: ['df["id"] = pd.array(df["id"], dtype="Int64")'],
+          prerequisites: ["pandas 1.5，原始整数未丢失精度。"] };
+        const existing = previous.candidates.some(c => c.candidate_id === extra.candidate_id);
+        if (!kept.some(c => c.candidate_id === extra.candidate_id)) kept.push(extra);
+        draft.candidates = kept;
+        const retained = kept.length - Number(!existing);
+        progress("feedback_summary", `补研方案：新增 ${Number(!existing)}，保留 ${retained}，排除 ${previous.candidates.length - retained}`);
+      }
+      task.pendingFeedback = undefined;
+      task.publishedPlan = draft;
+      task.detail.research_status = "reviewable";
+      task.outcome = { status: "reviewable", job_id, sources: draft.source_evidence,
+        created_at: task.detail.updated_at, questions: [], warnings: [] };
+      appendEvent(task, { type: "plan.updated", payload: { version: draft.reference } });
       break;
+    }
     case "pause":
       if (status !== "EXECUTING") return;
       transition(task, "PAUSED");
@@ -487,7 +534,7 @@ export function confirm(
     task.detail.goal_version = ref;
     transition(task, "RESEARCHING");
   } else {
-    const candidates = samplePlan(id).candidates;
+    const candidates = planFor(task)!.candidates;
     if (!("selected_candidate_ids" in body) ||
         new Set(body.selected_candidate_ids).size !== body.selected_candidate_ids.length ||
         body.selected_candidate_ids.some((id) => !candidates.some((candidate) => candidate.candidate_id === id))) {

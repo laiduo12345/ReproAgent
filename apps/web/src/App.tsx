@@ -42,7 +42,6 @@ import {
 import { Dashboard } from "./Dashboard";
 import { ExecutionWorkspace } from "./ExecutionWorkspace";
 import { Approvals } from "./Approvals";
-import { ResearchWorkspace } from "./ResearchWorkspace";
 import { HomeChat, ManualOrchestratorModal } from "./HomeChat";
 import { GoalConversation } from "./GoalConversation";
 import { api, isMock } from "./api/client";
@@ -64,6 +63,7 @@ import {
 import { useWorkspace } from "./store";
 
 const ReportWorkspace = lazy(() => import("./ReportWorkspace").then(module => ({ default: module.ReportWorkspace })));
+const ResearchWorkspace = lazy(() => import("./ResearchWorkspace").then(module => ({ default: module.ResearchWorkspace })));
 const TaskBudget = lazy(() => import("./TaskBudget").then(module => ({ default: module.TaskBudget })));
 
 function statusDotColor(status: TaskStatus): string {
@@ -832,7 +832,7 @@ export function App() {
         <Route path="tasks/:id" element={<TaskLayout />}>
           <Route index element={<Navigate to="chat" replace />} />
           <Route path="chat" element={<Chat />} />
-          <Route path="research" element={<Research />} />
+          <Route path="research" element={<Suspense fallback={<Skeleton />}><Research /></Suspense>} />
           <Route path="execution" element={<Execution />} />
           <Route path="report" element={<Suspense fallback={<Skeleton />}><ReportWorkspace /></Suspense>} />
         </Route>

@@ -1,4 +1,5 @@
 import { useTaskEvents } from "./TaskEventProvider";
+import { useResearchFeedback } from "./useResearchFeedback";
 import { useEffect, useRef, useState } from "react";
 import { useIsFetching, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
@@ -95,6 +96,9 @@ export function useResearchReview(task: Schema["TaskDetail"]) {
   const reviewKey = JSON.stringify([
     id,
     task.revision,
+    task.goal_version,
+    task.waiting_reason,
+    !draft && outcome.data?.job_id,
     ref?.object_id,
     ref?.version,
     ref?.content_hash,
@@ -104,6 +108,8 @@ export function useResearchReview(task: Schema["TaskDetail"]) {
   const [selection, setSelection] = useState({ key: reviewKey, ids: [] as string[] });
   // Discard the old selection during render, before any new version becomes interactive.
   if (selection.key !== reviewKey) setSelection({ key: reviewKey, ids: [] });
+  const clearSelection = () => setSelection({ key: reviewKey, ids: [] });
+  const feedback = useResearchFeedback(task, reviewKey, clearSelection);
 
   const refreshTask = () => client.invalidateQueries({ queryKey: ["task", id] });
   const refresh = () =>
@@ -118,7 +124,8 @@ export function useResearchReview(task: Schema["TaskDetail"]) {
     retry: false,
     mutationFn: (body: Schema["PlanConfirmationRequest"]) => api.confirmPlan(id, body),
     onSuccess: ({ task: updated }) => {
-      client.setQueryData(["task", id], updated);
+      client.setQueryData<Schema["TaskDetail"]>(["task", id], previous =>
+        previous && previous.revision > updated.revision ? previous : updated);
       void client.invalidateQueries({ queryKey: ["tasks"] });
       void client.invalidateQueries({ queryKey: ["dashboard"] });
       void client.invalidateQueries({ queryKey: ["progress", id] });
@@ -130,8 +137,9 @@ export function useResearchReview(task: Schema["TaskDetail"]) {
   });
 
   const busy = confirmation.isPending;
-  const disabled = !editable || busy || updatingTask || plan.isFetching || goal.isFetching ||
+  const feedbackDisabled = busy || feedback.busy || updatingTask || plan.isFetching || goal.isFetching ||
     (needsHistory && history.isFetching);
+  const disabled = !editable || feedbackDisabled || !!feedback.form;
   const selected =
     editable && draft
       ? draft.candidates.filter((item) => selection.ids.includes(item.candidate_id))
@@ -179,9 +187,11 @@ export function useResearchReview(task: Schema["TaskDetail"]) {
     checkingPlan: newerDraft && !matchesEvent && (loading || (needsHistory && history.isPending)),
     historyError: needsHistory ? history.error : null,
     reviewKey,
+    feedback,
+    feedbackDisabled,
     refreshTask,
     refresh,
-    review: { editable, disabled, busy, selected, toggle, submit, message },
+    review: { editable, disabled, busy, selected, toggle, submit, message, supplement: feedback.open },
   };
 }
 

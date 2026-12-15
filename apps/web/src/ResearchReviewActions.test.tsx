@@ -6,6 +6,7 @@ import { api } from "./api/client";
 import { mountResource, useMockServer } from "./mocks/resource-test";
 import { samplePlan } from "./mocks/pandas";
 import { ResearchReviewActions, ReviewHistory } from "./ResearchReviewActions";
+import { useResearchFeedback } from "./useResearchFeedback";
 
 useMockServer();
 
@@ -14,7 +15,11 @@ it("keeps research feedback distinct from execution consent and reuses a failed 
   const draft = samplePlan(task.id);
   const send = vi.spyOn(api, "researchFeedback").mockRejectedValue(new Error("offline"));
   const confirm = vi.spyOn(api, "confirmPlan");
-  mountResource(<ResearchReviewActions task={task} draft={draft} />);
+  function Review() {
+    const feedback = useResearchFeedback(task, "v1", () => {});
+    return <ResearchReviewActions feedback={feedback} disabled={feedback.busy} draft={draft} />;
+  }
+  mountResource(<Review />);
   const user = userEvent.setup();
   await user.click(screen.getByText("补充研究"));
   await user.type(screen.getByLabelText("补充要求"), "兼容 1.5");
