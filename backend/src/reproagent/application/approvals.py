@@ -11,6 +11,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, Field, model_validator
 
+from reproagent.domain.enums import TaskStatus
 from reproagent.domain.models import (
     ArtifactRef, BudgetLimits, ExecutionScope, GoalCardVersion, PlanDraft, VersionRef, canonical_json_sha256,
 )
@@ -249,8 +250,11 @@ def apply_reviewed_budget(db: Connection, approved: ApprovedVersion, now: int) -
 
 
 def _revise(path, db, task, item, now):
-    # Never apply proposed scope changes silently. Reopen a new reviewable copy.
-    kind, model = ("plan", PlanDraft) if task.package_version else ("goal", GoalCardVersion)
+    # Blocker research retains its source package, but the active review starts at the goal.
+    if task.status is not TaskStatus.RESEARCHING and task.package_version is not None:
+        kind, model = "plan", PlanDraft
+    else:
+        kind, model = "goal", GoalCardVersion
     row = db.execute("SELECT snapshot_json FROM review_drafts WHERE task_id=? AND kind=?",
                      (task.task_id, kind)).fetchone()
     if not row:
