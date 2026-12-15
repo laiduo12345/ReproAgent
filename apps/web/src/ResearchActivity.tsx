@@ -66,6 +66,9 @@ function Trace({ title, events, expanded, chat }: {
           );
         })}
       </ol>}
+      {open && change && !chat && <p className="border-t border-border px-3 py-2 text-ink-muted">
+        当前记录仅提供变化数量，未提供逐项采纳或排除理由。
+      </p>}
     </details>
   );
 }

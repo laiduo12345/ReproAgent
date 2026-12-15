@@ -91,7 +91,7 @@ Mock 与真实 API 使用相同的 `TaskEvent` 数据结构。事件流按 `afte
 
 对话、研究和有运行编号的执行页共用任务级历史与 SSE。首页建单前不订阅。历史首页读 50 条，之后按 `next_cursor` 每页读至多 100 条。活动任务在首屏后从已接收的任务序号订阅，首次读取失败可从 0 回放。刷新后重新分页恢复，自动重连使用 `Last-Event-ID`，手动重连使用 `after_seq`。记录按 `event_id` 去重、`seq` 排序，允许跨任务跳号。切换任务关闭旧连接并取消分页。
 
-研究页和对话页按 `job_id` 展示已公开的工具审计、来源和降级摘要。旧审计的轮次可以未知。`research.outcome` 通知重新读取研究结果，`plan.updated` 通知读取当前草稿，按对象编号、版本和摘要核对。发布事件未提供轮次，不按时间推断旧稿的归属。回放不提交任何命令。补充研究交互见 [#80](https://github.com/laiduo12345/ReproAgent/issues/80)。
+研究页和对话页按 `job_id` 展示工具审计、来源和降级摘要。旧审计可缺少作业编号。一个作业内的 `round` 记录补充检索轮次，`feedback_summary` 只提供新增、保留、排除数量。`research.outcome` 通知重新读取研究结果，`plan.updated` 通知读取当前草稿，按对象编号、版本和摘要核对。发布事件未提供作业编号，不按时间推断旧稿的归属。回放不提交任何命令。见[补研与冻结记录联调](#补研与冻结记录联调)。
 
 执行工作台（UI-04）在 `/tasks/:id/execution` 中按最新运行编号过滤记录。若状态查询先返回结束，继续接收尾部日志和报告事件，必要时回读历史。终端初始显示最近 100 条匹配日志。点击“加载更早的日志”或“展开全部”可暂停跟随并浏览长记录。复制覆盖已读的全部匹配行。
 
@@ -123,7 +123,7 @@ Diff 在报告发布后读取报告 JSON 的 `attempts[].patch` 引用，再从�
 
 研究与方案审阅页（UI-03，`/tasks/:id/research`）在研究期间每 3 秒读取任务状态，待 Worker 发布草稿后加载方案并核对目标版本。通过候选方案查看外部出处与 Agent 推导，打开实验资料包核对复现步骤、Oracle 文件与断言、执行范围、环境和预算。提交时按草稿顺序传入所有勾选的候选编号、完整草稿版本引用和任务修订号。409 冲突会触发重新读取并清空勾选，页面不会自动重试确认。
 
-- 在真实 API 模式下确认目标后进入研究页。若尚未启动常驻 Worker，可在 `backend/` 运行 `uv run --locked python -m reproagent.worker --mode stub --once` 处理研究作业。勾选方案并确认，核对任务进入 `EXECUTING` 并产生资料包版本和运行编号。返回研究页并刷新，检查只读展示。现有接口未返回冻结时的勾选记录。按上方 UI-04 步骤核对执行记录。
+- Web 连接离线配置的 API 后，确认目标并进入研究页。若尚未启动常驻 Worker，可在 `backend/` 运行 `uv run --locked python -m reproagent.worker --mode stub --once` 处理研究作业。勾选方案并确认，核对任务进入 `EXECUTING` 并产生资料包版本和运行编号。返回研究页并刷新，核对 `GET /research/versions` 的正式资料包、实际勾选与关联运行。草稿和冻结包摘要不同，无法核对正式包时不从草稿推断选择。
 - 在 Mock 模式下打开 `/tasks/waiting-0/research`，从方案跳到证据再返回，切换屏幕宽度并核对多选结果。无候选时禁止确认。草稿缺失、任务失败和请求错误分别展示，单凭 404 无法确定失败原因。回归测试见 `apps/web/src/ResearchWorkspace.test.tsx`。
 
 - 前端在 `apps/web/` 运行 `npm run build`，执行 TypeScript 检查和生产构建。
@@ -286,7 +286,11 @@ docker -H unix:///var/run/docker.sock ps -a --filter label=io.reproagent.sandbox
 
 ### 补研与冻结记录联调
 
-数据库 v9 将当前方案草稿纳入 `plan_history`，不能还原升级前已被覆盖的草稿。在 `backend/` 运行 `uv run --locked python -m unittest discover -s tests -p test_research_review.py`。审阅页打开“补充研究”，保留一项后提交，确认旧页面无法继续确认，刷新后从“版本与勾选记录”回读旧稿。离线 Worker 复用原候选，真实检索和模型由真实 Worker 提供。提交新版后勾选应为空，确认后核对正式选择和运行编号。 已有 Run 的目标变更和两阶段重审见[目标换版验收记录](m2-e2e/part2-goal-reapproval.md)。
+数据库 v9 将当前方案草稿纳入 `plan_history`，不能还原升级前已被覆盖的草稿。在 `apps/web/` 运行 `npm test -- src/task-events.test.ts src/ResearchWorkspace.test.tsx src/ResearchReviewActions.test.tsx src/mocks/handlers.test.ts`。在 `backend/` 运行 `uv run --locked python -m unittest discover -s tests -p test_research_review.py`。用 `test_feedback_research.py` 复跑[固定材料的两轮检索](m2-e2e/part2-same-goal-feedback.md)，用 `test_research_outcomes.py` 检查追问、无解和降级。
+
+1. 在 Mock 模式打开 `/tasks/waiting-0/research`，用“补充研究”或“针对这项补充”填写要求。后者把方案标题和编号写入可编辑的正文。另勾选希望保留的方案。提交只调用 `POST /research/feedback`，普通消息不会启动研究。点“演示推进”前回看只读旧稿，推进后核对轮次、变化数量和新版空勾选。`/tasks/waiting-4/research` 可演练无稿追问，回传结果的作业编号。Mock 数据仅在当前页面内存中保存。
+2. 刷新和双标签页使用同一独立测试库的 Web、API 和 Worker。点“稍后审阅”后从任务列表返回，原稿仍待审，未冻结的选择不保留。让反馈和旧稿确认在两个标签页分别先到，迟到请求应返回 409。若页面已收到事件，旧操作应直接失效。断线后核对进度记录和事件编号，补研前后不重复入队。离线 Worker 默认复用原候选。
+3. 只有重新勾选并明确确认才新增 Run。窄屏打开资料包、按 Esc 返回，检查焦点与同版勾选。回读正式包的选择、判据、权限和运行链接。预算耗尽时从顶栏审批，追加后继续原反馈。修改冻结目标、验收或指定方法需到对话页重新确认，见[目标换版验收记录](m2-e2e/part2-goal-reapproval.md)。真实检索和跨模块账单证据归 [#62](https://github.com/laiduo12345/ReproAgent/issues/62)。
 
 ### 任务控制联调
 

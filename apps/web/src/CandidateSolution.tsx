@@ -63,7 +63,7 @@ export function CandidateSolution({
         </h3>
         <div className="flex flex-wrap gap-1.5 text-[11px]">
           {review.editable && (
-            <button type="button" disabled={review.disabled} onClick={() => review.supplement(item)}
+            <button type="button" disabled={review.feedbackDisabled} onClick={() => review.supplement(item)}
               aria-label={`针对这项补充 · ${item.title}`}
               className="rounded px-1.5 py-1 text-indigo-300 hover:bg-hover hover:underline disabled:opacity-50">
               针对这项补充

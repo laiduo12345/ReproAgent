@@ -618,7 +618,8 @@ function TaskLayout() {
     Boolean(task.waiting_reason) &&
     !(isExecutionRoute && !task.latest_run_id && task.waiting_reason?.startsWith("confirm_")) &&
     !(isResearchRoute &&
-      (task.waiting_reason === "confirm_package" || task.waiting_reason === "confirm_goal")) &&
+      (task.waiting_reason === "confirm_package" || task.waiting_reason === "confirm_goal" ||
+       task.waiting_reason === "research_followup")) &&
     !(isChatRoute && task.waiting_reason === "confirm_goal");
 
   const showEvents = isChatRoute || isResearchRoute || (isExecutionRoute && !!task.latest_run_id);

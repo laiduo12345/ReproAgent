@@ -6,6 +6,7 @@ import type { ResearchFeedback } from "./useResearchFeedback";
 import type { Schema } from "./api/contracts";
 import { Button } from "./components";
 import { Dialog } from "./Dialog";
+import { FrozenDetails } from "./PlanArtifactPanel";
 
 type Task = Schema["TaskDetail"];
 
@@ -15,28 +16,35 @@ export function ReviewHistory({ task }: { task: Task }) {
     queryKey: ["research-versions", task.id, task.revision],
     enabled: open, retry: false, queryFn: () => api.researchVersions(task.id),
   });
+  const current = history.isSuccess && history.data.revision === task.revision ? history.data : null;
+  const ref = task.package_version;
+  const packages = current?.packages.filter(({ package: pkg }) => pkg.task_id === task.id &&
+    (!ref || pkg.version !== ref.version ||
+      (pkg.package_id === ref.object_id && pkg.content_hash === ref.content_hash)));
   return <>
     <Button size="sm" variant="ghost" onClick={() => setOpen(true)}>版本与勾选记录</Button>
     {open && <Dialog title="版本与勾选记录" onDismiss={() => setOpen(false)}>
       {history.isPending && <p>正在读取确认记录…</p>}
-      {history.error && <p role="alert">{history.error.message}</p>}
-      {history.data?.packages.map(({ package: pkg, run_ids }) => (
-        <section key={pkg.content_hash} className="space-y-2 text-sm [overflow-wrap:anywhere]">
-          <h3 className="font-semibold">资料包 v{pkg.version} · 已冻结</h3>
-          {pkg.candidates.filter(c => pkg.selected_candidate_ids.includes(c.candidate_id))
-            .map(c => <p key={c.candidate_id}>已选 · {c.title}</p>)}
-          <p>验收条件 · {pkg.verification_oracle.acceptance_assertions.join("、")}</p>
-          <details><summary>执行权限</summary><pre className="whitespace-pre-wrap">{JSON.stringify(pkg.execution_scope, null, 2)}</pre></details>
-          {run_ids.map(run => <Link className="block text-indigo-300 underline" key={run}
-            to={`/tasks/${encodeURIComponent(task.id)}/report?run=${encodeURIComponent(run)}`}>运行 {run}</Link>)}
+      {(history.error || (!history.isPending && !current)) && <p role="alert">
+        {history.error?.message ?? "任务版本已经变化，请刷新后再查看。"}
+        <Button size="sm" onClick={() => void history.refetch()}>重新读取</Button>
+      </p>}
+      {current && !current.drafts.length && <p>暂无可回读的历史草稿。</p>}
+      {current && ref && !packages?.some(record => record.package.version === ref.version) &&
+        <p role="alert">当前冻结记录无法核对，请刷新任务。</p>}
+      {packages?.map(record => (
+        <section key={record.package.content_hash} className="border-b border-border">
+          <h3 className="font-semibold">资料包 v{record.package.version} · 已冻结</h3>
+          <FrozenDetails record={record} />
         </section>
       ))}
-      {history.data?.drafts.map(({ draft, confirmable }) => <details key={draft.reference.content_hash}
+      {current?.drafts.map(({ draft, confirmable }) => <details key={draft.reference.content_hash}
         className="border-t border-border pt-2 text-sm [overflow-wrap:anywhere]">
         <summary>草稿 v{draft.reference.version} · {confirmable ? "当前审阅" : "只读"}</summary>
+        <p className="mt-2 text-ink-secondary">目标 v{draft.goal_version.version}</p>
         {draft.candidates.map(c => <p className="mt-1" key={c.candidate_id}>{c.title} · {c.steps.join("、")}</p>)}
       </details>)}
-      {history.data?.goals.map(goal => <details key={goal.content_hash} className="text-sm [overflow-wrap:anywhere]">
+      {current?.goals.filter(goal => goal.task_id === task.id).map(goal => <details key={goal.content_hash} className="text-sm [overflow-wrap:anywhere]">
         <summary>目标 v{goal.version} · {goal.goal.value}</summary>
         <p>预期 · {goal.expected_behavior.value}</p>
         <p>验收 · {goal.acceptance_criteria.map(c => c.value).join("、")}</p>

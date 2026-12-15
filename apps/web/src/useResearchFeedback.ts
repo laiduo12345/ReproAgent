@@ -15,6 +15,7 @@ export function useResearchFeedback(task: Schema["TaskDetail"], key: string, cle
   const { id } = task;
   const mutation = useMutation({
     retry: false,
+    networkMode: "always",
     mutationFn: async (command: Command) => {
       const receipt = await api.researchFeedback(id, command);
       const waiting = receipt.status === "WAITING_USER" && receipt.job_id === null;
