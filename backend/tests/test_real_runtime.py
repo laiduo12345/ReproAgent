@@ -480,7 +480,7 @@ class RealRuntimeTests(unittest.TestCase):
                     **_CONFIG, "REPROAGENT_MODEL_API_KEY": "research-fixture-key",
                     "REPROAGENT_MODEL": "before-hot-reload",
                     "REPROAGENT_EXECUTION_MODEL_BASE_URL": "https://repair.example.org/v2",
-                    "REPROAGENT_EXECUTION_MODEL": "execution-fixture",
+                    "REPROAGENT_EXECUTION_MODEL": "before-execution-hot-reload",
                     "REPROAGENT_EXECUTION_MODEL_API_KEY": "execution-fixture-key",
                 }
                 calls = []
@@ -566,7 +566,18 @@ class RealRuntimeTests(unittest.TestCase):
                         "endpoint": "https://model.example.org/v1", "model": "offline-fixture",
                     })
                     self.assertEqual(saved.status_code, 200)
-                    self.assertNotEqual(previous, consent(client))
+                    research_scope = consent(client)
+                    self.assertNotEqual(previous, research_scope)
+                    saved_execution = client.put("/api/settings/models/execution", json={
+                        "expected_revision": 1, "provider": "openai-compatible", "credential": "keep",
+                        "endpoint": "https://repair.example.org/v2", "model": "execution-fixture",
+                    })
+                    self.assertEqual(saved_execution.status_code, 200)
+                    self.assertEqual(client.get("/api/settings/models/research").json(), saved.json())
+                    self.assertNotEqual(research_scope, consent(client))
+                    stale_execution = client.post("/api/tasks", json={"prompt": "no transport"}, headers=research_scope)
+                    self.assertEqual(stale_execution.status_code, 403)
+                    self.assertNotIn("fixture-key", stale_execution.text)
                     stale = client.post("/api/tasks", json={}, headers={"X-ReproAgent-Consent": "stale"})
                     self.assertEqual(stale.status_code, 403)
                     accepted_scope = consent(client)
@@ -653,6 +664,10 @@ class RealRuntimeTests(unittest.TestCase):
                     self.assertEqual(instances[-1].owner.run_id, run_id)
                     self.assertIn("research", calls)
                     self.assertEqual(calls.count("execution"), int(verified))
+                    for route in ("/events", "/budget", "/messages"):
+                        public = client.get(path + route)
+                        self.assertEqual(public.status_code, 200)
+                        self.assertNotIn("fixture-key", public.text)
                     for path_on_disk in Path(folder).rglob("*"):
                         if path_on_disk.is_file():
                             self.assertNotIn(b"fixture-key", path_on_disk.read_bytes())

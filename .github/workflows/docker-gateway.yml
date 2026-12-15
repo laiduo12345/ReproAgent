@@ -11,6 +11,7 @@ on:
       - backend/src/reproagent/infrastructure/sandbox/**
       - backend/src/reproagent/worker/service.py
       - backend/tests/test_docker_sandbox_provider.py
+      - backend/tests/test_real_runtime.py
       - backend/tests/test_mcp_tools.py
       - backend/tests/test_task_api.py
   workflow_dispatch:
