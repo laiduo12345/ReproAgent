@@ -1,9 +1,11 @@
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import asynccontextmanager, closing
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
+from unittest.mock import AsyncMock, Mock, patch
 
 from fastapi.testclient import TestClient
 
@@ -11,6 +13,9 @@ from reproagent.api.main import create_app
 from reproagent.application.approvals import SQLiteApprovalBridge
 from reproagent.domain.models import ExecutionScope, GoalCardVersion
 from reproagent.domain.ports import ApprovalRequest, RunContext
+from reproagent.infrastructure.agent.adapters import AgentTurn
+from reproagent.infrastructure.agent.metering import MeteredModel, MeteredSearch
+from reproagent.infrastructure.agent.outbound import TaskModel, TaskSearch
 from reproagent.infrastructure.storage.database import connect
 from reproagent.infrastructure.storage.jobs import JobRepository
 from reproagent.worker.__main__ import stub_worker
@@ -123,3 +128,157 @@ class ApprovalTests(TestCase):
         self.assertEqual(self.client.post(self.api + "/formal/decision", json=cmd).status_code, 409)
         self.assertEqual(self.client.post(self.api + "/plain/decision", json=cmd).status_code, 200)
         self.assertTrue(asyncio.run(SQLiteApprovalBridge(self.path).request_approval(context, request)).approved)
+
+
+class BudgetApprovalDrill(TestCase):
+    def test_each_limit_supports_extension_and_refusal_after_restart(self):
+        cases = {"search_rounds": 1, "iterations": 1, "execution_ms": 80,
+                 "tokens": 10, "cost_usd_micros": 10}
+        for dimension, limit in cases.items():
+            for action in ("extend", "deny"):
+                with self.subTest(dimension=dimension, action=action), TemporaryDirectory() as directory:
+                    self.exercise(Path(directory) / "tasks.db", dimension, limit, action)
+
+    def read_json(self, response, expected=200):
+        self.assertEqual(response.status_code, expected, response.text)
+        return response.json()
+
+    def confirm_task(self, api, path, dimension, limit):
+        created = self.read_json(api.post("/api/tasks", json={
+            "prompt": "目标：保留整数\n实际：浮点\n预期：整数",
+        }), 201)
+        url = "/api/tasks/" + created["id"]
+        initial = self.read_json(api.get(url + "/goal"))
+        edited = self.read_json(api.patch(url + "/goal", json={
+            "expected_revision": created["revision"], "budget": {**initial["budget"], "max_" + dimension: limit},
+        }))
+        goal = GoalCardVersion.model_validate(edited).reference().model_dump()
+        self.read_json(api.post(url + "/goal/confirm", json={
+            "expected_revision": self.read_json(api.get(url))["revision"], "reviewed": goal,
+        }))
+        if dimension in ("iterations", "execution_ms"):
+            self.assertTrue(asyncio.run(stub_worker(path).run_once()))
+            plan = self.read_json(api.get(url + "/plan"))
+            self.read_json(api.post(url + "/plan/confirm", json={
+                "expected_revision": self.read_json(api.get(url))["revision"], "reviewed": plan["reference"],
+                "selected_candidate_ids": [plan["candidates"][0]["candidate_id"]],
+            }))
+        return url
+
+    def run_research_to_limit(self, path, dimension):
+        worker = stub_worker(path)
+        flow = worker.workflow
+        draft = flow.research.research
+        policy = Mock(database=path)
+        if dimension == "search_rounds":
+            contact = AsyncMock(return_value=[])
+            source = Mock(search=contact)
+
+            async def consume(job):
+                search = MeteredSearch(TaskSearch(source, policy, job.task_id), job)
+                await search.search("first fixture query", limit=1)
+                await search.search("second fixture query", limit=1)
+        else:
+            contact = AsyncMock(return_value=AgentTurn("fixture answer", total_tokens=6))
+            backend = Mock(run=contact)
+
+            async def consume(job):
+                model = MeteredModel(TaskModel(backend, policy, job.task_id), job)
+                await model.run("ok")
+                await model.run("second fixture turn exceeds the remaining allowance")
+
+        @asynccontextmanager
+        async def metered_flow(job):
+            async def research(context, goal):
+                await consume(job)
+                return await draft(context, goal)
+
+            flow.research.research = research
+            yield flow
+
+        worker.workflow = metered_flow
+        with patch.dict(os.environ, {"REPROAGENT_MODEL_USD_MICROS_PER_1K_TOKENS": "1000"}):
+            self.assertTrue(asyncio.run(worker.run_once()))
+        contact.assert_awaited_once()
+
+    def run_execution_to_limit(self, path, dimension):
+        worker = stub_worker(path)
+        if dimension == "iterations":
+            attempt = worker.workflow.execution.run_attempt
+
+            async def second_round(context, package, current):
+                await context.charge_iteration(current.candidate_id, 2)
+                return await attempt(context, package, current)
+
+            worker.workflow.execution.run_attempt = second_round
+        else:
+            async def wait_for_workflow_deadline(_context, _package):
+                await asyncio.Future()
+
+            worker.workflow.execute = wait_for_workflow_deadline
+        self.assertTrue(asyncio.run(worker.run_once()))
+
+    def exercise(self, path, dimension, limit, action):
+        with TestClient(create_app(path)) as api:
+            url = self.confirm_task(api, path, dimension, limit)
+            if dimension in ("iterations", "execution_ms"):
+                self.run_execution_to_limit(path, dimension)
+            else:
+                self.run_research_to_limit(path, dimension)
+            paused = self.read_json(api.get(url))
+            self.assertEqual((paused["status"], paused["waiting_reason"]), ("WAITING_USER", "budget_exhausted"))
+            approval, = self.read_json(api.get(url + "/approvals"))
+            self.assertEqual((approval["status"], approval["source"]), ("pending", "budget_exhausted"))
+            self.assertIn(dimension, approval["reason"])
+            bill = self.read_json(api.get(url + "/budget"))
+            self.assertEqual(bill["limits"]["max_" + dimension], limit)
+            self.assertGreater(bill["used"][dimension], 0)
+            self.assertEqual({item["status"] for item in bill["charges"]}, {"settled"})
+            events = self.read_json(api.get(url + "/events"))["items"]
+            self.assertEqual(len([event for event in events
+                                  if event["type"] == "task.status_changed"
+                                  and event["payload"].get("waiting_reason") == "budget_exhausted"]), 1)
+
+        with TestClient(create_app(path)) as restarted:
+            self.assertEqual(self.read_json(restarted.get(url)), paused)
+            self.assertEqual(self.read_json(restarted.get(url + "/approvals")), [approval])
+            self.assertEqual(self.read_json(restarted.get(url + "/budget")), bill)
+            self.assertEqual(self.read_json(restarted.get(url + "/events"))["items"], events)
+            decision = {"command_id": "budget-decision", "action": action,
+                        "expected_revision": approval["revision"], "reason": "离线验收决议"}
+            if action == "extend":
+                new_limit = 120_000 if dimension == "execution_ms" else 20
+                decision["limits"] = {**bill["limits"], "max_" + dimension: new_limit}
+            endpoint = url + "/approvals/" + approval["request_id"] + "/decision"
+            receipt = self.read_json(restarted.post(endpoint, json=decision))
+            self.assertEqual((receipt["status"], receipt["decision"]), ("resolved", action))
+            decided_events = self.read_json(restarted.get(url + "/events"))["items"]
+            self.assertEqual(self.read_json(restarted.post(endpoint, json=decision)), receipt)
+            self.assertEqual(self.read_json(restarted.get(url + "/events"))["items"], decided_events)
+
+            self.assertEqual(asyncio.run(stub_worker(path).run_once()), action == "extend")
+            self.assertFalse(asyncio.run(stub_worker(path).run_once()))
+            final = self.read_json(restarted.get(url))
+            self.assertEqual(final["goal_version"], paused["goal_version"])
+            self.assertEqual(final["package_version"], paused["package_version"])
+            old_run = paused["latest_run_id"]
+            if action == "deny":
+                self.assertEqual(final["status"], "FAILED")
+                self.assertEqual(final["latest_run_id"], old_run)
+            elif old_run:
+                self.assertEqual(final["status"], "COMPLETED")
+                self.assertNotEqual(final["latest_run_id"], old_run)
+                runs = self.read_json(restarted.get(url + "/runs"))
+                self.assertEqual({run["run_id"]: run["status"] for run in runs},
+                                 {old_run: "FAILED", final["latest_run_id"]: "FINISHED"})
+            else:
+                self.assertEqual((final["status"], final["waiting_reason"]), ("WAITING_USER", "confirm_package"))
+            closed_bill = self.read_json(restarted.get(url + "/budget"))
+            charges = {item["reservation_id"]: item for item in closed_bill["charges"]}
+            self.assertEqual([charges[item["reservation_id"]] for item in bill["charges"]], bill["charges"])
+            if action == "deny":
+                self.assertEqual(closed_bill, bill)
+            else:
+                self.assertEqual(closed_bill["limits"], decision["limits"])
+            print(f"{dimension} limit={limit} settled={bill['used'][dimension]} "
+                  f"decision={action} final={final['waiting_reason'] or final['status']}", flush=True)

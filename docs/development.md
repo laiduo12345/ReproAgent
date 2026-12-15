@@ -38,7 +38,7 @@ TanStack Query 管理请求和缓存，Zustand 保存任务列表的搜索和筛
 
 ### 审批联调
 
-将目标 Token 上限设为 0，确认后运行离线 Worker，打开顶栏“人工审批”，提高额度、填写理由并提交，再运行一次 Worker 核对进入资料包确认。使用两个标签页复查相反决议只有一条成功。运行 test_approval_api.py 覆盖重启、过期与换版。SQLiteApprovalBridge 供受信任的 Worker 进程调用，浏览器只读请求并提交决议。Codex 真实 RPC 生产端联调归 #56。
+将目标 Token 上限设为 0，确认后运行离线 Worker，打开顶栏“人工审批”，提高额度、填写理由并提交，再运行一次 Worker 核对进入资料包确认。使用两个标签页复查相反决议只有一条成功。运行 test_approval_api.py 覆盖重启、过期与换版。SQLiteApprovalBridge 供受信任的 Worker 进程调用，浏览器只读请求并提交决议。Codex 真实 RPC 生产端联调归 #56。 四维预算及取消保留的复跑方法见[预算与审批联合验收记录](m2-e2e/part2-budget-approval.md)。
 
 ### 查询首次外发授权
 
