@@ -94,7 +94,7 @@ class ExecutionAgentTests(unittest.IsolatedAsyncioTestCase):
         charge = AsyncMock()
         context = replace(self.ctx, charge_iteration=charge)
         outcome = await agent.run_attempt(context, package, self.attempt)
-        self.assertEqual(charge.await_args_list, [call("a", 1), call("a", 2), call("a", 3)])
+        self.assertEqual(charge.await_args_list, [call("a", 2), call("a", 3)])
         self.assertIsNone(outcome.blocker)
         self.assertEqual(outcome.attempt.status, RunStatus.FINISHED)
         prompts = [json.loads(call.args[0].split("\n", 1)[1]) for call in self.mock_model.run.await_args_list]

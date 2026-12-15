@@ -168,11 +168,13 @@ def park_uncertain(path, db, task_id, now):
 
 
 def reconcile_budget_leases(path: Path) -> None:
-    """Hold expired jobs with budget evidence until their effects can be reconciled."""
+    """Preserve the supervisor's expiry signal until all of the job's sandboxes are gone."""
     sql = """
         SELECT DISTINCT j.task_id FROM jobs j JOIN tasks t ON t.task_id=j.task_id
         WHERE j.status='RUNNING' AND j.lease_expires_at<=?
+          AND j.cancel_requested_at IS NULL
           AND t.status IN ('RESEARCHING','EXECUTING')
+          AND NOT EXISTS (SELECT 1 FROM sandboxes s WHERE s.job_id=j.job_id AND s.status<>'DESTROYED')
           AND NOT EXISTS (SELECT 1 FROM settings WHERE key='checkpoint:' || j.job_id)
           AND EXISTS (
               SELECT 1 FROM budget_ledger b WHERE b.task_id=j.task_id AND b.run_id IS j.run_id

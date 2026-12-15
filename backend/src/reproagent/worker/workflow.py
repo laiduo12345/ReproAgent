@@ -121,6 +121,9 @@ class Workflow:
             if not baseline.experiment.reproduced or snapshot is None:
                 raise RunnerError("The baseline did not provide a reproduced snapshot or a terminal result.")
             for candidate_id in package.selected_candidate_ids:
+                # The first repair round starts with provisioning the candidate workspace.
+                if context.charge_iteration is not None:
+                    await context.charge_iteration(candidate_id, 1)
                 await context.emit_event(RunnerEvent(
                     type=ExecutionStage.SOLUTION_EXECUTION, message=f"Executing candidate {candidate_id}.",
                 ))

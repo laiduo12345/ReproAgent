@@ -7,6 +7,7 @@ import sys
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from io import BytesIO
 from pathlib import Path
@@ -286,6 +287,40 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
         await ledger.settle(ticket, BudgetUsage(tokens=8))
         self.assertEqual(ledger.read(task.task_id).used.tokens, 8)
 
+    async def test_exhausted_iterations_stop_before_cloning_next_candidate(self):
+        task = self.enqueue_research()
+        worker = self.make_worker()
+        research = self.agent.research
+
+        async def two_candidates(context, goal):
+            result = await research(context, goal)
+            first, = result.candidates
+            return replace(result, candidates=(first, first.model_copy(update={"candidate_id": "second"})))
+
+        self.agent.research = two_candidates
+        await worker.run_once()
+        task = self.tasks.get_task(task.task_id)
+        plan = self.tasks.get_plan_draft(task.task_id)
+        self.orchestrator.confirm_plan(task.task_id, review(task, plan), ("stub-candidate", "second"))
+        ledger = SQLiteBudgetLedger(self.database)
+        original_attempt = self.agent.run_attempt
+
+        async def spend_remaining_rounds(context, package, attempt):
+            result = await original_attempt(context, package, attempt)
+            for number in range(2, package.budget.max_iterations + 1):
+                await context.charge_iteration(attempt.candidate_id, number)
+            return result
+
+        self.agent.run_attempt = spend_remaining_rounds
+        self.sandbox.clone = AsyncMock(wraps=self.sandbox.clone)
+        self.assertTrue(await worker.run_once())
+        self.sandbox.clone.assert_awaited_once()
+        self.assertEqual(self.tasks.get_task(task.task_id).waiting_reason, WaitingReason.BUDGET_EXHAUSTED)
+        budget = ledger.read(task.task_id)
+        self.assertEqual(budget.used.iterations, budget.limits.max_iterations)
+        self.assertEqual(budget.reserved.iterations, 0)
+        self.assertEqual(self.sandbox._workspaces, {})
+
     async def test_second_round_cannot_consume_model_when_task_iteration_budget_is_spent(self):
         task = self.enqueue_research()
         worker = self.make_worker()
@@ -302,9 +337,9 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
 
         class RetryingRunner:
             async def run_attempt(self, context, package, attempt):
-                for round_number in (1, 2):
-                    await context.charge_iteration(attempt.candidate_id, round_number)
-                    await model()
+                await model()
+                await context.charge_iteration(attempt.candidate_id, 2)
+                await model()
 
         self.workflow.execution = RetryingRunner()
         self.assertTrue(await worker.run_once())
