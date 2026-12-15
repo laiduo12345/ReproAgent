@@ -18,6 +18,7 @@ from reproagent.infrastructure.storage.events import EventRepository
 from reproagent.infrastructure.storage.task_repository import TaskRepository, _at_to_millis
 
 from .commands import CommandConflict, TaskCommand, change_status, check_revision, perform, put, setting
+from .verification.oracle import MANIFEST
 from .workspace_inputs import workspace_inputs
 
 
@@ -147,6 +148,7 @@ def _new_goal(original, task_id, message_id, at, budget):
 def clone(tasks: TaskRepository, store, source_id, command, policy):
     ref = command.goal_version
     original = tasks.get_goal_version(source_id, ref)
+    package = None
     with closing(connect(tasks.path)) as db:
         if command.source_run_id is not None:
             _binding(db, source_id, command.source_run_id, command.package_version)
@@ -159,9 +161,15 @@ def clone(tasks: TaskRepository, store, source_id, command, policy):
         """, (source_id, ref.object_id, ref.version, ref.content_hash)).fetchone()
         if not row:
             raise NotFound("未找到已确认的来源目标。")
-        # Messages submitted after confirmation do not change the frozen experiment.
-        inputs = workspace_inputs(m for m in tasks.list_messages(source_id, connection=db)
-                                  if m.role == "user" and _at_to_millis(m.created_at) <= row[0])
+        messages = [message for message in tasks.list_messages(source_id, connection=db) if message.role == "user"]
+        if package is not None and any(file.path == MANIFEST for file in package.verification_oracle.files):
+            # The bundle records exact uploaded versions. Match source attachments to exclude generated Oracle files.
+            uploaded = {(attachment.filename, attachment.artifact_id)
+                        for message in messages for attachment in message.attachments}
+            inputs = tuple(file for file in package.verification_oracle.files
+                           if (file.path, file.artifact.artifact_id) in uploaded)
+        else:
+            inputs = workspace_inputs(message for message in messages if _at_to_millis(message.created_at) <= row[0])
 
     def apply(db, task, now):
         check_revision(task, command)
