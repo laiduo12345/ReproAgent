@@ -1,12 +1,15 @@
 // @vitest-environment jsdom
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { http, HttpResponse } from "msw";
 import { api } from "./api/client";
 import { mountResource, useMockServer } from "./mocks/resource-test";
 import { RunActions } from "./RunActions";
+import { taskFor } from "./mocks/fixtures";
+import { registerSandbox } from "./mocks/sandboxes";
 
-useMockServer();
+const server = useMockServer();
 
 it("requires confirmation, binds the selected version and reuses a transport retry", async () => {
   const task = await api.task("demo-8");
@@ -47,6 +50,13 @@ it("honors cancelled consent and opens an independent draft after explicit conse
 it("leaves the selected report available while the next run starts", async () => {
   const task = await api.task("demo-8");
   const [run] = await api.runs(task.id);
+  // A rerun mutates the shared MSW task and replaces its retained sandbox.
+  const fixture = taskFor(task.id)!;
+  const saved = structuredClone(fixture);
+  onTestFinished(() => {
+    Object.assign(fixture, { earlier: undefined, sourceRunId: undefined }, saved);
+    registerSandbox(saved.detail, "STOPPED");
+  });
   const original = await api.report(task.id, run.run_id);
   const receipt = await api.rerun(task.id, run.run_id, {
     command_id: "new", expected_revision: task.revision, package_version: run.package_version!,
@@ -56,4 +66,30 @@ it("leaves the selected report available while the next run starts", async () =>
   expect(receipt.run_id).toBe(latest.run_id);
   expect(previous.run_id).toBe(run.run_id);
   expect(await api.report(task.id, previous.run_id)).toEqual(original);
+});
+
+it("discards clone authorization on Escape or leaving the report", async () => {
+  const task = await api.task("demo-8");
+  const [run] = await api.runs(task.id);
+  const clone = vi.spyOn(api, "clone");
+  const scopes: (string | null)[] = [];
+  server.use(http.post("*/api/tasks/demo-8/clone", ({ request }) => {
+    scopes.push(request.headers.get("X-ReproAgent-Consent"));
+    return HttpResponse.json({ detail: {
+      code: "outbound_consent_required", message: "新模型和目的地", scope: "new",
+    } }, { status: 403 });
+  }));
+  const user = userEvent.setup();
+  const view = mountResource(<RunActions task={task} run={run} />);
+  await user.click(screen.getByText("克隆任务"));
+  await user.click(screen.getByText("创建克隆"));
+  await screen.findByText("新模型和目的地");
+  await user.keyboard("{Escape}");
+  await screen.findByRole("alert");
+  expect(scopes).toEqual([null]);
+  await user.click(screen.getByText("创建克隆"));
+  await screen.findByText("新模型和目的地");
+  view.unmount();
+  await expect(clone.mock.results[1].value).rejects.toThrow(/未克隆任务/);
+  expect(scopes).toEqual([null, null]);
 });

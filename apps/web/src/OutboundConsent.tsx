@@ -55,21 +55,25 @@ export function useOutboundConsent(kind: "任务" | "连接测试", enabled = tr
 export type Grant = Omit<Schema["OutboundGrant"], "state">;
 export type ConsentRecord = Schema["OfflineConsent"] | Schema["OutboundGrant"];
 
-const status = {
+export const consentStatus = {
   active: "授权范围有效",
-  mismatch: "范围已变更。请恢复原配置继续，或新建任务重新授权。",
+  mismatch: "外发范围已变更，此任务已停止外发。请新建任务重新授权，已有报告时也可从报告克隆。",
   exhausted: "请求额度已耗尽，后续外发已停止。",
 };
 
-export function ConsentHistory({ taskId }: { taskId: string }) {
-  const [open, setOpen] = useState(false);
-  const query = useQuery({
+export function useTaskConsent(taskId: string | undefined, enabled: boolean) {
+  return useQuery({
     queryKey: ["consent", taskId],
-    queryFn: ({ signal }) => api.consent(taskId, signal),
-    enabled: open,
+    queryFn: ({ signal }) => api.consent(taskId!, signal),
+    enabled: enabled && !!taskId,
     gcTime: 0,
     retry: false,
   });
+}
+
+export function ConsentHistory({ taskId }: { taskId: string }) {
+  const [open, setOpen] = useState(false);
+  const query = useTaskConsent(taskId, open);
   const record = query.data;
   return (
     <>
@@ -85,7 +89,7 @@ export function ConsentHistory({ taskId }: { taskId: string }) {
             : record.state === "offline" ? <p>离线任务，无外发授权记录。</p> : (
               <>
                 <p className={record.state === "active" ? "text-emerald-300" : "text-amber-200"}>
-                  {isMock && "演示 · "}{status[record.state]}
+                  {isMock && "演示 · "}{consentStatus[record.state]}
                 </p>
                 <p className="whitespace-pre-wrap wrap-anywhere">{record.notice}</p>
                 <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-xs text-ink-secondary tabular-nums">

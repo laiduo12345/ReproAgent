@@ -1,6 +1,7 @@
 """Select a configured model adapter without connecting during initialization."""
 
 from dataclasses import dataclass, field
+from hashlib import sha256
 from os import getenv
 from shutil import which
 from typing import Literal
@@ -28,7 +29,16 @@ class ModelConfiguration:
 
     @property
     def destination(self) -> str:
-        return "Codex CLI 当前登录的服务" if self.kind == "codex" else urlsplit(self.base_url).netloc
+        # Private gateways can embed tenant identifiers in their paths.
+        if self.kind == "codex":
+            service = "Codex CLI 当前登录的服务"
+            route = self.executable or "codex"
+        else:
+            url = urlsplit(self.base_url)
+            service = f"{url.scheme}://{url.netloc}"
+            route = url.path
+        tag = sha256(route.encode()).hexdigest()[:12]
+        return f"{service}（路径标识 {tag}，模型 {self.model or '默认模型'}）"
 
     @property
     def public_scope(self) -> tuple[str, str, str, str | None]:

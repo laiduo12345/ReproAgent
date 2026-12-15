@@ -414,6 +414,32 @@ it("discards pending consent when the originating conversation unmounts", async 
   expect(scopes).toEqual([null]);
 });
 
+it("reads the stored message and grant after denial without replaying the write", async () => {
+  const read = vi.fn();
+  server.use(
+    http.post("*/api/tasks/t17/messages", async ({ request }) => {
+      const body = await request.json() as Schema["MessageCreateRequest"];
+      posts.push(body);
+      messages.push(message("已保存的输入"));
+      return HttpResponse.json({ detail: { code: "outbound_denied", message: "无法外发" } }, { status: 403 });
+    }),
+    http.get("*/api/tasks/t17/consent", () => {
+      read();
+      return HttpResponse.json<Schema["OutboundGrant"]>({
+        state: "exhausted", scope: "original", notice: "仅测试", used: 2, limit: 2, at: task.created_at,
+      });
+    }),
+  );
+  mountApp(["/tasks/t17/chat"]);
+  await ready();
+  await userEvent.type(screen.getByLabelText("补充问题"), "再次澄清{Enter}");
+  await screen.findByText("已保存的输入");
+  await screen.findByText(/请求额度已耗尽/);
+  expect(screen.queryByText("同意并创建任务")).toBeNull();
+  expect(read).toHaveBeenCalledOnce();
+  expect(posts).toEqual([{ text: "再次澄清" }]);
+});
+
 it("reads and refreshes the task grant without replaying a write or showing stale consent", async () => {
   let reads = 0;
   server.use(http.get("*/api/tasks/t17/consent", () => {

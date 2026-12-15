@@ -70,3 +70,24 @@ it("keeps the last status on read failure and blocks actions until refresh", asy
   await user.click(screen.getByRole("button", { name: "重试" }));
   await waitFor(() => expect(row.getByRole("button", { name: "停止" }).hasAttribute("disabled")).toBe(false));
 });
+
+it("reads the competing action on 409 and never reports a cleanup retry as a release", async () => {
+  const user = userEvent.setup();
+  const latest = snapshot().map(row => row.sandbox_id === id ? {
+    ...row, requested_action: "release" as const, cleanup: "retry" as const,
+    action_requested_at: new Date().toISOString(),
+  } : row);
+  server.use(http.post("*/api/sandboxes/:id/stop", () => {
+    server.use(http.get("*/api/sandboxes", () => HttpResponse.json(latest)));
+    return HttpResponse.json({ detail: { code: "sandbox_conflict", message: "已提交释放" } }, { status: 409 });
+  }));
+  mountResource(<SandboxPanel />);
+  const row = within((await screen.findByText(id)).closest("tr")!);
+  await user.click(row.getByText("停止"));
+  await user.click(screen.getByText("确认停止"));
+  await row.findByText("等待释放");
+  expect(row.getByText(/回收尚未确认/)).toBeTruthy();
+  expect(row.getByText("活动中")).toBeTruthy();
+  expect(row.getByText("释放").hasAttribute("disabled")).toBe(true);
+  expect(row.queryByText("已销毁")).toBeNull();
+});

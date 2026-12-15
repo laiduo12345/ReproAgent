@@ -1,4 +1,4 @@
-import { useOutboundConsent } from "./OutboundConsent";
+import { consentStatus, useOutboundConsent, useTaskConsent } from "./OutboundConsent";
 import { ResearchActivity } from "./ResearchActivity";
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -477,8 +477,14 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
     }
   }
 
+  const denied = action.error instanceof ApiRequestError && action.error.detail?.code === "outbound_denied";
+  const grant = useTaskConsent(taskId, denied);
+  const state = grant.data?.state;
+  const denial = denied && !grant.isFetching && !grant.isError && (state === "exhausted" || state === "mismatch")
+    ? consentStatus[state] + " 请先核对已保存的消息。"
+    : "";
   const combinedError =
-    inputError ||
+    inputError || denial ||
     (action.isError
       ? action.error instanceof ApiRequestError && action.error.status === 409
         ? `目标或任务状态已变化，已重新读取。请核对最新版本后再次确认。${action.error.message}`

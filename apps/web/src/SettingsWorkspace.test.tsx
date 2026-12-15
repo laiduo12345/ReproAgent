@@ -11,8 +11,9 @@ it("keeps sandbox controls available if the host settings cannot be loaded", asy
   try {
     expect(await screen.findByText("暂无本地沙箱")).toBeTruthy();
     expect(screen.getByText("刷新").hasAttribute("disabled")).toBe(false);
-    expect(fetch.mock.calls.some(([url]) => String(url).startsWith("/api/settings/"))).toBe(true);
-    expect(fetch.mock.calls.some(([url]) => String(url).startsWith("/api/mock/"))).toBe(false);
+    expect(fetch.mock.calls.map(([url]) => url).sort()).toEqual([
+      "/api/sandboxes", "/api/settings/defaults", "/api/settings/models/execution", "/api/settings/models/research",
+    ]);
   } finally {
     view.unmount();
     fetch.mockRestore();

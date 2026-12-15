@@ -176,6 +176,9 @@ class CodexAppServerClient:
         if method == "turn/completed" and params["turn"]["id"] == connection.turn_id:
             status = params["turn"]["status"]
             if status != "completed":
+                error = params["turn"].get("error")
+                if isinstance(error, dict) and error.get("codexErrorInfo") == "unauthorized":
+                    raise LoginRequired("Codex CLI login required", total_tokens=connection.total_tokens)
                 raise AgentBackendError(f"Codex turn ended with status {status}", total_tokens=connection.total_tokens)
             return AgentTurn("\n".join(final_messages or messages), total_tokens=connection.total_tokens)
         if method.startswith("item/") and params.get("turnId") == connection.turn_id:

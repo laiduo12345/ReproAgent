@@ -8,6 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
+from urllib.parse import parse_qs, urlsplit
 from zipfile import ZipFile
 
 from fastapi.testclient import TestClient
@@ -16,17 +17,18 @@ from reproagent.api.main import create_app
 from reproagent.application.agents.research import ResearchAgent
 from reproagent.domain.enums import FactLevel
 from reproagent.domain.models import GoalFact, canonical_json_sha256
-from reproagent.domain.ports import RunContext
+from reproagent.domain.ports import ExecutionBlocker, RunContext
 from reproagent.infrastructure.agent.adapters import AgentBackendError, AgentTurn
 from reproagent.infrastructure.agent.outbound import OutboundDenied, OutboundPolicy, TaskModel, TaskSearch
-from reproagent.infrastructure.agent.runtime import RuntimeConfigurationError, model_configuration
+from reproagent.infrastructure.agent.runtime import RuntimeConfigurationError, model_backend, model_configuration
+from reproagent.infrastructure.search.public import CommunityResearch
 from reproagent.infrastructure.storage import EventRepository
 from reproagent.infrastructure.storage.jobs import JobRepository
 from reproagent.infrastructure.storage.quota import HostResources
 from reproagent.worker.runtime import real_worker
 from reproagent.worker.stubs import FakeSandbox
 
-from test_domain_contracts import make_goal
+from test_domain_contracts import ARTIFACT, make_goal, make_package
 from test_verification import assertion_report, result
 
 
@@ -154,15 +156,94 @@ class RealRuntimeTests(unittest.TestCase):
                 real_worker(database)
         self.assertFalse(database.exists())
 
-    def test_role_overrides_preserve_legacy_consent_and_bind_endpoint_changes(self):
+    def test_import_clarification_search_and_blocker_at_the_http_boundary(self):
+        database = Path(self.enterContext(TemporaryDirectory())) / "tasks.sqlite3"
+        self.enterContext(patch.dict(os.environ, {
+            **_CONFIG, "REPROAGENT_REQUEST_LIMIT": "6", "REPROAGENT_MODEL_API_KEY": "fixture-key",
+        }, clear=True))
+        public, prompts = [], []
+
+        def receive_public(request, *, timeout):
+            self.assertEqual(request.get_method(), "GET")
+            self.assertIsNone(request.get_header("Authorization"))
+            url = urlsplit(request.full_url)
+            public.append((url.netloc, url.path, parse_qs(url.query)))
+            if url.path.startswith("/repos/"):
+                payload = {"title": "fixture", "body": "discussion-excerpt"}
+            else:
+                payload = {"items": [{"title": "source", "html_url": "https://github.com/example/test/issues/1"}]}
+            response = io.BytesIO(json.dumps(payload).encode())
+            response.headers = {}
+            return response
+
+        def receive_model(request, *, timeout):
+            self.assertEqual(request.full_url, _CONFIG["REPROAGENT_MODEL_BASE_URL"] + "/chat/completions")
+            self.assertEqual(request.get_header("Authorization"), "Bearer fixture-key")
+            data = json.loads(request.data)
+            self.assertEqual(data["model"], _CONFIG["REPROAGENT_MODEL"])
+            prompt = data["messages"][0]["content"]
+            self.assertNotIn("fixture-key", prompt)
+            prompts.append(json.loads(prompt.split("Input data:\n", 1)[1]))
+            return io.BytesIO(json.dumps({"choices": [{"message": {
+                "content": json.dumps({"questions": ["Which version?"]}),
+            }}]}).encode())
+
+        # Preserve URL parsing, allowlists, provider fan-out and request serialization.
+        self.enterContext(patch("reproagent.infrastructure.search.public.build_opener",
+                                return_value=SimpleNamespace(open=receive_public)))
+        self.enterContext(patch("reproagent.infrastructure.agent.openai_compatible.build_opener",
+                                return_value=SimpleNamespace(open=receive_model)))
+        client = self.enterContext(TestClient(create_app(database, clarify=None)))
+        headers = consent(client)
+        self.assertEqual((public, prompts), ([], []))
+        task = client.post("/api/tasks", json={}, headers=headers).json()["id"]
+        path = "/api/tasks/" + task
+        notice = client.get(path + "/consent").json()["notice"]
+        for value in ("GitHub", "Stack Exchange", "Python", "工件摘录", "model.example.org"):
+            self.assertIn(value, notice)
+        link = {"url": "https://github.com/example/test/issues/1?private=omit"}
+        with patch.dict(os.environ, {"REPROAGENT_MODEL": "unapproved"}):
+            self.assertEqual(client.post(path + "/imports", json=link).status_code, 403)
+        self.assertEqual((public, prompts), ([], []))
+        self.assertEqual(client.post(path + "/imports", json=link).status_code, 201)
+        self.assertEqual(public, [("api.github.com", "/repos/example/test/issues/1", {})])
+        self.assertIn("discussion-excerpt", prompts[0]["conversation"][0]["text"])
+
+        policy = OutboundPolicy.configured(database)
+        search = TaskSearch(CommunityResearch(), policy, task)
+        asyncio.run(search.fetch("https://docs.python.org/3/library/csv.html"))
+        self.assertEqual(public[1], ("docs.python.org", "/3/library/csv.html", {}))
+        store = AsyncMock()
+        store.read_slice.return_value = b"private-log"
+        agent = ResearchAgent(TaskModel(model_backend("research"), policy, task), search, store)
+        ctx = RunContext(task_id=task, run_id="run", emit_event=AsyncMock())
+        blocker = ExecutionBlocker(attempt_id="attempt", description="private-blocker", artifacts=(ARTIFACT,))
+        asyncio.run(agent.research_blocker(ctx, make_package(), blocker))
+        self.assertCountEqual([item[:2] for item in public[2:]], [
+            ("api.github.com", "/search/issues"), ("api.stackexchange.com", "/2.3/search/advanced"),
+        ])
+        for _, _, params in public[2:]:
+            self.assertIn("Python dependency", params["q"][0])
+        self.assertNotIn("private", str(public))
+        self.assertNotIn("discussion-excerpt", str(public))
+        self.assertEqual(prompts[1]["objective"]["untrusted_blocker"]["artifacts"][0]["excerpt"], "private-log")
+        self.assertEqual(client.get(path + "/consent").json()["state"], "exhausted")
+        self.assertEqual(client.post(path + "/imports", json=link).status_code, 403)
+        with self.assertRaises(OutboundDenied):
+            asyncio.run(search.search("blocked", limit=1))
+        with self.assertRaises(OutboundDenied):
+            asyncio.run(search.fetch("https://docs.python.org/3/"))
+        self.assertEqual((len(public), len(prompts)), (4, 2))
+
+    def test_shared_and_independent_roles_bind_consent_to_both_destinations(self):
         database = Path("unused.sqlite3")
         shared = {**_CONFIG, "REPROAGENT_MODEL_API_KEY": "shared-fixture-key"}
         with patch.dict(os.environ, shared, clear=True):
             original = OutboundPolicy.configured(database)
-            self.assertEqual(original.scope, canonical_json_sha256([
-                original.notice, "openai-compatible", _CONFIG["REPROAGENT_MODEL_BASE_URL"],
-                _CONFIG["REPROAGENT_MODEL"], None,
-            ]))
+            shared_scope = model_configuration().public_scope
+            self.assertEqual(original.scope, canonical_json_sha256([original.notice, shared_scope, shared_scope]))
+            with patch.dict(os.environ, {"REPROAGENT_RESEARCH_MODEL": shared_scope[2]}):
+                self.assertEqual(OutboundPolicy.configured(database).scope, original.scope)
             with patch.dict(os.environ, {"REPROAGENT_EXECUTION_MODEL_API_KEY": "rotated-fixture-key"}):
                 self.assertEqual(OutboundPolicy.configured(database).scope, original.scope)
             with patch.dict(os.environ, {"REPROAGENT_EXECUTION_MODEL_BASE_URL": "https://repair.example.org/v1/"}):
@@ -173,6 +254,27 @@ class RealRuntimeTests(unittest.TestCase):
                 self.assertNotEqual(changed.scope, original.scope)
                 self.assertIn("model.example.org", changed.notice)
                 self.assertIn("repair.example.org", changed.notice)
+
+    def test_notice_upgrade_preserves_history_but_cannot_expand_an_existing_grant(self):
+        database = Path(self.enterContext(TemporaryDirectory())) / "tasks.sqlite3"
+        self.enterContext(patch.dict(os.environ, _CONFIG, clear=True))
+        current = OutboundPolicy.configured(database)
+        previous = OutboundPolicy(database, "previous-scope", "仅同意发送对话", current.limit)
+        with (patch.object(OutboundPolicy, "configured", return_value=previous),
+              patch("reproagent.api.main.model_backend") as model,
+              TestClient(create_app(database, clarify=None)) as client):
+            model.return_value.run = AsyncMock(side_effect=AgentBackendError("unavailable"))
+            task = client.post("/api/tasks", json={"prompt": "原始输入"}, headers=consent(client)).json()
+            path = "/api/tasks/" + task["id"]
+            saved = client.get(path + "/consent").json()
+            self.assertEqual(saved["used"], 1)
+        with TestClient(create_app(database, clarify=None)) as client:
+            self.assertEqual(client.get(path + "/consent").json(), {**saved, "state": "mismatch"})
+            self.assertEqual(client.post(path + "/messages", json={"text": "later"}).status_code, 403)
+            self.assertEqual(client.get(path + "/messages").json()[0]["text"], "原始输入")
+            self.assertNotEqual(consent(client)["X-ReproAgent-Consent"], saved["scope"])
+            with self.assertRaises(OutboundDenied):
+                current.reserve(task["id"])
 
     def test_new_task_requires_consent_and_failed_clarification_keeps_the_task_id(self):
         database = Path(self.enterContext(TemporaryDirectory())) / "tasks.sqlite3"
@@ -422,7 +524,12 @@ class RealRuntimeTests(unittest.TestCase):
                             "oracle": {"path": "oracle.py", "script": "raise SystemExit(1)",
                                        "failure_assertions": ["reproduced"], "acceptance_assertions": ["fixed"]},
                         }))
-                    self.assertIn("approved_candidate", prompt)
+                    repair = json.loads(prompt.split("\n", 1)[1])
+                    self.assertEqual(repair["approved_candidate"]["candidate_id"], "fix")
+                    self.assertIn("acceptance_assertions", repair["approved_objective"])
+                    self.assertIn("untrusted_recent_check_output", repair)
+                    self.assertIn("reproduce.py", repair["untrusted_workspace_files"])
+                    self.assertNotIn("conversation", repair)
                     return AgentTurn(json.dumps({"patch": _PATCH}))
 
                 def complete(request, *, timeout):

@@ -179,10 +179,9 @@ async def probe_model(
     digest = sha256(json.dumps([role, current.revision, body.credential, config.public_scope,
                                 config.api_key]).encode()).digest()
     if consent is None:
-        destination = config.base_url or config.destination
         raise HTTPException(403, {
             "code": "outbound_consent_required", "scope": tokens.issue(digest),
-            "message": (f"{role} 将向 {destination} 发送模型名 {config.model or '默认模型'}、固定消息 ping "
+            "message": (f"{role} 将向 {config.destination} 发送固定消息 ping "
                         "和鉴权信息，仅测试一次连接，可能产生费用。不会附加任务对话、文件或实验数据。"),
         })
     if not tokens.consume(consent, digest):

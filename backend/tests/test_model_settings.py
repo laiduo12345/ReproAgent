@@ -1,5 +1,6 @@
 import json
 import os
+import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -48,7 +49,8 @@ class ModelSettingsTests(TestCase):
                 calls.append((self.server.server_port, self.headers.get("Authorization"), data))
                 self.send_response({"missing": 404, "bad": 401, "error": 500}.get(data["model"], 200))
                 self.end_headers()
-                self.wfile.write(json.dumps({"choices": [{"message": {"content": _SECRET}}],
+                content = '{"questions":["Which version?"]}' if data["model"] == "recovered" else _SECRET
+                self.wfile.write(json.dumps({"choices": [{"message": {"content": content}}],
                                              "error": {"code": "model_not_found", "message": _SECRET}}).encode())
 
             def log_message(self, *_):
@@ -142,6 +144,56 @@ class ModelSettingsTests(TestCase):
             opener.return_value.open.side_effect = ConnectionRefusedError()
             self.assertEqual(self.probe(self.body), "unreachable")
 
+    def test_task_notice_distinguishes_models_and_private_paths_without_disclosing_them(self):
+        def challenge():
+            response = self.client.post("/api/tasks", json={})
+            self.assertEqual(response.status_code, 403)
+            return response.json()["detail"]
+
+        first = challenge()
+        for term in ("Research", "Execution", "工件摘录", "检查输出", "检索", "验收条件"):
+            self.assertIn(term, first["message"])
+        task = self.client.post("/api/tasks", json={}, headers={_HEADER: first["scope"]}).json()
+        path = f"/api/tasks/{task['id']}/consent"
+        grant = self.client.get(path).json()
+        previous = first
+        for revision, (route, model) in enumerate((("a", "one"), ("b", "one"), ("b", "two")), 1):
+            draft = {**self.body, "endpoint": self.body["endpoint"] + "/private-" + route + "/v1",
+                     "model": model, "expected_revision": revision}
+            self.assertEqual(self.client.put(_EXECUTION, json=draft).status_code, 200)
+            current = challenge()
+            self.assertIn("模型 " + model, current["message"])
+            self.assertNotEqual(current["message"], previous["message"])
+            self.assertNotEqual(current["scope"], previous["scope"])
+            self.assertNotIn("private-", current["message"])
+            probe = self.client.post(_EXECUTION + "/test", json={**draft, "expected_revision": revision + 1})
+            self.assertEqual(probe.status_code, 403)
+            self.assertNotIn("private-", probe.text)
+            self.assertIn("模型 " + model, probe.json()["detail"]["message"])
+            self.assertNotIn(_SECRET, current["message"])
+            stale = self.client.post("/api/tasks", json={}, headers={_HEADER: previous["scope"]})
+            self.assertEqual(stale.status_code, 403)
+            self.assertEqual(self.client.get(path).json(), {**grant, "state": "mismatch"})
+            previous = current
+        self.assertEqual(len(self.client.get("/api/tasks").json()), 1)
+        self.assertEqual(self.calls, [])
+
+    def test_expired_probe_and_credential_rotation_block_stale_clients(self):
+        with patch("reproagent.api.model_settings.monotonic", return_value=10):
+            token = self.challenge(self.body)
+        with patch("reproagent.api.model_settings.monotonic", return_value=130):
+            self.assertEqual(self.client.post(_RESEARCH + "/test", json=self.body, headers=token).status_code, 403)
+        self.assertEqual(self.client.put(_RESEARCH, json=self.body).status_code, 200)
+        original = OutboundPolicy.configured(self.path)
+        task = self.client.post("/api/tasks", json={}, headers=consent(self.client)).json()
+        rotated = {**self.body, "expected_revision": 2, "api_key": "rotated"}
+        self.assertEqual(self.client.put(_RESEARCH, json=rotated).status_code, 200)
+        self.assertEqual(OutboundPolicy.configured(self.path).scope, original.scope)
+        with self.assertRaises(OutboundDenied):
+            original.reserve(task["id"])
+        self.assertEqual(self.client.get(f"/api/tasks/{task['id']}/consent").json()["used"], 0)
+        self.assertEqual(self.calls, [])
+
     def test_codex_and_stub(self):
         draft = dict(provider="codex", model="", endpoint="", expected_revision=1, credential="clear")
         with patch("reproagent.api.model_settings.CodexAppServerClient.run", side_effect=LoginRequired(_SECRET)) as run:
@@ -150,6 +202,35 @@ class ModelSettingsTests(TestCase):
                 run.assert_not_called()
             self.assertEqual(self.probe(draft), "login_expired")
             run.assert_awaited_once_with("ping")
+
+    def test_login_failure_preserves_input_and_metering_then_new_role_needs_consent(self):
+        draft = dict(provider="codex", model="", endpoint="", expected_revision=1, credential="clear")
+        with (patch.dict(os.environ, {"REPROAGENT_CODEX_EXECUTABLE": sys.executable}),
+              patch("reproagent.api.model_settings.CodexAppServerClient.run",
+                    side_effect=LoginRequired(_SECRET, total_tokens=7))):
+            self.assertEqual(self.client.put(_RESEARCH, json=draft).status_code, 200)
+            old_headers = consent(self.client)
+            body = {"prompt": "synthetic input"}
+            task = self.client.post("/api/tasks", json=body, headers=old_headers).json()
+            path = "/api/tasks/" + task["id"]
+            grant = self.client.get(path + "/consent").json()
+            self.assertEqual(grant["used"], 1)
+            self.assertEqual(self.client.get(path + "/budget").json()["used"]["tokens"], 7)
+
+        saved = {**self.body, "model": "recovered", "expected_revision": 2}
+        self.assertEqual(self.client.put(_RESEARCH, json=saved).status_code, 200)
+        self.assertEqual(self.client.post("/api/tasks", json=body, headers=old_headers).status_code, 403)
+        self.assertEqual(self.client.post(path + "/messages", json={"text": "retry"}).status_code, 403)
+        self.assertEqual(self.calls, [])
+        new = self.client.post("/api/tasks", json=body, headers=consent(self.client)).json()
+        self.assertNotEqual(new["id"], task["id"])
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(self.client.get(path + "/consent").json(), {**grant, "state": "mismatch"})
+        self.assertEqual(self.client.get(path + "/messages").json()[0]["text"], body["prompt"])
+        for route in ("/events", "/messages", "/budget"):
+            response = self.client.get(path + route)
+            self.assertEqual(response.status_code, 200)
+            self.assertNotIn(_SECRET, response.text)
 
     def test_changed_scope_blocks_old_task_and_inflight_clients(self):
         policy = OutboundPolicy.configured(self.path)

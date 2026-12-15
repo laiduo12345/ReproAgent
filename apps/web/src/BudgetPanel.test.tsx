@@ -60,7 +60,9 @@ it("does not overwrite a newer budget from another tab", async () => {
   change("搜索轮次", "42");
   await settings.saveDefaults(before.revision, { ...before.budget, max_search_rounds: 7 });
   await userEvent.click(screen.getByText("保存默认配额"));
-  await userEvent.click(await screen.findByText("重试"));
+  await screen.findByText(/配额已变化/);
+  expect(screen.getByText("保存默认配额").hasAttribute("disabled")).toBe(true);
+  await userEvent.click(screen.getByText("重试"));
   await screen.findByDisplayValue("7");
   expect((await settings.defaults()).revision).toBe(before.revision + 1);
 });
