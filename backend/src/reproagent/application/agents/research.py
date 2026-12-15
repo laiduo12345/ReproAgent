@@ -513,6 +513,22 @@ class ResearchAgent:
                 type="research_feedback_summary",
                 message=f"补研方案：新增 {counts['added']}，保留 {counts['kept']}，排除 {counts['excluded']}",
             ))
+            old_positions = {identifier: index for index, identifier in enumerate(old, 1)}
+            new_positions = {candidate.candidate_id: index for index, candidate in enumerate(candidates, 1)}
+            new_by_id = {candidate.candidate_id: candidate for candidate in candidates}
+            for change in changes:
+                identifier = change.candidate_id
+                if change.action == "added":
+                    basis = "由公开证据支持" if new_by_id[identifier].evidence_ids else "由现有条件推导"
+                    summary = f"新版第 {new_positions[identifier]} 项{basis}"
+                else:
+                    if change.action == "excluded":
+                        basis = "按补充条件排除"
+                    else:
+                        basis = "按用户要求保留" if identifier in keep_ids else "沿用适用方案"
+                    summary = f"旧稿第 {old_positions[identifier]} 项{basis}"
+                # Only positions and fixed labels enter the event stream.
+                await context.emit_event(RunnerEvent(type="research_feedback_reason", message=f"补研依据：{summary}"))
         return FeedbackResearchResult(
             result=ResearchResult(
                 evidence=tuple(evidence), candidates=candidates, environment_spec=previous.environment_spec,

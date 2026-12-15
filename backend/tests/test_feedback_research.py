@@ -334,7 +334,7 @@ class SameGoalFeedbackDrill(unittest.TestCase):
             AgentTurn(json.dumps({"sufficient": True, "candidates": [{
                 "candidate_id": "compat", "title": "pandas 1.5 approach", "steps": ["Use nullable Int64"],
                 "prerequisites": ["pandas 1.5"], "evidence_ids": ["feedback-source-2"],
-            }], "excluded": {"legacy-only": "Needs a different version"}}), total_tokens=17),
+            }], "excluded": {"legacy-only": "private-fixture-reason"}}), total_tokens=17),
         ]
 
         @asynccontextmanager
@@ -353,13 +353,23 @@ class SameGoalFeedbackDrill(unittest.TestCase):
         self.assertEqual(model.run.await_count, 2)
         self.assertFalse(asyncio.run(worker.run_once()))
 
-        progress = [event["payload"] for event in get("/events")["items"] if event["type"] == "research.progress"
-                    and event["payload"]["job_id"] == receipt["job_id"]]
+        event_path = url + "/events"
+        full = self.client.get(event_path)
+        history = self.json_response(full)["items"]
+        events = [event for event in history if event["type"] == "research.progress"
+                  and event["payload"]["job_id"] == receipt["job_id"]]
+        progress = [event["payload"] for event in events]
+        self.assertNotIn("private-fixture-reason", full.text)
+        incremental = self.json_response(self.client.get(event_path, params={"cursor": events[-4]["event_id"]}))
+        self.assertEqual(incremental["items"][:3], events[-3:])
         self.assertEqual([item["kind"] for item in progress],
-                         ["round", "tool", "round", "tool", "source", "feedback_summary"])
+                         ["round", "tool", "round", "tool", "source"] + ["feedback_summary"] * 4)
         self.assertEqual([item["summary"] for item in progress if item["kind"] == "round"],
                          ["补充检索第 1 轮", "补充检索第 2 轮"])
-        self.assertEqual(progress[-1]["summary"], "补研方案：新增 1，保留 1，排除 1")
+        self.assertEqual([item["summary"] for item in progress[-4:]], [
+            "补研方案：新增 1，保留 1，排除 1", "补研依据：旧稿第 1 项按用户要求保留",
+            "补研依据：旧稿第 2 项按补充条件排除", "补研依据：新版第 2 项由公开证据支持",
+        ])
         self.assertIsNone(research_progress("research_round", "补充检索第 1 轮：样例内部详情", receipt["job_id"]))
         self.assertIsNone(research_progress("research_feedback_summary", "样例内部说明", receipt["job_id"]))
 
