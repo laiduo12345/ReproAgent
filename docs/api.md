@@ -146,7 +146,7 @@ URL 导入接受公开的 GitHub Issue（含 `#issuecomment-...`）和 Stack Ove
 ```
 
 - 审阅中传 `draft_version`，无稿追问时改传最近 `research-outcome.job_id` 作为 `research_job_id`。200 回执示例为 `{"task_id":"a","revision":5,"status":"RESEARCHING","waiting_reason":null,"job_id":"job-1"}`。不够预算时进入 `WAITING_USER(budget_exhausted)` 并保留补研意图，批准追加后再入队。
-- 受理后旧稿失去确认资格，发布前 `/plan` 返回 404。每个命令仅执行一次，异参重试返回 409 `idempotency_conflict`。过期修订返回 409，例如 `{"detail":{"code":"stale_revision","message":"任务已变化，请刷新后重新核对。"}}`。外发范围变化返回 403。保留候选不等于授权执行。
+- 受理时把本次反馈原文作为用户消息写入任务对话，可通过 `/messages` 回读，并发出 `message.added`。等待追加预算时也会记录。受理后旧稿失去确认资格，发布前 `/plan` 返回 404。同一命令重试返回原回执，只保存一次反馈，异参重试返回 409 `idempotency_conflict`。过期修订返回 409，例如 `{"detail":{"code":"stale_revision","message":"任务已变化，请刷新后重新核对。"}}`。外发范围变化返回 403。保留候选不等于授权执行。
 - 要修改目标、指定方法或验收语义，使用同一命令并传 `"action":"revise_goal"`。创建新目标草稿并保存反馈到对话，返回 `WAITING_USER(confirm_goal)`，需编辑并重新确认。该路径不扩大预算。
 - `GET /api/tasks/{id}/research/versions` 返回当前修订、已确认的 `goals`、带 `confirmable` 的历史 `drafts` 和正式 `packages`。每项包含 `package` 的真实勾选、判据和执行权限及其关联 `run_ids`，按版本倒序。未找到任务返回 404。
 
