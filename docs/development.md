@@ -76,7 +76,7 @@ TanStack Query 管理请求和缓存，Zustand 保存任务列表的搜索和筛
 
 ### 历史操作联调
 
-在 `backend/` 执行 `uv run --locked python -m unittest discover -s tests -p test_run_actions.py`。离线 Worker 完成一个候选后，在报告页选择该次运行并点击“重跑此版本”。核对新运行的来源以及旧报告和账单，再从历史运行“克隆任务”。新任务应进入对话页待确认，使用当前默认预算。联调失效输入时使用临时数据库并核对跳过的文件名。外发模式下单独确认新任务授权。
+在 `backend/` 执行 `uv run --locked python -m unittest discover -s tests -p test_run_actions.py`。离线 Worker 完成一个候选后，在报告页选择该次运行并点击“重跑此版本”。核对新运行的来源以及旧报告和账单，再从历史运行“克隆任务”。新任务应进入对话页待确认，使用当前默认预算。联调失效输入时使用临时数据库并核对跳过的文件名。外发模式下单独确认新任务授权。 两个候选的报告、ZIP 和原记录回读见[多候选、重跑与克隆验收记录](m2-e2e/part2-multicandidate-run-history.md)。
 
 ### 契约生成
 
