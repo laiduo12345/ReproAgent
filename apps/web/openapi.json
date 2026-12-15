@@ -1471,6 +1471,37 @@
         "title": "EventPage",
         "type": "object"
       },
+      "ExecutionBlockerKind": {
+        "enum": [
+          "candidate_blocked",
+          "verification_failed"
+        ],
+        "type": "string"
+      },
+      "ExecutionResearchSource": {
+        "properties": {
+          "attempt_id": {
+            "minLength": 1,
+            "title": "Attempt Id",
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/ExecutionBlockerKind",
+            "default": "candidate_blocked"
+          },
+          "run_id": {
+            "minLength": 1,
+            "title": "Run Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id",
+          "attempt_id"
+        ],
+        "title": "ExecutionResearchSource",
+        "type": "object"
+      },
       "ExecutionScope": {
         "additionalProperties": false,
         "properties": {
@@ -3021,6 +3052,16 @@
               }
             ],
             "title": "Retry Reason"
+          },
+          "source_execution": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExecutionResearchSource"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "sources": {
             "default": [],

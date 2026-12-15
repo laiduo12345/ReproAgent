@@ -17,16 +17,20 @@ from time import monotonic
 from zipfile import ZipFile
 from unittest.mock import AsyncMock
 
+from fastapi.testclient import TestClient
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
 
 from reproagent.api.events import TaskEvent
+from reproagent.api.main import create_app
 from reproagent.application.agents.research import ResearchAgent
+from reproagent.application.approvals import DecisionInput, SQLiteApprovalBridge
 from reproagent.application.orchestrator import TaskOrchestrator
-from reproagent.domain.enums import TaskStatus, WaitingReason
-from reproagent.domain.models import BudgetUsage
-from reproagent.domain.ports import RunnerError
-from reproagent.domain.state_machine import FinishTask
+from reproagent.domain.enums import RunStatus, TaskStatus, WaitingReason
+from reproagent.domain.models import BudgetUsage, ExecutionScope
+from reproagent.domain.ports import ExecutionBlocker, ExecutionOutcome, RunnerError
+from reproagent.domain.state_machine import FinishTask, StaleConfirmation
+from reproagent.infrastructure.agent.adapters import AgentTurn
 from reproagent.infrastructure.mcp.gateway import PolicyGuard, ToolGateway
 from reproagent.infrastructure.mcp.research import PublicResearch, create_research_server
 from reproagent.infrastructure.storage import EventRepository, LocalArtifactStore, connect, migrate
@@ -417,6 +421,185 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.tasks.get_task(task.task_id).status, TaskStatus.FAILED)
         self.assertEqual(self.sandbox._workspaces, {})
         self.assertFalse(await worker.run_once())
+
+    async def queue_blocked_execution(self):
+        task = self.enqueue_research()
+        worker = self.make_worker()
+        await worker.run_once()
+        task = self.tasks.get_task(task.task_id)
+        draft = self.tasks.get_plan_draft(task.task_id)
+        approved = self.orchestrator.confirm_plan(task.task_id, review(task, draft), ("stub-candidate",)).task
+        package = self.tasks.get_package_version(task.task_id, approved.package_version)
+
+        async def chunks():
+            yield b"fixture execution log"
+
+        artifact = await self.artifacts.publish(chunks(), media_type="text/plain")
+        blockers = []
+
+        class BlockedRunner:
+            async def run_attempt(self, context, package, attempt):
+                blocker = ExecutionBlocker(attempt_id=attempt.attempt_id, description="Private fixture diagnostic",
+                                           artifacts=(artifact,))
+                blockers.append(blocker)
+                failed = attempt.model_copy(update={"status": RunStatus.FAILED, "artifacts": (artifact,)})
+                return ExecutionOutcome(attempt=failed, blocker=blocker)
+
+        self.workflow.execution = BlockedRunner()
+        return worker, task, package, draft, blockers
+
+    async def test_blocked_run_keeps_report_and_frozen_oracle_while_research_reopens_review(self):
+        worker, task, package, original, blockers = await self.queue_blocked_execution()
+        goal = self.tasks.get_goal_version(task.task_id, task.goal_version)
+
+        async def supplemental(context, original_package, blocker):
+            self.assertEqual(original_package.reference(), package.reference())
+            self.assertEqual(blocker.attempt_id, blockers[0].attempt_id)
+            self.assertEqual(blocker.artifacts, ())
+            self.assertNotIn("Private fixture diagnostic", blocker.description)
+            result = await self.agent.research(context, goal)
+            return replace(result, proposed_scope=ExecutionScope(writable_paths=("unreviewed.py",)),
+                           reproduction_steps=("unexpected command",))
+
+        self.agent.research_blocker = AsyncMock(side_effect=supplemental)
+        self.assertTrue(await worker.run_once())
+        interim = self.tasks.get_task(task.task_id)
+        self.assertEqual(interim.status, TaskStatus.RESEARCHING)
+        self.assertEqual(interim.package_version, package.reference())
+        self.assertIsNone(self.tasks.get_plan_draft(task.task_id))
+        ((run_id, status, original_report),) = self.query("SELECT run_id,status,result_json FROM runs")
+        self.assertEqual(status, "FINISHED")
+        recorded = json.loads(original_report)["blocker_research"]
+        self.assertEqual(recorded["source"]["run_id"], run_id)
+        self.assertEqual(recorded["blocker"]["artifacts"][0]["sha256"], blockers[0].artifacts[0].sha256)
+        self.assertTrue(await worker.run_once())
+        self.agent.research_blocker.assert_awaited_once()
+        self.assertFalse(await worker.run_once())
+        updated = self.tasks.get_task(task.task_id)
+        self.assertEqual(updated.waiting_reason, WaitingReason.CONFIRM_PACKAGE)
+        self.assertEqual(updated.package_version, package.reference())
+        draft = self.tasks.get_plan_draft(task.task_id)
+        self.assertGreater(draft.version, original.version)
+        self.assertEqual(draft.goal_version, package.goal_version)
+        self.assertEqual(draft.execution_scope, package.execution_scope)
+        self.assertEqual(draft.environment_spec, package.environment_spec)
+        self.assertEqual(draft.reproduction_steps, package.reproduction_steps)
+        self.assertEqual(draft.verification_oracle, original.verification_oracle)
+        with TestClient(create_app(self.database)) as client:
+            outcome = client.get(f"/api/tasks/{task.task_id}/research-outcome")
+            self.assertEqual(outcome.status_code, 200, outcome.text)
+            self.assertEqual(outcome.json()["source_execution"], recorded["source"])
+            self.assertEqual(client.get(f"/api/tasks/{task.task_id}/runs/{run_id}/report").status_code, 200)
+        with self.assertRaises(StaleConfirmation):
+            self.orchestrator.confirm_plan(task.task_id, review(updated, original), ("stub-candidate",))
+        self.assertEqual(self.query("SELECT run_id,result_json FROM runs"), [(run_id, original_report)])
+
+    async def test_automatic_research_prompt_excludes_execution_diagnostics_even_on_shared_model(self):
+        worker, _, _, _, blockers = await self.queue_blocked_execution()
+        self.assertTrue(await worker.run_once())
+        model = AsyncMock()
+        model.run.return_value = AgentTurn('{"questions":["Which version?"]}')
+        source = AsyncMock(spec=PublicResearch)
+        source.search.return_value = [{"url": "https://example.org/guide", "excerpt": "Check the version"}]
+        self.workflow.research = ResearchAgent(model, source, self.artifacts)
+        self.assertTrue(await worker.run_once())
+        model.run.assert_awaited_once()
+        prompt = model.run.await_args.args[0]
+        self.assertNotIn("fixture execution log", prompt)
+        self.assertNotIn(blockers[0].description, prompt)
+        self.assertNotIn(blockers[0].artifacts[0].artifact_id, prompt)
+        self.assertIn(blockers[0].attempt_id, prompt)
+        self.assertIn("candidate_blocked", prompt)
+
+    async def test_budget_extension_retries_new_user_feedback_instead_of_old_blocker(self):
+        worker, task, package, _, _ = await self.queue_blocked_execution()
+        self.agent.research_blocker = AsyncMock(wraps=self.agent.research_blocker)
+        self.agent.research = AsyncMock(wraps=self.agent.research)
+        await worker.run_once()
+        await worker.run_once()
+        ledger = SQLiteBudgetLedger(self.database)
+        usage = BudgetUsage(search_rounds=package.budget.max_search_rounds)
+        ticket = await ledger.reserve(task_id=task.task_id, run_id=None, operation_id="last-search", estimate=usage)
+        await ledger.settle(ticket, usage)
+        url = f"/api/tasks/{task.task_id}"
+        with TestClient(create_app(self.database)) as client:
+            response = client.post(url + "/research/feedback", json={
+                "command_id": "user-feedback", "expected_revision": client.get(url).json()["revision"],
+                "goal_version": task.goal_version.model_dump(), "feedback": "Keep pandas 2.2",
+                "research_job_id": client.get(url + "/research-outcome").json()["job_id"],
+            })
+            self.assertEqual(response.json()["waiting_reason"], "budget_exhausted", response.text)
+            item, = client.get(url + "/approvals").json()
+            limits = package.budget.model_dump()
+            limits["max_search_rounds"] += 1
+            approval = client.post(url + "/approvals/" + item["request_id"] + "/decision", json={
+                "action": "extend", "expected_revision": item["revision"], "limits": limits,
+                "reason": "继续用户反馈", "command_id": "extend-feedback",
+            })
+            self.assertEqual(approval.status_code, 200, approval.text)
+            self.assertTrue(await worker.run_once())
+            self.agent.research_blocker.assert_awaited_once()
+            self.agent.research.assert_awaited_once()
+            self.assertEqual(self.agent.research.await_args.args[0].research_feedback, "Keep pandas 2.2")
+            self.assertIsNone(client.get(url + "/research-outcome").json()["source_execution"])
+
+    async def test_mid_research_budget_stop_replaces_old_outcome_and_publishes_source(self):
+        worker, task, package, _, blockers = await self.queue_blocked_execution()
+        await worker.run_once()
+        ledger = SQLiteBudgetLedger(self.database)
+        usage = BudgetUsage(tokens=package.budget.max_tokens - 1)
+        ticket = await ledger.reserve(task_id=task.task_id, run_id=None, operation_id="earlier-model", estimate=usage)
+        await ledger.settle(ticket, usage)
+        job_id, = self.query("SELECT job_id FROM jobs WHERE status='QUEUED'")[0]
+        run_id, = self.query("SELECT run_id FROM runs")[0]
+
+        async def over_budget(context, package, blocker):
+            await ledger.reserve(task_id=task.task_id, run_id=None, operation_id="blocked-model",
+                                 category="model", estimate=BudgetUsage(tokens=2))
+            self.fail("model admission should have stopped the task")
+
+        self.agent.research_blocker = over_budget
+        self.assertTrue(await worker.run_once())
+        url = f"/api/tasks/{task.task_id}"
+        with TestClient(create_app(self.database)) as client:
+            detail = client.get(url).json()
+            self.assertEqual((detail["waiting_reason"], detail["research_status"]),
+                             ("budget_exhausted", "budget_exhausted"))
+            outcome = client.get(url + "/research-outcome").json()
+            self.assertEqual((outcome["job_id"], outcome["retry_reason"]), (job_id, "budget_authorization"))
+            self.assertEqual(outcome["source_execution"], {
+                "run_id": run_id, "attempt_id": blockers[0].attempt_id, "kind": "candidate_blocked",
+            })
+            events = client.get(url + "/events", params={"limit": 100}).json()["items"]
+            self.assertEqual([e["payload"] for e in events if e["type"] == "research.outcome"],
+                             [{"job_id": job_id, "status": "budget_exhausted"}])
+            self.assertEqual(client.get(url + "/plan").status_code, 404)
+            self.assertEqual(client.get(url + "/runs/" + run_id + "/report").status_code, 200)
+
+    async def test_blocker_followup_waits_for_budget_then_resumes_same_handoff(self):
+        worker, task, package, _, blockers = await self.queue_blocked_execution()
+        ledger = SQLiteBudgetLedger(self.database)
+        usage = BudgetUsage(search_rounds=package.budget.max_search_rounds)
+        reservation = await ledger.reserve(task_id=task.task_id, run_id=None, operation_id="old-research", estimate=usage)
+        await ledger.settle(reservation, usage)
+        self.agent.research_blocker = AsyncMock(wraps=self.agent.research_blocker)
+        self.assertTrue(await worker.run_once())
+        self.assertTrue(await worker.run_once())
+        self.agent.research_blocker.assert_not_called()
+        stopped = self.tasks.get_task(task.task_id)
+        self.assertEqual(stopped.waiting_reason, WaitingReason.BUDGET_EXHAUSTED)
+        bridge = SQLiteApprovalBridge(self.database)
+        item, = bridge.list(task.task_id)
+        command = DecisionInput(command_id="retry-blocker", expected_revision=item.revision, action="extend",
+                                reason="追加一轮", limits=package.budget.model_copy(update={
+                                    "max_search_rounds": package.budget.max_search_rounds + 1,
+                                }))
+        bridge.decide(task.task_id, item.request_id, command)
+        self.assertTrue(await worker.run_once())
+        self.agent.research_blocker.assert_awaited_once()
+        self.assertEqual(self.agent.research_blocker.await_args.args[2].attempt_id, blockers[0].attempt_id)
+        self.assertEqual(self.tasks.get_task(task.task_id).waiting_reason, WaitingReason.RESEARCH_FOLLOWUP)
+        self.assertEqual(self.query("SELECT count(*) FROM runs"), [(1,)])
 
     async def test_stale_task_revision_cannot_publish_worker_plan(self):
         class SupersededResearch:

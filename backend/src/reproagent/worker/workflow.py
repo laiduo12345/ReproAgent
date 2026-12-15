@@ -1,14 +1,16 @@
 
 """Publish a reviewable plan, then run and report the approved experiments."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from uuid import uuid4
 
+from reproagent.application.blocker_research import BlockerResearch
 from reproagent.domain.enums import ExecutionStage, RunStatus, VerificationStageStatus, VerificationVerdict
 from reproagent.domain.models import (
     ArtifactRef,
     GoalCardVersion,
     IssuePackageVersion,
+    OracleSpec,
     PlanDraft,
     RunManifest,
     SolutionAttempt,
@@ -16,6 +18,8 @@ from reproagent.domain.models import (
     VerificationStage,
 )
 from reproagent.domain.ports import (
+    BudgetDimension,
+    ExecutionBlocker,
     ExecutionRunner,
     ReportBuilder,
     ReproductionPackager,
@@ -27,7 +31,7 @@ from reproagent.domain.ports import (
     SandboxProvider,
     VerificationRunner,
 )
-from reproagent.domain.research_outcome import ResearchStatus
+from reproagent.domain.research_outcome import ExecutionResearchSource, ResearchStatus
 
 
 @dataclass(frozen=True, slots=True)
@@ -38,6 +42,7 @@ class RunOutput:
     manifest: RunManifest
     attempts: tuple[SolutionAttempt, ...]
     verifications: tuple[VerificationResult, ...]
+    blocker_research: BlockerResearch | None = None
 
     def payload(self) -> dict:
         return {
@@ -48,6 +53,7 @@ class RunOutput:
             "artifacts": [item.model_dump(mode="json") for item in self.manifest.artifacts],
             "attempts": [item.model_dump(mode="json") for item in self.attempts],
             "verifications": [item.model_dump(mode="json") for item in self.verifications],
+            **({"blocker_research": self.blocker_research.model_dump(mode="json")} if self.blocker_research else {}),
         }
 
 
@@ -56,6 +62,7 @@ class ResearchWork:
     status: ResearchStatus
     result: ResearchResult
     draft: PlanDraft | None = None
+    exhausted_dimension: BudgetDimension | None = None
 
 
 class Workflow:
@@ -110,10 +117,38 @@ class Workflow:
         )
         return ResearchWork("reviewable", result, draft)
 
+    async def draft_after_blocker(
+        self, context: RunContext, goal: GoalCardVersion, package: IssuePackageVersion, blocker: ExecutionBlocker,
+    ) -> ResearchWork:
+        if goal.specified_solution is not None:
+            return ResearchWork("needs_input", ResearchResult(evidence=(), candidates=(), questions=(
+                "指定方法执行受阻。请补充实现条件，或重新确认其他方法。",
+            )))
+        # The research grant does not include execution logs, even with a shared model endpoint.
+        summary = ("Independent verification failed." if blocker.kind == "verification_failed"
+                   else "The approved candidate was blocked during execution.")
+        blocker = replace(blocker, description=summary, artifacts=())
+        result = await self.research.research_blocker(context, package, blocker)
+        if result.budget_exhausted:
+            return ResearchWork("budget_exhausted", result, exhausted_dimension="search_rounds")
+        if not result.candidates:
+            return ResearchWork("not_found" if result.no_solution else "needs_input", result)
+        oracle = OracleSpec.model_validate(package.verification_oracle.model_dump(include=set(OracleSpec.model_fields)))
+        draft = PlanDraft.freeze(
+            draft_id=package.package_id, task_id=package.task_id, version=package.version + 1,
+            goal_version=package.goal_version, observed_behavior=package.observed_behavior,
+            expected_behavior=package.expected_behavior, reproduction_steps=package.reproduction_steps,
+            environment_spec=package.environment_spec, source_evidence=result.evidence, candidates=result.candidates,
+            execution_scope=package.execution_scope, budget=context.approved_budget or package.budget,
+            verification_oracle=oracle,
+        )
+        return ResearchWork("reviewable", result, draft)
+
     async def execute(self, context: RunContext, package: IssuePackageVersion) -> RunOutput:
         baseline = await self.verification.run_baseline(context, package)
         attempts: list[SolutionAttempt] = []
         results: list[VerificationResult] = []
+        blockers: list[ExecutionBlocker] = []
         if baseline.terminal_result is not None:
             results.append(baseline.terminal_result)
         else:
@@ -149,7 +184,19 @@ class Workflow:
                         result = await self.verification.verify_attempt(
                             context, package, baseline, outcome.attempt,
                         )
+                        if result.verdict == VerificationVerdict.REPRODUCED_UNRESOLVED:
+                            stage = result.fix_verification
+                            blockers.append(ExecutionBlocker(
+                                attempt_id=attempt.attempt_id, description=stage.detail or "Independent verification failed.",
+                                artifacts=stage.artifacts, kind="verification_failed",
+                            ))
                     else:
+                        if (
+                            outcome.blocker.attempt_id != attempt.attempt_id or outcome.attempt.attempt_id != attempt.attempt_id
+                            or not set(outcome.blocker.artifacts) <= set(outcome.attempt.artifacts)
+                        ):
+                            raise RunnerError("Execution blocker or its evidence does not belong to the current attempt.")
+                        blockers.append(outcome.blocker)
                         result = VerificationResult(
                             verification_id=uuid4().hex,
                             baseline_id=attempt.baseline_id,
@@ -197,4 +244,10 @@ class Workflow:
             unverified_boundaries=primary.unverified_boundaries,
         )
         reproduction_package = await self.packager.build_package(manifest, report)
-        return RunOutput(primary, report, reproduction_package, manifest, tuple(attempts), tuple(results))
+        followup = None
+        if primary.verdict != VerificationVerdict.VERIFIED_CONDITIONAL and blockers:
+            blocker = replace(blockers[0], source_run_id=context.run_id)
+            followup = BlockerResearch(package_version=package.reference(), blocker=blocker,
+                                       source=ExecutionResearchSource(run_id=context.run_id, attempt_id=blocker.attempt_id,
+                                                                      kind=blocker.kind))
+        return RunOutput(primary, report, reproduction_package, manifest, tuple(attempts), tuple(results), followup)

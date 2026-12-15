@@ -5,6 +5,7 @@ import sqlite3
 from contextlib import closing, nullcontext
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from uuid import uuid4
 
 from reproagent.domain.models import (
     Confirmation,
@@ -16,6 +17,7 @@ from reproagent.domain.models import (
     VersionRef,
     canonical_json_bytes,
 )
+from reproagent.domain.research_outcome import ResearchOutcome
 from reproagent.domain.state_machine import (
     ApprovedVersion,
     ConfirmGoal,
@@ -29,9 +31,26 @@ from reproagent.domain.state_machine import (
 )
 
 from .database import connect
+from .events import EventRepository
 
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _MILLISECOND = timedelta(milliseconds=1)
+
+
+def record_research_outcome(
+    db: sqlite3.Connection, events: EventRepository, task_id: str, revision: int, outcome: ResearchOutcome,
+) -> None:
+    """Publish the outcome and its notification in the task transition's transaction."""
+    db.execute(
+        "INSERT INTO research_outcomes VALUES (?, ?, ?, ?)",
+        (outcome.job_id, task_id, revision, outcome.model_dump_json()),
+    )
+    if outcome.status != "reviewable":
+        events.append(
+            event_id=uuid4().hex, task_id=task_id, type="research.outcome",
+            timestamp=_at_to_millis(outcome.created_at),
+            payload={"job_id": outcome.job_id, "status": outcome.status}, connection=db,
+        )
 
 
 class TaskRepository:

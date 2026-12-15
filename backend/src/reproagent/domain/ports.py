@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import Literal, Protocol
 
 from .enums import SandboxStatus
+from .research_outcome import ExecutionBlockerKind
 from .models import (
     ArtifactRef,
     BaselineExperiment,
@@ -129,6 +130,8 @@ class ExecutionBlocker:
     attempt_id: str
     description: str
     artifacts: tuple[ArtifactRef, ...] = ()
+    source_run_id: str | None = None
+    kind: ExecutionBlockerKind = "candidate_blocked"
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
