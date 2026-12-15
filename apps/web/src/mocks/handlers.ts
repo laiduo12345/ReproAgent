@@ -105,10 +105,11 @@ function denied(id: string) {
   }
 }
 
-const receipts = new Map<string, { request: string; receipt: Schema["CloneReceipt"] | Schema["RunReceipt"] }>();
+type Receipt = Schema["CloneReceipt"] | Schema["RunReceipt"] | Schema["ResearchReceipt"];
+const receipts = new Map<string, { request: string; receipt: Receipt }>();
 
-function historyCommand(taskId: string, action: string, body: Schema["CloneCommand"] | Schema["RunReplay"],
-  apply: () => Response | Schema["CloneReceipt"] | Schema["RunReceipt"]) {
+function historyCommand(taskId: string, action: string, body: Schema["CloneCommand"] | Schema["RunReplay"] | Schema["ResearchFeedback"],
+  apply: () => Response | Receipt) {
   const key = JSON.stringify([taskId, body.command_id]);
   const request = JSON.stringify([action, body]);
   const saved = receipts.get(key);
@@ -116,7 +117,7 @@ function historyCommand(taskId: string, action: string, body: Schema["CloneComma
   const receipt = saved?.receipt ?? apply();
   if (receipt instanceof Response) return receipt;
   receipts.set(key, { request, receipt });
-  return HttpResponse.json(receipt, { status: 201 });
+  return HttpResponse.json(receipt, { status: action === "feedback" ? 200 : 201 });
 }
 
 export const handlers = [
@@ -293,11 +294,20 @@ export const handlers = [
   http.post(`${task}/research/feedback`, async ({ params, request }) => {
     const current = taskFor(String(params.id));
     if (!current) return notFound();
-    const result = reviewMock(current, await request.json() as Schema["ResearchFeedback"]);
-    return result ? HttpResponse.json(result) : error(409, "stale_revision", "请重新审阅。");
+    const body = await readBody<Schema["ResearchFeedback"]>(request);
+    if (!body || !isText(body.command_id) || !isText(body.feedback) || body.feedback.length > 4000 ||
+        !!body.draft_version === !!body.research_job_id || !Array.isArray(body.keep_candidate_ids) ||
+        new Set(body.keep_candidate_ids).size !== body.keep_candidate_ids.length) {
+      return invalid("body", "feedback", "请核对补充要求、保留项和审阅对象。");
+    }
+    const command = body as Schema["ResearchFeedback"];
+    return historyCommand(current.detail.id, "feedback", command, () =>
+      denied(current.detail.id) ?? reviewMock(current, command) ?? error(409, "stale_revision", "请重新审阅。"));
   }),
-  http.get(`${task}/research-outcome`, ({ params }) =>
-    taskFor(String(params.id)) ? HttpResponse.json(null) : notFound()),
+  http.get(`${task}/research-outcome`, ({ params }) => {
+    const current = taskFor(String(params.id));
+    return current ? HttpResponse.json(current.outcome ?? null) : notFound();
+  }),
   http.get(`${task}/plan`, ({ params }) => {
     const current = taskFor(String(params.id));
     const plan = current && planFor(current);

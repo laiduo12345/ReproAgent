@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { ShieldCheck, Terminal } from "lucide-react";
 import type { Schema, TaskEvent } from "./api/contracts";
 import { useTaskEvents } from "./TaskEventProvider";
@@ -22,17 +22,33 @@ function ToolResult({ tool, outcome }: { tool?: string | null; outcome?: Outcome
   );
 }
 
-function Trace({ title, events, expanded }: {
+function Trace({ title, events, expanded, chat }: {
   title: string;
   events: TaskEvent[];
   expanded: boolean;
+  chat: boolean;
 }) {
+  const [open, setOpen] = useState(expanded);
+  const progress = events.filter(event => event.type === "research.progress");
+  const latest = progress.at(-1)?.payload;
+  const sources = progress.filter(event => event.payload.kind === "source").length;
+  const warning = progress.some(event => ["degraded", "empty", "lookup_failed"].includes(event.payload.kind));
+  const change = progress.filter(event => event.payload.kind === "feedback_summary").at(-1);
   return (
-    <details open={expanded} className="rounded-lg border border-border bg-surface/60 text-xs text-ink-secondary">
+    <details open={open} onToggle={e => setOpen(e.currentTarget.open)}
+      className="rounded-lg border border-border bg-surface/60 text-xs text-ink-secondary">
       <summary className="cursor-pointer break-all px-3 py-2.5 hover:text-ink">
-        {title} · {events.length} 条
+        <span>{title} · {events.length} 条</span>
+        {!chat && latest && <>
+          {sources > 0 && <span className="ml-2">来源记录 {sources} 条</span>}
+          {warning && <span className="ml-2 text-amber-200">检索有提示</span>}
+          {!open && <span className="mt-1.5 block text-indigo-200">
+            {change ? change.payload.summary : latest.kind === "tool"
+              ? <ToolResult tool={latest.tool} outcome={latest.outcome} /> : latest.summary}
+          </span>}
+        </>}
       </summary>
-      <ol aria-label={title} className="max-h-64 space-y-2 overflow-auto border-t border-border p-3">
+      {(open || chat) && <ol aria-label={title} className="max-h-64 space-y-2 overflow-auto border-t border-border p-3">
         {events.map((event) => {
           const progress = event.type === "research.progress" ? event.payload : null;
           const audit = event.type === "log" && executionAudit.exec(event.payload.message);
@@ -49,7 +65,10 @@ function Trace({ title, events, expanded }: {
             </li>
           );
         })}
-      </ol>
+      </ol>}
+      {open && change && !chat && <p className="border-t border-border px-3 py-2 text-ink-muted">
+        当前记录仅提供变化数量，未提供逐项采纳或排除理由。
+      </p>}
     </details>
   );
 }
@@ -59,7 +78,7 @@ function groupedActivity(events: TaskEvent[], includeExecution: boolean) {
   for (const event of events) {
     let label: string;
     if (event.type === "research.progress") {
-      label = event.payload.job_id ? "研究轮次 " + event.payload.job_id : "早期研究 · 轮次未知";
+      label = event.payload.job_id ? "研究作业 " + event.payload.job_id : "早期研究 · 轮次未知";
     } else if (includeExecution && event.type === "log" && event.payload.channel === "system" &&
                executionAudit.test(event.payload.message)) {
       label = "执行 Run " + event.run_id;
@@ -70,10 +89,18 @@ function groupedActivity(events: TaskEvent[], includeExecution: boolean) {
   return [...groups];
 }
 
-export function ResearchActivity({ chat = false, expanded = false }: { chat?: boolean; expanded?: boolean }) {
+export function ResearchActivity({ chat = false, expanded = false, revision }: {
+  chat?: boolean; expanded?: boolean; revision?: number;
+}) {
   const { events } = useTaskEvents();
   const groups = useMemo(() => groupedActivity(events, chat), [events, chat]);
-  if (!groups.length) return null;
+  // A previously completed job may still be the last group during queueing.
+  const start = revision === undefined ? undefined : events.filter(event =>
+    event.type === "task.status_changed" && event.payload.status === "RESEARCHING" &&
+    event.payload.revision === revision).at(-1);
+  const current = start && events.filter(event => event.type === "research.progress" &&
+    event.payload.job_id && event.seq > start.seq).at(-1);
+  if (!groups.length && revision === undefined) return null;
   const Icon = chat ? ShieldCheck : Terminal;
   return (
     <section aria-label={chat ? "工具调用与研究记录" : "研究过程"} className="space-y-2">
@@ -81,8 +108,11 @@ export function ResearchActivity({ chat = false, expanded = false }: { chat?: bo
         <Icon className="size-3.5" aria-hidden="true" />
         {chat ? "工具调用与研究记录 · PolicyGuard" : "研究过程"}
       </h3>
+      {revision !== undefined && !current &&
+        <p className="text-xs text-ink-secondary">等待本次研究的进度记录…</p>}
       {groups.map(([title, rows], index) => (
-        <Trace key={title} title={title} events={rows} expanded={expanded && index === groups.length - 1} />
+        <Trace key={title} title={title} events={rows} chat={chat}
+          expanded={expanded ? index === groups.length - 1 : !!current && rows.includes(current)} />
       ))}
     </section>
   );

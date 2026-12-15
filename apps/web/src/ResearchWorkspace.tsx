@@ -3,9 +3,10 @@ import { ResearchActivity } from "./ResearchActivity";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowRight, BookOpen, Lock, Package, ScanSearch } from "lucide-react";
 import { Link } from "react-router-dom";
+import { sameVersion } from "./api/report";
 import type { Schema } from "./api/contracts";
 import { Button, EmptyState, ErrorNotice, Skeleton, VersionTag } from "./components";
-import { PlanArtifactPanel } from "./PlanArtifactPanel";
+import { FrozenDetails, PlanArtifactPanel } from "./PlanArtifactPanel";
 import { ResearchDocument } from "./ResearchDocument";
 import { useResearchReview, type PlanReview } from "./useResearchReview";
 import { useWorkspace } from "./store";
@@ -14,22 +15,6 @@ function ResearchStatus({ children }: { children: ReactNode }) {
   return (
     <div className="min-h-0 flex-1 overflow-y-auto">
       <div className="mx-auto w-full max-w-3xl space-y-4 px-4 py-8 sm:px-6">{children}</div>
-    </div>
-  );
-}
-
-function FrozenPackage({ task }: { task: Schema["TaskDetail"] }) {
-  if (!task.package_version) return null;
-  return (
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-indigo-400/25 bg-indigo-500/10 px-3 py-2.5 text-xs text-indigo-100">
-      <VersionTag prefix="资料包 v" version={task.package_version.version} frozen />
-      <ReviewHistory task={task} />
-      <Link
-        className="inline-flex items-center gap-1 text-indigo-200 underline underline-offset-4"
-        to={`/tasks/${encodeURIComponent(task.id)}/execution`}
-      >
-        查看执行阶段 <ArrowRight className="size-3.5" aria-hidden="true" />
-      </Link>
     </div>
   );
 }
@@ -45,17 +30,50 @@ export function ResearchWorkspace({ task }: { task: Schema["TaskDetail"] }) {
     matchingGoal,
     matchingPlan,
     checkingPlan,
+    record,
+    readingRecord,
     historyError,
     reviewKey,
     review,
+    feedback,
+    feedbackDisabled,
+    taskReadFailed,
     refreshTask,
     refresh,
   } = useResearchReview(task);
-  const frozen = <FrozenPackage task={task} />;
+  const lastRevision = useRef(task.revision);
+  const reviewReady = beforeGoal || researching || (!plan.isPending && !checkingPlan &&
+    (!plan.data || !goal.isPending) && (!task.research_status || !outcome.isPending));
+  useLayoutEffect(() => {
+    if (!reviewReady || lastRevision.current === task.revision) return;
+    lastRevision.current = task.revision;
+    // A disappearing dialog or candidate can leave focus on the body.
+    if (document.activeElement === document.body) document.getElementById("research-title")?.focus({ preventScroll: true });
+  }, [reviewReady, task.revision]);
+  const frozen = task.goal_version && <div className="flex flex-wrap items-center gap-2 text-xs">
+    {task.package_version && <VersionTag prefix="资料包 v" version={task.package_version.version} frozen />}
+    <ReviewHistory task={task} />
+    {record && task.latest_run_id && record.run_ids.includes(task.latest_run_id) &&
+      <Link className="inline-flex items-center gap-1 text-indigo-300 underline underline-offset-4"
+        to={`/tasks/${encodeURIComponent(task.id)}/execution`}>
+        查看执行阶段 <ArrowRight className="size-3.5" aria-hidden="true" />
+      </Link>}
+    {readingRecord && <span role="status">正在核对正式资料包…</span>}
+    {task.package_version && !record && !readingRecord &&
+      <ErrorNotice message="无法核对正式资料包和运行记录。" retry={() => void refresh()} />}
+  </div>;
+  const notice = taskReadFailed
+    ? <ErrorNotice message="未能核对最新任务状态，请重新读取后再操作。" retry={() => void refresh()} />
+    : feedback.waitingForTask
+    ? <p role="status">补充要求已受理，正在核对任务状态。<Button size="sm" onClick={() => void refresh()}>重新读取</Button></p>
+    : feedback.conflict ? <p role="alert">反馈未生效，任务状态或版本已变化。请重新核对当前记录。</p>
+    : !feedback.form && feedback.message ? <p role="alert">{feedback.message}</p> : null;
 
   if (beforeGoal)
     return (
       <ResearchStatus>
+        {frozen}
+        {notice}
         <EmptyState title="请先确认研究目标" icon={<Lock className="size-5" />}>
           <Link
             className="text-indigo-300 underline underline-offset-4"
@@ -69,6 +87,8 @@ export function ResearchWorkspace({ task }: { task: Schema["TaskDetail"] }) {
   if (researching)
     return (
       <ResearchStatus>
+        {frozen}
+        {notice}
         <div className="flex items-center gap-2 text-sm text-indigo-300">
           <ScanSearch className="size-4" aria-hidden="true" />
           {goal.data?.research_mode === "specified" ? "验证指定方案" : "方案研究"}
@@ -76,7 +96,7 @@ export function ResearchWorkspace({ task }: { task: Schema["TaskDetail"] }) {
             <VersionTag version={task.goal_version.version} prefix="目标 v" frozen />
           )}
         </div>
-        <h2 className="text-lg font-semibold [overflow-wrap:anywhere]">
+        <h2 id="research-title" tabIndex={-1} className="text-lg font-semibold [overflow-wrap:anywhere]">
           {goal.data?.goal.value ?? task.title}
         </h2>
         {goal.data?.specified_solution && (
@@ -87,7 +107,7 @@ export function ResearchWorkspace({ task }: { task: Schema["TaskDetail"] }) {
         {goal.isError && (
           <ErrorNotice message={goal.error.message} retry={() => void goal.refetch()} />
         )}
-        <ResearchActivity expanded />
+        <ResearchActivity revision={task.revision} />
         <div
           role="status"
           className="flex flex-wrap items-center gap-3 border-t border-border pt-4 text-sm text-ink-secondary"
@@ -122,7 +142,10 @@ export function ResearchWorkspace({ task }: { task: Schema["TaskDetail"] }) {
   }
   if (!plan.data) {
     const result = outcome.data;
-    const title = result?.status === "not_found" ? "Not found · 未找到可用方案"
+    const budget = task.waiting_reason === "budget_exhausted";
+    const title = budget ? "研究等待预算授权"
+      : task.waiting_reason === "plan_change" ? "方案变更等待人工审批"
+      : result?.status === "not_found" ? "Not found · 未找到可用方案"
       : result?.status === "needs_input" ? "研究等待补充条件"
       : result?.status === "budget_exhausted" ? "研究等待预算授权"
       : result?.status === "failed" ? "研究因技术故障中止"
@@ -135,36 +158,45 @@ export function ResearchWorkspace({ task }: { task: Schema["TaskDetail"] }) {
     return (
       <ResearchStatus>
         {frozen}
+        {notice}
         <ResearchActivity />
+        {record && <FrozenDetails record={record} />}
         <EmptyState title={title} icon={<BookOpen className="size-5" />}>
-          {result?.status === "needs_input" && <p>请根据下列问题补充条件后再发起下一轮研究。</p>}
-          {result?.status === "budget_exhausted" && <p>请打开顶栏的人工审批，核对已用额度并决定是否追加预算。</p>}
+          {!budget && result?.status === "needs_input" && <p>请根据下列问题补充条件后再发起下一轮研究。</p>}
+          {budget && feedback.receipt && <p>已记录要求，等待预算审批。无需再次提交。</p>}
+          {(budget || result?.status === "budget_exhausted") && <p>请打开顶栏的人工审批，核对已用额度并决定是否追加预算。</p>}
           {result?.status === "failed" && <p>请检查研究服务的模型或检索配置。已确认的目标和输入仍保留。</p>}
           <Button className="mt-3" onClick={() => void refresh()}>
             刷新研究结果
           </Button>
         </EmptyState>
-        {result && <ResearchOutcomeDetails result={result} />}
-        {result && task.waiting_reason === "research_followup" &&
-          <ResearchReviewActions key={result.job_id} task={task} job={result.job_id} />}
+        {result && (!budget || result.status === "budget_exhausted") && <ResearchOutcomeDetails result={result} />}
+        {task.status === "WAITING_USER" && task.waiting_reason === "research_followup" && task.goal_version &&
+          (result?.status === "needs_input" || result?.status === "not_found") &&
+          <ResearchReviewActions key={reviewKey} feedback={feedback} job={result.job_id}
+            disabled={feedbackDisabled || outcome.isFetching} />}
       </ResearchStatus>
     );
   }
 
-  const frozenRef = task.package_version;
   const { reference } = plan.data;
-  const isFrozen = frozenRef?.object_id === reference.object_id && frozenRef.version === reference.version;
+  const isFrozen = record && record.package.package_id === reference.object_id &&
+    record.package.version === reference.version && sameVersion(record.package.goal_version, plan.data.goal_version);
   return (
     <ReviewLayout
       key={reviewKey}
       draft={plan.data}
       goal={matchingGoal ? goal.data : null}
       review={review}
-      frozenVersion={isFrozen ? frozenRef.version : undefined}
+      frozen={isFrozen ? record : undefined}
     >
       {frozen}
+      {notice}
       <ResearchActivity />
-      {review.editable && <ResearchReviewActions key={reviewKey} task={task} draft={plan.data} />}
+      {pendingReview && reference.version > 1 && review.editable &&
+        <p role="status" className="text-sm text-indigo-200">草稿已更新至 v{reference.version}。请重新审阅，保留的方案也需重新勾选。</p>}
+      {review.editable && <ResearchReviewActions key={reviewKey} feedback={feedback}
+        disabled={feedbackDisabled} draft={plan.data} />}
       {checkingPlan && <p role="status">正在核对新版草稿…</p>}
       {!checkingPlan && !matchingPlan && (
         <ErrorNotice
@@ -231,13 +263,13 @@ function ReviewLayout({
   draft,
   goal,
   review,
-  frozenVersion,
+  frozen,
   children,
 }: {
   draft: Schema["PlanDraft"];
   goal?: Schema["GoalCardVersion"] | null;
   review: PlanReview;
-  frozenVersion?: number;
+  frozen?: Schema["FrozenPackage"];
   children: ReactNode;
 }) {
   const container = useRef<HTMLDivElement>(null);
@@ -305,7 +337,7 @@ function ReviewLayout({
         <PlanArtifactPanel
           draft={draft}
           review={review}
-          frozenVersion={frozenVersion}
+          frozen={frozen}
           compact={compact}
           onClose={close}
         />

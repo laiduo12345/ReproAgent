@@ -1,7 +1,7 @@
 export const demoFlowId = "demo-flow";
 
 export function isDemoFlow(id: string) {
-  return id === demoFlowId || id.startsWith("demo-new-");
+  return id === demoFlowId || id.startsWith("demo-new-") || id === "waiting-0" || id === "waiting-4";
 }
 
 export const demoActions = {

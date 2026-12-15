@@ -69,7 +69,7 @@ export function ResearchDocument({
             )}
             <span>草稿 v{draft.reference.version}</span>
           </div>
-          <h2 className="mt-2 text-lg font-semibold tracking-tight text-ink">
+          <h2 id="research-title" tabIndex={-1} className="mt-2 text-lg font-semibold tracking-tight text-ink">
             {goal?.goal.value || "研究与方案审阅"}
           </h2>
           <div className="mt-2 space-y-1 whitespace-pre-wrap text-[13px] leading-relaxed text-[#C0C8DB]">

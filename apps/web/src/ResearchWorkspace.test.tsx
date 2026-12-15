@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
@@ -18,7 +18,7 @@ let plan: Schema["PlanDraft"] | null;
 let goal: Schema["GoalCardVersion"];
 let sent: Schema["PlanConfirmationRequest"][];
 let width: number;
-let stream: { onmessage: ((event: MessageEvent) => void) | null };
+let stream: { onmessage: ((event: MessageEvent) => void) | null; onerror?: () => void; url: string };
 const server = setupServer(
   http.get("*/api/tasks/review-18/approvals", () => HttpResponse.json([])),
   http.get("*/api/health", () => HttpResponse.json({ status: "ok" })),
@@ -33,6 +33,14 @@ const server = setupServer(
     plan ? HttpResponse.json(plan) : new HttpResponse(null, { status: 404 }),
   ),
   http.get("*/api/tasks/review-18/goal", () => HttpResponse.json(goal)),
+  http.get("*/api/tasks/review-18/research/versions", () => HttpResponse.json({
+    revision: task.revision, goals: [goal], packages: [],
+    drafts: plan ? [{ draft: plan, confirmable: task.waiting_reason === "confirm_package" }] : [],
+  })),
+  http.get("*/api/tasks/other/research/versions", () => HttpResponse.json({
+    revision: 4, goals: [sampleGoal("other")], packages: [],
+    drafts: [{ draft: samplePlan("other"), confirmable: true }],
+  })),
   http.post("*/api/tasks/review-18/plan/confirm", async ({ request }) => {
     sent.push((await request.json()) as Schema["PlanConfirmationRequest"]);
     task = {
@@ -53,7 +61,7 @@ beforeAll(() => {
     "EventSource",
     class {
       onmessage = null;
-      constructor() {
+      constructor(public url: string) {
         stream = this;
       }
       close() {}
@@ -279,6 +287,50 @@ it("replays research activity without refetching known revisions and batches pub
   expect(reads).toBe(2);
 });
 
+it.each(["history", "live"])("restores two rounds across overlapping %s and reconnected events", async mode => {
+  const ready = task;
+  task = { ...task, status: "RESEARCHING", waiting_reason: null, revision: 3 };
+  const event = (seq: number, type: string, payload: object) => ({
+    seq, event_id: "e" + seq, task_id: task.id, timestamp: task.updated_at, type, payload,
+  });
+  const rows = [
+    event(1, "task.status_changed", { status: task.status, revision: 3 }),
+    ...[["round", "补充检索第 1 轮"], ["tool", "研究工具调用已记录。"], ["round", "补充检索第 2 轮"],
+      ["tool", "研究工具调用已记录。"], ["source", "已记录一条公开来源。"], ["feedback_summary", "补研方案：新增 1，保留 1，排除 1"]]
+      .map(([kind, summary], i) => event(i + 2, "research.progress", {
+        stage: "research", job_id: "uc02", kind, summary,
+        ...(kind === "tool" && { tool: "search_public", outcome: "completed" }),
+      })),
+  ];
+  server.use(http.get("*/api/tasks/:id/events", () =>
+    HttpResponse.json({ items: mode === "history" ? rows : [], next_cursor: null })));
+  mount();
+  await screen.findByText(/正在研究/);
+  await waitFor(() => expect(stream.onmessage).toBeTypeOf("function"));
+  const emit = (row: object) => stream.onmessage!(new MessageEvent("message", { data: JSON.stringify(row) }));
+  if (mode === "live") rows.slice(0, 4).forEach(emit);
+  await screen.findByText("补充检索第 2 轮");
+  const summary = screen.getByText(/研究作业 uc02/).closest("summary")!;
+  await userEvent.click(summary);
+  const previous = stream;
+  act(() => stream.onerror!());
+  await click("重新连接");
+  await waitFor(() => expect(stream).not.toBe(previous));
+  expect(stream.url).toContain("after_seq=" + (mode === "history" ? 7 : 4));
+  rows.slice(3).forEach(emit);
+  await screen.findByText("补研方案：新增 1，保留 1，排除 1");
+  expect(summary.closest("details")!.open).toBe(false);
+  await userEvent.click(summary);
+  const list = await screen.findByRole("list", { name: "研究作业 uc02" });
+  expect(list.children).toHaveLength(6);
+  expect(list.textContent).toMatch(/第 1 轮.*search_public.*第 2 轮.*search_public.*公开来源.*排除 1/);
+  task = ready;
+  emit(publication(plan!.reference, 8));
+  emit(event(9, "task.status_changed", { revision: ready.revision, status: ready.status }));
+  expect(await boxes()).toHaveLength(2);
+  expect(sent).toEqual([]);
+});
+
 it("starts reading the plan when the shared task moves out of research", async () => {
   const ready = task;
   task = { ...task, status: "RESEARCHING", waiting_reason: null, revision: 3 };
@@ -411,6 +463,9 @@ it("clears checks when the draft hash changes at the same version", async () => 
   await userEvent.click((await boxes())[0]);
   plan!.reference.content_hash = "d".repeat(64);
   await client.invalidateQueries({ queryKey: ["plan", task.id] });
+  await screen.findByText(/当前草稿与发布记录不一致/);
+  expect(screen.queryByRole("checkbox")).toBeNull();
+  await click(/重试/);
   await screen.findByText("已选 0 / 2 项");
   expect(button().disabled).toBe(true);
 });
@@ -435,8 +490,9 @@ it("reloads after conflict and asks for a new explicit decision without retrying
 });
 
 it.each([true, false])(
-  "does not reconstruct frozen selections, draft available %s",
+  "reads frozen selections from the package, draft available %s",
   async (available) => {
+    const draft = plan!;
     task = {
       ...task,
       status: "EXECUTING",
@@ -444,10 +500,22 @@ it.each([true, false])(
       latest_run_id: "r1",
       package_version: { ...plan!.reference, content_hash: "e".repeat(64) },
     };
+    server.use(http.get("*/api/tasks/review-18/research/versions", () => HttpResponse.json({
+      revision: task.revision, drafts: [], goals: [goal],
+      packages: [{ package: {
+        ...draft, ...task.package_version, task_id: task.id, package_id: draft.reference.object_id,
+        selected_candidate_ids: [draft.candidates[1].candidate_id],
+        verification_oracle: { ...draft.verification_oracle, acceptance_assertions: ["正式判据"] },
+      }, run_ids: ["r1", "r0"] }],
+    })));
     if (!available) plan = null;
     mount();
     await screen.findByText("资料包 v1 · 已冻结");
     if (available) await screen.findByText(plan!.candidates[0].title);
+    await screen.findByText("已选 · " + draft.candidates[1].title);
+    expect(screen.queryByText("已选 · " + draft.candidates[0].title)).toBeNull();
+    expect(screen.getByText("正式判据")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "运行 r0" }).getAttribute("href")).toBe("/tasks/review-18/report?run=r0");
     expect(screen.getByRole("link", { name: "查看执行阶段" }).getAttribute("href")).toBe(
       "/tasks/review-18/execution",
     );
@@ -455,6 +523,171 @@ it.each([true, false])(
     expect(screen.queryByText("冻结资料包并执行")).toBeNull();
   },
 );
+
+it("withholds package choices and execution links when the official hash differs", async () => {
+  task = { ...task, status: "EXECUTING", waiting_reason: null, latest_run_id: "r1",
+    package_version: { ...plan!.reference, content_hash: "e".repeat(64) } };
+  server.use(http.get("*/api/tasks/review-18/research/versions", () => HttpResponse.json({
+    revision: task.revision, drafts: [], goals: [goal], packages: [{ package: {
+      ...plan, ...plan!.reference, task_id: task.id, package_id: plan!.reference.object_id,
+      selected_candidate_ids: [plan!.candidates[0].candidate_id],
+    }, run_ids: ["r1"] }],
+  })));
+  mount();
+  await screen.findByText(/无法核对正式资料包/);
+  expect(screen.queryByRole("link", { name: "查看执行阶段" })).toBeNull();
+  expect(screen.queryByText(/^已选 · /)).toBeNull();
+});
+
+it("targets a candidate without silently keeping or approving it, locks while sending and handles budget wait", async () => {
+  const submitted: Schema["ResearchFeedback"][] = [];
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  server.use(http.post("*/api/tasks/review-18/research/feedback", async ({ request }) => {
+    submitted.push(await request.json() as Schema["ResearchFeedback"]);
+    await gate;
+    plan = null;
+    task = { ...task, revision: 5, waiting_reason: "budget_exhausted" };
+    return HttpResponse.json({ task_id: task.id, revision: 5, status: task.status, waiting_reason: task.waiting_reason, job_id: null });
+  }));
+  mount();
+  const user = userEvent.setup();
+  const [first, second] = plan!.candidates;
+  await user.click((await boxes())[1]);
+  await click("针对这项补充 · " + first.title);
+  const dialog = within(screen.getByRole("dialog"));
+  const field = dialog.getByLabelText<HTMLTextAreaElement>("补充要求");
+  expect(field.value).toContain(first.candidate_id);
+  expect(dialog.getAllByRole<HTMLInputElement>("checkbox").every(c => !c.checked)).toBe(true);
+  await user.type(field, "再找兼容 1.5 的方案");
+  await user.click(dialog.getByLabelText(second.title));
+  await user.dblClick(dialog.getByRole("button", { name: "提交补研" }));
+  await waitFor(() => expect(submitted).toHaveLength(1));
+  expect(submitted[0]).toEqual({ action: "research", command_id: expect.any(String), feedback: field.value,
+    draft_version: plan!.reference, goal_version: task.goal_version, expected_revision: 4,
+    keep_candidate_ids: [second.candidate_id] });
+  await user.keyboard("{Escape}");
+  expect(button().disabled).toBe(true);
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "补充研究" }).disabled).toBe(true);
+  release();
+  await screen.findByText(/已记录要求，等待预算审批/);
+  expect(screen.queryByText("冻结资料包并执行")).toBeNull();
+  expect(sent).toHaveLength(0);
+});
+
+it.each(["needs_input", "not_found"] as const)("answers %s by job, without authorizing a candidate", async status => {
+  task = { ...task, waiting_reason: "research_followup", research_status: status };
+  plan = null;
+  let body: Schema["ResearchFeedback"] | undefined;
+  server.use(
+    http.get("*/api/tasks/review-18/research-outcome", () => HttpResponse.json({
+      job_id: "unanswered", status, questions: ["兼容版本？"], sources: [], warnings: [],
+    })),
+    http.post("*/api/tasks/review-18/research/feedback", async ({ request }) => {
+      body = await request.json() as Schema["ResearchFeedback"];
+      task = { ...task, status: "RESEARCHING", revision: 5, waiting_reason: null };
+      return HttpResponse.json({ task_id: task.id, revision: 5, status: task.status, waiting_reason: null, job_id: "new" });
+    }),
+  );
+  mount();
+  await screen.findByText("兼容版本？");
+  await click("补充条件并继续研究");
+  await userEvent.type(screen.getByLabelText("补充要求"), "pandas 1.5");
+  await click("提交补研");
+  await screen.findByText(/正在研究/);
+  expect(body).toEqual({ action: "research", command_id: expect.any(String), feedback: "pandas 1.5",
+    research_job_id: "unanswered", goal_version: task.goal_version, expected_revision: 4, keep_candidate_ids: [] });
+  expect(sent).toHaveLength(0);
+});
+
+it("invalidates both decisions when a feedback submission loses a race", async () => {
+  let posts = 0;
+  server.use(http.post("*/api/tasks/review-18/research/feedback", () => {
+    posts++;
+    task.revision++;
+    plan!.reference.version++;
+    return HttpResponse.json({ detail: { code: "stale_revision", message: "版本冲突" } }, { status: 409 });
+  }));
+  mount();
+  await userEvent.click((await boxes())[0]);
+  await click("补充研究");
+  await userEvent.type(screen.getByLabelText("补充要求"), "请重查");
+  await click("提交补研");
+  await screen.findByText(/反馈未生效/);
+  await screen.findByText("v2 · 草稿");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect((await boxes()).every(box => !box.checked)).toBe(true);
+  expect(posts).toBe(1);
+  expect(sent).toHaveLength(0);
+});
+
+it("requires a new goal confirmation and clears requested keeps for a method change", async () => {
+  let command: Schema["ResearchFeedback"] | undefined;
+  server.use(http.post("*/api/tasks/review-18/research/feedback", async ({ request }) => {
+    command = await request.json() as Schema["ResearchFeedback"];
+    task = { ...task, waiting_reason: "confirm_goal", revision: 5 };
+    return HttpResponse.json({ task_id: task.id, status: task.status, revision: 5,
+      waiting_reason: "confirm_goal", job_id: null });
+  }));
+  mount();
+  await boxes();
+  await click("补充研究");
+  const dialog = within(screen.getByRole("dialog"));
+  await userEvent.click(dialog.getByLabelText(plan!.candidates[0].title));
+  await userEvent.type(dialog.getByLabelText("补充要求"), "改用新方法");
+  await userEvent.click(dialog.getByLabelText(/需要更改目标/));
+  await click("创建目标新版本");
+  await screen.findByRole("link", { name: "返回对话审阅目标" });
+  expect(command).toMatchObject({ action: "revise_goal", keep_candidate_ids: [], draft_version: plan!.reference });
+  expect(screen.queryByText("冻结资料包并执行")).toBeNull();
+  expect(sent).toHaveLength(0);
+});
+
+it("discards a feedback form if another tab replaces the draft during editing", async () => {
+  const client = mount();
+  await userEvent.click((await boxes())[0]);
+  await click("补充研究");
+  await userEvent.type(screen.getByLabelText("补充要求"), "保留旧方案");
+  task.revision += 2;
+  plan!.reference.version++;
+  await client.invalidateQueries({ queryKey: ["task", task.id] });
+  await screen.findByText(/草稿已更新至 v2/);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect((await boxes()).every(box => !box.checked)).toBe(true);
+  await click("补充研究");
+  expect(screen.getByLabelText<HTMLTextAreaElement>("补充要求").value).toBe("");
+  expect(sent).toHaveLength(0);
+});
+
+it("leaves the next task intact when a previous feedback receipt arrives late", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const other = { ...task, id: "other", title: "另一个任务", goal_version: samplePlan("other").goal_version };
+  server.use(
+    http.get("*/api/tasks/other", () => HttpResponse.json(other)),
+    http.get("*/api/tasks/other/goal", () => HttpResponse.json(sampleGoal("other"))),
+    http.get("*/api/tasks/other/plan", () => HttpResponse.json(samplePlan("other"))),
+    http.post("*/api/tasks/review-18/research/feedback", async () => {
+      await gate;
+      return HttpResponse.json({ task_id: task.id, status: "RESEARCHING", revision: 5, waiting_reason: null, job_id: "late" });
+    }),
+  );
+  const client = mount();
+  await boxes();
+  await click("补充研究");
+  await userEvent.type(screen.getByLabelText("补充要求"), "旧任务");
+  await click("提交补研");
+  await waitFor(() => expect(client.isMutating()).toBe(1));
+  await click("切换任务");
+  await screen.findByRole("heading", { name: "另一个任务" });
+  await userEvent.click((await boxes())[0]);
+  release();
+  await waitFor(() => expect(client.isMutating()).toBe(0));
+  expect((await boxes())[0].checked).toBe(true);
+  expect(screen.getByTestId("path").textContent).toBe("/tasks/other/research");
+  expect(screen.queryByText(/补充要求已受理/)).toBeNull();
+  expect(sent).toHaveLength(0);
+});
 
 it("isolates another task from a late confirmation response", async () => {
   let release!: () => void;
@@ -517,7 +750,7 @@ it("keeps one stream between chat and review and separates legacy, job and run a
   ));
   mount("chat");
   await screen.findByText("早期研究 · 轮次未知 · 1 条");
-  expect(screen.getByText("研究轮次 job-a · 10 条")).toBeTruthy();
+  expect(screen.getByText("研究作业 job-a · 10 条")).toBeTruthy();
   expect(screen.getByText("read_file")).toBeTruthy();
   expect(screen.getAllByText("拒绝")).toHaveLength(2);
   expect(screen.getByText("失败")).toBeTruthy();
@@ -527,7 +760,7 @@ it("keeps one stream between chat and review and separates legacy, job and run a
   await userEvent.click(screen.getByRole("link", { name: /02.*研究/ }));
   await boxes();
   expect(stream).toBe(original);
-  expect(screen.getByText("研究轮次 job-b · 1 条")).toBeTruthy();
+  expect(screen.getByText("研究作业 job-b · 1 条")).toBeTruthy();
   expect(screen.getByText("部分公开来源不可用")).toBeTruthy();
   expect(screen.queryByText("read_file")).toBeNull();
   expect(sent).toHaveLength(0);

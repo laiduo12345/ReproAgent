@@ -12,6 +12,7 @@ import {
   X,
 } from "lucide-react";
 import type { Schema } from "./api/contracts";
+import { Link } from "react-router-dom";
 import { Button, ErrorNotice, VersionTag } from "./components";
 import type { PlanReview } from "./useResearchReview";
 
@@ -45,7 +46,9 @@ function Disclosure({
   );
 }
 
-function Verification({ draft }: { draft: Schema["PlanDraft"] }) {
+type ReviewContent = Schema["PlanDraft"] | Schema["IssuePackageVersion"];
+
+function Verification({ draft }: { draft: ReviewContent }) {
   const oracle = draft.verification_oracle;
   const assertions = [
     ["故障", oracle.failure_assertions],
@@ -101,7 +104,7 @@ function Verification({ draft }: { draft: Schema["PlanDraft"] }) {
   );
 }
 
-function ExecutionScope({ draft }: { draft: Schema["PlanDraft"] }) {
+function ExecutionScope({ draft }: { draft: ReviewContent }) {
   const { environment_spec: env, execution_scope: scope, budget } = draft;
   return (
     <section className="border-t border-border py-4">
@@ -188,16 +191,32 @@ function Approval({ review, total }: { review: PlanReview; total: number }) {
   );
 }
 
+export function FrozenDetails({ record }: { record: Schema["FrozenPackage"] }) {
+  const { package: pkg, run_ids } = record;
+  return <section aria-label={`资料包 v${pkg.version} 确认记录`}
+    className="space-y-2 pt-3 text-xs text-ink-secondary [overflow-wrap:anywhere]">
+    <h3 className="font-medium text-indigo-200">目标 v{pkg.goal_version.version} · 已确认 {pkg.selected_candidate_ids.length} 项</h3>
+    {pkg.selected_candidate_ids.map(id => <p key={id}>
+      已选 · {pkg.candidates.find(c => c.candidate_id === id)?.title ?? id}
+    </p>)}
+    {run_ids.map(run => <Link className="block text-indigo-300 underline" key={run}
+      to={`/tasks/${encodeURIComponent(pkg.task_id)}/report?run=${encodeURIComponent(run)}`}>运行 {run}</Link>)}
+    {!run_ids.length && <p>尚无关联运行</p>}
+    <Verification draft={pkg} />
+    <ExecutionScope draft={pkg} />
+  </section>;
+}
+
 export function PlanArtifactPanel({
   draft,
   review,
-  frozenVersion,
+  frozen,
   compact,
   onClose,
 }: {
   draft: Schema["PlanDraft"];
   review: PlanReview;
-  frozenVersion?: number;
+  frozen?: Schema["FrozenPackage"];
   compact: boolean;
   onClose: () => void;
 }) {
@@ -214,7 +233,7 @@ export function PlanArtifactPanel({
       <header className="flex shrink-0 items-center gap-2 border-b border-border px-4 py-3">
         <Package className="size-4 text-indigo-300" aria-hidden="true" />
         <h2 className="text-sm font-semibold">实验资料包</h2>
-        <VersionTag version={frozenVersion ?? draft.reference.version} frozen={!!frozenVersion} />
+        <VersionTag version={frozen?.package.version ?? draft.reference.version} frozen={!!frozen} />
         <button
           type="button"
           ref={close}
@@ -227,6 +246,7 @@ export function PlanArtifactPanel({
         </button>
       </header>
       <div className="min-h-0 flex-1 overflow-y-auto px-4 text-xs leading-relaxed text-[#D4DCEB] [overflow-wrap:anywhere]">
+        {frozen ? <FrozenDetails record={frozen} /> : <>
         {!review.editable && (
           <p className="pt-4 text-ink-secondary">
             以下为研究草稿 v{draft.reference.version} 的内容，仅供查看。
@@ -234,6 +254,7 @@ export function PlanArtifactPanel({
         )}
         <Verification draft={draft} />
         <ExecutionScope draft={draft} />
+        </>}
       </div>
       {review.editable && <Approval review={review} total={draft.candidates.length} />}
     </aside>
