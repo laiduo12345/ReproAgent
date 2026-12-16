@@ -45,6 +45,10 @@ def fake_codex_server():
     assert request["params"]["ephemeral"]
     assert request["params"]["sandbox"] == "read-only"
     assert request["params"]["model"] == "test-model"
+    proposals = request["params"].get("approvalsReviewer") == "user"
+    if proposals:
+        assert request["params"]["approvalPolicy"] == "on-request"
+        assert request["params"]["cwd"] == os.getcwd()
     respond(request, thread={"id": "thread-1"})
 
     request = receive()
@@ -59,6 +63,32 @@ def fake_codex_server():
     ids = {"threadId": "thread-1", "turnId": "turn-1"}
     notify("item/started", **ids, item={"type": "agentMessage"})
     respond(request, turn={"id": "turn-1"})
+
+    if proposals:
+        file = prompt.startswith("file")
+        kind = "fileChange" if file else "commandExecution"
+        item = {"type": kind, "id": "item-1", "status": "inProgress"}
+        params = {**ids, "itemId": item["id"]}
+        if file:
+            path = "../x" if prompt == "file escape" else "src/new.py"
+            item["changes"] = [{"path": os.getcwd() + "/" + path, "kind": {"type": "add"}, "diff": "pass\n"}]
+            if prompt == "file grant":
+                params["grantRoot"] = os.getcwd()
+        else:
+            params.update(command="/bin/bash -lc 'python --version'", cwd=os.getcwd())
+            item.update(command=params["command"], cwd=params["cwd"])
+            if prompt == "mismatch":
+                params["command"] = "other"
+            if prompt == "network":
+                params["networkApprovalContext"] = {}
+            if prompt == "missing":
+                params["itemId"] = "not-started"
+        notify("item/started", **ids, item=item)
+        notify("thread/tokenUsage/updated", **ids, tokenUsage={"total": {"totalTokens": 17}})
+        send(id=9, method=f"item/{kind}/requestApproval", params=params)
+        assert receive() == {"id": 9, "result": {"decision": "cancel"}}
+        notify("turn/completed", threadId="thread-1", turn={"id": "turn-1", "status": "interrupted"})
+        return
 
     if prompt == "expired":
         notify("turn/completed", threadId="thread-1", turn={
@@ -145,6 +175,19 @@ class CodexAdapterTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(AgentBackendError) as rejected:
             await client.run("failed usage")
         self.assertEqual(rejected.exception.total_tokens, 19)
+
+    async def test_sandbox_proposals_cancel_host_and_require_an_exact_started_item(self):
+        client = CodexAppServerClient(executable=sys.executable, model="test-model", sandbox_proposals=True)
+        command = await client.run("command")
+        self.assertEqual(command.proposal.argv, ("python", "--version"))
+        self.assertEqual(command.total_tokens, 17)
+        addition = await client.run("file")
+        self.assertIn("+++ b/src/new.py\n", addition.proposal.patch)
+        self.assertTrue(addition.proposal.patch.endswith("+pass\n"))
+        self.assertIsNone(addition.text)
+        for case in ("file escape", "file grant", "network", "mismatch", "missing"):
+            with self.subTest(case=case), self.assertRaisesRegex(AgentBackendError, "Unsupported Codex"):
+                await client.run(case)
 
     async def test_signed_in_account_can_still_fail_auth_during_turn(self):
         client = CodexAppServerClient(executable=sys.executable, model="test-model", check_login=True)

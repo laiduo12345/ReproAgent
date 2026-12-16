@@ -25,7 +25,9 @@ from reproagent.domain import research_events
 from reproagent.domain.models import BudgetLimits
 from reproagent.domain.enums import ExecutionStage, RunStatus, TaskStatus
 from reproagent.domain.models import BudgetUsage, PlanDraft, Task, VersionRef
-from reproagent.domain.ports import ApprovalRevisionRequired, BudgetExceeded, ResearchResult, RunContext, RunnerError, RunnerEvent
+from reproagent.domain.ports import (
+    ApprovalRevisionRequired, ApprovalUnavailable, BudgetExceeded, ResearchResult, RunContext, RunnerError, RunnerEvent,
+)
 from reproagent.domain.research_outcome import ResearchOutcome
 from reproagent.domain.state_machine import FinishTask, TransitionError
 from reproagent.infrastructure.storage.artifacts import LocalArtifactStore
@@ -117,6 +119,8 @@ class Worker:
         except (BudgetExceeded, ApprovalRevisionRequired):
             # The task is already waiting for the user and the old lease has been retired.
             return
+        except ApprovalUnavailable:
+            self._finish(job, task, FinishTask.FAIL, error="ApprovalUnavailable")
         except LeaseLost:
             raise
         except asyncio.CancelledError:

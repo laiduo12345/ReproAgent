@@ -5,12 +5,21 @@ from typing import Any, Protocol
 JSON = dict[str, Any]
 
 
+@dataclass(frozen=True, slots=True)
+class SandboxProposal:
+    """An intercepted tool request. The host never executes its contents."""
+    callback_digest: str
+    patch: str | None = None
+    argv: tuple[str, ...] = ()
+
+
 @dataclass(frozen=True)
 class AgentTurn:
     text: str | None
     tool_calls: tuple[JSON, ...] = ()
     total_tokens: int | None = None
     elapsed_ms: int | None = None
+    proposal: SandboxProposal | None = None
 
 
 def reported_token_count(value: object) -> int | None:

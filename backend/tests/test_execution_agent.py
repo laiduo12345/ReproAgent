@@ -12,9 +12,10 @@ from reproagent.application.agents.execution import ExecutionAgent
 from reproagent.domain.enums import RunStatus
 from reproagent.domain.models import ArtifactRef, ExecutionScope, SolutionAttempt
 from reproagent.domain.ports import (
-    ApprovalBridge, ApprovalRevisionRequired, ArtifactStore, CommandOutput, CommandResult, RunContext, SandboxProvider,
+    ApprovalBridge, ApprovalDecision, ApprovalRevisionRequired, ApprovalUnavailable,
+    ArtifactStore, CommandOutput, CommandResult, RunContext, SandboxProvider,
 )
-from reproagent.infrastructure.agent.adapters import AgentBackendAdapter, AgentTurn
+from reproagent.infrastructure.agent.adapters import AgentBackendAdapter, AgentTurn, SandboxProposal
 from reproagent.infrastructure.storage import LocalArtifactStore, migrate
 
 PATCH = (
@@ -76,6 +77,37 @@ class ExecutionAgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(request.requested_scope.writable_paths, ("src", "lib/case.py"))
         self.assertEqual(request.requested_scope.setup_network_hosts, self.package.execution_scope.setup_network_hosts)
         self.assertEqual(request.artifacts[0].sha256, sha256(patch.encode()).hexdigest())
+        self.sandbox.apply_patch.assert_not_awaited()
+        self.sandbox.snapshot.assert_not_awaited()
+
+    async def test_native_actions_require_separate_approvals_and_ignore_simultaneous_text(self):
+        bridge = AsyncMock(spec=ApprovalBridge)
+        bridge.request_approval.return_value = ApprovalDecision(approved=True)
+        self.mock_model.run.side_effect = [
+            AgentTurn("ignored", proposal=SandboxProposal("command", argv=("python", "--version"))),
+            AgentTurn("ignored", proposal=SandboxProposal("patch", patch=PATCH)),
+        ]
+        agent = ExecutionAgent(self.mock_model, self.sandbox, self.store, approvals=bridge)
+        result = await agent.run_attempt(self.ctx, self.package, self.attempt)
+        self.assertIsNone(result.blocker)
+        first, second = (call.args[1] for call in bridge.request_approval.await_args_list)
+        self.assertNotEqual(first.request_id, second.request_id)
+        self.assertEqual(first.artifacts, ())
+        self.assertEqual(second.artifacts[0].sha256, sha256(PATCH.encode()).hexdigest())
+        self.assertEqual(self.sandbox.exec_cmd.await_count, 1)
+        self.assertEqual(self.sandbox.exec_cmd.await_args.args, ("sandbox", ("python", "--version")))
+        self.assertIn("Sandbox Python version", self.mock_model.run.await_args.args[0])
+        self.sandbox.apply_patch.assert_awaited_once_with("sandbox", PATCH.encode())
+
+    async def test_denial_is_terminal_and_cannot_become_blocker_research(self):
+        bridge = AsyncMock(spec=ApprovalBridge)
+        bridge.request_approval.return_value = ApprovalDecision(approved=False)
+        agent = ExecutionAgent(self.mock_model, self.sandbox, self.store, approvals=bridge)
+        for action in (SandboxProposal("cmd", argv=("python", "--version")), SandboxProposal("file", patch=PATCH)):
+            self.mock_model.run.return_value = AgentTurn(json.dumps({"patch": PATCH}), proposal=action)
+            with self.assertRaises(ApprovalUnavailable):
+                await agent.run_attempt(self.ctx, self.package, self.attempt)
+        self.sandbox.exec_cmd.assert_not_awaited()
         self.sandbox.apply_patch.assert_not_awaited()
         self.sandbox.snapshot.assert_not_awaited()
 

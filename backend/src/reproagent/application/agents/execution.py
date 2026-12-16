@@ -13,11 +13,12 @@ from reproagent.application.verification.oracle import MANIFEST, OracleFreezer
 from reproagent.domain.enums import RunStatus
 from reproagent.domain.models import ArtifactRef, IssuePackageVersion, SolutionAttempt, canonical_json_sha256
 from reproagent.domain.ports import (
-    ApprovalBridge, ApprovalRequest, ApprovalRevisionRequired,
+    ApprovalBridge, ApprovalRequest, ApprovalRevisionRequired, ApprovalUnavailable,
     ArtifactIntegrityError, ArtifactNotFound, ArtifactStore, CommandOutput, ExecutionBlocker, ExecutionOutcome, RunContext, RunnerError,
     RunnerEvent, SandboxError, SandboxProvider,
 )
-from reproagent.infrastructure.agent.adapters import AgentBackendAdapter, AgentBackendError
+from reproagent.infrastructure.agent.adapters import AgentBackendAdapter, AgentBackendError, SandboxProposal
+from reproagent.infrastructure.agent.codex_approval import VERSION_CHECK
 from reproagent.infrastructure.mcp.execution import create_execution_server
 from reproagent.infrastructure.mcp.gateway import PolicyGuard, ToolGateway
 
@@ -67,7 +68,7 @@ class ExecutionAgent:
                 protected = tuple(file.path for file in files if file not in inputs) + (".git",)
                 guard = PolicyGuard(
                     "execution", scope=package.execution_scope, protected_paths=protected,
-                    approved_commands=frozenset((".", command) for command in self._checks),
+                    approved_commands=frozenset((".", command) for command in (*self._checks, VERSION_CHECK)),
                 )
                 gateway = ToolGateway(context, guard)
                 with SpooledTemporaryFile(max_size=65_536) as transcript:
@@ -109,28 +110,15 @@ class ExecutionAgent:
                 plan = await self._propose(
                     package, candidate, files, latest_check, prior.text, artifacts, round_number,
                 )
-                if not plan.patch or plan.blocker:
+                if isinstance(plan, _RepairPlan) and (not plan.patch or plan.blocker):
                     return self._blocked(attempt, artifacts, plan.blocker or "Agent produced no usable patch")
-                if self._approvals:
-                    try:
-                        missing = guard.missing_patch_paths(plan.patch)
-                    except ToolError:
-                        await context.emit_event(RunnerEvent(type="tool_audit", message="execution apply_patch denied"))
-                        raise
-                    if missing:
-                        evidence = await self._context.retain(plan.patch.encode(), media_type="text/x-diff", always_publish=True)
-                        scope = package.execution_scope
-                        request = ApprovalRequest(
-                            request_id="scope-" + canonical_json_sha256([
-                                context.task_id, context.run_id, package.content_hash, attempt.attempt_id,
-                                attempt.candidate_id, round_number, evidence.artifact.sha256,
-                            ]),
-                            description=f"候选 {attempt.candidate_id} 第 {round_number} 轮申请增加可写文件。请审阅补丁后换版。",
-                            requested_scope=scope.model_copy(update={"writable_paths": (*scope.writable_paths, *missing)}),
-                            artifacts=(evidence.artifact,),
-                        )
-                        await self._approvals.request_approval(context, request)
-                        raise ApprovalRevisionRequired("The current package cannot authorize this patch.")
+                await self._review(context, package, attempt, guard, plan, round_number)
+                if isinstance(plan, SandboxProposal) and plan.argv:
+                    result = (await client.call_tool("exec_cmd", {"argv": list(plan.argv)})).data
+                    if latest_check:
+                        prior_checks.append(latest_check)
+                    latest_check = f"Sandbox Python version (exit {result['exit_code']}): {result['stdout'][:256]}"
+                    continue
                 await client.call_tool("apply_patch", {"patch": plan.patch})
                 passed, feedback = await self._run_checks(client, artifacts, transcript)
                 if not passed:
@@ -153,6 +141,52 @@ class ExecutionAgent:
                 }))
         return self._blocked(attempt, artifacts, "Repair exhausted its iteration budget")
 
+    async def _review(
+        self, context: RunContext, package: IssuePackageVersion, attempt: SolutionAttempt,
+        guard: PolicyGuard, plan: _RepairPlan | SandboxProposal, round_number: int,
+    ) -> None:
+        native = isinstance(plan, SandboxProposal)
+        if native:
+            await context.emit_event(RunnerEvent(type="tool_audit", message="codex host request cancelled"))
+        if not self._approvals:
+            if native:
+                raise ApprovalUnavailable("Sandbox proposals require human approval.")
+            return
+
+        if native and plan.argv:
+            if plan.argv != VERSION_CHECK or plan.patch is not None:
+                raise ApprovalUnavailable("Unknown sandbox command.")
+            guard.authorize("exec_cmd", {"argv": list(plan.argv)})
+            missing, refs = (), ()
+            action = "在当前候选沙箱运行一次 python --version"
+        else:
+            try:
+                missing = guard.missing_patch_paths(plan.patch)
+            except ToolError:
+                await context.emit_event(RunnerEvent(type="tool_audit", message="execution apply_patch denied"))
+                raise
+            if not missing and not native:
+                return
+            evidence = await self._context.retain(plan.patch.encode(), media_type="text/x-diff", always_publish=True)
+            refs = (evidence.artifact,)
+            action = "申请增加可写文件，请审阅补丁后换版" if missing else "在当前候选沙箱应用一次所附补丁"
+
+        scope = package.execution_scope
+        request = ApprovalRequest(
+            request_id=("scope-" if missing else "codex-") + canonical_json_sha256([
+                context.task_id, context.run_id, package.content_hash, attempt.attempt_id, attempt.candidate_id,
+                round_number, plan.callback_digest if native else None, refs[0].sha256 if refs else VERSION_CHECK,
+            ]),
+            description=f"候选 {attempt.candidate_id} 第 {round_number} 轮{action}。",
+            requested_scope=scope.model_copy(update={"writable_paths": (*scope.writable_paths, *missing)}) if missing else None,
+            artifacts=refs,
+        )
+        decision = await self._approvals.request_approval(context, request)
+        if missing:
+            raise ApprovalRevisionRequired("The current package cannot authorize this patch.")
+        if not decision.approved:
+            raise ApprovalUnavailable("Sandbox operation declined.")
+
     async def _workspace_context(self, client: Client, guard: PolicyGuard) -> dict[str, str]:
         files = (await client.call_tool("list_files", {})).data or []
         selected: dict[str, str] = {}
@@ -170,7 +204,7 @@ class ExecutionAgent:
     async def _propose(
         self, package: IssuePackageVersion, candidate: dict, files: dict, latest_check: str,
         prior_checks: str, artifacts: Sequence[ArtifactRef], round_number: int,
-    ) -> _RepairPlan:
+    ) -> _RepairPlan | SandboxProposal:
         oracle = package.verification_oracle
         inputs = {
             "approved_candidate": candidate, "environment": package.environment_spec.model_dump(mode="json"),
@@ -195,7 +229,7 @@ class ExecutionAgent:
             "keys patch and blocker. Do not use tools or change any tests.\n"
             + json.dumps(inputs, ensure_ascii=False),
         )
-        return _RepairPlan.model_validate_json(json_text(response))
+        return response.proposal or _RepairPlan.model_validate_json(json_text(response))
 
     async def _run_checks(
         self, client: Client, artifacts: list[ArtifactRef], transcript: BinaryIO,
