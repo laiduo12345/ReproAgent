@@ -11,8 +11,9 @@ from pydantic import BaseModel, Field, ValidationError
 from reproagent.application.verification.oracle import MANIFEST, OracleFreezer
 
 from reproagent.domain.enums import RunStatus
-from reproagent.domain.models import ArtifactRef, IssuePackageVersion, SolutionAttempt
+from reproagent.domain.models import ArtifactRef, IssuePackageVersion, SolutionAttempt, canonical_json_sha256
 from reproagent.domain.ports import (
+    ApprovalBridge, ApprovalRequest, ApprovalRevisionRequired,
     ArtifactIntegrityError, ArtifactNotFound, ArtifactStore, CommandOutput, ExecutionBlocker, ExecutionOutcome, RunContext, RunnerError,
     RunnerEvent, SandboxError, SandboxProvider,
 )
@@ -32,11 +33,12 @@ class _RepairPlan(BaseModel):
 class ExecutionAgent:
     def __init__(
         self, backend: AgentBackendAdapter, provider: SandboxProvider, artifacts: ArtifactStore,
-        *, checks: Sequence[tuple[str, ...]] = (), max_rounds: int = 3,
+        *, checks: Sequence[tuple[str, ...]] = (), max_rounds: int = 3, approvals: ApprovalBridge | None = None,
     ) -> None:
         if max_rounds < 1 or any(not command for command in checks):
             raise ValueError("Expected at least one permitted round and nonempty check commands")
         self._backend = backend
+        self._approvals = approvals
         self._provider = provider
         self._context = ContextBuilder(artifacts)
         self._oracle = OracleFreezer(provider, artifacts)
@@ -109,6 +111,26 @@ class ExecutionAgent:
                 )
                 if not plan.patch or plan.blocker:
                     return self._blocked(attempt, artifacts, plan.blocker or "Agent produced no usable patch")
+                if self._approvals:
+                    try:
+                        missing = guard.missing_patch_paths(plan.patch)
+                    except ToolError:
+                        await context.emit_event(RunnerEvent(type="tool_audit", message="execution apply_patch denied"))
+                        raise
+                    if missing:
+                        evidence = await self._context.retain(plan.patch.encode(), media_type="text/x-diff", always_publish=True)
+                        scope = package.execution_scope
+                        request = ApprovalRequest(
+                            request_id="scope-" + canonical_json_sha256([
+                                context.task_id, context.run_id, package.content_hash, attempt.attempt_id,
+                                attempt.candidate_id, round_number, evidence.artifact.sha256,
+                            ]),
+                            description=f"候选 {attempt.candidate_id} 第 {round_number} 轮申请增加可写文件。请审阅补丁后换版。",
+                            requested_scope=scope.model_copy(update={"writable_paths": (*scope.writable_paths, *missing)}),
+                            artifacts=(evidence.artifact,),
+                        )
+                        await self._approvals.request_approval(context, request)
+                        raise ApprovalRevisionRequired("The current package cannot authorize this patch.")
                 await client.call_tool("apply_patch", {"patch": plan.patch})
                 passed, feedback = await self._run_checks(client, artifacts, transcript)
                 if not passed:

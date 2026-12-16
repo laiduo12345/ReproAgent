@@ -1,6 +1,7 @@
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, closing
+import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -10,6 +11,7 @@ from unittest.mock import AsyncMock, Mock, patch
 from fastapi.testclient import TestClient
 
 from reproagent.api.main import create_app
+from reproagent.application.agents.execution import ExecutionAgent
 from reproagent.application.approvals import SQLiteApprovalBridge
 from reproagent.domain.enums import RunStatus
 from reproagent.domain.models import ExecutionScope, GoalCardVersion
@@ -17,6 +19,7 @@ from reproagent.domain.ports import ApprovalRequest, ExecutionBlocker, Execution
 from reproagent.infrastructure.agent.adapters import AgentTurn
 from reproagent.infrastructure.agent.metering import MeteredModel, MeteredSearch
 from reproagent.infrastructure.agent.outbound import TaskModel, TaskSearch
+from reproagent.infrastructure.storage import LocalArtifactStore
 from reproagent.infrastructure.storage.database import connect
 from reproagent.infrastructure.storage.jobs import JobRepository
 from reproagent.worker.__main__ import stub_worker
@@ -116,6 +119,53 @@ class ApprovalTests(TestCase):
         self.assertEqual([updated["type"], changed["type"]], ["goal.updated", "task.status_changed"])
         self.assertEqual(updated["payload"]["version"], goal.reference().model_dump())
         self.assertFalse(asyncio.run(stub_worker(self.path).run_once()))
+
+    def execution_job(self):
+        url, extension = self.exhausted()
+        self.assertEqual(self.client.post(url, json=extension).status_code, 200)
+        worker = stub_worker(self.path)
+        self.assertTrue(asyncio.run(worker.run_once()))
+        plan = self.client.get(self.url + "/plan").json()
+        response = self.client.post(self.url + "/plan/confirm", json={
+            "expected_revision": self.client.get(self.url).json()["revision"], "reviewed": plan["reference"],
+            "selected_candidate_ids": [plan["candidates"][0]["candidate_id"]],
+        })
+        self.assertEqual(response.status_code, 200, response.text)
+        return worker, response.json()["task"]
+
+    def test_execution_patch_requires_a_new_package_and_never_starts_followup(self):
+        worker, original = self.execution_job()
+        proposed = "diff --git a/new.py b/new.py\nnew file mode 100644\n--- /dev/null\n+++ b/new.py\n@@ -0,0 +1 @@\n+pass\n"
+        backend = AsyncMock()
+        backend.run.return_value = AgentTurn(json.dumps({"patch": proposed}))
+        sandbox = worker.workflow.sandbox
+        sandbox.apply_patch = AsyncMock()
+        worker.workflow.execution = ExecutionAgent(
+            backend, sandbox, LocalArtifactStore(self.path), approvals=SQLiteApprovalBridge(self.path),
+        )
+        self.assertTrue(asyncio.run(worker.run_once()))
+        sandbox.apply_patch.assert_not_awaited()
+        self.assertFalse(sandbox._workspaces)
+        self.assertEqual(self.client.get(self.url).json()["waiting_reason"], "plan_change")
+        item, = [i for i in self.client.get(self.api).json() if i["status"] == "pending"]
+        self.assertEqual(item["run_id"], original["latest_run_id"])
+        self.assertEqual(item["requested_scope"]["writable_paths"], ["new.py"])
+        evidence = "/artifacts/" + item["artifacts"][0]["artifact_id"]
+        self.assertEqual(self.client.get(self.url + evidence).content, proposed.encode())
+        other = self.client.post("/api/tasks", json={}).json()["id"]
+        self.assertEqual(self.client.get("/api/tasks/" + other + evidence).status_code, 404)
+        url = self.api + "/" + item["request_id"] + "/decision"
+        cmd = {"expected_revision": item["revision"], "action": "allow", "command_id": "no", "reason": "review"}
+        self.assertEqual(self.client.post(url, json=cmd).status_code, 409)
+        revised = self.client.post(url, json={**cmd, "command_id": "yes", "action": "request_revision"})
+        self.assertEqual(revised.status_code, 200, revised.text)
+        task = self.client.get(self.url).json()
+        self.assertEqual(task["waiting_reason"], "confirm_package")
+        self.assertEqual(task["package_version"], original["package_version"])
+        plan = self.client.get(self.url + "/plan").json()
+        self.assertEqual(plan["execution_scope"], item["requested_scope"])
+        self.assertFalse(asyncio.run(worker.run_once()))
+        self.assertEqual(len(self.client.get(self.url + "/runs").json()), 1)
 
     def test_scope_change_during_blocker_research_reopens_goal_with_history_intact(self):
         url, command = self.exhausted()

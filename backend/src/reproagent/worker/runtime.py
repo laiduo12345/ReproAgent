@@ -8,6 +8,7 @@ import sys
 
 from reproagent.application.agents.execution import ExecutionAgent
 from reproagent.application.agents.research import ResearchAgent
+from reproagent.application.approvals import SQLiteApprovalBridge
 from reproagent.application.workspace_inputs import workspace_inputs
 from reproagent.application.verification.packager import ReproductionPackager
 from reproagent.application.verification.report import ReportBuilder
@@ -72,7 +73,10 @@ def real_worker(database: Path) -> Worker:
                 research=ResearchAgent(
                     MeteredModel(TaskModel(research_backend, policy, job.task_id), job), search, artifacts, inputs=inputs,
                 ),
-                execution=ExecutionAgent(MeteredModel(TaskModel(execution_backend, policy, job.task_id), job), sandbox, artifacts),
+                execution=ExecutionAgent(
+                    MeteredModel(TaskModel(execution_backend, policy, job.task_id), job), sandbox, artifacts,
+                    approvals=SQLiteApprovalBridge(database),
+                ),
                 sandbox=sandbox, verification=IndependentVerifier(sandbox, artifacts),
                 reports=ReportBuilder(artifacts),
                 packager=ReproductionPackager(artifacts, wheelhouse=sandbox.frozen_wheelhouse),
