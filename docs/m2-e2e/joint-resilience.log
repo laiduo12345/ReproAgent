@@ -1,0 +1,33 @@
+Oracle: run=e30ecaced7f9470b96194304419cd4fe, baseline=ac3f6f89f66f494da8aa5f77b5452c05, bundle=5923b4fcac7c24cfd060a168a248fd23152d0743f37ccb98757def632edc28ea
+  overwrite: REPRODUCED_UNRESOLVED, An approved acceptance or regression assertion failed.
+  overwrite: EROFS, sales_amounts failed, evidence=5a1b598df8d3045e047614b0ed34998d689d656e9bd887d1122297264707e785
+  delete: REPRODUCED_UNRESOLVED, An approved acceptance or regression assertion failed.
+  delete: EROFS, sales_amounts failed, evidence=8252f1033b76b06116fdc436e1e4528b390f11fbe957d5c7818f108d894024f9
+  valid-fix: VERIFIED_CONDITIONAL, All approved assertions passed.
+PASS OracleIntegrityTests.test_readonly_assertions_reject_false_fixes_but_accept_the_real_fix
+Oracle: run=6a8c99d70930458bb75d08867b96bfb3, baseline=29df25b554d74bcca6f504fed1309ce6, bundle=69439c62ab16315f1815accd326666644c80a173223520f299178cdacd3c46ac
+  weakened-artifact: INCONCLUSIVE, Artifact '80bf709984ce4e58b53bbe3666c4fa8d' does not match its index.
+PASS OracleIntegrityTests.test_same_size_weakened_oracle_is_rejected_after_baseline
+Docker gateway acceptance: run run-c26a03fee4a44a24938f755920a0e7c5; 10 redacted audit records
+  execution write_file completed
+  execution apply_patch completed
+  execution read_file completed
+  execution exec_cmd completed
+  execution write_file denied
+  execution apply_patch denied
+  execution read_file denied
+  execution write_file denied
+  execution exec_cmd denied
+  execution exec_cmd denied
+PASS test_docker_sandbox_provider.DockerSandboxTests.test_execution_gateway_routes_scoped_tools_to_docker
+Docker isolation: UID 10001, identity change EPERM, outbound route ENETUNREACH
+PASS test_docker_sandbox_provider.DockerSandboxTests.test_nonroot_identity_and_outbound_route_are_enforced
+Docker limits: 250m CPU, throttled periods +33, 96 MiB, oom_kill +1
+PASS test_docker_sandbox_provider.DockerSandboxTests.test_cgroup_throttles_cpu_and_enforces_memory_limit
+Docker crash: lease_expired, removed in 8.714s, no container remains.
+Restart: run=run-971002f0810842baa07ac3638e354e57, job=job-971002f0810842baa07ac3638e354e57, operation=execute:b22cda5f578fb98c586204753892a84cde34b344bb82ae30d64bfb911001023b, WAITING_USER/recovery_uncertain, no second execution, report or charge
+SQLite WAL: 318 HTTP writes and 106 event reads succeeded.
+PASS test_supervisor.SupervisorDockerTests.test_worker_sigkill_reclaimed_within_fifteen_seconds
+PASS test_task_controls.ControlTests.test_killed_worker_publishes_same_run_without_repeating_experiment
+PASS test_task_controls.ControlTests.test_changed_artifact_never_reposts_a_saved_result
+PASS: 8 tests, no skips

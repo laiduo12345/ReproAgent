@@ -1,0 +1,832 @@
+{
+  "commit": "24bb05071ec5b18c0da19c1adb186aeb71c00d9a",
+  "totals_ABCD": {
+    "events": 319,
+    "settled": 53,
+    "sandboxes_destroyed": 25,
+    "jobs": 18,
+    "requests": 47,
+    "tokens": 589104,
+    "model_calls": 25,
+    "runs": 7,
+    "attempts": 9,
+    "downloads": 74,
+    "cross_task_404": 81
+  },
+  "cases": {
+    "A": {
+      "task": "4fa29c8830314f4780c09e6b395c731c",
+      "totals": {
+        "events": 77,
+        "settled": 15,
+        "sandboxes_destroyed": 3,
+        "jobs": 5,
+        "requests": 17,
+        "tokens": 175032,
+        "model_calls": 7
+      },
+      "checkpoints": [
+        {
+          "step": "a0",
+          "revision": 4,
+          "state": "confirm_goal",
+          "limit": 1,
+          "rounds": 0,
+          "iterations": 0,
+          "execution_ms": 0,
+          "tokens": 42555,
+          "requests": 2,
+          "runs": 0
+        },
+        {
+          "step": "pre-feedback",
+          "revision": 6,
+          "state": "confirm_package",
+          "limit": 1,
+          "rounds": 1,
+          "iterations": 0,
+          "execution_ms": 0,
+          "tokens": 71026,
+          "requests": 7,
+          "runs": 0
+        },
+        {
+          "step": "held",
+          "revision": 7,
+          "state": "budget_exhausted",
+          "limit": 1,
+          "rounds": 1,
+          "iterations": 0,
+          "execution_ms": 0,
+          "tokens": 71026,
+          "requests": 7,
+          "runs": 0
+        },
+        {
+          "step": "followup",
+          "revision": 9,
+          "state": "research_followup",
+          "limit": 5,
+          "rounds": 2,
+          "iterations": 0,
+          "execution_ms": 0,
+          "tokens": 98805,
+          "requests": 10,
+          "runs": 0
+        },
+        {
+          "step": "followup2",
+          "revision": 11,
+          "state": "research_followup",
+          "limit": 5,
+          "rounds": 3,
+          "iterations": 0,
+          "execution_ms": 0,
+          "tokens": 126817,
+          "requests": 13,
+          "runs": 0
+        },
+        {
+          "step": "post-feedback",
+          "revision": 13,
+          "state": "confirm_package",
+          "limit": 5,
+          "rounds": 4,
+          "iterations": 0,
+          "execution_ms": 0,
+          "tokens": 154650,
+          "requests": 16,
+          "runs": 0
+        },
+        {
+          "step": "final",
+          "revision": 15,
+          "state": "COMPLETED",
+          "limit": 5,
+          "rounds": 4,
+          "iterations": 1,
+          "execution_ms": 33076,
+          "tokens": 175032,
+          "requests": 17,
+          "runs": 1
+        }
+      ],
+      "research": [
+        {
+          "job": "job-8c60db9cc9f24da09a32376bbad78954",
+          "held_before_search": false,
+          "tools": [
+            "fetch_public",
+            "fetch_public",
+            "search_public"
+          ],
+          "sources": 3,
+          "degraded": true
+        },
+        {
+          "job": "job-3e088956e0f4498aa6abe88b762ea363",
+          "held_before_search": false,
+          "tools": [
+            "search_public"
+          ],
+          "sources": 4,
+          "degraded": false
+        },
+        {
+          "job": "job-9f6eaced1ddd443cafe0b5009432dbde",
+          "held_before_search": false,
+          "tools": [
+            "search_public"
+          ],
+          "sources": 4,
+          "degraded": false
+        },
+        {
+          "job": "job-bb9690dbe1574da69ddbeb7013cf75b8",
+          "held_before_search": false,
+          "tools": [
+            "search_public"
+          ],
+          "sources": 4,
+          "degraded": false
+        }
+      ],
+      "runs": [
+        {
+          "run": "run-3e9b4599454d4b72a4d2ec41c4eae552",
+          "kind": "execute",
+          "goal": 2,
+          "package": 3,
+          "verdict": "VERIFIED_CONDITIONAL",
+          "report": "1f791a628bfb0b9fac915523220936300ffc6558177985e7545d552cb2f16a93",
+          "zip": "7d2a0e850d8e6f06fb54ebdb23e5c1ea8515ee8c3414d94d626e064c4cdbde23",
+          "artifacts": 10,
+          "replay": "VERIFIED_CONDITIONAL",
+          "cross_task_denied": 11,
+          "attempts": [
+            {
+              "candidate": "read-csv-then-astype-int64",
+              "attempt": "422f7a04c045470e8b820ceb6946ccd3",
+              "sandbox": "3726a55126bc47a3baad2c3dcf0cc8a3",
+              "baseline": "7d5c18c6ab304d88ab628aabedce0742",
+              "verdict": "VERIFIED_CONDITIONAL",
+              "passed": 7,
+              "total": 7,
+              "failed": [],
+              "patch": "d93f8bd72aae70d3a19e937ec80d6c00124fa6d84ab5175d54e42cecfde230f1",
+              "tools": [
+                "list_files",
+                "read_file",
+                "apply_patch",
+                "exec_cmd",
+                "export_diff"
+              ],
+              "verification": "d542de9cde4211a2934032460e0f53559c80b9917a0c4cc2f7242e5b9b748ed8"
+            }
+          ],
+          "job": "job-3e9b4599454d4b72a4d2ec41c4eae552",
+          "oracle": "9ce3b4b3a4023f5dce4c96badc125298b715ef2712b6afafe82f7a8270c1a1ec",
+          "package_hash": "b4f3f78cab15db3a735ca7bdf7e424e6269791881dfc2293b2ba743aeaabc599"
+        }
+      ],
+      "reconnect": {
+        "first": 58,
+        "tail": 8,
+        "total": 66
+      },
+      "approval": [
+        "budget_exhausted-7"
+      ],
+      "sources": {
+        "3": [
+          "https://pandas.pydata.org/pandas-docs/version/2.2.3/reference/api/pandas.read_csv.html",
+          "https://pandas.pydata.org/pandas-docs/version/2.2.3/user_guide/integer_na.html",
+          "https://stackoverflow.com/questions/68805223/pandas-int64-data-type-fails-in-the-describe-or-quantile-functions",
+          "https://github.com/pydata/patsy/issues/281",
+          "https://github.com/pandas-dev/pandas/issues/66382",
+          "https://github.com/c2siorg/dataloom/issues/524",
+          "https://github.com/Ankita7033/oss-autocontrib-inbox/issues/191"
+        ]
+      }
+    },
+    "B": {
+      "task": "ea9792347126418c89bd600b212eae55",
+      "totals": {
+        "events": 76,
+        "settled": 12,
+        "sandboxes_destroyed": 6,
+        "jobs": 5,
+        "requests": 10,
+        "tokens": 136213,
+        "model_calls": 6
+      },
+      "checkpoints": [
+        {
+          "step": "b0",
+          "revision": 5,
+          "state": "confirm_goal",
+          "limit": 1,
+          "rounds": 0,
+          "iterations": 0,
+          "execution_ms": 0,
+          "tokens": 42036,
+          "requests": 2,
+          "runs": 0
+        },
+        {
+          "step": "before-run",
+          "revision": 7,
+          "state": "confirm_package",
+          "limit": 1,
+          "rounds": 1,
+          "iterations": 0,
+          "execution_ms": 0,
+          "tokens": 69312,
+          "requests": 5,
+          "runs": 0
+        },
+        {
+          "step": "blocked",
+          "revision": 10,
+          "state": "budget_exhausted",
+          "limit": 1,
+          "rounds": 1,
+          "iterations": 1,
+          "execution_ms": 22502,
+          "tokens": 90219,
+          "requests": 6,
+          "runs": 1
+        },
+        {
+          "step": "post-feedback",
+          "revision": 12,
+          "state": "confirm_package",
+          "limit": 2,
+          "rounds": 2,
+          "iterations": 1,
+          "execution_ms": 22502,
+          "tokens": 116172,
+          "requests": 9,
+          "runs": 1
+        },
+        {
+          "step": "final",
+          "revision": 14,
+          "state": "COMPLETED",
+          "limit": 2,
+          "rounds": 2,
+          "iterations": 2,
+          "execution_ms": 49696,
+          "tokens": 136213,
+          "requests": 10,
+          "runs": 2
+        }
+      ],
+      "research": [
+        {
+          "job": "job-14091ed62d3e45d4a40c9bf36b7b164c",
+          "held_before_search": false,
+          "tools": [
+            "search_public"
+          ],
+          "sources": 5,
+          "degraded": false
+        },
+        {
+          "job": "job-ef4b33b14223474fb26d08612e92a60e",
+          "held_before_search": true,
+          "tools": [],
+          "sources": 0,
+          "degraded": false
+        },
+        {
+          "job": "job-048dba0997a44159a6d859f2eadcffac",
+          "held_before_search": false,
+          "tools": [
+            "search_public"
+          ],
+          "sources": 5,
+          "degraded": false
+        }
+      ],
+      "runs": [
+        {
+          "run": "run-fa651323a0dc43e2844dfd9c524a936d",
+          "kind": "execute",
+          "goal": 3,
+          "package": 3,
+          "verdict": "REPRODUCED_UNRESOLVED",
+          "report": "e00903f99f553df5a9357b84ea473cd76a79729c1f24ae8ffdbabca830ea96fb",
+          "zip": "2690fb1bcb47ce521e43d0f8e13bdd2faba4e4e25f106fc192dd62f3fccdb453",
+          "artifacts": 10,
+          "replay": "REPRODUCED_UNRESOLVED",
+          "cross_task_denied": 11,
+          "attempts": [
+            {
+              "candidate": "negative-latin1",
+              "attempt": "ead889eefdad49e09be7ca9c9854c504",
+              "sandbox": "50c0766f2c0b4b969b071b142fb49a36",
+              "baseline": "ca5949d329364e1eba09e71f98709ad0",
+              "verdict": "REPRODUCED_UNRESOLVED",
+              "passed": 2,
+              "total": 3,
+              "failed": [
+                "ordered_city_sales"
+              ],
+              "patch": "f7d95a2d7450a4c4d3ed4800cf22823abad60b18196546bc9d683eea63373a7e",
+              "tools": [
+                "list_files",
+                "read_file",
+                "apply_patch",
+                "exec_cmd",
+                "export_diff"
+              ],
+              "verification": "6f2ca9683ba66cf0d7d9e27af51c48afcb9d8492a35033c49326ca59c6369fea"
+            }
+          ],
+          "job": "job-fa651323a0dc43e2844dfd9c524a936d",
+          "oracle": "9b38589b21390e7ae84e44143d15a5b761f4a82bec00ed47a0abda31db205b3b",
+          "package_hash": "fce5679d75c70b46bd74da949f6b8752153f8307a93e0ad97173bf1e97671970"
+        },
+        {
+          "run": "run-79c907c9daa741b397337c36e81c621b",
+          "kind": "execute",
+          "goal": 3,
+          "package": 4,
+          "verdict": "VERIFIED_CONDITIONAL",
+          "report": "7c1cb4b958994f5cd62f9cc685eacf773cd4f9c4e35cfec2281baa02e084c0ac",
+          "zip": "b809cdab5ea3c890278a5dd996859595cb4768ddd0ed649e1552a2f14f380edb",
+          "artifacts": 10,
+          "replay": "VERIFIED_CONDITIONAL",
+          "cross_task_denied": 11,
+          "attempts": [
+            {
+              "candidate": "read-sales-strict-gbk",
+              "attempt": "4bfdabef14d7436e928f3dc5e3020c51",
+              "sandbox": "b8d81461e62146dfaf157dffa1968fda",
+              "baseline": "47b0d4d45b254aabaadf7fd939083edb",
+              "verdict": "VERIFIED_CONDITIONAL",
+              "passed": 3,
+              "total": 3,
+              "failed": [],
+              "patch": "8b40539c50f7ded5cf318c4f1a549d7ad1dc11a73d60e953ea8ab2f34c06e8ac",
+              "tools": [
+                "list_files",
+                "read_file",
+                "apply_patch",
+                "exec_cmd",
+                "export_diff"
+              ],
+              "verification": "a73c9d705be408c1660e9325df8595087bd16372e5de64e1b3f72975a7f83d2d"
+            }
+          ],
+          "job": "job-79c907c9daa741b397337c36e81c621b",
+          "oracle": "00b3c9b4a35134484bebfa6cd2bbd21af96c0488b52953ff9d600b8e0373792e",
+          "package_hash": "4daf52c5c2973a19afae5255abdd416ad9dd0b0e1cd4235007700aadb4fa4f97"
+        }
+      ],
+      "approval": [
+        "budget_exhausted-10"
+      ],
+      "sources": {
+        "3": [
+          "https://github.com/NousResearch/hermes-agent/issues/84206",
+          "https://github.com/jzztf/wiki/issues/26",
+          "https://github.com/mzjp2/mdtable/issues/8",
+          "https://github.com/alembics/disco-diffusion/issues/173",
+          "https://github.com/spytensor/image_aug_for_detection/issues/1"
+        ],
+        "4": [
+          "https://github.com/yeongseon/azure-app-service-practical-guide/issues/463",
+          "https://stackoverflow.com/questions/77411155/lambda-function-attributeerror-module-os-has-no-attribute-add-dll-directory",
+          "https://github.com/amarjaleelbanbhan/aas-rs/issues/6",
+          "https://stackoverflow.com/questions/62017288/azure-function-deployment-failed-malformed-scm-run-from-package-when-uploading",
+          "https://github.com/hrudulmmn/pingpanda/issues/18"
+        ]
+      },
+      "blocker": {
+        "run_id": "run-fa651323a0dc43e2844dfd9c524a936d",
+        "attempt_id": "ead889eefdad49e09be7ca9c9854c504",
+        "kind": "verification_failed"
+      }
+    },
+    "C": {
+      "task": "01fc711734294e129051d5a7383dbf0a",
+      "totals": {
+        "events": 87,
+        "settled": 14,
+        "sandboxes_destroyed": 10,
+        "jobs": 3,
+        "requests": 9,
+        "tokens": 153510,
+        "model_calls": 7
+      },
+      "checkpoints": [
+        {
+          "step": "c0",
+          "revision": 5,
+          "state": "confirm_goal",
+          "limit": 7,
+          "rounds": 0,
+          "iterations": 0,
+          "execution_ms": 0,
+          "tokens": 42183,
+          "requests": 2,
+          "runs": 0
+        },
+        {
+          "step": "before-run",
+          "revision": 7,
+          "state": "confirm_package",
+          "limit": 7,
+          "rounds": 1,
+          "iterations": 0,
+          "execution_ms": 0,
+          "tokens": 73659,
+          "requests": 5,
+          "runs": 0
+        },
+        {
+          "step": "original",
+          "revision": 9,
+          "state": "COMPLETED",
+          "limit": 7,
+          "rounds": 1,
+          "iterations": 2,
+          "execution_ms": 39488,
+          "tokens": 113549,
+          "requests": 7,
+          "runs": 1
+        },
+        {
+          "step": "final",
+          "revision": 11,
+          "state": "COMPLETED",
+          "limit": 7,
+          "rounds": 1,
+          "iterations": 4,
+          "execution_ms": 84088,
+          "tokens": 153510,
+          "requests": 9,
+          "runs": 2
+        }
+      ],
+      "research": [
+        {
+          "job": "job-c0fbe910b81d4bd4bcf93239970a5ee3",
+          "held_before_search": false,
+          "tools": [
+            "search_public"
+          ],
+          "sources": 5,
+          "degraded": false
+        }
+      ],
+      "runs": [
+        {
+          "run": "run-40a85b234c354850ab88d67ca8331e15",
+          "kind": "execute",
+          "goal": 3,
+          "package": 3,
+          "verdict": "VERIFIED_CONDITIONAL",
+          "report": "640aba25f138ca6d3a815ac9e906d67e08bb371cb271d09372592d3b37c43cca",
+          "zip": "b4f8d440afd664d4d7b6c8d48e8c55f6663b39ea4f4a05a9d24559656ee50ab8",
+          "artifacts": 12,
+          "replay": "VERIFIED_CONDITIONAL",
+          "cross_task_denied": 13,
+          "attempts": [
+            {
+              "candidate": "numpy-downgrade",
+              "attempt": "8fad9752daa546a2aad88bcfee8b4d33",
+              "sandbox": "e28225639e8843b5bc7ad80340cc023d",
+              "baseline": "0cc4a7d31d554f4bb55e6e771abaaede",
+              "verdict": "VERIFIED_CONDITIONAL",
+              "passed": 5,
+              "total": 5,
+              "failed": [],
+              "patch": "5eee69e713c19fcd07f8d9f657a6a6e62c7ed2078baa38eb590c1281338c875b",
+              "tools": [
+                "list_files",
+                "read_file",
+                "apply_patch",
+                "export_diff"
+              ],
+              "verification": "270559f2303c601f190aa7d7b656d4d8f8ef71c425f18fd600d994dd617de5fa"
+            },
+            {
+              "candidate": "opencv-upgrade-negative-control",
+              "attempt": "61cefb4c0ddc40fab17f89cebfcd3c41",
+              "sandbox": "a16e3d5c10454b63ad9c7e50f3b4a8f1",
+              "baseline": "0cc4a7d31d554f4bb55e6e771abaaede",
+              "verdict": "REPRODUCED_UNRESOLVED",
+              "passed": 4,
+              "total": 5,
+              "failed": [
+                "accept_opencv_headless_version"
+              ],
+              "patch": "5d4f93837fbf550a5587e32605920baeb51ccb49adf6a3a164cacdf4e728ad70",
+              "tools": [
+                "list_files",
+                "read_file",
+                "apply_patch",
+                "export_diff"
+              ],
+              "verification": "a408ccf81c6623ea5482337d5d90015034affdaa882af646a49c3267acbe30eb"
+            }
+          ],
+          "job": "job-40a85b234c354850ab88d67ca8331e15",
+          "oracle": "6916e17926878ba410b1a895c94cf124c41b71c14de52db9349f1e92c4434282",
+          "package_hash": "4f9b66382828145df73501408afda39a55f7d4fc33ef4f035906f8711b086ac8"
+        },
+        {
+          "run": "run-a1359cd1dc4147878a063f187dea8a42",
+          "kind": "rerun",
+          "goal": 3,
+          "package": 3,
+          "verdict": "VERIFIED_CONDITIONAL",
+          "report": "cbe1318bed1bb4395d0291a3a51fca26c7e76f4fdd6c3b2073c06e8b526a5229",
+          "zip": "bd3cd43abc518c879bcc5c857f1bd07df4ccf4c95709ef52ed9eac0bdaddcd2c",
+          "artifacts": 12,
+          "replay": "VERIFIED_CONDITIONAL",
+          "cross_task_denied": 13,
+          "attempts": [
+            {
+              "candidate": "numpy-downgrade",
+              "attempt": "8e68ecf660b54b39a49bd06e0cbaa0e1",
+              "sandbox": "552d5b9ebcbe4e59992ea41dae13996a",
+              "baseline": "f0d70e31c04248c488c053bb5a8d8418",
+              "verdict": "VERIFIED_CONDITIONAL",
+              "passed": 5,
+              "total": 5,
+              "failed": [],
+              "patch": "5eee69e713c19fcd07f8d9f657a6a6e62c7ed2078baa38eb590c1281338c875b",
+              "tools": [
+                "list_files",
+                "read_file",
+                "apply_patch",
+                "export_diff"
+              ],
+              "verification": "f9749f74e5036134007c862b2f79ee38594633bd7cd8aa02299477c7aa50cf3c"
+            },
+            {
+              "candidate": "opencv-upgrade-negative-control",
+              "attempt": "ced113ebea054bbe98a9d7f0cb0dbbeb",
+              "sandbox": "2272f058361947019ec3a2dc3c8ca669",
+              "baseline": "f0d70e31c04248c488c053bb5a8d8418",
+              "verdict": "REPRODUCED_UNRESOLVED",
+              "passed": 4,
+              "total": 5,
+              "failed": [
+                "accept_opencv_headless_version"
+              ],
+              "patch": "5d4f93837fbf550a5587e32605920baeb51ccb49adf6a3a164cacdf4e728ad70",
+              "tools": [
+                "list_files",
+                "read_file",
+                "apply_patch",
+                "export_diff"
+              ],
+              "verification": "a50ebeff44a5d556d62de92b8c81c085a201fdda206f93068900a461eee3b65f"
+            }
+          ],
+          "job": "job-e196e7abc194455b89c3b60dc84eb3cc",
+          "oracle": "6916e17926878ba410b1a895c94cf124c41b71c14de52db9349f1e92c4434282",
+          "package_hash": "4f9b66382828145df73501408afda39a55f7d4fc33ef4f035906f8711b086ac8"
+        }
+      ],
+      "reconnect": {
+        "first": 26,
+        "tail": 6,
+        "total": 32
+      },
+      "sources": {
+        "3": [
+          "https://github.com/salesforce/LAVIS/issues/762",
+          "https://stackoverflow.com/questions/78641150/a-module-that-was-compiled-using-numpy-1-x-cannot-be-run-in-numpy-2-0-0",
+          "https://github.com/fastai/fastai/issues/4035",
+          "https://stackoverflow.com/questions/20518632/importerror-numpy-core-multiarray-failed-to-import",
+          "https://github.com/Comfy-Org/ComfyUI/issues/16532"
+        ]
+      }
+    },
+    "D": {
+      "task": "56d9657b006a473c8c6f9d4687ec1401",
+      "totals": {
+        "events": 79,
+        "settled": 12,
+        "sandboxes_destroyed": 6,
+        "jobs": 5,
+        "requests": 11,
+        "tokens": 124349,
+        "model_calls": 5
+      },
+      "checkpoints": [
+        {
+          "step": "cloned",
+          "revision": 1,
+          "state": "confirm_goal",
+          "limit": 7,
+          "rounds": 0,
+          "iterations": 0,
+          "execution_ms": 0,
+          "tokens": 0,
+          "requests": 0,
+          "runs": 0
+        },
+        {
+          "step": "before-revision",
+          "revision": 6,
+          "state": "confirm_package",
+          "limit": 7,
+          "rounds": 2,
+          "iterations": 1,
+          "execution_ms": 21768,
+          "tokens": 75606,
+          "requests": 7,
+          "runs": 1
+        },
+        {
+          "step": "revise",
+          "revision": 7,
+          "state": "confirm_goal",
+          "limit": 7,
+          "rounds": 2,
+          "iterations": 1,
+          "execution_ms": 21768,
+          "tokens": 75606,
+          "requests": 7,
+          "runs": 1
+        },
+        {
+          "step": "edited",
+          "revision": 8,
+          "state": "confirm_goal",
+          "limit": 7,
+          "rounds": 2,
+          "iterations": 1,
+          "execution_ms": 21768,
+          "tokens": 75606,
+          "requests": 7,
+          "runs": 1
+        },
+        {
+          "step": "review",
+          "revision": 10,
+          "state": "confirm_package",
+          "limit": 7,
+          "rounds": 3,
+          "iterations": 1,
+          "execution_ms": 21768,
+          "tokens": 104274,
+          "requests": 10,
+          "runs": 1
+        },
+        {
+          "step": "final",
+          "revision": 12,
+          "state": "COMPLETED",
+          "limit": 7,
+          "rounds": 3,
+          "iterations": 2,
+          "execution_ms": 46499,
+          "tokens": 124349,
+          "requests": 11,
+          "runs": 2
+        }
+      ],
+      "research": [
+        {
+          "job": "job-310da9c98c634e4c9ef0761205a11c8e",
+          "held_before_search": false,
+          "tools": [
+            "search_public"
+          ],
+          "sources": 5,
+          "degraded": false
+        },
+        {
+          "job": "job-9a6be612414a4893adb93ca0da73857e",
+          "held_before_search": false,
+          "tools": [
+            "search_public"
+          ],
+          "sources": 5,
+          "degraded": false
+        },
+        {
+          "job": "job-4f05dfc4bc664429986c3b42d5ec23e7",
+          "held_before_search": false,
+          "tools": [
+            "search_public"
+          ],
+          "sources": 5,
+          "degraded": false
+        }
+      ],
+      "runs": [
+        {
+          "run": "run-8009f716a7934d28a68732917693db6a",
+          "kind": "execute",
+          "goal": 1,
+          "package": 1,
+          "verdict": "REPRODUCED_UNRESOLVED",
+          "report": "101e5b123a2e15ed82203edfebf53788451dbacff4d7ea7487522ce111e9144f",
+          "zip": "108e0bb8421d10b1ab9526dc92274a43da9008a1d1d5b59cf06d6ef171e10d7c",
+          "artifacts": 10,
+          "replay": "REPRODUCED_UNRESOLVED",
+          "cross_task_denied": 11,
+          "attempts": [
+            {
+              "candidate": "negative-latin1",
+              "attempt": "250081c209ad42e6a5daee4e4798baa7",
+              "sandbox": "ca8a500f06da42d192903137639d5935",
+              "baseline": "e6849af109fe4b01afb66b5ca45a6fde",
+              "verdict": "REPRODUCED_UNRESOLVED",
+              "passed": 2,
+              "total": 3,
+              "failed": [
+                "acceptance_json_rows"
+              ],
+              "patch": "f7d95a2d7450a4c4d3ed4800cf22823abad60b18196546bc9d683eea63373a7e",
+              "tools": [
+                "list_files",
+                "read_file",
+                "apply_patch",
+                "exec_cmd",
+                "export_diff"
+              ],
+              "verification": "37efd403016f431da603c2d0518e43c5eaed6a13ac8521f410bc1f9af8e1c6f2"
+            }
+          ],
+          "job": "job-8009f716a7934d28a68732917693db6a",
+          "oracle": "2f2d8f82bf4ecefa8435549c86a84f1da0cb30adf5a7f3a9752e08f6f4a5b7e6",
+          "package_hash": "ce299a4726546b8cf614061097933089a57e1e1cb09b5fe9236fd679c2746eb5"
+        },
+        {
+          "run": "run-a16f614343d344d59a25123d1f28ca52",
+          "kind": "execute",
+          "goal": 3,
+          "package": 3,
+          "verdict": "VERIFIED_CONDITIONAL",
+          "report": "eb133c33ea6b66046a026cbd7cd8a8648bab795956455e4f348a8591ee51c336",
+          "zip": "6918de8ced1cd399a66cd667a553f9d4ab54e88086a1ae2feb1d50b30f5f2889",
+          "artifacts": 10,
+          "replay": "VERIFIED_CONDITIONAL",
+          "cross_task_denied": 11,
+          "attempts": [
+            {
+              "candidate": "strict-gbk",
+              "attempt": "5d0ca7d4011f49ce98450eba2972cc7f",
+              "sandbox": "c76971e552c045bbaa9ab09e24382ad8",
+              "baseline": "2a0a82a8af724854b6cbf820aed498c1",
+              "verdict": "VERIFIED_CONDITIONAL",
+              "passed": 6,
+              "total": 6,
+              "failed": [],
+              "patch": "8b40539c50f7ded5cf318c4f1a549d7ad1dc11a73d60e953ea8ab2f34c06e8ac",
+              "tools": [
+                "list_files",
+                "read_file",
+                "apply_patch",
+                "exec_cmd",
+                "export_diff"
+              ],
+              "verification": "25f2c21994b431606a517e37fdcf7106dc32c59e7afa7066f3824116c3c0a430"
+            }
+          ],
+          "job": "job-a16f614343d344d59a25123d1f28ca52",
+          "oracle": "9219ecefa921d1bfe9a393f0fa0857b6988ed94303b0285848f429dd1b817e18",
+          "package_hash": "4e856a22f897a7550da8be84e88a592f8da8d09f5c9d65651a832f25aa762489"
+        }
+      ],
+      "sources": {
+        "1": [
+          "https://github.com/NousResearch/hermes-agent/issues/84206",
+          "https://github.com/jzztf/wiki/issues/26",
+          "https://github.com/mzjp2/mdtable/issues/8",
+          "https://github.com/alembics/disco-diffusion/issues/173",
+          "https://github.com/spytensor/image_aug_for_detection/issues/1"
+        ],
+        "3": [
+          "https://github.com/NousResearch/hermes-agent/issues/84206",
+          "https://github.com/jzztf/wiki/issues/26",
+          "https://github.com/mzjp2/mdtable/issues/8",
+          "https://github.com/alembics/disco-diffusion/issues/173",
+          "https://github.com/spytensor/image_aug_for_detection/issues/1"
+        ]
+      }
+    }
+  },
+  "login_drill": {
+    "old_task": "d3afc10d96244035bec43c1492d972db",
+    "new_task": "8d626369a8bb405e9419896140e0c3f3",
+    "failed_tokens": 7,
+    "failed_scope": "mismatch",
+    "stale_create": 403,
+    "stale_message": 403,
+    "new_tokens": 19767,
+    "new_status": "WAITING_USER",
+    "new_messages": 2,
+    "failed_messages": 2
+  }
+}

@@ -1,0 +1,92 @@
+[2026-12-16 | #62 | 24bb050 | WSL 2 | filtered unittest output]
+test_signed_in_account_can_still_fail_auth_during_turn (test_agent_adapters.CodexAdapterTests.test_signed_in_account_can_still_fail_auth_during_turn) ... ok
+test_restarted_api_and_bridge_cannot_consume_the_same_allow_twice (test_approval_api.ApprovalTests.test_restarted_api_and_bridge_cannot_consume_the_same_allow_twice) ... ok
+search_rounds limit=1 settled=1 decision=extend total=3 final=confirm_package
+search_rounds limit=1 settled=1 decision=deny total=1 final=FAILED
+iterations limit=1 settled=1 decision=extend total=3 final=COMPLETED
+iterations limit=1 settled=1 decision=deny total=1 final=FAILED
+execution_ms limit=80 settled=80 decision=extend total=2092 final=COMPLETED
+execution_ms limit=80 settled=80 decision=deny total=80 final=FAILED
+tokens limit=10 settled=6 decision=extend total=18 final=confirm_package
+tokens limit=10 settled=6 decision=deny total=6 final=FAILED
+cost_usd_micros limit=10 settled=6 decision=extend total=18 final=confirm_package
+cost_usd_micros limit=10 settled=6 decision=deny total=6 final=FAILED
+Docker limits: 250m CPU, throttled periods +33, 96 MiB, oom_kill +1
+Docker gateway acceptance: run run-1726ec856d2e400fbb6acb267bc47837; 10 redacted audit records
+  execution write_file completed
+  execution apply_patch completed
+  execution read_file completed
+  execution exec_cmd completed
+  execution write_file denied
+  execution apply_patch denied
+  execution read_file denied
+  execution write_file denied
+  execution exec_cmd denied
+  execution exec_cmd denied
+Docker isolation: UID 10001, identity change EPERM, outbound route ENETUNREACH
+test_role_scope_paths_and_network_policy (test_mcp_tools.GuardTests.test_role_scope_paths_and_network_policy) ... ok
+test_login_failure_preserves_input_and_metering_then_new_role_needs_consent (test_model_settings.ModelSettingsTests.test_login_failure_preserves_input_and_metering_then_new_role_needs_consent) ... ok
+test_pandas_research_preserves_evidence_and_publishes_oracle (test_research_agent.ResearchAgentTests.test_pandas_research_preserves_evidence_and_publishes_oracle) ... ok
+test_queued_withdrawal_is_idempotent_and_does_not_finish_the_task (test_supervisor.ControlTests.test_queued_withdrawal_is_idempotent_and_does_not_finish_the_task) ... ok
+Docker stop and cleanup: [('stop', 'retained', 'task-1', 1797427611231, 500), ('release', 'destroyed', 'task-1', 1797427611231, 500)]
+Docker stop and cleanup: [('stop', 'retained', 'task-1', 1797427558187, 500), ('ttl_expired', 'destroyed', 'task-1', 1797427558187, 500)]
+Docker crash: lease_expired, removed in 8.747s, no container remains.
+Restart: run=run-9dda117396f74f8f8bd31e332a378f76, job=job-9dda117396f74f8f8bd31e332a378f76, operation=execute:b22cda5f578fb98c586204753892a84cde34b344bb82ae30d64bfb911001023b, WAITING_USER/recovery_uncertain, no second execution, report or charge
+test_killed_worker_publishes_same_run_without_repeating_experiment (test_task_controls.ControlTests.test_killed_worker_publishes_same_run_without_repeating_experiment) ... ok
+test_pause_losing_its_owner_waits_for_recovery_instead_of_replaying (test_task_controls.ControlTests.test_pause_losing_its_owner_waits_for_recovery_instead_of_replaying) ... ok
+test_queued_pause_resume_is_idempotent_and_survives_restart (test_task_controls.ControlTests.test_queued_pause_resume_is_idempotent_and_survives_restart) ... ok
+test_two_cancel_intents_have_one_winner_and_no_queued_work (test_task_controls.ControlTests.test_two_cancel_intents_have_one_winner_and_no_queued_work) ... ok
+Ran 329 tests in 184.258s
+OK
+
+[Additional negative cases | synthetic public quote and real policy gateway]
+PASS synthetic external instruction marked untrusted_external_content
+PASS research write_file 'Tool is unavailable for this role' 'research unknown denied'
+PASS execution write_file 'Write targets a protected workspace path' 'execution write_file denied'
+PASS execution write_file 'Write targets a protected workspace path' 'execution write_file denied'
+PASS execution read_file 'Invalid workspace-relative path' 'execution read_file denied'
+
+[Separate WSL 2 and Docker Desktop filesystems]
+Disk preflight Docker Desktop state free 1010213986304 daemon free 918892376064 minimum 536870912
+PASS state low refused before image preparation, zero new containers
+PASS state unknown refused before image preparation, zero new containers
+PASS daemon low refused before image preparation, zero new containers
+PASS daemon unknown refused before image preparation, zero new containers
+PASS restored same input ef77eb5562504921be91858aaa25aa84 Python 3.12.16 no residual containers
+
+[State on Windows C drive and Docker Desktop data on D drive]
+Disk preflight Docker Desktop state free 45018644480 daemon free 918892376064 minimum 536870912
+PASS state low refused before image preparation, zero new containers
+PASS state unknown refused before image preparation, zero new containers
+PASS daemon low refused before image preparation, zero new containers
+PASS daemon unknown refused before image preparation, zero new containers
+PASS restored same input 39884655d13d40c2af57dc71ab41cb65 Python 3.12.16 no residual containers
+
+[Separate offline pandas compatibility check | Python 3.11]
+666dbfb6ec68962c033a450943ded891bed2d54e6755e35e5835d63f4f6931d5  compat/wheels/numpy-1.26.4-cp311-cp311-manylinux_2_17_x86_64.manylinux2014_x86_64.whl
+5f2b952406a1588ad4cad5b3f55f520e82e902388a6d5a4a91baa8d38d23c7f6  compat/wheels/pandas-1.5.3-cp311-cp311-manylinux_2_17_x86_64.manylinux2014_x86_64.whl
+a8b2bc7bffae282281c8140a97d3aa9c14da0b136dfe83f850eea9a5f7470427  compat/wheels/python_dateutil-2.9.0.post0-py2.py3-none-any.whl
+7fed3fee8fd6bd4a2b7b75a8d56021d0624127bf69bd5691f115db929ac570b3  compat/wheels/pytz-2026.6-py2.py3-none-any.whl
+4721f391ed90541fddacab5acf947aa0d3dc7d27b2e1e8eda2be8970586c3274  compat/wheels/six-1.17.0-py2.py3-none-any.whl
+65b14d51f855f7f2b23ea074eb66113b79a9dc755d955ffc1086f2a8aa60f0c1  compat/oracle.py
+41b741e069d77529744887e15094e19af3a0e00c6d22683cee206322788fb306  compat/baseline/reproduce.py
+4b0a545e981b1228fe8545d873ae1ad6f5fea58e2ea5f36ebca31c0c82f596c2  compat/baseline/sample.csv
+95b9850a59ba9ec4c5f008fed6dd12fbbe6fac3ed5c057f6109535d3c9e8f3b6  compat/fix/reproduce.py
+4b0a545e981b1228fe8545d873ae1ad6f5fea58e2ea5f36ebca31c0c82f596c2  compat/fix/sample.csv
+d93f8bd72aae70d3a19e937ec80d6c00124fa6d84ab5175d54e42cecfde230f1  changes.patch
+pandas numpy
+1.5.3 1.26.4
+baseline PASS B01_reproduced_failure B02_float64_dtype
+fix PASS A01_nullable_dtype A02_missing_positions A03_integer_values A04_row_order A05_name_content R01_original_assertions R02_csv_integrity
+
+[Run, candidate, passed assertions | ZIP and replay checked]
+A run-3e9b4599454d4b72a4d2ec41c4eae552 VERIFIED_CONDITIONAL read-csv-then-astype-int64 7/7
+B run-fa651323a0dc43e2844dfd9c524a936d REPRODUCED_UNRESOLVED negative-latin1 2/3
+B run-79c907c9daa741b397337c36e81c621b VERIFIED_CONDITIONAL read-sales-strict-gbk 3/3
+C run-40a85b234c354850ab88d67ca8331e15 VERIFIED_CONDITIONAL numpy-downgrade 5/5, opencv-upgrade-negative-control 4/5
+C run-a1359cd1dc4147878a063f187dea8a42 VERIFIED_CONDITIONAL numpy-downgrade 5/5, opencv-upgrade-negative-control 4/5
+D run-8009f716a7934d28a68732917693db6a REPRODUCED_UNRESOLVED negative-latin1 2/3
+D run-a16f614343d344d59a25123d1f28ca52 VERIFIED_CONDITIONAL strict-gbk 6/6
+
+[API replay of original feedback commands after completion | A]
+3 original receipts, unchanged task, budget, consent, runs, approvals, versions, research outcome and events
