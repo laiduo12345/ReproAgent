@@ -122,7 +122,8 @@ URL 导入接受公开的 GitHub Issue（含 `#issuecomment-...`）和 Stack Ove
   - 余额不足，或已设费用上限但历史模型费用未知时，返回 `409 invalid_transition`。审批仍待处理，任务不会重新入队。补配费率无法追溯历史费用，可在配置费率后新建任务。
   - 批准后保留用量，重新开始已确认阶段。执行重试保留旧 Run 并另建 Run。仍有活动负载或未结算预留时拒绝启动。拒绝追加会停止任务，状态记为 FAILED。
 - recovery_uncertain 允许 retry 或 abandon。重试沿用已确认版本，会产生新的消耗。放弃终止任务。
-- Codex 桥接请求仅允许在当前授权内 allow 或 deny。涉及变更执行范围或预算时，任务进入 `WAITING_USER(plan_change)` 并撤销原作业。审批记录可在重启后回读，等待用户 `request_revision` 或 `deny`。拒绝后终止本次任务，已冻结记录保留。普通 Codex 审批仍按原时限等待。换版在同一事务中保存新草稿，先发布带新版引用的 `goal.updated` 或 `plan.updated`，再发布 `task.status_changed`。研究阶段，包括执行受阻后的补研，重新打开目标审阅。执行阶段重新打开资料包审阅。决议本身不授权变更。
+- `codex` 表示当前候选沙箱的一次操作。等待期间任务保持 `EXECUTING`，客户端轮询审批列表。可通过本任务的工件下载接口核对所附补丁。`allow` 仅允许当前作业在有效期内领取一次，不能扩大权限。`deny` 与任务转入 `FAILED` 同时提交。重启 API 可按原请求回读。Worker 失联且没有可验证的发布断点时进入恢复决策，旧许可不能用于新运行。
+- 涉及变更执行范围或预算时，任务进入 `WAITING_USER(plan_change)` 并撤销原作业。审批记录可在重启后回读，等待用户 `request_revision` 或 `deny`。拒绝后终止本次任务，已冻结记录保留。换版在同一事务中保存新草稿，先发布带新版引用的 `goal.updated` 或 `plan.updated`，再发布 `task.status_changed`。研究阶段，包括执行受阻后的补研，重新打开目标审阅。执行阶段重新打开资料包审阅。决议本身不授权变更。
 - 执行中要求换版后，任务进入 `WAITING_USER(confirm_package)`。`package_version` 保留上次冻结包，`GET /plan` 返回待审阅的更高版本。客户端清空旧勾选，核对目标和新版引用。早期换版缺少新版事件时，按 `GET /research/versions` 中相同任务修订、`confirmable=true` 的草稿核对完整引用。旧稿确认返回 409，显式确认新稿后才创建新运行，旧包及运行归属不变。
 
 ### 确认和错误响应

@@ -25,6 +25,7 @@ _PRIVILEGED_OR_SHELL = frozenset({
 })
 _PATCH_HEADER = re.compile(r"diff --git a/([^\s]+) b/([^\s]+)")
 _PATCH_TARGET = re.compile(r"(---|\+\+\+) ((?:[ab]/[^\s]+)|/dev/null)")
+_HUNK = re.compile(r"@@ -\d+(?:,(\d{1,9}))? \+\d+(?:,(\d{1,9}))? @@(?: .*)?")
 
 
 @dataclass(frozen=True)
@@ -83,12 +84,23 @@ class PolicyGuard:
 
     def missing_patch_paths(self, patch: object) -> tuple[str, ...]:
         """Only ordinary, otherwise permitted file targets can be proposed for review."""
-        if not isinstance(patch, str) or not patch.startswith("diff --git "):
+        if not isinstance(patch, str) or not patch.startswith("diff --git ") or "\0" in patch:
             raise ToolError("Expected a Git unified text patch")
         missing = {}
-        target = None
+        target = ""
         stage = "hunk"
-        for line in patch.splitlines():
+        old = new = 0
+        for line in patch.removesuffix("\n").split("\n"):
+            if stage == "hunk" and line == "\\ No newline at end of file":
+                continue
+            if old or new:
+                if not line.startswith((" ", "+", "-")):
+                    raise ToolError("Incomplete patch hunk")
+                old -= int(line[0] != "+")
+                new -= int(line[0] != "-")
+                if min(old, new) < 0:
+                    raise ToolError("Invalid patch hunk counts")
+                continue
             if line.startswith("diff --git "):
                 header = _PATCH_HEADER.fullmatch(line)
                 if stage != "hunk" or header is None or header[1] != header[2]:
@@ -107,12 +119,15 @@ class PolicyGuard:
                 "new file mode 100644", "deleted file mode 100644", "new file mode 100755", "deleted file mode 100755",
             }):
                 continue
-            elif stage in ("body", "hunk") and line.startswith("@@ "):
+            elif stage in ("body", "hunk") and (hunk := _HUNK.fullmatch(line)):
+                old, new = (int(size or 1) for size in hunk.groups())
+                if not (old or new):
+                    raise ToolError("Empty patch hunk")
                 stage = "hunk"
-            elif stage != "hunk" or not line.startswith((" ", "+", "-", "\\")) or line.startswith(("--- ", "+++ ")):
+            else:
                 raise ToolError("Unsupported patch operation")
-        if stage != "hunk":
-            raise ToolError("Patch has no text file targets")
+        if stage != "hunk" or old or new:
+            raise ToolError("Incomplete text patch")
         return tuple(missing)
 
 

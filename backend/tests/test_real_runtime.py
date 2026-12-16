@@ -53,6 +53,7 @@ class FixtureSandbox(FakeSandbox):
         self.mounted = {}
         self.expected = b"approved failure"
         self.closed = False
+        self.syntax_failures = 0
 
     def image_digest(self, sandbox_id):
         return "b" * 64
@@ -69,9 +70,12 @@ class FixtureSandbox(FakeSandbox):
         self.mounted.setdefault(sandbox_id, {})[path] = artifact.sha256
 
     async def apply_patch(self, sandbox_id, patch):
-        if patch != _PATCH.encode():
+        before = self._workspace(sandbox_id)["reproduce.py"].decode().strip()
+        after = f"bad_{self.syntax_failures}(" if self.syntax_failures else "print('after')"
+        expected = _PATCH.replace("print('before')", before).replace("print('after')", after)
+        if patch != expected.encode():
             raise AssertionError("Unexpected fixture patch")
-        await self.write_file(sandbox_id, "reproduce.py", b"print('after')\n")
+        await self.write_file(sandbox_id, "reproduce.py", (after + "\n").encode())
 
     async def export_diff(self, sandbox_id):
         return _PATCH.encode()
@@ -82,6 +86,12 @@ class FixtureSandbox(FakeSandbox):
         files = self._workspace(sandbox_id)
         if files["sample.csv"] != _SAMPLE:
             raise AssertionError("The run used different bytes from the approved attachment.")
+        if argv == ("python", "-I", "-B", "-m", "ast", "./reproduce.py"):
+            if self.syntax_failures:
+                failure = f"syntax error {self.syntax_failures}: ".encode() + b"x" * 5000
+                self.syntax_failures -= 1
+                return result(code=1, stderr=failure)
+            return result(b"Module")
         if argv[-1] == "baseline":
             return assertion_report(("reproduced", True))
         if argv[-1] == "fix":
@@ -474,8 +484,8 @@ class RealRuntimeTests(unittest.TestCase):
             self.assertEqual(len(list((database.parent / "artifacts").iterdir())), 3)
 
     def test_real_assembly_freezes_uploaded_bytes_and_reports_positive_and_negative_controls(self):
-        for verified in (True, False):
-            with self.subTest(verified=verified), TemporaryDirectory() as folder:
+        for verified, failures in ((True, 0), (False, 0), (True, 2)):
+            with self.subTest(verified=verified, failures=failures), TemporaryDirectory() as folder:
                 database = Path(folder) / "tasks.sqlite3"
                 configured = {
                     **_CONFIG, "REPROAGENT_MODEL_API_KEY": "research-fixture-key",
@@ -485,6 +495,7 @@ class RealRuntimeTests(unittest.TestCase):
                     "REPROAGENT_EXECUTION_MODEL_API_KEY": "execution-fixture-key",
                 }
                 calls = []
+                repairs = []
                 source = AsyncMock()
                 source.search.return_value = [{"url": "https://example.org/reference", "excerpt": "Use an integer parser."}]
                 instances = []
@@ -492,6 +503,7 @@ class RealRuntimeTests(unittest.TestCase):
                 def provider(**kwargs):
                     sandbox = FixtureSandbox(**kwargs)
                     sandbox.expected = b"approved failure" if verified else b"different failure"
+                    sandbox.syntax_failures = failures
                     instances.append(sandbox)
                     return sandbox
 
@@ -531,7 +543,12 @@ class RealRuntimeTests(unittest.TestCase):
                     self.assertIn("untrusted_recent_check_output", repair)
                     self.assertIn("reproduce.py", repair["untrusted_workspace_files"])
                     self.assertNotIn("conversation", repair)
-                    return AgentTurn(json.dumps({"patch": _PATCH}))
+                    repairs.append(repair)
+                    before = repair["untrusted_workspace_files"]["reproduce.py"].strip()
+                    left = failures + 1 - len(repairs)
+                    after = f"bad_{left}(" if left else "print('after')"
+                    change = _PATCH.replace("print('before')", before).replace("print('after')", after)
+                    return AgentTurn(json.dumps({"patch": change}))
 
                 def complete(request, *, timeout):
                     data = json.loads(request.data)
@@ -594,6 +611,13 @@ class RealRuntimeTests(unittest.TestCase):
                     self.assertEqual(client.post(path + "/attachments",
                         files={"file": ("reproduce.py", b"print('before')\n")}).status_code, 201)
                     goal = client.get(path + "/goal").json()
+                    if failures:
+                        update = client.patch(path + "/goal", json={
+                            "expected_revision": client.get(path).json()["revision"],
+                            "budget": {**goal["budget"], "max_iterations": 3},
+                        })
+                        self.assertEqual(update.status_code, 200, update.text)
+                        goal = update.json()
                     goal_confirm = client.post(path + "/goal/confirm", json={
                         "reviewed": {**{key: goal[key] for key in ("version", "content_hash")}, "object_id": goal["goal_id"]},
                         "expected_revision": client.get(path).json()["revision"],
@@ -640,7 +664,25 @@ class RealRuntimeTests(unittest.TestCase):
                         self.assertEqual((charge["status"], charge["measurement"]), ("settled", "actual"))
                         self.assertGreaterEqual(charge["elapsed_ms"], 5)
                     self.assertEqual([charge["run_id"] for charge in model_charges if charge["amounts"]["tokens"] == 23],
-                                     [run_id] if verified else [])
+                                     [run_id] * len(repairs))
+                    charges = budget["charges"]
+                    self.assertEqual(len({c["reservation_id"] for c in charges}), len(charges))
+                    self.assertEqual(len({c["operation_id"] for c in charges}), len(charges))
+                    self.assertTrue(all(c["status"] == "settled" for c in charges))
+                    self.assertEqual(sum(c["category"] == "search" for c in charges), source.search.await_count)
+                    if failures:
+                        initial, retry, compact = repairs
+                        self.assertEqual(compact["repair_round"], 3)
+                        for name in ("approved_objective", "writable_paths", "approved_candidate"):
+                            self.assertEqual(initial[name], compact[name])
+                        self.assertIn("syntax error 2", retry["untrusted_recent_check_output"])
+                        self.assertIn("syntax error 1", compact["untrusted_recent_check_output"])
+                        self.assertEqual(compact["untrusted_prior_check_output"], "")
+                        ref, = compact["attempt_artifacts"]
+                        archived = client.get(path + "/artifacts/" + ref["artifact_id"])
+                        self.assertEqual(archived.status_code, 200)
+                        self.assertIn(b"syntax error 2", archived.content)
+                        self.assertEqual(sha256(archived.content).hexdigest(), ref["sha256"])
                     summary = client.get(f"{path}/runs/{run_id}/report")
                     self.assertEqual(summary.status_code, 200, summary.text)
                     verdict = "VERIFIED_CONDITIONAL" if verified else "NOT_REPRODUCED"
@@ -679,7 +721,7 @@ class RealRuntimeTests(unittest.TestCase):
                     self.assertTrue(all(sandbox.closed for sandbox in instances))
                     self.assertEqual(instances[-1].owner.run_id, run_id)
                     self.assertIn("research", calls)
-                    self.assertEqual(calls.count("execution"), int(verified))
+                    self.assertEqual(calls.count("execution"), int(verified) + failures)
                     for route in ("/events", "/budget", "/messages"):
                         public = client.get(path + route)
                         self.assertEqual(public.status_code, 200)

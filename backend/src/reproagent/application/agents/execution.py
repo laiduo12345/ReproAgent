@@ -35,6 +35,7 @@ class ExecutionAgent:
     def __init__(
         self, backend: AgentBackendAdapter, provider: SandboxProvider, artifacts: ArtifactStore,
         *, checks: Sequence[tuple[str, ...]] = (), max_rounds: int = 3, approvals: ApprovalBridge | None = None,
+        check_python_inputs: bool = False,
     ) -> None:
         if max_rounds < 1 or any(not command for command in checks):
             raise ValueError("Expected at least one permitted round and nonempty check commands")
@@ -44,6 +45,7 @@ class ExecutionAgent:
         self._context = ContextBuilder(artifacts)
         self._oracle = OracleFreezer(provider, artifacts)
         self._checks = tuple(checks)
+        self._check_python_inputs = check_python_inputs
         self._max_rounds = max_rounds
 
     async def run_attempt(
@@ -66,15 +68,22 @@ class ExecutionAgent:
                 # Workspace copies may be patched only inside the approved execution scope.
                 # The Oracle code and its mounted bytes are protected separately.
                 protected = tuple(file.path for file in files if file not in inputs) + (".git",)
+                # Parse only frozen Python inputs, never execute candidate code as a repair check.
+                syntax = {
+                    file.path: ("python", "-I", "-B", "-m", "ast", "./" + file.path)
+                    for file in inputs if self._check_python_inputs and file.path.endswith(".py")
+                }
                 guard = PolicyGuard(
                     "execution", scope=package.execution_scope, protected_paths=protected,
-                    approved_commands=frozenset((".", command) for command in (*self._checks, VERSION_CHECK)),
+                    approved_commands=frozenset(
+                        (".", command) for command in (*self._checks, *syntax.values(), VERSION_CHECK)
+                    ),
                 )
                 gateway = ToolGateway(context, guard)
                 with SpooledTemporaryFile(max_size=65_536) as transcript:
                     return await self._repair(
                         context, package, attempt, candidate.model_dump(mode="json"), guard,
-                        gateway, artifacts, transcript,
+                        gateway, artifacts, transcript, syntax,
                     )
         except TimeoutError:
             return self._blocked(attempt, artifacts, "Repair exceeded its execution time budget")
@@ -84,7 +93,7 @@ class ExecutionAgent:
     async def _repair(
         self, context: RunContext, package: IssuePackageVersion, attempt: SolutionAttempt,
         candidate: dict, guard: PolicyGuard, gateway: ToolGateway, artifacts: list[ArtifactRef],
-        transcript: BinaryIO,
+        transcript: BinaryIO, syntax: dict[str, tuple[str, ...]],
     ) -> ExecutionOutcome:
         async def capture(output: CommandOutput) -> None:
             transcript.write(output.data)
@@ -123,7 +132,9 @@ class ExecutionAgent:
                 await client.call_tool("apply_patch", {"patch": plan.patch})
                 if request:
                     await self._approvals.record_result(context, request.request_id, request.artifacts[0].sha256)
-                passed, feedback = await self._run_checks(client, artifacts, transcript)
+                changed = [command for path, command in syntax.items()
+                           if path in files and f"\n+++ b/{path}\n" in plan.patch]
+                passed, feedback = await self._run_checks(client, artifacts, transcript, changed)
                 if not passed:
                     if latest_check:
                         prior_checks.append(latest_check)
@@ -239,11 +250,14 @@ class ExecutionAgent:
 
     async def _run_checks(
         self, client: Client, artifacts: list[ArtifactRef], transcript: BinaryIO,
+        syntax_checks: list[tuple[str, ...]],
     ) -> tuple[bool, str]:
-        for command in self._checks:
+        for command in (*syntax_checks, *self._checks):
             transcript.seek(0)
             transcript.truncate()
             result = (await client.call_tool("exec_cmd", {"argv": list(command)})).data
+            if command in syntax_checks and result["exit_code"] == 0:
+                continue  # Successful AST dumps are neither evidence nor model input.
             if transcript.tell() == 0:
                 transcript.write(f"{result['stdout']}\n{result['stderr']}".encode())
             output = await self._context.retain_stream(transcript)

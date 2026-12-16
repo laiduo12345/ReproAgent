@@ -75,7 +75,7 @@ def real_worker(database: Path) -> Worker:
                 ),
                 execution=ExecutionAgent(
                     MeteredModel(TaskModel(execution_backend, policy, job.task_id), job), sandbox, artifacts,
-                    approvals=SQLiteApprovalBridge(database, job=job, policy=policy),
+                    approvals=SQLiteApprovalBridge(database, job=job, policy=policy), check_python_inputs=True,
                 ),
                 sandbox=sandbox, verification=IndependentVerifier(sandbox, artifacts),
                 reports=ReportBuilder(artifacts),

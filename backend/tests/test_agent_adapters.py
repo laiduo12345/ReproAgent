@@ -248,10 +248,13 @@ class CodexAdapterTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_timeout_during_approval(self):
         async def wait_for_approval(method, params):
-            await asyncio.Event().wait()
+            # Start the timeout after the child has reported usage. Starting the
+            # interpreter on a mounted Windows checkout can itself take a second.
+            async with asyncio.timeout(0.01):
+                await asyncio.Event().wait()
 
         client = CodexAppServerClient(
-            executable=sys.executable, model="test-model", timeout=1, on_approval=wait_for_approval,
+            executable=sys.executable, model="test-model", timeout=15, on_approval=wait_for_approval,
         )
         with self.assertRaisesRegex(AgentBackendError, "timed out") as stopped:
             await client.run("wait")

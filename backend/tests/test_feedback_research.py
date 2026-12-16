@@ -377,6 +377,11 @@ class SameGoalFeedbackDrill(unittest.TestCase):
         self.assertEqual(after_budget["used"]["search_rounds"] - before_budget["used"]["search_rounds"], 2)
         self.assertEqual(after_budget["used"]["tokens"] - before_budget["used"]["tokens"], 28)
         self.assertEqual(len(after_budget["charges"]) - len(before_budget["charges"]), 4)
+        added = after_budget["charges"][len(before_budget["charges"]):]
+        self.assertEqual(len({c["operation_id"] for c in added}), 4)
+        self.assertEqual(len({c["reservation_id"] for c in added}), 4)
+        self.assertTrue(all(c["status"] == "settled" and c["run_id"] is None for c in added))
+        self.assertCountEqual([c["category"] for c in added], ["model", "model", "search", "search"])
         self.assertEqual(get("/consent")["used"] - before_consent["used"], 6)
         self.assertEqual(get("/consent")["scope"], before_consent["scope"])
 

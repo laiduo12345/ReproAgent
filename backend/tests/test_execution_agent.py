@@ -119,6 +119,10 @@ class ExecutionAgentTests(unittest.IsolatedAsyncioTestCase):
             self.mock_model.run.return_value = AgentTurn(json.dumps({"patch": first + PATCH.replace("src/case.py", other)}))
             result = await agent.run_attempt(self.ctx, self.package, self.attempt)
             self.assertIsNotNone(result.blocker)
+        for malformed in (first.replace("@@ -1 +1 @@", "@@ bad"), first.replace("+1 @@", "+1,2 @@"),
+                          first.replace("+++ b/lib", "+++ b/tests")):
+            self.mock_model.run.return_value = AgentTurn(json.dumps({"patch": malformed}))
+            self.assertIsNotNone((await agent.run_attempt(self.ctx, self.package, self.attempt)).blocker)
         bridge.request_approval.assert_not_awaited()
         self.sandbox.apply_patch.assert_not_awaited()
         self.assertEqual(self.ctx.emit_event.await_args.args[0].message, "execution apply_patch denied")
@@ -142,6 +146,15 @@ class ExecutionAgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(compact.text.endswith("-tail"))
         self.assertIn("artifact_id=artifact-1", compact.text)
         self.assertEqual(self.published, [(output, "text/plain")])
+
+    async def test_history_threshold_is_inclusive_and_measured_in_utf8_bytes(self):
+        builder = ContextBuilder(self.store, threshold=16)
+        history = "前" * 5
+        kept = await builder.retain_prior_checks([history], latest="x")
+        self.assertEqual((kept.text, kept.artifact), (history, None))
+        archived = await builder.retain_prior_checks([history], latest="xy")
+        self.assertEqual(archived.text, "")
+        self.assertEqual(archived.artifact.sha256, sha256(history.encode()).hexdigest())
 
     async def test_repair_compacts_old_checks_and_preserves_frozen_objective_and_recent_failure(self):
         self.mock_model.run.return_value = AgentTurn(json.dumps({"patch": PATCH}))

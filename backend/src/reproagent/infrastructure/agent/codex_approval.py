@@ -11,7 +11,10 @@ from .adapters import JSON, SandboxProposal
 
 # Compare complete displays to known commands. Never parse or run model-provided shell text.
 VERSION_CHECK = ("python", "--version")
-_VERSION_DISPLAYS = {"python --version", "/bin/bash -lc 'python --version'", "/bin/sh -c 'python --version'"}
+_VERSION_DISPLAYS = {"python --version"} | {
+    f"{shell} {mode} 'python --version'"
+    for shell in ("/bin/bash", "/usr/bin/bash", "/bin/sh", "/usr/bin/sh") for mode in ("-c", "-lc")
+}
 
 
 def _addition(root: Path, changes: object) -> str | None:
@@ -60,7 +63,7 @@ class ProposalCapture:
         previous, self.requested = self.requested, True
         self.proposal = None
         item = self.pending.get(params.get("itemId"))
-        if previous or not item or any(params.get(field) is not None for field in (
+        if previous or not item or params.get("environmentId", "local") != "local" or any(params.get(field) is not None for field in (
             "networkApprovalContext", "additionalPermissions", "grantRoot", "proposedNetworkPolicyAmendments",
         )):
             return "cancel"
@@ -70,7 +73,6 @@ class ProposalCapture:
         if method == "item/commandExecution/requestApproval" and item.get("type") == "commandExecution":
             if (
                 params.get("kind", "command") == "command"
-                and params.get("environmentId", "local") == "local"
                 and params.get("cwd") == item.get("cwd") == str(self.root)
                 and params.get("command") == item.get("command") in _VERSION_DISPLAYS
             ):
