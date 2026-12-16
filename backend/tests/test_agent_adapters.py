@@ -97,6 +97,11 @@ def fake_codex_server():
         })
         return
 
+    if prompt in ("wait", "disconnect"):
+        for count in (12, 37):
+            notify("thread/tokenUsage/updated", **ids, tokenUsage={"total": {"totalTokens": count}})
+        if prompt == "disconnect":
+            return
     send(id=9, method="item/commandExecution/requestApproval", params=ids)
     expected_decision = "accept" if prompt == "approve" else "decline"
     assert receive() == {"id": 9, "result": {"decision": expected_decision}}
@@ -248,8 +253,44 @@ class CodexAdapterTests(unittest.IsolatedAsyncioTestCase):
         client = CodexAppServerClient(
             executable=sys.executable, model="test-model", timeout=1, on_approval=wait_for_approval,
         )
-        with self.assertRaisesRegex(AgentBackendError, "timed out"):
-            await client.run("approve")
+        with self.assertRaisesRegex(AgentBackendError, "timed out") as stopped:
+            await client.run("wait")
+        self.assertEqual(stopped.exception.total_tokens, 37)
+        self.assertTrue(stopped.exception.partial_usage)
+        with self.assertRaisesRegex(AgentBackendError, "exited") as disconnected:
+            await client.run("disconnect")
+        self.assertEqual(disconnected.exception.total_tokens, 37)
+
+    async def test_cancellation_settles_last_usage_once(self):
+        from reproagent.api.main import create_app
+        from reproagent.infrastructure.agent.metering import MeteredModel
+        from reproagent.infrastructure.agent.outbound import TaskModel
+        from fastapi.testclient import TestClient
+        from types import SimpleNamespace
+
+        waiting = asyncio.Event()
+
+        async def wait_for_approval(method, params):
+            waiting.set()
+            await asyncio.Event().wait()
+
+        client = CodexAppServerClient(executable=sys.executable, model="test-model", on_approval=wait_for_approval)
+        with TemporaryDirectory() as folder:
+            database = Path(folder) / "tasks.db"
+            with TestClient(create_app(database)) as api:
+                task = api.post("/api/tasks", json={}).json()["id"]
+                policy = SimpleNamespace(database=database, reserve=lambda task_id: None)
+                turn = asyncio.create_task(MeteredModel(TaskModel(client, policy, task)).run("wait"))
+                await asyncio.wait_for(waiting.wait(), 10)
+                turn.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await turn
+                bill = api.get(f"/api/tasks/{task}/budget").json()
+                charge, = bill["charges"]
+                self.assertEqual(charge["status"], "settled")
+                self.assertIn("中断", charge["estimate_basis"])
+                self.assertEqual(bill["used"]["tokens"], 37)
+                self.assertEqual(bill["reserved"]["tokens"], 0)
 
 
 class ModelAdapterTests(unittest.IsolatedAsyncioTestCase):

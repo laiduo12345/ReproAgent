@@ -183,7 +183,7 @@ def _discard_pending_output(db, task_id):
     """, (task_id,))
 
 
-def park_uncertain(path, db, task_id, now):
+def fail_active_jobs(db, task_id, now):
     _discard_pending_output(db, task_id)
     db.execute("""
         UPDATE jobs SET status='FAILED',worker_id=NULL,lease_expires_at=NULL,updated_at=?
@@ -193,6 +193,10 @@ def park_uncertain(path, db, task_id, now):
         UPDATE runs SET status='FAILED',updated_at=? WHERE task_id=? AND status IN ('QUEUED','PROVISIONING','RUNNING')
     """, (now, task_id))
     db.execute("DELETE FROM settings WHERE key=?", ("control:" + task_id,))
+
+
+def park_uncertain(path, db, task_id, now):
+    fail_active_jobs(db, task_id, now)
     change_status(path, db, task_id, "WAITING_USER", now, reason="recovery_uncertain")
 
 

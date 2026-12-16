@@ -228,7 +228,7 @@ class Worker:
         payload = json.loads(job.payload_json)
         context = RunContext(
             approved_budget=BudgetLimits.model_validate(payload["approved_budget"]) if "approved_budget" in payload else None,
-            task_id=job.task_id, run_id=job.run_id or job.job_id,
+            task_id=job.task_id, run_id=job.run_id or job.job_id, job_id=job.job_id, revision=task.revision,
             emit_event=emit, tool_call_allowed=tool_call_allowed,
             charge_iteration=charge_iteration if job.kind == "execute" else None,
         )

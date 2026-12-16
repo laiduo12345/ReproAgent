@@ -1,5 +1,6 @@
 """Meter real model and retrieval operations. Never persist prompts or provider bodies."""
 
+import asyncio
 from dataclasses import dataclass, field
 from itertools import count
 from os import getenv
@@ -48,6 +49,7 @@ class MeteredModel:
         started = perf_counter_ns()
         tokens, fallback = None, estimate
         denied = False
+        interrupted = False
         try:
             turn = await self.model.run(prompt)
             tokens = turn.total_tokens
@@ -55,6 +57,11 @@ class MeteredModel:
             return turn
         except AgentBackendError as error:
             tokens = error.total_tokens
+            interrupted = error.partial_usage
+            raise
+        except asyncio.CancelledError as error:
+            tokens = getattr(error, "codex_total_tokens", None)
+            interrupted = True
             raise
         except OutboundDenied:
             denied = True
@@ -64,6 +71,8 @@ class MeteredModel:
             basis = []
             if tokens is None:
                 basis.append("按 UTF-8 每 4 字节约 1 Token 估算，失败时沿用预留")
+            elif interrupted:
+                basis.append("回合中断，仅包含中断前最后一次上报的累计 Token")
             if price is not None and not denied:
                 basis.append(f"宿主费率 {price} 微美元/千 Token")
             await ledger.settle(reservation, usage(fallback if tokens is None else tokens),

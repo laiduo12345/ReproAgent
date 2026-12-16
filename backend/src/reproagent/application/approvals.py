@@ -17,13 +17,15 @@ from reproagent.domain.models import (
 )
 from reproagent.domain.ports import ApprovalDecision, ApprovalRequest, ApprovalRevisionRequired, ApprovalUnavailable, RunContext
 from reproagent.domain.state_machine import ApprovedVersion, NotFound
-from reproagent.infrastructure.agent.outbound import OutboundDenied
+from reproagent.infrastructure.agent.outbound import OutboundDenied, OutboundPolicy
 from reproagent.infrastructure.storage.budget_ledger import Amounts, _snapshot
 from reproagent.infrastructure.storage.database import connect
+from reproagent.infrastructure.storage.jobs import ClaimedJob, JobRepository
 from reproagent.infrastructure.storage.events import EventRepository
 from reproagent.infrastructure.storage.task_repository import TaskRepository, _write_draft
 
 from .commands import CommandConflict, TaskCommand, change_status, check_revision, perform, put, setting
+from .task_control import fail_active_jobs, park_uncertain
 
 
 Action = Literal["allow", "deny", "extend", "retry", "abandon", "request_revision"]
@@ -112,11 +114,16 @@ def _current(item, task, now, db):
     if item.expires_at is not None and now >= item.expires_at:
         item.status = "expired"
     elif (item.revision != task.revision
+          or (item.source == "codex" and _pausing(db, task.task_id))
           or (not _parked_for_review(task, item) and not _live(db, task.task_id, item.run_id, now))):
         item.status = "superseded"
     if item.status != "pending":
         item.allowed_actions = []
     return item
+
+
+def _pausing(db, task_id):
+    return (setting(db, "control:" + task_id) or {}).get("pending_action") == "pause"
 
 
 def _waiting(db, task):
@@ -312,9 +319,14 @@ def _revise(path, db, task, item, now):
 
 
 class SQLiteApprovalBridge:
-    def __init__(self, path: Path, *, lifetime_ms: int = 120_000):
+    def __init__(
+        self, path: Path, *, lifetime_ms: int = 120_000,
+        job: ClaimedJob | None = None, policy: OutboundPolicy | None = None,
+    ):
         self.path = path
         self.lifetime_ms = lifetime_ms
+        self.job = job
+        self.policy = policy
 
     def list(self, task_id: str) -> list[Approval]:
         with closing(connect(self.path)) as db:
@@ -351,6 +363,11 @@ class SQLiteApprovalBridge:
                 _restart(self.path, db, task, item, command, now)
             elif command.action == "request_revision":
                 _revise(self.path, db, task, item, now)
+            elif item.source == "codex" and command.action == "deny":
+                # The worker can die before its next poll. Commit the stop with the decision.
+                run_id = _approval_run_id(db, task_id, item.run_id)
+                fail_active_jobs(db, task_id, now)
+                change_status(self.path, db, task_id, "FAILED", now, run_id=run_id)
             elif _parked_for_review(task, item):
                 run_id = _approval_run_id(db, task_id, item.run_id)
                 change_status(self.path, db, task_id, "FAILED", now, run_id=run_id)
@@ -369,6 +386,15 @@ class SQLiteApprovalBridge:
             task = TaskRepository(self.path).get_task(context.task_id, connection=db)
             now = time_ns() // 1_000_000
             key = _key(task.task_id, request.request_id)
+            if self.job:
+                if context.revision is not None and context.revision != task.revision:
+                    raise ApprovalUnavailable("The approved revision changed.")
+                if not db.execute("""
+                    SELECT 1 FROM jobs WHERE job_id=? AND worker_id=? AND task_id=? AND run_id=?
+                      AND status='RUNNING' AND lease_expires_at>? AND cancel_requested_at IS NULL
+                """, (self.job.job_id, self.job.worker_id, task.task_id, context.run_id, now)).fetchone():
+                    raise ApprovalUnavailable("The original execution lease has ended.")
+                self._check_pause(db, task.task_id, now)
             existing = setting(db, key)
             if existing:
                 item = Approval.model_validate(existing)
@@ -413,3 +439,48 @@ class SQLiteApprovalBridge:
             if item.status != "pending":
                 return ApprovalDecision(approved=item.decision == "allow", detail=item.decision_reason or item.status)
             await asyncio.sleep(0.25)
+
+    def _check_pause(self, db, task_id, now):
+        if _pausing(db, task_id):
+            # An in-memory sandbox is not a resumable publication checkpoint.
+            park_uncertain(self.path, db, task_id, now)
+            db.execute("COMMIT")
+            raise ApprovalRevisionRequired("Paused during an uncheckpointed operation.")
+
+    async def claim_operation(self, context: RunContext, request: ApprovalRequest) -> None:
+        job = self.job
+        if not job or (job.task_id, job.run_id) != (context.task_id, context.run_id):
+            raise ApprovalUnavailable("The approval is not bound to this job.")
+        with JobRepository(self.path).active_lease(job) as (db, now):
+            self._check_pause(db, job.task_id, now)
+            task = TaskRepository(self.path).get_task(job.task_id, connection=db)
+            key = _key(job.task_id, request.request_id)
+            saved = setting(db, key)
+            if not saved or setting(db, "dispatch:" + key):
+                raise ApprovalUnavailable("Missing or already consumed approval.")
+            item = Approval.model_validate(saved)
+            if (
+                task.status != "EXECUTING" or task.revision != item.revision or job.run_id != item.run_id
+                or task.package_version != item.package_version or task.goal_version != item.goal_version
+                or item.decision != "allow" or item.source != "codex" or item.status != "resolved"
+                or item.expires_at is None or now >= item.expires_at
+                or item.reason != request.description or item.artifacts != list(request.artifacts)
+                or request.requested_scope or request.requested_budget or setting(db, "budget_stop:" + job.task_id)
+            ):
+                raise ApprovalUnavailable("This operation is no longer authorized.")
+            if self.policy:
+                self.policy.check_current(db, job.task_id)
+            put(db, "dispatch:" + key, {
+                "request_id": item.request_id, "job_id": job.job_id, "run_id": item.run_id,
+                "claimed_at": now, "wait_ms": item.decided_at - item.created_at,
+            }, now)
+
+    async def record_result(self, context: RunContext, request_id: str, digest: str) -> None:
+        if not self.job or (self.job.task_id, self.job.run_id) != (context.task_id, context.run_id):
+            raise ApprovalUnavailable("The result is not bound to this job.")
+        with JobRepository(self.path).active_lease(self.job) as (db, now):
+            key = "dispatch:" + _key(context.task_id, request_id)
+            claim = setting(db, key)
+            if not claim or claim["job_id"] != self.job.job_id or "result_sha256" in claim:
+                raise ApprovalUnavailable("Missing or already completed operation.")
+            put(db, key, {**claim, "result_sha256": digest, "finished_at": now}, now)

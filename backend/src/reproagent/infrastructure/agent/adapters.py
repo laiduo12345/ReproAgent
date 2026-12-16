@@ -52,7 +52,8 @@ class ModelAgentBackend:
 class AgentBackendError(RuntimeError):
     """A backend rejected the turn or failed to produce a usable response."""
 
-    def __init__(self, message: str, *, total_tokens: int | None = None) -> None:
+    def __init__(self, message: str, *, total_tokens: int | None = None, partial_usage: bool = False) -> None:
         super().__init__(message)
         self.total_tokens = total_tokens
+        self.partial_usage = partial_usage
         self.elapsed_ms: int | None = None

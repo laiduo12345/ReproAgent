@@ -112,14 +112,17 @@ class ExecutionAgent:
                 )
                 if isinstance(plan, _RepairPlan) and (not plan.patch or plan.blocker):
                     return self._blocked(attempt, artifacts, plan.blocker or "Agent produced no usable patch")
-                await self._review(context, package, attempt, guard, plan, round_number)
+                request = await self._review(context, package, attempt, guard, plan, round_number)
                 if isinstance(plan, SandboxProposal) and plan.argv:
                     result = (await client.call_tool("exec_cmd", {"argv": list(plan.argv)})).data
+                    await self._approvals.record_result(context, request.request_id, canonical_json_sha256(result))
                     if latest_check:
                         prior_checks.append(latest_check)
                     latest_check = f"Sandbox Python version (exit {result['exit_code']}): {result['stdout'][:256]}"
                     continue
                 await client.call_tool("apply_patch", {"patch": plan.patch})
+                if request:
+                    await self._approvals.record_result(context, request.request_id, request.artifacts[0].sha256)
                 passed, feedback = await self._run_checks(client, artifacts, transcript)
                 if not passed:
                     if latest_check:
@@ -144,7 +147,7 @@ class ExecutionAgent:
     async def _review(
         self, context: RunContext, package: IssuePackageVersion, attempt: SolutionAttempt,
         guard: PolicyGuard, plan: _RepairPlan | SandboxProposal, round_number: int,
-    ) -> None:
+    ) -> ApprovalRequest | None:
         native = isinstance(plan, SandboxProposal)
         if native:
             await context.emit_event(RunnerEvent(type="tool_audit", message="codex host request cancelled"))
@@ -174,7 +177,8 @@ class ExecutionAgent:
         scope = package.execution_scope
         request = ApprovalRequest(
             request_id=("scope-" if missing else "codex-") + canonical_json_sha256([
-                context.task_id, context.run_id, package.content_hash, attempt.attempt_id, attempt.candidate_id,
+                context.task_id, context.revision, context.job_id, context.run_id, package.content_hash,
+                attempt.attempt_id, attempt.candidate_id, attempt.sandbox_id,
                 round_number, plan.callback_digest if native else None, refs[0].sha256 if refs else VERSION_CHECK,
             ]),
             description=f"候选 {attempt.candidate_id} 第 {round_number} 轮{action}。",
@@ -186,6 +190,8 @@ class ExecutionAgent:
             raise ApprovalRevisionRequired("The current package cannot authorize this patch.")
         if not decision.approved:
             raise ApprovalUnavailable("Sandbox operation declined.")
+        await self._approvals.claim_operation(context, request)
+        return request
 
     async def _workspace_context(self, client: Client, guard: PolicyGuard) -> dict[str, str]:
         files = (await client.call_tool("list_files", {})).data or []

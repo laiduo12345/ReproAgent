@@ -109,16 +109,28 @@ class CodexAppServerClient:
         except OSError as exc:
             raise AgentBackendError("Could not launch Codex App Server") from exc
 
+        connection = _Connection(process.stdin, process.stdout, self._on_approval, capture)
         try:
             async with asyncio.timeout(self._timeout):
-                connection = _Connection(process.stdin, process.stdout, self._on_approval, capture)
                 return await self._run_turn(connection, prompt)
+        except asyncio.CancelledError as error:
+            # Keep the original cancellation for asyncio.timeout and lease-loss handling.
+            error.codex_total_tokens = connection.total_tokens
+            raise
+        except AgentBackendError as error:
+            if error.total_tokens is None and connection.total_tokens is not None:
+                error.total_tokens = connection.total_tokens
+                error.partial_usage = True
+            raise
         except TimeoutError:
-            raise AgentBackendError("Codex App Server turn timed out") from None
+            raise AgentBackendError("Codex App Server turn timed out", total_tokens=connection.total_tokens,
+                                    partial_usage=True) from None
         except (BrokenPipeError, ConnectionResetError):
-            raise AgentBackendError("Codex App Server closed its input") from None
+            raise AgentBackendError("Codex App Server closed its input", total_tokens=connection.total_tokens,
+                                    partial_usage=True) from None
         except (KeyError, TypeError, AttributeError):
-            raise AgentBackendError("Malformed Codex App Server response") from None
+            raise AgentBackendError("Malformed Codex App Server response", total_tokens=connection.total_tokens,
+                                    partial_usage=True) from None
         finally:
             process.stdin.close()
             try:

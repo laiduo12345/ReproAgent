@@ -85,6 +85,8 @@ class RunContext:
     run_id: str
     emit_event: Callable[[RunnerEvent], Awaitable[None]]
     tool_call_allowed: Callable[[], bool] | None = None
+    job_id: str | None = None
+    revision: int | None = None
     approved_budget: BudgetLimits | None = None
     research_feedback: str | None = None
     previous_plan: PlanDraft | None = None
@@ -224,6 +226,14 @@ class ApprovalBridge(Protocol):
         self, context: RunContext, request: ApprovalRequest
     ) -> ApprovalDecision:
         """Wait for a live decision or stop the current job for formal review."""
+        ...
+
+    async def claim_operation(self, context: RunContext, request: ApprovalRequest) -> None:
+        """Consume an allowed decision under the current job lease before dispatch."""
+        ...
+
+    async def record_result(self, context: RunContext, request_id: str, digest: str) -> None:
+        """Record the outcome without authorizing any further dispatch."""
         ...
 
 
