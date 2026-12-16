@@ -97,6 +97,7 @@ flowchart LR
 - `BudgetLedger.reserve` 按操作 ID 预留预算，`settle` 按预留 ID 结算，预算耗尽时抛出 `BudgetExceeded`。时间统一用毫秒，金额用美元百万分之一整数。
 - `ArtifactStore.publish` 接收字节流并返回带 SHA-256 与大小的 `ArtifactRef`。`read_slice` 采用从零开始、终点不含的区间，单位为字节或行。完整文件可通过 `iter_bytes` 流式读取，也可用 `verify_integrity` 核对工件摘要。
 - `ApprovalBridge.request_approval` 通过稳定的请求 ID 获取人工决定。SQLiteApprovalBridge 将审批与任务、作业上下文及版本绑定，按命令 ID 保存重试结果。预算与不确定恢复决议使用同一审批入口。超出已确认方案的预算或执行边界时，编排器撤销原作业并保存 `WAITING_USER(plan_change)` 审批。桥接端口抛出 `ApprovalRevisionRequired`，调用方应结束当前回合。用户要求换版后，重新确认目标或资料包才会提交新作业。
+- 执行角色把 Codex 的回调与同一线程、回合中的待处理条目关联。宿主动作一律取消。允许后由 `claim_operation` 核对租约、任务版本、授权和请求内容并原子领取，实际动作只通过候选沙箱的工具网关提交。`record_result` 保存结果摘要。已领取但没有完整发布断点时按不确定恢复处理。模型计时在人工等待前结束，任务执行总时限继续生效。
 
 ### 契约 C：工具网关与沙箱运行时（Part 3 ↔ Part 4）
 

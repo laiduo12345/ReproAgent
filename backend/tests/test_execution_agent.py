@@ -11,8 +11,11 @@ from reproagent.application.agents.context import ContextBuilder
 from reproagent.application.agents.execution import ExecutionAgent
 from reproagent.domain.enums import RunStatus
 from reproagent.domain.models import ArtifactRef, ExecutionScope, SolutionAttempt
-from reproagent.domain.ports import ArtifactStore, CommandOutput, CommandResult, RunContext, SandboxProvider
-from reproagent.infrastructure.agent.adapters import AgentBackendAdapter, AgentTurn
+from reproagent.domain.ports import (
+    ApprovalBridge, ApprovalDecision, ApprovalRevisionRequired, ApprovalUnavailable,
+    ArtifactStore, CommandOutput, CommandResult, RunContext, SandboxProvider,
+)
+from reproagent.infrastructure.agent.adapters import AgentBackendAdapter, AgentTurn, SandboxProposal
 from reproagent.infrastructure.storage import LocalArtifactStore, migrate
 
 PATCH = (
@@ -60,6 +63,70 @@ class ExecutionAgentTests(unittest.IsolatedAsyncioTestCase):
         self.sandbox.read_file.assert_awaited_once_with("sandbox", "src/case.py", start=0, stop=8192)
         self.assertEqual(self.published, [(PATCH.encode(), "text/x-diff")])
 
+    async def test_scope_review_stops_before_writing_or_snapshotting(self):
+        bridge = AsyncMock(spec=ApprovalBridge)
+        bridge.request_approval.side_effect = ApprovalRevisionRequired()
+        patch = PATCH.replace("src/case.py", "lib/case.py")
+        self.mock_model.run.return_value = AgentTurn(json.dumps({"patch": patch}))
+        agent = ExecutionAgent(self.mock_model, self.sandbox, self.store, approvals=bridge)
+        with self.assertRaises(ApprovalRevisionRequired):
+            await agent.run_attempt(self.ctx, self.package, self.attempt)
+        bridge.request_approval.assert_awaited_once()
+        context, request = bridge.request_approval.await_args.args
+        self.assertIs(context, self.ctx)
+        self.assertEqual(request.requested_scope.writable_paths, ("src", "lib/case.py"))
+        self.assertEqual(request.requested_scope.setup_network_hosts, self.package.execution_scope.setup_network_hosts)
+        self.assertEqual(request.artifacts[0].sha256, sha256(patch.encode()).hexdigest())
+        self.sandbox.apply_patch.assert_not_awaited()
+        self.sandbox.snapshot.assert_not_awaited()
+
+    async def test_native_actions_require_separate_approvals_and_ignore_simultaneous_text(self):
+        bridge = AsyncMock(spec=ApprovalBridge)
+        bridge.request_approval.return_value = ApprovalDecision(approved=True)
+        self.mock_model.run.side_effect = [
+            AgentTurn("ignored", proposal=SandboxProposal("command", argv=("python", "--version"))),
+            AgentTurn("ignored", proposal=SandboxProposal("patch", patch=PATCH)),
+        ]
+        agent = ExecutionAgent(self.mock_model, self.sandbox, self.store, approvals=bridge)
+        result = await agent.run_attempt(self.ctx, self.package, self.attempt)
+        self.assertIsNone(result.blocker)
+        first, second = (call.args[1] for call in bridge.request_approval.await_args_list)
+        self.assertNotEqual(first.request_id, second.request_id)
+        self.assertEqual(first.artifacts, ())
+        self.assertEqual(second.artifacts[0].sha256, sha256(PATCH.encode()).hexdigest())
+        self.assertEqual(self.sandbox.exec_cmd.await_count, 1)
+        self.assertEqual(self.sandbox.exec_cmd.await_args.args, ("sandbox", ("python", "--version")))
+        self.assertIn("Sandbox Python version", self.mock_model.run.await_args.args[0])
+        self.sandbox.apply_patch.assert_awaited_once_with("sandbox", PATCH.encode())
+
+    async def test_denial_is_terminal_and_cannot_become_blocker_research(self):
+        bridge = AsyncMock(spec=ApprovalBridge)
+        bridge.request_approval.return_value = ApprovalDecision(approved=False)
+        agent = ExecutionAgent(self.mock_model, self.sandbox, self.store, approvals=bridge)
+        for action in (SandboxProposal("cmd", argv=("python", "--version")), SandboxProposal("file", patch=PATCH)):
+            self.mock_model.run.return_value = AgentTurn(json.dumps({"patch": PATCH}), proposal=action)
+            with self.assertRaises(ApprovalUnavailable):
+                await agent.run_attempt(self.ctx, self.package, self.attempt)
+        self.sandbox.exec_cmd.assert_not_awaited()
+        self.sandbox.apply_patch.assert_not_awaited()
+        self.sandbox.snapshot.assert_not_awaited()
+
+    async def test_no_review_for_mixed_protected_or_malformed_patch(self):
+        bridge = AsyncMock(spec=ApprovalBridge)
+        agent = ExecutionAgent(self.mock_model, self.sandbox, self.store, approvals=bridge)
+        first = PATCH.replace("src/case.py", "lib/case.py")
+        for other in ("tests/test_case.py", "oracle/x", ".git/index", "../escape"):
+            self.mock_model.run.return_value = AgentTurn(json.dumps({"patch": first + PATCH.replace("src/case.py", other)}))
+            result = await agent.run_attempt(self.ctx, self.package, self.attempt)
+            self.assertIsNotNone(result.blocker)
+        for malformed in (first.replace("@@ -1 +1 @@", "@@ bad"), first.replace("+1 @@", "+1,2 @@"),
+                          first.replace("+++ b/lib", "+++ b/tests")):
+            self.mock_model.run.return_value = AgentTurn(json.dumps({"patch": malformed}))
+            self.assertIsNotNone((await agent.run_attempt(self.ctx, self.package, self.attempt)).blocker)
+        bridge.request_approval.assert_not_awaited()
+        self.sandbox.apply_patch.assert_not_awaited()
+        self.assertEqual(self.ctx.emit_event.await_args.args[0].message, "execution apply_patch denied")
+
     async def test_oracle_patch_is_blocked_even_if_model_requests_it(self):
         self.mock_model.run.return_value = AgentTurn(json.dumps({
             "patch": PATCH.replace("src/case.py", "tests/check.py"),
@@ -79,6 +146,15 @@ class ExecutionAgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(compact.text.endswith("-tail"))
         self.assertIn("artifact_id=artifact-1", compact.text)
         self.assertEqual(self.published, [(output, "text/plain")])
+
+    async def test_history_threshold_is_inclusive_and_measured_in_utf8_bytes(self):
+        builder = ContextBuilder(self.store, threshold=16)
+        history = "前" * 5
+        kept = await builder.retain_prior_checks([history], latest="x")
+        self.assertEqual((kept.text, kept.artifact), (history, None))
+        archived = await builder.retain_prior_checks([history], latest="xy")
+        self.assertEqual(archived.text, "")
+        self.assertEqual(archived.artifact.sha256, sha256(history.encode()).hexdigest())
 
     async def test_repair_compacts_old_checks_and_preserves_frozen_objective_and_recent_failure(self):
         self.mock_model.run.return_value = AgentTurn(json.dumps({"patch": PATCH}))

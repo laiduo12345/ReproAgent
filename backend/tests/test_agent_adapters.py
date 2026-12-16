@@ -45,6 +45,10 @@ def fake_codex_server():
     assert request["params"]["ephemeral"]
     assert request["params"]["sandbox"] == "read-only"
     assert request["params"]["model"] == "test-model"
+    proposals = request["params"].get("approvalsReviewer") == "user"
+    if proposals:
+        assert request["params"]["approvalPolicy"] == "on-request"
+        assert request["params"]["cwd"] == os.getcwd()
     respond(request, thread={"id": "thread-1"})
 
     request = receive()
@@ -60,6 +64,32 @@ def fake_codex_server():
     notify("item/started", **ids, item={"type": "agentMessage"})
     respond(request, turn={"id": "turn-1"})
 
+    if proposals:
+        file = prompt.startswith("file")
+        kind = "fileChange" if file else "commandExecution"
+        item = {"type": kind, "id": "item-1", "status": "inProgress"}
+        params = {**ids, "itemId": item["id"]}
+        if file:
+            path = "../x" if prompt == "file escape" else "src/new.py"
+            item["changes"] = [{"path": os.getcwd() + "/" + path, "kind": {"type": "add"}, "diff": "pass\n"}]
+            if prompt == "file grant":
+                params["grantRoot"] = os.getcwd()
+        else:
+            params.update(command="/bin/bash -lc 'python --version'", cwd=os.getcwd())
+            item.update(command=params["command"], cwd=params["cwd"])
+            if prompt == "mismatch":
+                params["command"] = "other"
+            if prompt == "network":
+                params["networkApprovalContext"] = {}
+            if prompt == "missing":
+                params["itemId"] = "not-started"
+        notify("item/started", **ids, item=item)
+        notify("thread/tokenUsage/updated", **ids, tokenUsage={"total": {"totalTokens": 17}})
+        send(id=9, method=f"item/{kind}/requestApproval", params=params)
+        assert receive() == {"id": 9, "result": {"decision": "cancel"}}
+        notify("turn/completed", threadId="thread-1", turn={"id": "turn-1", "status": "interrupted"})
+        return
+
     if prompt == "expired":
         notify("turn/completed", threadId="thread-1", turn={
             "id": "turn-1", "status": "failed",
@@ -67,6 +97,11 @@ def fake_codex_server():
         })
         return
 
+    if prompt in ("wait", "disconnect"):
+        for count in (12, 37):
+            notify("thread/tokenUsage/updated", **ids, tokenUsage={"total": {"totalTokens": count}})
+        if prompt == "disconnect":
+            return
     send(id=9, method="item/commandExecution/requestApproval", params=ids)
     expected_decision = "accept" if prompt == "approve" else "decline"
     assert receive() == {"id": 9, "result": {"decision": expected_decision}}
@@ -146,6 +181,19 @@ class CodexAdapterTests(unittest.IsolatedAsyncioTestCase):
             await client.run("failed usage")
         self.assertEqual(rejected.exception.total_tokens, 19)
 
+    async def test_sandbox_proposals_cancel_host_and_require_an_exact_started_item(self):
+        client = CodexAppServerClient(executable=sys.executable, model="test-model", sandbox_proposals=True)
+        command = await client.run("command")
+        self.assertEqual(command.proposal.argv, ("python", "--version"))
+        self.assertEqual(command.total_tokens, 17)
+        addition = await client.run("file")
+        self.assertIn("+++ b/src/new.py\n", addition.proposal.patch)
+        self.assertTrue(addition.proposal.patch.endswith("+pass\n"))
+        self.assertIsNone(addition.text)
+        for case in ("file escape", "file grant", "network", "mismatch", "missing"):
+            with self.subTest(case=case), self.assertRaisesRegex(AgentBackendError, "Unsupported Codex"):
+                await client.run(case)
+
     async def test_signed_in_account_can_still_fail_auth_during_turn(self):
         client = CodexAppServerClient(executable=sys.executable, model="test-model", check_login=True)
         with self.assertRaises(LoginRequired) as failure:
@@ -200,13 +248,52 @@ class CodexAdapterTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_timeout_during_approval(self):
         async def wait_for_approval(method, params):
-            await asyncio.Event().wait()
+            # Start the timeout after the child has reported usage. Starting the
+            # interpreter on a mounted Windows checkout can itself take a second.
+            async with asyncio.timeout(0.01):
+                await asyncio.Event().wait()
 
         client = CodexAppServerClient(
-            executable=sys.executable, model="test-model", timeout=1, on_approval=wait_for_approval,
+            executable=sys.executable, model="test-model", timeout=15, on_approval=wait_for_approval,
         )
-        with self.assertRaisesRegex(AgentBackendError, "timed out"):
-            await client.run("approve")
+        with self.assertRaisesRegex(AgentBackendError, "timed out") as stopped:
+            await client.run("wait")
+        self.assertEqual(stopped.exception.total_tokens, 37)
+        self.assertTrue(stopped.exception.partial_usage)
+        with self.assertRaisesRegex(AgentBackendError, "exited") as disconnected:
+            await client.run("disconnect")
+        self.assertEqual(disconnected.exception.total_tokens, 37)
+
+    async def test_cancellation_settles_last_usage_once(self):
+        from reproagent.api.main import create_app
+        from reproagent.infrastructure.agent.metering import MeteredModel
+        from reproagent.infrastructure.agent.outbound import TaskModel
+        from fastapi.testclient import TestClient
+        from types import SimpleNamespace
+
+        waiting = asyncio.Event()
+
+        async def wait_for_approval(method, params):
+            waiting.set()
+            await asyncio.Event().wait()
+
+        client = CodexAppServerClient(executable=sys.executable, model="test-model", on_approval=wait_for_approval)
+        with TemporaryDirectory() as folder:
+            database = Path(folder) / "tasks.db"
+            with TestClient(create_app(database)) as api:
+                task = api.post("/api/tasks", json={}).json()["id"]
+                policy = SimpleNamespace(database=database, reserve=lambda task_id: None)
+                turn = asyncio.create_task(MeteredModel(TaskModel(client, policy, task)).run("wait"))
+                await asyncio.wait_for(waiting.wait(), 10)
+                turn.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await turn
+                bill = api.get(f"/api/tasks/{task}/budget").json()
+                charge, = bill["charges"]
+                self.assertEqual(charge["status"], "settled")
+                self.assertIn("中断", charge["estimate_basis"])
+                self.assertEqual(bill["used"]["tokens"], 37)
+                self.assertEqual(bill["reserved"]["tokens"], 0)
 
 
 class ModelAdapterTests(unittest.IsolatedAsyncioTestCase):

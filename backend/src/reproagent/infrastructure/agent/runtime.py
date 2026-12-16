@@ -85,7 +85,9 @@ def model_backend(role: ModelRole | None = None, *, config: ModelConfiguration |
         if not executable:
             key = f"REPROAGENT_{role.upper()}_CODEX_EXECUTABLE" if role else "REPROAGENT_CODEX_EXECUTABLE"
             raise RuntimeConfigurationError(f"Codex CLI not found. Set {key}.")
-        return CodexAppServerClient(executable=executable, model=config.model or None)
+        return CodexAppServerClient(
+            executable=executable, model=config.model or None, sandbox_proposals=role == "execution",
+        )
     return ModelAgentBackend(OpenAICompatibleModel(
         base_url=config.base_url, model=config.model, api_key=config.api_key,
     ))

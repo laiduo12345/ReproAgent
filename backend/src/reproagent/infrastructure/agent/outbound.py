@@ -78,6 +78,14 @@ class OutboundPolicy:
         db.execute("INSERT INTO settings (key, value_json, updated_at) VALUES (?, ?, ?)",
                    ("outbound:" + task_id, json.dumps(record, ensure_ascii=False), now))
 
+    def check_current(self, db: Connection, task_id: str) -> None:
+        """Recheck consent after a human wait without charging another outbound call."""
+        if not db.execute(
+            "SELECT 1 FROM settings WHERE key=? AND json_extract(value_json, '$.scope')=? AND " + _CURRENT,
+            ("outbound:" + task_id, self.scope, *self.revisions),
+        ).fetchone():
+            raise OutboundDenied("模型配置或授权已变化，已停止本次操作。")
+
     def reserve(self, task_id: str, count: int = 1, *, leave_for_model: bool = False) -> None:
         # Single atomic UPDATE shared by API, Worker and concurrent retries.
         # Keep failed attempts charged because a request may already have left the host.

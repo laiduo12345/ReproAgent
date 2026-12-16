@@ -11,12 +11,14 @@ from pydantic import BaseModel, Field, ValidationError
 from reproagent.application.verification.oracle import MANIFEST, OracleFreezer
 
 from reproagent.domain.enums import RunStatus
-from reproagent.domain.models import ArtifactRef, IssuePackageVersion, SolutionAttempt
+from reproagent.domain.models import ArtifactRef, IssuePackageVersion, SolutionAttempt, canonical_json_sha256
 from reproagent.domain.ports import (
+    ApprovalBridge, ApprovalRequest, ApprovalRevisionRequired, ApprovalUnavailable,
     ArtifactIntegrityError, ArtifactNotFound, ArtifactStore, CommandOutput, ExecutionBlocker, ExecutionOutcome, RunContext, RunnerError,
     RunnerEvent, SandboxError, SandboxProvider,
 )
-from reproagent.infrastructure.agent.adapters import AgentBackendAdapter, AgentBackendError
+from reproagent.infrastructure.agent.adapters import AgentBackendAdapter, AgentBackendError, SandboxProposal
+from reproagent.infrastructure.agent.codex_approval import VERSION_CHECK
 from reproagent.infrastructure.mcp.execution import create_execution_server
 from reproagent.infrastructure.mcp.gateway import PolicyGuard, ToolGateway
 
@@ -32,15 +34,18 @@ class _RepairPlan(BaseModel):
 class ExecutionAgent:
     def __init__(
         self, backend: AgentBackendAdapter, provider: SandboxProvider, artifacts: ArtifactStore,
-        *, checks: Sequence[tuple[str, ...]] = (), max_rounds: int = 3,
+        *, checks: Sequence[tuple[str, ...]] = (), max_rounds: int = 3, approvals: ApprovalBridge | None = None,
+        check_python_inputs: bool = False,
     ) -> None:
         if max_rounds < 1 or any(not command for command in checks):
             raise ValueError("Expected at least one permitted round and nonempty check commands")
         self._backend = backend
+        self._approvals = approvals
         self._provider = provider
         self._context = ContextBuilder(artifacts)
         self._oracle = OracleFreezer(provider, artifacts)
         self._checks = tuple(checks)
+        self._check_python_inputs = check_python_inputs
         self._max_rounds = max_rounds
 
     async def run_attempt(
@@ -63,15 +68,22 @@ class ExecutionAgent:
                 # Workspace copies may be patched only inside the approved execution scope.
                 # The Oracle code and its mounted bytes are protected separately.
                 protected = tuple(file.path for file in files if file not in inputs) + (".git",)
+                # Parse only frozen Python inputs, never execute candidate code as a repair check.
+                syntax = {
+                    file.path: ("python", "-I", "-B", "-m", "ast", "./" + file.path)
+                    for file in inputs if self._check_python_inputs and file.path.endswith(".py")
+                }
                 guard = PolicyGuard(
                     "execution", scope=package.execution_scope, protected_paths=protected,
-                    approved_commands=frozenset((".", command) for command in self._checks),
+                    approved_commands=frozenset(
+                        (".", command) for command in (*self._checks, *syntax.values(), VERSION_CHECK)
+                    ),
                 )
                 gateway = ToolGateway(context, guard)
                 with SpooledTemporaryFile(max_size=65_536) as transcript:
                     return await self._repair(
                         context, package, attempt, candidate.model_dump(mode="json"), guard,
-                        gateway, artifacts, transcript,
+                        gateway, artifacts, transcript, syntax,
                     )
         except TimeoutError:
             return self._blocked(attempt, artifacts, "Repair exceeded its execution time budget")
@@ -81,7 +93,7 @@ class ExecutionAgent:
     async def _repair(
         self, context: RunContext, package: IssuePackageVersion, attempt: SolutionAttempt,
         candidate: dict, guard: PolicyGuard, gateway: ToolGateway, artifacts: list[ArtifactRef],
-        transcript: BinaryIO,
+        transcript: BinaryIO, syntax: dict[str, tuple[str, ...]],
     ) -> ExecutionOutcome:
         async def capture(output: CommandOutput) -> None:
             transcript.write(output.data)
@@ -107,10 +119,22 @@ class ExecutionAgent:
                 plan = await self._propose(
                     package, candidate, files, latest_check, prior.text, artifacts, round_number,
                 )
-                if not plan.patch or plan.blocker:
+                if isinstance(plan, _RepairPlan) and (not plan.patch or plan.blocker):
                     return self._blocked(attempt, artifacts, plan.blocker or "Agent produced no usable patch")
+                request = await self._review(context, package, attempt, guard, plan, round_number)
+                if isinstance(plan, SandboxProposal) and plan.argv:
+                    result = (await client.call_tool("exec_cmd", {"argv": list(plan.argv)})).data
+                    await self._approvals.record_result(context, request.request_id, canonical_json_sha256(result))
+                    if latest_check:
+                        prior_checks.append(latest_check)
+                    latest_check = f"Sandbox Python version (exit {result['exit_code']}): {result['stdout'][:256]}"
+                    continue
                 await client.call_tool("apply_patch", {"patch": plan.patch})
-                passed, feedback = await self._run_checks(client, artifacts, transcript)
+                if request:
+                    await self._approvals.record_result(context, request.request_id, request.artifacts[0].sha256)
+                changed = [command for path, command in syntax.items()
+                           if path in files and f"\n+++ b/{path}\n" in plan.patch]
+                passed, feedback = await self._run_checks(client, artifacts, transcript, changed)
                 if not passed:
                     if latest_check:
                         prior_checks.append(latest_check)
@@ -131,6 +155,55 @@ class ExecutionAgent:
                 }))
         return self._blocked(attempt, artifacts, "Repair exhausted its iteration budget")
 
+    async def _review(
+        self, context: RunContext, package: IssuePackageVersion, attempt: SolutionAttempt,
+        guard: PolicyGuard, plan: _RepairPlan | SandboxProposal, round_number: int,
+    ) -> ApprovalRequest | None:
+        native = isinstance(plan, SandboxProposal)
+        if native:
+            await context.emit_event(RunnerEvent(type="tool_audit", message="codex host request cancelled"))
+        if not self._approvals:
+            if native:
+                raise ApprovalUnavailable("Sandbox proposals require human approval.")
+            return
+
+        if native and plan.argv:
+            if plan.argv != VERSION_CHECK or plan.patch is not None:
+                raise ApprovalUnavailable("Unknown sandbox command.")
+            guard.authorize("exec_cmd", {"argv": list(plan.argv)})
+            missing, refs = (), ()
+            action = "在当前候选沙箱运行一次 python --version"
+        else:
+            try:
+                missing = guard.missing_patch_paths(plan.patch)
+            except ToolError:
+                await context.emit_event(RunnerEvent(type="tool_audit", message="execution apply_patch denied"))
+                raise
+            if not missing and not native:
+                return
+            evidence = await self._context.retain(plan.patch.encode(), media_type="text/x-diff", always_publish=True)
+            refs = (evidence.artifact,)
+            action = "申请增加可写文件，请审阅补丁后换版" if missing else "在当前候选沙箱应用一次所附补丁"
+
+        scope = package.execution_scope
+        request = ApprovalRequest(
+            request_id=("scope-" if missing else "codex-") + canonical_json_sha256([
+                context.task_id, context.revision, context.job_id, context.run_id, package.content_hash,
+                attempt.attempt_id, attempt.candidate_id, attempt.sandbox_id,
+                round_number, plan.callback_digest if native else None, refs[0].sha256 if refs else VERSION_CHECK,
+            ]),
+            description=f"候选 {attempt.candidate_id} 第 {round_number} 轮{action}。",
+            requested_scope=scope.model_copy(update={"writable_paths": (*scope.writable_paths, *missing)}) if missing else None,
+            artifacts=refs,
+        )
+        decision = await self._approvals.request_approval(context, request)
+        if missing:
+            raise ApprovalRevisionRequired("The current package cannot authorize this patch.")
+        if not decision.approved:
+            raise ApprovalUnavailable("Sandbox operation declined.")
+        await self._approvals.claim_operation(context, request)
+        return request
+
     async def _workspace_context(self, client: Client, guard: PolicyGuard) -> dict[str, str]:
         files = (await client.call_tool("list_files", {})).data or []
         selected: dict[str, str] = {}
@@ -148,7 +221,7 @@ class ExecutionAgent:
     async def _propose(
         self, package: IssuePackageVersion, candidate: dict, files: dict, latest_check: str,
         prior_checks: str, artifacts: Sequence[ArtifactRef], round_number: int,
-    ) -> _RepairPlan:
+    ) -> _RepairPlan | SandboxProposal:
         oracle = package.verification_oracle
         inputs = {
             "approved_candidate": candidate, "environment": package.environment_spec.model_dump(mode="json"),
@@ -173,15 +246,18 @@ class ExecutionAgent:
             "keys patch and blocker. Do not use tools or change any tests.\n"
             + json.dumps(inputs, ensure_ascii=False),
         )
-        return _RepairPlan.model_validate_json(json_text(response))
+        return response.proposal or _RepairPlan.model_validate_json(json_text(response))
 
     async def _run_checks(
         self, client: Client, artifacts: list[ArtifactRef], transcript: BinaryIO,
+        syntax_checks: list[tuple[str, ...]],
     ) -> tuple[bool, str]:
-        for command in self._checks:
+        for command in (*syntax_checks, *self._checks):
             transcript.seek(0)
             transcript.truncate()
             result = (await client.call_tool("exec_cmd", {"argv": list(command)})).data
+            if command in syntax_checks and result["exit_code"] == 0:
+                continue  # Successful AST dumps are neither evidence nor model input.
             if transcript.tell() == 0:
                 transcript.write(f"{result['stdout']}\n{result['stderr']}".encode())
             output = await self._context.retain_stream(transcript)

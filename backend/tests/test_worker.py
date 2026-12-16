@@ -664,6 +664,11 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(after["used"]["tokens"] - before["used"]["tokens"], 17)
             self.assertEqual(after["used"]["cost_usd_micros"] - before["used"]["cost_usd_micros"], 17)
             self.assertEqual(len(after["charges"]) - len(before["charges"]), 2)
+            added = after["charges"][len(before["charges"]):]
+            self.assertEqual(len({c["operation_id"] for c in added}), 2)
+            self.assertEqual(len({c["reservation_id"] for c in added}), 2)
+            self.assertTrue(all(c["status"] == "settled" and c["run_id"] is None for c in added))
+            self.assertCountEqual([c["category"] for c in added], ["model", "search"])
             self.assertEqual(get("/consent")["used"], grant["used"] + 3)
             self.assertEqual(get("/consent")["scope"], grant["scope"])
 

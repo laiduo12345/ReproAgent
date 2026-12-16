@@ -1,6 +1,7 @@
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, closing
+import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -10,15 +11,20 @@ from unittest.mock import AsyncMock, Mock, patch
 from fastapi.testclient import TestClient
 
 from reproagent.api.main import create_app
+from reproagent.application.agents.execution import ExecutionAgent
 from reproagent.application.approvals import SQLiteApprovalBridge
+from reproagent.application.recovery import RecoveryCoordinator
 from reproagent.domain.enums import RunStatus
 from reproagent.domain.models import ExecutionScope, GoalCardVersion
-from reproagent.domain.ports import ApprovalRequest, ExecutionBlocker, ExecutionOutcome, RunContext
+from reproagent.domain.ports import (
+    ApprovalRequest, ApprovalRevisionRequired, ApprovalUnavailable, ExecutionBlocker, ExecutionOutcome, RunContext,
+)
 from reproagent.infrastructure.agent.adapters import AgentTurn
 from reproagent.infrastructure.agent.metering import MeteredModel, MeteredSearch
 from reproagent.infrastructure.agent.outbound import TaskModel, TaskSearch
+from reproagent.infrastructure.storage import LocalArtifactStore
 from reproagent.infrastructure.storage.database import connect
-from reproagent.infrastructure.storage.jobs import JobRepository
+from reproagent.infrastructure.storage.jobs import JobRepository, LeaseLost
 from reproagent.worker.__main__ import stub_worker
 
 
@@ -116,6 +122,127 @@ class ApprovalTests(TestCase):
         self.assertEqual([updated["type"], changed["type"]], ["goal.updated", "task.status_changed"])
         self.assertEqual(updated["payload"]["version"], goal.reference().model_dump())
         self.assertFalse(asyncio.run(stub_worker(self.path).run_once()))
+
+    def execution_job(self):
+        url, extension = self.exhausted()
+        self.assertEqual(self.client.post(url, json=extension).status_code, 200)
+        worker = stub_worker(self.path)
+        self.assertTrue(asyncio.run(worker.run_once()))
+        plan = self.client.get(self.url + "/plan").json()
+        response = self.client.post(self.url + "/plan/confirm", json={
+            "expected_revision": self.client.get(self.url).json()["revision"], "reviewed": plan["reference"],
+            "selected_candidate_ids": [plan["candidates"][0]["candidate_id"]],
+        })
+        self.assertEqual(response.status_code, 200, response.text)
+        return worker, response.json()["task"]
+
+    def begin_approval(self):
+        self.execution_job()
+        job = JobRepository(self.path).claim("owner", lease_ms=60_000)
+        context = RunContext(task_id=self.task, run_id=job.run_id, emit_event=AsyncMock())
+        request = ApprovalRequest(request_id="codex-operation", description="候选沙箱检查")
+        item = SQLiteApprovalBridge(self.path, job=job).register(context, request)
+        cmd = {"expected_revision": item.revision, "action": "allow", "command_id": "accept", "reason": "ok"}
+        return job, context, request, self.api + "/" + request.request_id + "/decision", cmd
+
+    def test_restarted_api_and_bridge_cannot_consume_the_same_allow_twice(self):
+        job, context, request, url, cmd = self.begin_approval()
+        with TestClient(create_app(self.path)) as restarted:
+            response = restarted.post(url, json=cmd)
+            self.assertEqual(response.status_code, 200, response.text)
+        bridge = SQLiteApprovalBridge(self.path, job=job)
+        self.assertTrue(asyncio.run(bridge.request_approval(context, request)).approved)
+        self.assertEqual(self.client.post(url, json=cmd).json(), response.json())
+
+        def consume(_):
+            try:
+                asyncio.run(SQLiteApprovalBridge(self.path, job=job).claim_operation(context, request))
+                return True
+            except ApprovalUnavailable:
+                return False
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertCountEqual(pool.map(consume, range(2)), [True, False])
+        asyncio.run(bridge.record_result(context, request.request_id, "f" * 64))
+        self.assertFalse(consume(0))
+        with closing(connect(self.path)) as db:
+            record, = db.execute("SELECT value_json FROM settings WHERE key GLOB 'dispatch:approval:*'").fetchone()
+        self.assertEqual(json.loads(record)["result_sha256"], "f" * 64)
+
+    def test_denial_survives_worker_death_before_next_poll(self):
+        job, context, request, url, cmd = self.begin_approval()
+        denied = self.client.post(url, json={**cmd, "action": "deny"})
+        self.assertEqual(denied.status_code, 200)
+        RecoveryCoordinator(self.path).scan()
+        with TestClient(create_app(self.path)) as restarted:
+            self.assertEqual(restarted.get(self.url).json()["status"], "FAILED")
+            self.assertFalse(any(i["status"] == "pending" for i in restarted.get(self.api).json()))
+            self.assertEqual(restarted.post(url, json={**cmd, "command_id": "late"}).status_code, 409)
+        self.assertFalse(asyncio.run(stub_worker(self.path).run_once()))
+
+    def test_lost_lease_cannot_replay_an_approved_unfinished_action(self):
+        job, context, request, url, cmd = self.begin_approval()
+        self.assertEqual(self.client.post(url, json=cmd).status_code, 200)
+        bridge = SQLiteApprovalBridge(self.path, job=job)
+        asyncio.run(bridge.claim_operation(context, request))
+        with closing(connect(self.path)) as db:
+            db.execute("UPDATE jobs SET lease_expires_at=1 WHERE job_id=?", (job.job_id,))
+        RecoveryCoordinator(self.path).scan()
+        self.assertEqual(self.client.get(self.url).json()["waiting_reason"], "recovery_uncertain")
+        with self.assertRaises(LeaseLost):
+            asyncio.run(bridge.claim_operation(context, request))
+        self.assertFalse(asyncio.run(stub_worker(self.path).run_once()))
+
+    def test_pause_invalidates_pending_codex_decision_before_dispatch(self):
+        job, context, request, url, cmd = self.begin_approval()
+        pause = {"expected_revision": cmd["expected_revision"], "command_id": "pause"}
+        self.assertEqual(self.client.post(self.url + "/pause", json=pause).status_code, 202)
+        self.assertEqual(self.client.post(url, json=cmd).status_code, 409)
+        with self.assertRaises(ApprovalRevisionRequired):
+            asyncio.run(SQLiteApprovalBridge(self.path, job=job).request_approval(context, request))
+        self.assertEqual(self.client.get(self.url).json()["waiting_reason"], "recovery_uncertain")
+
+    def test_cancel_after_allow_fences_dispatch(self):
+        job, context, request, url, cmd = self.begin_approval()
+        self.assertEqual(self.client.post(url, json=cmd).status_code, 200)
+        cancel = {"expected_revision": cmd["expected_revision"], "command_id": "cancel"}
+        self.assertEqual(self.client.post(self.url + "/cancel", json=cancel).status_code, 202)
+        with self.assertRaises(LeaseLost):
+            asyncio.run(SQLiteApprovalBridge(self.path, job=job).claim_operation(context, request))
+
+    def test_execution_patch_requires_a_new_package_and_never_starts_followup(self):
+        worker, original = self.execution_job()
+        proposed = "diff --git a/new.py b/new.py\nnew file mode 100644\n--- /dev/null\n+++ b/new.py\n@@ -0,0 +1 @@\n+pass\n"
+        backend = AsyncMock()
+        backend.run.return_value = AgentTurn(json.dumps({"patch": proposed}))
+        sandbox = worker.workflow.sandbox
+        sandbox.apply_patch = AsyncMock()
+        worker.workflow.execution = ExecutionAgent(
+            backend, sandbox, LocalArtifactStore(self.path), approvals=SQLiteApprovalBridge(self.path),
+        )
+        self.assertTrue(asyncio.run(worker.run_once()))
+        sandbox.apply_patch.assert_not_awaited()
+        self.assertFalse(sandbox._workspaces)
+        self.assertEqual(self.client.get(self.url).json()["waiting_reason"], "plan_change")
+        item, = [i for i in self.client.get(self.api).json() if i["status"] == "pending"]
+        self.assertEqual(item["run_id"], original["latest_run_id"])
+        self.assertEqual(item["requested_scope"]["writable_paths"], ["new.py"])
+        evidence = "/artifacts/" + item["artifacts"][0]["artifact_id"]
+        self.assertEqual(self.client.get(self.url + evidence).content, proposed.encode())
+        other = self.client.post("/api/tasks", json={}).json()["id"]
+        self.assertEqual(self.client.get("/api/tasks/" + other + evidence).status_code, 404)
+        url = self.api + "/" + item["request_id"] + "/decision"
+        cmd = {"expected_revision": item["revision"], "action": "allow", "command_id": "no", "reason": "review"}
+        self.assertEqual(self.client.post(url, json=cmd).status_code, 409)
+        revised = self.client.post(url, json={**cmd, "command_id": "yes", "action": "request_revision"})
+        self.assertEqual(revised.status_code, 200, revised.text)
+        task = self.client.get(self.url).json()
+        self.assertEqual(task["waiting_reason"], "confirm_package")
+        self.assertEqual(task["package_version"], original["package_version"])
+        plan = self.client.get(self.url + "/plan").json()
+        self.assertEqual(plan["execution_scope"], item["requested_scope"])
+        self.assertFalse(asyncio.run(worker.run_once()))
+        self.assertEqual(len(self.client.get(self.url + "/runs").json()), 1)
 
     def test_scope_change_during_blocker_research_reopens_goal_with_history_intact(self):
         url, command = self.exhausted()

@@ -40,7 +40,7 @@ TanStack Query 管理请求和缓存，Zustand 保存任务列表的搜索和筛
 
 在目标卡片中将 Token 上限改为 0，确认后运行一次离线 Worker。打开顶栏“人工审批”，核对已用额度和耗尽项。按 Esc 关闭，刷新后请求应仍待处理。提高 Token 总上限、填写理由并提交，再运行一次 Worker 核对是否进入资料包确认。用两个标签页提交相反决议，只有首次决议生效。沙箱 TTL 和费用限额的设置方式不能通过追加预算改变。
 
-方案变更会按请求中的资料包编号、版本和摘要比对可写路径、安装阶段联网主机。换版后须重新确认。恢复请求可重试或放弃，Codex 请求只能在原授权内允许本次或拒绝。过期或失效请求不可提交。浏览器只读取请求和提交决议，真实 Codex RPC 生产端联调归 #56。在 `apps/web/` 运行 `npm test -- GoalConversation Approvals TaskControls ExecutionWorkspace ResearchWorkspace`。后端复跑见[预算与审批联合验收记录](m2-e2e/part2-budget-approval.md)。
+方案变更会按请求中的资料包编号、版本和摘要比对可写路径、安装阶段联网主机。换版后须重新确认。恢复请求可重试或放弃，Codex 请求只能在原授权内允许本次或拒绝。过期或失效请求不可提交。浏览器只读取请求和提交决议。在 `apps/web/` 运行 `npm test -- GoalConversation Approvals TaskControls ExecutionWorkspace ResearchWorkspace`。后端复跑见[预算与审批联合验收记录](m2-e2e/part2-budget-approval.md)。
 
 ### 查询首次外发授权
 
@@ -211,6 +211,10 @@ uv run --locked python -c "import asyncio; from reproagent.infrastructure.agent.
 ```
 
 Windows 下会从 PATH 查找原生 Codex，或从 npm 启动器定位同一安装中的原生程序。自定义安装可通过 `CodexAppServerClient(executable=...)` 传入 `codex.exe` 的完整路径。
+
+真实执行 Worker 在独立空目录启动只读 Codex 会话。常规修复使用 JSON 统一补丁。遇到原生审批时，客户端取消宿主动作，仅将可核对的 `python --version` 或单文件新增转交当前候选沙箱审批。文件新增要求目标原先不存在。修改现有文件请使用 JSON 补丁。无法确认条目归属、提权、网络和扩大目录授权的原生请求不会放行。研究、澄清与连接探测不启用沙箱审批。
+
+补丁涉及本轮上下文中的可写 Python 输入时，Worker 在沙箱用 `python -I -B -m ast` 做语法检查。失败输出可进入后续修复轮次，历史与最近输出合计超过 8,192 字节时将历史归档。测试或 Oracle 写入直接拒绝，合法但超出可写范围的补丁转交换版。最终裁决仍由独立验证器给出。
 
 也可用提供 Chat Completions 的兼容服务运行同一提示词。在宿主机配置 `REPROAGENT_MODEL_BASE_URL`（包含供应商要求的路径前缀，例如 `/v1`）、`REPROAGENT_MODEL` 和可选的 `REPROAGENT_MODEL_API_KEY`。远程服务使用 HTTPS。
 

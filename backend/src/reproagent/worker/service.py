@@ -25,7 +25,9 @@ from reproagent.domain import research_events
 from reproagent.domain.models import BudgetLimits
 from reproagent.domain.enums import ExecutionStage, RunStatus, TaskStatus
 from reproagent.domain.models import BudgetUsage, PlanDraft, Task, VersionRef
-from reproagent.domain.ports import ApprovalRevisionRequired, BudgetExceeded, ResearchResult, RunContext, RunnerError, RunnerEvent
+from reproagent.domain.ports import (
+    ApprovalRevisionRequired, ApprovalUnavailable, BudgetExceeded, ResearchResult, RunContext, RunnerError, RunnerEvent,
+)
 from reproagent.domain.research_outcome import ResearchOutcome
 from reproagent.domain.state_machine import FinishTask, TransitionError
 from reproagent.infrastructure.storage.artifacts import LocalArtifactStore
@@ -117,6 +119,8 @@ class Worker:
         except (BudgetExceeded, ApprovalRevisionRequired):
             # The task is already waiting for the user and the old lease has been retired.
             return
+        except ApprovalUnavailable:
+            self._finish(job, task, FinishTask.FAIL, error="ApprovalUnavailable")
         except LeaseLost:
             raise
         except asyncio.CancelledError:
@@ -224,7 +228,7 @@ class Worker:
         payload = json.loads(job.payload_json)
         context = RunContext(
             approved_budget=BudgetLimits.model_validate(payload["approved_budget"]) if "approved_budget" in payload else None,
-            task_id=job.task_id, run_id=job.run_id or job.job_id,
+            task_id=job.task_id, run_id=job.run_id or job.job_id, job_id=job.job_id, revision=task.revision,
             emit_event=emit, tool_call_allowed=tool_call_allowed,
             charge_iteration=charge_iteration if job.kind == "execute" else None,
         )

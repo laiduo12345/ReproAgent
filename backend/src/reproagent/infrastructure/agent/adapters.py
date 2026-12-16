@@ -5,12 +5,21 @@ from typing import Any, Protocol
 JSON = dict[str, Any]
 
 
+@dataclass(frozen=True, slots=True)
+class SandboxProposal:
+    """An intercepted tool request. The host never executes its contents."""
+    callback_digest: str
+    patch: str | None = None
+    argv: tuple[str, ...] = ()
+
+
 @dataclass(frozen=True)
 class AgentTurn:
     text: str | None
     tool_calls: tuple[JSON, ...] = ()
     total_tokens: int | None = None
     elapsed_ms: int | None = None
+    proposal: SandboxProposal | None = None
 
 
 def reported_token_count(value: object) -> int | None:
@@ -43,7 +52,8 @@ class ModelAgentBackend:
 class AgentBackendError(RuntimeError):
     """A backend rejected the turn or failed to produce a usable response."""
 
-    def __init__(self, message: str, *, total_tokens: int | None = None) -> None:
+    def __init__(self, message: str, *, total_tokens: int | None = None, partial_usage: bool = False) -> None:
         super().__init__(message)
         self.total_tokens = total_tokens
+        self.partial_usage = partial_usage
         self.elapsed_ms: int | None = None

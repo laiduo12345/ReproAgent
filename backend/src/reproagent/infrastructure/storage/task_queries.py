@@ -152,6 +152,13 @@ class TaskQueries:
             """, (task_id, artifact_id, task_id, artifact_id)).fetchone():
                 return artifact_id
 
+            if db.execute("""
+                SELECT 1 FROM settings s, json_each(s.value_json, '$.artifacts') a
+                 WHERE s.key GLOB 'approval:*' AND json_extract(s.value_json, '$.task_id') = ?
+                   AND json_extract(a.value, '$.artifact_id') = ? LIMIT 1
+            """, (task_id, artifact_id)).fetchone():
+                return artifact_id
+
             row = db.execute("""
                 SELECT CASE
                     WHEN json_extract(r.result_json, '$.report.artifact_id') = :artifact THEN 'report.json'

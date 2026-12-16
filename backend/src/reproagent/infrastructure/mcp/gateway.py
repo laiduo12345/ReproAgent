@@ -25,6 +25,7 @@ _PRIVILEGED_OR_SHELL = frozenset({
 })
 _PATCH_HEADER = re.compile(r"diff --git a/([^\s]+) b/([^\s]+)")
 _PATCH_TARGET = re.compile(r"(---|\+\+\+) ((?:[ab]/[^\s]+)|/dev/null)")
+_HUNK = re.compile(r"@@ -\d+(?:,(\d{1,9}))? \+\d+(?:,(\d{1,9}))? @@(?: .*)?")
 
 
 @dataclass(frozen=True)
@@ -60,7 +61,8 @@ class PolicyGuard:
             ):
                 raise ToolError("Command form is forbidden for execution tools")
         elif tool == "apply_patch":
-            self._patch_paths(arguments.get("patch"))
+            if self.missing_patch_paths(arguments.get("patch")):
+                raise ToolError("Write is outside the approved workspace paths")
 
     def _path(self, path: object) -> str:
         try:
@@ -69,39 +71,64 @@ class PolicyGuard:
             raise ToolError("Invalid workspace-relative path") from None
 
     def _writable(self, path: str) -> None:
+        if not self._in_scope(path):
+            raise ToolError("Write is outside the approved workspace paths")
+
+    def _in_scope(self, path: str) -> bool:
         def below(candidate: str, parent: str) -> bool:
             return parent == "." or candidate == parent or candidate.startswith(parent + "/")
 
         if path == "." or any(below(path, root) or below(root, path) for root in (*_PROTECTED_ROOTS, *self.protected_paths)):
             raise ToolError("Write targets a protected workspace path")
-        if not any(below(path, root) for root in self.scope.writable_paths):
-            raise ToolError("Write is outside the approved workspace paths")
+        return any(below(path, root) for root in self.scope.writable_paths)
 
-    def _patch_paths(self, patch: object) -> None:
-        if not isinstance(patch, str) or not patch.startswith("diff --git "):
+    def missing_patch_paths(self, patch: object) -> tuple[str, ...]:
+        """Only ordinary, otherwise permitted file targets can be proposed for review."""
+        if not isinstance(patch, str) or not patch.startswith("diff --git ") or "\0" in patch:
             raise ToolError("Expected a Git unified text patch")
-        targets = 0
-        for line in patch.splitlines():
+        missing = {}
+        target = ""
+        stage = "hunk"
+        old = new = 0
+        for line in patch.removesuffix("\n").split("\n"):
+            if stage == "hunk" and line == "\\ No newline at end of file":
+                continue
+            if old or new:
+                if not line.startswith((" ", "+", "-")):
+                    raise ToolError("Incomplete patch hunk")
+                old -= int(line[0] != "+")
+                new -= int(line[0] != "-")
+                if min(old, new) < 0:
+                    raise ToolError("Invalid patch hunk counts")
+                continue
             if line.startswith("diff --git "):
                 header = _PATCH_HEADER.fullmatch(line)
-                if header is None or header[1] != header[2]:
+                if stage != "hunk" or header is None or header[1] != header[2]:
                     raise ToolError("Patch must keep the same relative path")
-                self._writable(self._path(header[1]))
-            elif line.startswith(("--- ", "+++ ")):
-                target = _PATCH_TARGET.fullmatch(line)
-                if target is None:
+                target = self._path(header[1])
+                if not self._in_scope(target):
+                    missing[target] = None
+                stage = "old"
+            elif stage in ("old", "new") and line.startswith(("--- ", "+++ ")):
+                match = _PATCH_TARGET.fullmatch(line)
+                marker, prefix = ("---", "a/") if stage == "old" else ("+++", "b/")
+                if not match or match[1] != marker or match[2] not in ("/dev/null", prefix + target):
                     raise ToolError("Invalid patch target")
-                if target[2] != "/dev/null":
-                    self._writable(self._path(target[2][2:]))
-                    targets += 1
-            elif line in {"new file mode 100644", "deleted file mode 100644",
-                          "new file mode 100755", "deleted file mode 100755"}:
+                stage = "new" if stage == "old" else "body"
+            elif stage == "old" and (line.startswith("index ") or line in {
+                "new file mode 100644", "deleted file mode 100644", "new file mode 100755", "deleted file mode 100755",
+            }):
                 continue
-            elif line.startswith(("rename ", "copy ", "GIT binary patch", "Binary files",
-                                  "old mode ", "new mode ", "new file mode ", "deleted file mode ")):
+            elif stage in ("body", "hunk") and (hunk := _HUNK.fullmatch(line)):
+                old, new = (int(size or 1) for size in hunk.groups())
+                if not (old or new):
+                    raise ToolError("Empty patch hunk")
+                stage = "hunk"
+            else:
                 raise ToolError("Unsupported patch operation")
-        if not targets:
-            raise ToolError("Patch has no text file targets")
+        if stage != "hunk" or old or new:
+            raise ToolError("Incomplete text patch")
+        return tuple(missing)
 
 
 class ToolGateway(Middleware):

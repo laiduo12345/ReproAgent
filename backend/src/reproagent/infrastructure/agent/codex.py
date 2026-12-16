@@ -8,9 +8,11 @@ from itertools import count
 from os import environ
 from pathlib import Path
 from platform import machine
+from tempfile import TemporaryDirectory
 from typing import Literal
 
 from .adapters import AgentBackendError, AgentTurn, JSON, reported_token_count
+from .codex_approval import ProposalCapture
 
 ApprovalDecision = Literal["accept", "decline", "cancel"]
 ApprovalHandler = Callable[[str, JSON], Awaitable[ApprovalDecision]]
@@ -69,6 +71,7 @@ class CodexAppServerClient:
         check_login: bool = False,
         on_item: ItemHandler | None = None,
         on_approval: ApprovalHandler | None = None,
+        sandbox_proposals: bool = False,
     ) -> None:
         self._executable = executable
         self._model = model
@@ -77,8 +80,15 @@ class CodexAppServerClient:
         self._check_login = check_login
         self._on_item = on_item
         self._on_approval = on_approval
+        self._sandbox_proposals = sandbox_proposals
 
     async def run(self, prompt: str) -> AgentTurn:
+        if self._sandbox_proposals:
+            with TemporaryDirectory(prefix="reproagent-codex-") as root:
+                return await self._invoke(prompt, ProposalCapture(Path(root).resolve()))
+        return await self._invoke(prompt, None)
+
+    async def _invoke(self, prompt: str, capture: ProposalCapture | None) -> AgentTurn:
         executable = self._executable
         if sys.platform == "win32":
             executable = _windows_codex_executable(executable)
@@ -86,7 +96,7 @@ class CodexAppServerClient:
             process = await asyncio.create_subprocess_exec(
                 executable, "app-server", "--listen", "stdio://",
                 "-c", "shell_environment_policy.inherit=none",
-                cwd=self._cwd,
+                cwd=capture.root if capture else self._cwd,
                 env={name: value for name, value in environ.items() if name.upper() not in {
                     "REPROAGENT_MODEL_API_KEY", "REPROAGENT_RESEARCH_MODEL_API_KEY",
                     "REPROAGENT_EXECUTION_MODEL_API_KEY",
@@ -99,16 +109,28 @@ class CodexAppServerClient:
         except OSError as exc:
             raise AgentBackendError("Could not launch Codex App Server") from exc
 
+        connection = _Connection(process.stdin, process.stdout, self._on_approval, capture)
         try:
             async with asyncio.timeout(self._timeout):
-                connection = _Connection(process.stdin, process.stdout, self._on_approval)
                 return await self._run_turn(connection, prompt)
+        except asyncio.CancelledError as error:
+            # Keep the original cancellation for asyncio.timeout and lease-loss handling.
+            error.codex_total_tokens = connection.total_tokens
+            raise
+        except AgentBackendError as error:
+            if error.total_tokens is None and connection.total_tokens is not None:
+                error.total_tokens = connection.total_tokens
+                error.partial_usage = True
+            raise
         except TimeoutError:
-            raise AgentBackendError("Codex App Server turn timed out") from None
+            raise AgentBackendError("Codex App Server turn timed out", total_tokens=connection.total_tokens,
+                                    partial_usage=True) from None
         except (BrokenPipeError, ConnectionResetError):
-            raise AgentBackendError("Codex App Server closed its input") from None
+            raise AgentBackendError("Codex App Server closed its input", total_tokens=connection.total_tokens,
+                                    partial_usage=True) from None
         except (KeyError, TypeError, AttributeError):
-            raise AgentBackendError("Malformed Codex App Server response") from None
+            raise AgentBackendError("Malformed Codex App Server response", total_tokens=connection.total_tokens,
+                                    partial_usage=True) from None
         finally:
             process.stdin.close()
             try:
@@ -130,8 +152,10 @@ class CodexAppServerClient:
         settings: JSON = {
             "ephemeral": True,
             "sandbox": "read-only",
-            "approvalPolicy": "on-request" if self._on_approval else "never",
+            "approvalPolicy": "on-request" if self._on_approval or connection.capture else "never",
         }
+        if connection.capture:
+            settings.update(approvalsReviewer="user", cwd=str(connection.capture.root))
         if self._model:
             settings["model"] = self._model
         thread = await connection.request("thread/start", settings)
@@ -175,6 +199,10 @@ class CodexAppServerClient:
             return None
         if method == "turn/completed" and params["turn"]["id"] == connection.turn_id:
             status = params["turn"]["status"]
+            if connection.capture and connection.capture.requested:
+                if status == "interrupted" and connection.capture.proposal:
+                    return AgentTurn(None, total_tokens=connection.total_tokens, proposal=connection.capture.proposal)
+                raise AgentBackendError("Unsupported Codex approval request", total_tokens=connection.total_tokens)
             if status != "completed":
                 error = params["turn"].get("error")
                 if isinstance(error, dict) and error.get("codexErrorInfo") == "unauthorized":
@@ -182,6 +210,8 @@ class CodexAppServerClient:
                 raise AgentBackendError(f"Codex turn ended with status {status}", total_tokens=connection.total_tokens)
             return AgentTurn("\n".join(final_messages or messages), total_tokens=connection.total_tokens)
         if method.startswith("item/") and params.get("turnId") == connection.turn_id:
+            if connection.capture and method in ("item/started", "item/completed"):
+                connection.capture.observe(method, params["item"])
             if self._on_item:
                 self._on_item(method, params)
             if method == "item/completed" and params["item"]["type"] == "agentMessage":
@@ -197,11 +227,12 @@ class CodexAppServerClient:
 class _Connection:
     def __init__(
         self, writer: asyncio.StreamWriter, reader: asyncio.StreamReader,
-        on_approval: ApprovalHandler | None,
+        on_approval: ApprovalHandler | None, capture: ProposalCapture | None = None,
     ) -> None:
         self._writer = writer
         self._reader = reader
-        self._on_approval = on_approval
+        self.capture = capture
+        self._on_approval = capture.intercept if capture else on_approval
         self._ids = count(1)
         self.thread_id: str | None = None
         self.turn_id: str | None = None
@@ -246,7 +277,7 @@ class _Connection:
         reply: JSON = {"id": message["id"]}
         if method in _APPROVAL_METHODS:
             params = message["params"]
-            decision: ApprovalDecision = "decline"
+            decision: ApprovalDecision = "cancel" if self.capture else "decline"
             if (
                 self._on_approval is not None and self.turn_id is not None
                 and params.get("threadId") == self.thread_id
@@ -255,6 +286,16 @@ class _Connection:
                 decision = await self._on_approval(method, params)
             if decision not in {"accept", "decline", "cancel"}:
                 decision = "decline"
+            available = params.get("availableDecisions")
+            if isinstance(available, list) and decision not in available:
+                if self.capture:
+                    self.capture.proposal = None
+                if "cancel" in available:
+                    decision = "cancel"
+                elif "decline" in available:
+                    decision = "decline"
+                else:
+                    raise AgentBackendError("No safe Codex approval response", total_tokens=self.total_tokens)
             reply["result"] = {"decision": decision}
         else:
             reply["error"] = {"code": -32601, "message": "Unsupported server request"}
