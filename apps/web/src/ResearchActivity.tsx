@@ -33,7 +33,10 @@ function Trace({ title, events, expanded, chat }: {
   const latest = progress.at(-1)?.payload;
   const sources = progress.filter(event => event.payload.kind === "source").length;
   const warning = progress.some(event => ["degraded", "empty", "lookup_failed"].includes(event.payload.kind));
-  const change = progress.filter(event => event.payload.kind === "feedback_summary").at(-1);
+  // The API publishes counts and per-candidate reasons under the same event kind.
+  const feedback = progress.filter(event => event.payload.kind === "feedback_summary");
+  const counts = feedback.find(event => event.payload.summary.startsWith("补研方案："));
+  const hasReasons = feedback.some(event => event.payload.summary.startsWith("补研依据："));
   return (
     <details open={open} onToggle={e => setOpen(e.currentTarget.open)}
       className="rounded-lg border border-border bg-surface/60 text-xs text-ink-secondary">
@@ -43,7 +46,7 @@ function Trace({ title, events, expanded, chat }: {
           {sources > 0 && <span className="ml-2">来源记录 {sources} 条</span>}
           {warning && <span className="ml-2 text-amber-200">检索有提示</span>}
           {!open && <span className="mt-1.5 block text-indigo-200">
-            {change ? change.payload.summary : latest.kind === "tool"
+            {counts ? counts.payload.summary : latest.kind === "tool"
               ? <ToolResult tool={latest.tool} outcome={latest.outcome} /> : latest.summary}
           </span>}
         </>}
@@ -66,7 +69,7 @@ function Trace({ title, events, expanded, chat }: {
           );
         })}
       </ol>}
-      {open && change && !chat && <p className="border-t border-border px-3 py-2 text-ink-muted">
+      {open && counts && !hasReasons && !chat && <p className="border-t border-border px-3 py-2 text-ink-muted">
         当前记录仅提供变化数量，未提供逐项采纳或排除理由。
       </p>}
     </details>
