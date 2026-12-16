@@ -331,6 +331,27 @@ it.each(["history", "live"])("restores two rounds across overlapping %s and reco
   expect(sent).toEqual([]);
 });
 
+it("keeps feedback counts in the collapsed trace and shows reasons only for the matching job", async () => {
+  const counts = "补研方案：新增 1，保留 1，排除 1";
+  const reasons = ["补研依据：旧稿第 1 项按用户要求保留", "补研依据：旧稿第 2 项按补充条件排除",
+    "补研依据：新版第 2 项由公开证据支持"];
+  const items = [counts, counts, ...reasons].map((summary, i) => ({
+    seq: i + 1, event_id: "e" + i, task_id: task.id, timestamp: task.updated_at, type: "research.progress",
+    payload: { stage: "research", job_id: i === 0 ? "legacy" : "current", kind: "feedback_summary", summary },
+  }));
+  server.use(http.get("*/api/tasks/:id/events", () => HttpResponse.json({ items, next_cursor: null })));
+  mount();
+  await boxes();
+  const current = (await screen.findByText(/研究作业 current/)).closest("summary")!;
+  expect(current.textContent).toContain(counts);
+  await userEvent.click(current);
+  const list = await screen.findByRole("list", { name: "研究作业 current" });
+  for (const reason of reasons) expect(within(list).getByText(reason)).toBeTruthy();
+  expect(screen.queryByText(/未提供逐项/)).toBeNull();
+  await userEvent.click(screen.getByText(/研究作业 legacy/));
+  expect(await screen.findByText(/未提供逐项/)).toBeTruthy();
+});
+
 it("starts reading the plan when the shared task moves out of research", async () => {
   const ready = task;
   task = { ...task, status: "RESEARCHING", waiting_reason: null, revision: 3 };
