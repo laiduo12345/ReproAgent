@@ -110,6 +110,8 @@ class FixtureSandbox(FakeSandbox):
             return assertion_report(("fixed", files["reproduce.py"] == b"print('after')\n"))
         if argv != ("python", "reproduce.py"):
             raise AssertionError("Unexpected reproduction command")
+        if files["reproduce.py"] == b"print('after')\n":
+            return result(b"after")
         return result(code=1, stderr=self.expected)
 
 
@@ -570,7 +572,7 @@ class RealRuntimeTests(unittest.TestCase):
                         message_id = data["conversation"][-1]["id"]
                         return AgentTurn(json.dumps({"facts": [
                             {"field_path": name, "fact": {"value": value, "level": "confirmed", "source_refs": [message_id]}}
-                            for name, value in (("goal", "Preserve uploaded IDs"), ("observed_behavior", "approved failure"),
+                            for name, value in (("goal", "Preserve uploaded IDs"), ("observed_behavior", "ID parsing breaks"),
                                                 ("expected_behavior", "fixed"), ("environment.python", "3.12"),
                                                 ("reproduction_steps", "python reproduce.py"),
                                                 ("constraints", "Keep Python version"),
@@ -594,7 +596,17 @@ class RealRuntimeTests(unittest.TestCase):
                             "oracle": {"path": "oracle.py", "script": "raise SystemExit(1)",
                                        "failure_assertions": ["reproduced"], "acceptance_assertions": ["fixed"]},
                         }))
+                    if prompt.startswith("Classify the observed sandbox result"):
+                        observation = json.loads(prompt.split("\n", 1)[1])
+                        self.assertEqual(observation["observed_behavior"], "ID parsing breaks")
+                        error = observation["untrusted_output_tail"]["stderr"]
+                        self.assertEqual(error, "approved failure" if verified else "different failure")
+                        return AgentTurn(json.dumps({
+                            "decision": "same" if verified else "different", "reason": "fixture",
+                            "stream": "stderr", "excerpt": error,
+                        }))
                     repair = json.loads(prompt.split("\n", 1)[1])
+                    self.assertEqual(repair["untrusted_baseline_failure"]["excerpt"], "approved failure")
                     self.assertEqual(repair["approved_candidate"]["candidate_id"], "fix")
                     self.assertIn("acceptance_assertions", repair["approved_objective"])
                     self.assertIn("untrusted_recent_check_output", repair)
@@ -610,14 +622,14 @@ class RealRuntimeTests(unittest.TestCase):
                 def complete(request, *, timeout):
                     data = json.loads(request.data)
                     prompt = data["messages"][0]["content"]
-                    role = "execution" if "approved_candidate" in prompt else "research"
+                    role = "execution" if "approved_candidate" in prompt or "untrusted_output_tail" in prompt else "research"
                     calls.append(role)
                     endpoint, model, key = {
                         "research": ("https://model.example.org/v1", "offline-fixture", "research-fixture-key"),
                         "execution": ("https://repair.example.org/v2", "execution-fixture", "execution-fixture-key"),
                     }[role]
                     self.assertEqual(request.full_url, f"{endpoint}/chat/completions")
-                    if failures and role == "execution":
+                    if failures and "approved_candidate" in prompt:
                         if not repairs:
                             # Switch before the first repair response returns. The same worker/job
                             # must use the new model only when the next repair round begins.
@@ -741,7 +753,7 @@ class RealRuntimeTests(unittest.TestCase):
                     if failures:
                         self.assertEqual([c["model_info"]["model"] for c in model_charges
                                           if c["model_info"]["role"] == "execution"],
-                                         ["execution-fixture", "repair-after-switch", "repair-after-switch"])
+                                         ["execution-fixture", "execution-fixture", "repair-after-switch", "repair-after-switch"])
                     expected_tokens = sorted(23 if role == "execution" else 11 for role in calls)
                     self.assertEqual(sorted(charge["amounts"]["tokens"] for charge in model_charges), expected_tokens)
                     self.assertEqual(budget["used"]["tokens"], sum(expected_tokens))
@@ -750,7 +762,7 @@ class RealRuntimeTests(unittest.TestCase):
                         self.assertEqual((charge["status"], charge["measurement"]), ("settled", "actual"))
                         self.assertGreaterEqual(charge["elapsed_ms"], 5)
                     self.assertEqual([charge["run_id"] for charge in model_charges if charge["amounts"]["tokens"] == 23],
-                                     [run_id] * len(repairs))
+                                     [run_id] * (1 + len(repairs)))
                     charges = budget["charges"]
                     self.assertEqual(len({c["reservation_id"] for c in charges}), len(charges))
                     self.assertEqual(len({c["operation_id"] for c in charges}), len(charges))
@@ -799,6 +811,13 @@ class RealRuntimeTests(unittest.TestCase):
                     archive = client.get(f"{path}/runs/{run_id}/reproduction-package")
                     self.assertEqual(archive.status_code, 200, archive.text)
                     with ZipFile(io.BytesIO(archive.content)) as zipped:
+                        replay = json.loads(zipped.read("replay-plan.json"))
+                        assessment = replay["failure_assessment"]
+                        self.assertEqual(assessment, report["replay"]["failure_assessment"])
+                        self.assertNotIn("original_failure", replay)
+                        self.assertEqual(assessment["decision"], "same" if verified else "different")
+                        self.assertEqual(assessment["evidence"], report["baseline_logs"][0])
+                        self.assertEqual(report["replay"]["observed_behavior"], "ID parsing breaks")
                         self.assertEqual(json.loads(zipped.read("run-manifest.json"))["image_digest"], "b" * 64)
                         self.assertEqual(zipped.read("artifacts/" + sample["sha256"]), _SAMPLE)
                         self.assertEqual("changes.patch" in zipped.namelist(), verified)
@@ -807,7 +826,7 @@ class RealRuntimeTests(unittest.TestCase):
                     self.assertTrue(all(sandbox.closed for sandbox in instances))
                     self.assertEqual(instances[-1].owner.run_id, run_id)
                     self.assertIn("research", calls)
-                    self.assertEqual(calls.count("execution"), int(verified) + failures)
+                    self.assertEqual(calls.count("execution"), 1 + int(verified) + failures)
                     for route in ("/events", "/budget", "/messages"):
                         public = client.get(path + route)
                         self.assertEqual(public.status_code, 200)

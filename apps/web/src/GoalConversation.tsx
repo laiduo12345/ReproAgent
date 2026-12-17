@@ -50,13 +50,13 @@ const starterPrompts = [
     tag: "数据处理",
     label: "pandas CSV 含空值列转 Int64 报错",
     prompt:
-      "目标：修复 pandas 读取含空值 CSV 时 id 列类型转换异常\n实际：read_csv 将含空值的 id 列推断为 float64，astype(int) 报 ValueError: cannot convert float NaN to integer\n预期：保留缺失值为 <NA>，且 id 列类型为 pandas nullable Int64",
+      "目标：用 pandas 读取含空值的 CSV\n实际：表里有的编号空着，读完把 id 列转成整数时程序就崩了\n预期：id 列使用可空整数 Int64，保留缺失值和其他编号的原始顺序",
   },
   {
     tag: "依赖冲突",
     label: "NumPy 2.x 与旧版 OpenCV ABI 冲突",
     prompt:
-      "目标：定位并修复 NumPy 2.1 与 opencv-python 的二进制兼容冲突\n实际：升级 numpy 2.1 后 import cv2 报 _ARRAY_API not found\n预期：在 Python 3.11 隔离容器中给出最小可运行依赖约束并通过导入检查",
+      "目标：解决 NumPy 和 OpenCV 的兼容问题\n实际：升级到 NumPy 2.1 后，原来能跑的程序在 import cv2 时就失败了\n预期：保留现有 OpenCV 版本，在 Python 3.11 下正常导入并转换灰度图",
   },
   {
     tag: "配置排错",
@@ -68,7 +68,7 @@ const starterPrompts = [
     tag: "编码异常",
     label: "Windows/Linux 跨平台 CSV 编码解码失败",
     prompt:
-      "目标：复现并修复读取 UTF-8 BOM CSV 文件的字段名异常\n实际：读取带 BOM 的 CSV 后首列列名带有 \\ufeff 前缀导致 KeyError\n预期：统一使用 utf-8-sig 兼容读取，无 BOM 残留且回归测试通过",
+      "目标：在不同系统上读取导出的 CSV\n实际：第一列明明叫 id，程序却说找不到这一列，怀疑和文件开头的编码有关\n预期：带 BOM 和普通 UTF-8 文件都能读到 id，保留中文内容",
   },
 ];
 
@@ -669,7 +669,7 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
             onImportUrl={handleImportUrl}
             busy={busy}
             readOnly={false}
-            placeholder="描述遇到的问题、粘贴报错堆栈，或拖入样本文件…"
+            placeholder="用自己的话描述现象和预期结果，也可以拖入样本文件…"
             error={combinedError}
           />
 

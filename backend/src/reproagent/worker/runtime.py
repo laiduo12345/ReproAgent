@@ -7,6 +7,7 @@ import shutil
 import sys
 
 from reproagent.application.agents.execution import ExecutionAgent
+from reproagent.application.agents.failure import FailureMatcher
 from reproagent.application.agents.research import ResearchAgent
 from reproagent.application.approvals import SQLiteApprovalBridge
 from reproagent.application.workspace_inputs import workspace_inputs
@@ -89,7 +90,7 @@ def real_worker(database: Path) -> Worker:
                     execution, sandbox, artifacts,
                     approvals=SQLiteApprovalBridge(database, job=job, policy=execution), check_python_inputs=True,
                 ),
-                sandbox=sandbox, verification=IndependentVerifier(sandbox, artifacts),
+                sandbox=sandbox, verification=IndependentVerifier(sandbox, artifacts, matcher=FailureMatcher(execution)),
                 reports=ReportBuilder(artifacts),
                 packager=ReproductionPackager(artifacts, wheelhouse=sandbox.frozen_wheelhouse),
             )

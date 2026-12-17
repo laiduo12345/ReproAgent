@@ -171,10 +171,13 @@ class ReproductionPackager:
                 replay_plan = {
                     "oracle": plan["oracle"],
                     "reproduction_argv": commands,
-                    "original_failure": plan["observed_behavior"],
                     "max_execution_ms": plan["max_execution_ms"],
                     "expected": result_signature(primary.model_dump(mode="json")),
                 }
+                if plan.get("failure_assessment"):
+                    replay_plan["failure_assessment"] = plan["failure_assessment"]
+                else:
+                    replay_plan["original_failure"] = plan["observed_behavior"]
                 replay_bytes = canonical_json_bytes(replay_plan)
                 archive.writestr("replay-plan.json", replay_bytes)
                 archive.write(Path(__file__).with_name("replay.py"), "replay.py")

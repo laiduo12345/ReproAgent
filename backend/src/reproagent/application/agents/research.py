@@ -270,10 +270,10 @@ class ResearchAgent:
             "reproduction_steps and constraints as evidence-backed fact updates. Use environment.<name> "
             "for each environment fact. For a changed list return all its items in order, repeating "
             "the field_path once per item. Emit at most one fact for each scalar field goal, observed_behavior, "
-            "and expected_behavior. For observed_behavior prefer the exact standalone failure signature "
-            "when supplied. Preserve exact commands and standalone failure signatures supplied "
-            "by the user without adding prose or markdown around them. Ask for missing "
-            "conditions. For explicit acceptance of the displayed goal without changes, return "
+            "and expected_behavior. Accept a plain-language symptom as observed_behavior, even without "
+            "logs or an exact exception. Preserve relevant supplied details and exact commands. Do not "
+            "invent error text or demand a traceback. Ask for missing conditions needed to reproduce "
+            "the problem. For explicit acceptance of the displayed goal without changes, return "
             "confirms_goal=true and no facts. Any new condition requires a fresh review.",
             {"conversation": inputs, "displayed_goal": goal.model_dump(mode="json") if goal else None},
             stream=_ReplyStream(context.on_delta) if context.on_delta else None,
@@ -428,8 +428,12 @@ class ResearchAgent:
         instruction = (
             "Propose bounded fixes, a reproducible environment and steps, and a small Python test script "
             "with failure and acceptance assertion IDs. Reproduction steps must be argv commands "
-            "for the approved workspace, without shell syntax. The first nonzero reproduction command "
-            "must emit the approved observed_behavior verbatim. The Python Oracle receives the phase "
+            "for the approved workspace, without shell syntax. observed_behavior is a user's description, "
+            "not a required substring. Trigger the real symptom and expose diagnostic output at the first "
+            "failing step or the last successful step for incorrect results. Never echo a description or "
+            "manufacture a failure. Independent baseline assertions must test the actual failure mode "
+            "or wrong values, not merely a nonzero exit or a verbatim description. Distinguish unrelated "
+            "setup failures. The Python Oracle receives the phase "
             "baseline or fix in sys.argv[1], reads workspace files from its working directory, prints "
             "one JSON object with an assertions array of {id, passed, expected, observed}, and exits "
             "0 when all checks pass or 1 otherwise. Baseline emits exactly failure_assertions IDs "
