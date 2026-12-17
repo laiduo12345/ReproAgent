@@ -25,7 +25,7 @@ from reproagent.application.verification.report import chunks
 from reproagent.infrastructure.agent.adapters import AgentBackendAdapter, AgentBackendError, begin_turn
 from reproagent.infrastructure.mcp.gateway import PolicyGuard, ToolGateway
 from reproagent.infrastructure.mcp.research import PublicResearch, create_research_server
-from reproagent.infrastructure.search.public import documentation_for, is_public_documentation_url
+from reproagent.infrastructure.search.public import documentation_for, focused_failure_query, is_public_documentation_url
 
 from .structured import json_text
 
@@ -176,7 +176,8 @@ class ResearchAgent:
         )
         topic = " ".join((query, goal.observed_behavior.value or "", goal.expected_behavior.value or ""))
         official_urls = documentation_for(topic, environment) if query.strip() else ()
-        public_query = "pandas read_csv dtype nullable Int64" if official_urls else query
+        focused = focused_failure_query(topic, environment) if official_urls else None
+        public_query = focused or ("pandas read_csv dtype nullable Int64" if official_urls else query)
         objective = goal.model_dump(mode="json")
         if context.research_feedback and context.previous_plan:
             # Do not turn private review text into a public search string.

@@ -9,7 +9,7 @@ from reproagent.domain.models import ArtifactRef, EnvironmentFact, GoalFact
 from reproagent.domain.ports import ArtifactStore, ConversationMessage, ExecutionBlocker, RunContext, RunnerError
 from reproagent.infrastructure.agent.adapters import AgentBackendAdapter, AgentTurn
 from reproagent.infrastructure.mcp.research import PublicResearch
-from reproagent.infrastructure.search.public import CommunityResearch, documentation_for
+from reproagent.infrastructure.search.public import CommunityResearch, documentation_for, focused_failure_query
 
 from test_domain_contracts import ARTIFACT, BUDGET, make_goal, make_package
 
@@ -323,3 +323,49 @@ class PublicSearchFallbackTests(unittest.IsolatedAsyncioTestCase):
             record = await CommunityResearch().fetch("https://pandas.pydata.org/docs/reference/api/pandas.read_csv.html")
         self.assertIn("Map individual columns to Int64", record["excerpt"])
         self.assertNotIn("menu", record["excerpt"])
+
+    async def test_focused_failure_search_discards_unrelated_community_hits(self):
+        provider = CommunityResearch()
+        cases = (
+            ("修复 CSV 解码错误", ("encoding GBK",), "GBK UnicodeDecodeError when decoding CSV",
+             "Python file path configuration", "docs.python.org"),
+            ("cv2 导入失败", ("numpy 2.0.0", "opencv 4.9"), "NumPy OpenCV ABI ImportError",
+             "OpenCV image rotation tutorial", "numpy.org"),
+        )
+        for topic, environment, excerpt, distraction, official_host in cases:
+            with self.subTest(topic=topic):
+                query = focused_failure_query(topic, environment)
+                self.assertIsNotNone(query)
+                relevant = {"url": "https://github.com/public/repo/issues/1", "excerpt": excerpt}
+                unrelated = {"url": "https://github.com/public/repo/issues/2", "excerpt": distraction}
+                with patch.object(provider, "_github", return_value=[unrelated, relevant]), patch.object(
+                    provider, "_stack_exchange", side_effect=RunnerError("provider unavailable"),
+                ):
+                    self.assertEqual(await provider.search(query, limit=5),
+                                     [relevant, {"warning": "partial_community_failure"}])
+                self.assertIn(official_host, documentation_for(topic, environment)[0])
+        self.assertIsNone(focused_failure_query("numpy cv2 resize images", ()))
+
+    async def test_gbk_agent_uses_fixed_query_and_relevant_official_excerpt_after_community_outage(self):
+        model = AsyncMock(spec=AgentBackendAdapter)
+        model.run.return_value = AgentTurn(json.dumps({"candidates": [{
+            "candidate_id": "gbk", "title": "Use GBK", "steps": ["Use explicit encoding"],
+            "evidence_ids": ["source-1"],
+        }]}))
+        provider = CommunityResearch()
+        goal = make_goal(goal=GoalFact(value="CSV GBK 解码错误 private-fixture",
+                                      level=FactLevel.CONFIRMED, source_refs=("fixture",)))
+        html = "<article>" + "opening " * 1_000 + (
+            "Once you've written some code that works with Unicode data, use open with explicit encoding.</article>"
+        )
+        context = RunContext(task_id="task-1", run_id="research", emit_event=AsyncMock())
+        with patch.object(provider, "search", side_effect=RunnerError("community unavailable")) as search, patch(
+            "reproagent.infrastructure.search.public.fetch_public_text", return_value=html,
+        ):
+            result = await ResearchAgent(model, provider, AsyncMock()).research(context, goal)
+
+        search.assert_awaited_once_with("Python GBK UnicodeDecodeError open encoding CSV", limit=5)
+        self.assertEqual(len(result.evidence), 1)
+        self.assertIn("open with explicit encoding", result.evidence[0].excerpt)
+        self.assertTrue(result.warnings)
+        self.assertEqual(result.candidates[0].evidence_ids, (result.evidence[0].evidence_id,))

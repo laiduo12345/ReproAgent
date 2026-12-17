@@ -14,6 +14,29 @@ _DOC_HOSTS = frozenset({"docs.python.org", "pandas.pydata.org", "numpy.org", "do
 _MAX_BODY = 512_000
 
 
+_GBK_QUERY = "Python GBK UnicodeDecodeError open encoding CSV"
+_ABI_QUERY = "NumPy OpenCV cv2 multiarray ImportError ABI"
+_UNICODE_DOC = "https://docs.python.org/3.11/howto/unicode.html#reading-and-writing-unicode-data"
+_NUMPY_ABI_DOC = "https://numpy.org/doc/stable/user/troubleshooting-importerror.html#downstream-importerror-attributeerror-or-c-api-abi-incompatibility"
+_COMMUNITY_TOPICS = {
+    _GBK_QUERY: (r"\b(?:gbk|cp936|gb18030)\b", r"\b(?:decode|decoding|unicodedecodeerror|encoding)\b"),
+    _ABI_QUERY: (r"\bnumpy\b", r"\b(?:opencv|cv2)\b", r"\b(?:abi|importerror|multiarray|_array_api)\b"),
+}
+
+
+def focused_failure_query(topic: str, environment: tuple[str, ...]) -> str | None:
+    public_terms = " ".join((topic, *environment))
+    if re.search(r"\b(?:gbk|cp936|gb18030)\b", public_terms, re.I | re.ASCII) and re.search(
+        r"\b(?:csv|unicodedecodeerror)\b|解码|乱码", topic, re.I | re.ASCII,
+    ):
+        return _GBK_QUERY
+    if re.search(r"\bnumpy\b", public_terms, re.I | re.ASCII) and re.search(
+        r"\b(?:opencv|cv2)\b", public_terms, re.I | re.ASCII,
+    ) and re.search(r"\b(?:abi|importerror|multiarray|_array_api)\b|导入失败|无法导入", topic, re.I | re.ASCII):
+        return _ABI_QUERY
+    return None
+
+
 def is_public_documentation_url(value: object) -> bool:
     if not isinstance(value, str) or any(ord(char) < 32 for char in value):
         return False
@@ -26,6 +49,9 @@ def is_public_documentation_url(value: object) -> bool:
 
 def documentation_for(query: str, environment: tuple[str, ...]) -> tuple[str, ...]:
     """Resolve known library topics to official reference pages before examining community links."""
+    focused = focused_failure_query(query, environment)
+    if focused is not None:
+        return (_UNICODE_DOC if focused == _GBK_QUERY else _NUMPY_ABI_DOC,)
     # ASCII token boundaries also match library names adjacent to Chinese prose.
     if not re.search(r"\bpandas\b", " ".join((query, *environment)), re.I | re.ASCII):
         return ()
@@ -78,6 +104,14 @@ class _PageText(HTMLParser):
 
     def excerpt(self, url: str) -> str:
         text = " ".join(self.article or self.parts)
+        if url == _UNICODE_DOC:
+            section = re.search(r"Once you.ve written some code that works with Unicode data", text, re.I)
+            if section:
+                return text[section.start():section.start() + 2_400]
+        if url == _NUMPY_ABI_DOC:
+            section = re.search(r"If you see a message such as", text, re.I)
+            if section:
+                return text[section.start():section.start() + 2_400]
         if urlsplit(url).path.endswith("/pandas.read_csv.html"):
             parameter = re.search(r"\bdtype\s+(?:dtype|Type name|str|dict|Data type)", text, re.I)
             if parameter:
@@ -103,7 +137,11 @@ class CommunityResearch:
             for item in row:
                 if item is not None:
                     unique.setdefault(item["url"], item)
-        results = list(unique.values())[:limit]
+        topics = _COMMUNITY_TOPICS.get(query, ())
+        results = [
+            item for item in unique.values()
+            if all(re.search(term, item["excerpt"], re.I | re.ASCII) for term in topics)
+        ][:limit]
         if len(sources) < len(responses):
             results.append({"warning": "partial_community_failure"})
         return results
@@ -134,7 +172,7 @@ class CommunityResearch:
         try:
             items = json.loads(fetch_public_text(url))["items"]
             return [
-                {"url": item[link_field], "excerpt": (item.get(body_field) or item["title"])[:4_000]}
+                {"url": item[link_field], "excerpt": (item["title"] + "\n" + (item.get(body_field) or ""))[:4_000]}
                 for item in items if item.get(link_field) and item.get("title")
             ]
         except (ValueError, KeyError, TypeError, AttributeError):
