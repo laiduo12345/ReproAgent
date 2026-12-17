@@ -141,6 +141,33 @@ const button = () => screen.getByRole<HTMLButtonElement>("button", { name: "冻�
 const boxes = () => screen.findAllByRole<HTMLInputElement>("checkbox");
 const click = (name: string | RegExp) => userEvent.click(screen.getByRole("button", { name }));
 
+it("keeps viewing, citing and checking independent and drops materially changed checks", async () => {
+  task.research_chat = true;
+  localStorage.removeItem("repro:selection:" + task.id);
+  const client = mount();
+  await screen.findByText("研究对话", {}, {timeout:4000});
+  const [first, second] = await boxes();
+  await userEvent.click(first);
+  await userEvent.click(second);
+  await click(/读取后转换列类型/);
+  expect(screen.getByLabelText("移除方案引用").textContent).toContain("读取后转换列类型");
+  await click("移除方案引用");
+  expect(first.checked && second.checked).toBe(true);
+  const old = plan!;
+  plan = {...old, reference:{...old.reference, version:2, content_hash:"a".repeat(64)},
+    candidates:[{...old.candidates[0], steps:["换用新的执行命令"]}, {...old.candidates[1],derivation:"补充说明"}]};
+  task = {...task, revision:5};
+  server.use(http.get("*/api/tasks/review-18/research/versions", () => HttpResponse.json({
+    revision:5, goals:[goal], packages:[], drafts:[{draft:plan,confirmable:true},{draft:old,confirmable:false}],
+  })));
+  act(()=>{client.setQueryData(["task",task.id],task);});
+  await screen.findByText("有变更");
+  const latest = await boxes();
+  expect(latest.map(el=>el.checked)).toEqual([false,true]);
+  expect(sent).toEqual([]);
+  localStorage.removeItem("repro:selection:" + task.id);
+});
+
 it("opens real research from chat and submits the displayed version once in draft order", async () => {
   mount("chat");
   await userEvent.click(await screen.findByRole("link", { name: "查看研究阶段" }));

@@ -1,6 +1,6 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, BookOpen, FileText, MessageSquare, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { api, artifactUrl, ApiRequestError } from "./api/client";
 import { goalReference, type Schema } from "./api/contracts";
@@ -52,8 +52,10 @@ function GoalChange({before, goal, pending, approve}: {
   </section>;
 }
 
-export function executionSignature(item: Candidate) {
-  return JSON.stringify([item.steps, item.prerequisites].map(lines => lines.map(s => s.trim())));
+function executionSignature(item: Candidate, plan:Plan) {
+  const lines = [item.steps, item.prerequisites,plan.reproduction_steps].map(group => group.map(s => s.trim()));
+  return JSON.stringify([lines,plan.environment_spec,plan.execution_scope]);
+
 }
 
 function PlanList({id, plan, previous, current, choose, canRun, confirm, pending}: {
@@ -65,12 +67,12 @@ function PlanList({id, plan, previous, current, choose, canRun, confirm, pending
     try { return JSON.parse(localStorage.getItem(key) || "{}") || {}; } catch { return {}; }
   });
   const [review, setReview] = useState("");
-  const checked = plan.candidates.filter(c => marks[c.candidate_id] === executionSignature(c));
+  const checked = plan.candidates.filter(c => marks[c.candidate_id] === executionSignature(c,plan));
   const version = plan.reference;
   const prior = (c: Candidate) => previous?.candidates.find(p => p.candidate_id === c.candidate_id);
-  const changed = (c: Candidate) => !!prior(c) && executionSignature(prior(c)!) !== executionSignature(c);
+  const changed = (c: Candidate) => !!prior(c) && executionSignature(prior(c)!,previous!) !== executionSignature(c,plan);
   useEffect(() => {
-    const valid = Object.fromEntries(checked.map(c => [c.candidate_id, executionSignature(c)]));
+    const valid = Object.fromEntries(checked.map(c => [c.candidate_id, executionSignature(c,plan)]));
     if (Object.keys(valid).length !== Object.keys(marks).length) mark(valid);
     try { localStorage.setItem(key, JSON.stringify(valid)); } catch { /* In-memory selection still works. */ }
   }, [marks, plan]);
@@ -84,7 +86,7 @@ function PlanList({id, plan, previous, current, choose, canRun, confirm, pending
           disabled={!canRun || pending} checked={checked.includes(c)}
           onChange={e => {
             const next = {...marks};
-            if (e.target.checked) next[c.candidate_id] = executionSignature(c);
+            if (e.target.checked) next[c.candidate_id] = executionSignature(c,plan);
             else delete next[c.candidate_id];
             mark(next); setReview("");
           }} />
@@ -98,6 +100,16 @@ function PlanList({id, plan, previous, current, choose, canRun, confirm, pending
     </div>
     <div key={current.candidate_id} className="min-h-0 flex-1 space-y-4 overflow-auto break-words p-5 text-sm leading-6">
       <h3 className="font-semibold">{current.title}</h3>
+      {previous && changed(current) && JSON.stringify([plan.environment_spec,plan.reproduction_steps,plan.execution_scope]) !==
+        JSON.stringify([previous.environment_spec,previous.reproduction_steps,previous.execution_scope]) &&
+        <details className="text-xs text-amber-200"><summary>环境、复现步骤或执行范围有变化</summary>
+          {[previous,plan].map(p=><div key={p.reference.version} className="mt-2 break-all">
+            v{p.reference.version} · {p.environment_spec.base_image} · {p.environment_spec.python_version}
+            <p>{p.environment_spec.dependencies.join("，")}</p><p>{p.reproduction_steps.join(" → ")}</p>
+            <p>可写路径 · {p.execution_scope.writable_paths.join("，") || "无"}</p>
+            <p>联网主机 · {p.execution_scope.setup_network_hosts.join("，") || "无"}</p>
+          </div>)}
+        </details>}
       {current.derivation && <MarkdownMessage text={current.derivation}/>}
       {(["prerequisites","steps"] as const).map(field => <section key={field}>
         <h4 className="mb-2 text-xs font-medium text-indigo-200">{field === "steps" ? "执行步骤" : "前置条件"}</h4>
@@ -152,8 +164,8 @@ export function ResearchChat({task, details}: {task:Task; details:()=>void}) {
   const current = plan?.candidates.find(c=>c.candidate_id===view) || plan?.candidates[0];
   const makeRef = (c:Candidate) => ({id:c.candidate_id, title:c.title, version:plan!.reference.version,
     hash:plan!.reference.content_hash});
-  const linked = reference === undefined && current && plan?.goal_version.content_hash === task.goal_version?.content_hash
-    ? makeRef(current) : reference;
+  const linked = useMemo(() => reference === undefined && current && plan?.goal_version.content_hash === task.goal_version?.content_hash
+    ? makeRef(current) : reference, [reference, current, plan, task.goal_version]);
   const stale = linked && (linked.hash !== plan?.reference.content_hash || plan?.goal_version.content_hash !== task.goal_version?.content_hash);
   const canSend = running || reason==="confirm_package" || reason==="research_followup";
   const job = data?.active_job_id;
@@ -172,7 +184,11 @@ export function ResearchChat({task, details}: {task:Task; details:()=>void}) {
     cite(saved.reference); setView(saved.reference?.id || "");
   },busy);
   function choose(c:Candidate) { setView(c.candidate_id); cite(undefined); }
+  function pinDraft() {
+    if (!text && !url && !files.length && reference === undefined && linked) cite(linked);
+  }
   function add(list:FileList|null) {
+    pinDraft();
     try { setFiles(appendFiles(files,list)); warn(""); } catch (e) { warn((e as Error).message); }
   }
   function send(action: Action = "auto", option?:string, only?:number) {
@@ -199,6 +215,17 @@ export function ResearchChat({task, details}: {task:Task; details:()=>void}) {
       if (!option) {
         setText(old=>old===text?"":old); setFiles([]); setUrl(""); toggleUrl(false); cite(reference === null ? null : undefined);
       }
+      await refresh();
+    });
+  }
+  function recover(previous = false) {
+    const failed = data?.failed_job_id;
+    if (!failed || !ready || busy) return;
+    const body = {command_id:uid(), goal_version:task.goal_version!, expected_revision:revision};
+    warn("");
+    mutate.mutate(async()=>{
+      if (previous && plan) await api.revalidate(id,{...body,failed_job_id:failed,draft_version:plan.reference});
+      else await api.retryResearch(id,failed,body);
       await refresh();
     });
   }
@@ -231,6 +258,7 @@ export function ResearchChat({task, details}: {task:Task; details:()=>void}) {
             {m.generation_status && <span className={muted}>{m.generation_status==="failed"?"回复失败":"已停止"}</span>}
           </article>)}
           {running && <div className="space-y-3" role="status">
+            {frame?.reasoning && <p className={muted}>{steps.at(-1)?.includes("秒后重试") ? steps.at(-1) : frame.stage}</p>}
             <ReasoningPreview text={frame?.reasoning} steps={["正在研究",...steps,...(frame?.stage?[frame.stage]:[])]}/>
             {frame?.text && <MarkdownMessage streaming text={frame.text}/>}
           </div>}
@@ -245,6 +273,17 @@ export function ResearchChat({task, details}: {task:Task; details:()=>void}) {
           {!running && reason==="confirm_package" && plan && <p className={muted}>方案 v{plan.reference.version} 已就绪，共 {plan.candidates.length} 项。请核对执行步骤和前置条件。</p>}
           {reason==="research_followup" && <div className={card}>
             {outcome.data?.questions.join(" ") || "暂未找到适用方案，可以补充条件后继续研究。"}</div>}
+          {task.status==="FAILED" && data?.failed_job_id && <div className={card}>
+            <h3 className="font-medium">本轮研究未完成</h3>
+            <p className={muted}>重试将从可用断点继续。{plan && "原有方案仍可查阅，暂不能执行。"}</p>
+            <div className="flex flex-wrap gap-2">
+              <Button size="sm" disabled={busy||!ready} onClick={()=>recover()}>重试研究</Button>
+              {plan && data.recoverable && <Button size="sm" disabled={busy||!ready} onClick={()=>recover(true)}>
+                重新校验方案 v{plan.reference.version}</Button>}
+            </div>
+          </div>}
+          {!running && reason==="confirm_package" && outcome.data?.warnings.map((w,i)=>
+            <p key={i} className="text-xs text-amber-200">{w}</p>)}
           {!canSend && reason!=="confirm_goal" && <button className="text-indigo-200" onClick={details}>查看研究状态和可用操作</button>}
         </div>
       </Transcript>
@@ -254,9 +293,9 @@ export function ResearchChat({task, details}: {task:Task; details:()=>void}) {
           (stale?"text-amber-200":"text-indigo-200")} onClick={()=>cite(null)} aria-label="移除方案引用">
           <span className="truncate">{stale?"已过期":"引用"} · v{linked.version} · {linked.title}</span><X size={13}/></button>}
         {canSend && <div onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault(); if(!busy)add(e.dataTransfer.files);}}>
-          <ChatComposer text={text} onTextChange={setText} onSend={()=>send()} stagedFiles={files}
+          <ChatComposer text={text} onTextChange={s=>{pinDraft(); setText(s);}} onSend={()=>send()} stagedFiles={files}
             onRetryFile={i=>send("auto",undefined,i)} onSelectFile={add} onRemoveFile={i=>setFiles(files.filter((_,n)=>n!==i))}
-            url={url} onUrlChange={setUrl} showUrl={showUrl} onToggleUrl={toggleUrl} onImportUrl={()=>send()}
+            url={url} onUrlChange={s=>{pinDraft(); setUrl(s);}} showUrl={showUrl} onToggleUrl={toggleUrl} onImportUrl={()=>send()}
             busy={busy||!ready} readOnly={false} onCancelSubmission={busy && controller.current ? ()=>controller.current?.abort() : undefined}
             placeholder={running?"补充要求，发送后按新方向继续研究…":"询问方案、补充资料或修改目标…"} />
         </div>}

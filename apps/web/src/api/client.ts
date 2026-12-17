@@ -1,3 +1,4 @@
+import { clearDraft, draftKey } from "../draftStorage";
 import type { Schema, TaskStatus } from "./contracts";
 import type { DemoAction } from "./demo";
 
@@ -105,7 +106,6 @@ export const api = {
     request<Schema["ControlResult"]>(`${taskUrl(id)}/${action}`, post(body)),
   deleteTask: async (id: string) => {
     await fetchOk(taskUrl(id), { method: "DELETE" });
-    const { clearDraft, draftKey } = await import("../composerDraft");
     await Promise.all([clearDraft(draftKey(id)), clearDraft(draftKey(id, "research"))]).catch(() => {});
   },
   messages: (id: string) => request<Schema["TaskMessage"][]>(`${taskUrl(id)}/messages`),
@@ -139,6 +139,10 @@ export const api = {
     request<Schema["ConfirmationResponse"]>(`${taskUrl(id)}/goal/confirm`, post(body)),
   plan: (id: string) => request<Schema["PlanDraft"]>(`${taskUrl(id)}/plan`),
   researchVersions: (id: string) => request<Schema["ResearchVersions"]>(`${taskUrl(id)}/research/versions`),
+  retryResearch: (id:string, job:string, body: Schema["RetryResearch"]) =>
+    submit<Schema["ResearchReceipt"]>(`${taskUrl(id)}/research/jobs/${encodeURIComponent(job)}/retry`,post(body)),
+  revalidate: (id:string, body:Schema["RevalidateResearch"]) =>
+    submit<Schema["ResearchReceipt"]>(`${taskUrl(id)}/research/versions/${body.draft_version.version}/revalidate`,post(body)),
   researchMessage: (id: string, body: Schema["ResearchMessage"], input: Submission) =>
     submit<Schema["ResearchReceipt"]>(`${taskUrl(id)}/research/messages`, post(body), input),
   researchFeedback: (id: string, body: Schema["ResearchFeedback"]) =>
