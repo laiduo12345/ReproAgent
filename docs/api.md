@@ -154,7 +154,11 @@ URL 导入接受公开的 GitHub Issue（含 `#issuecomment-...`）和 Stack Ove
 
 ### 主动补研与版本回读
 
-`POST /api/tasks/{id}/research/feedback` 是用户主动补研的唯一入口。普通消息不会启动作业，执行阻塞回流由 #49 单独处理。下例中的版本引用需原样取自当前任务和草稿。
+研究页发送 `POST /api/tasks/{id}/research/messages`，提交 `command_id`、`expected_revision`、`goal_version`、`text` 及可选的 `citation`、`attachment_ids`、`url`。返回 202 和作业号。保存消息与撤销原研究租约在同一事务完成。Worker 判断追问、补研和目标修改，存在歧义时先答复，再由用户点选方向。目标版本与实验输入须经审阅后生效。原执行受阻回流保留专用流程。
+
+`GET /research/versions` 包含 `active_job_id` 和本轮的 `options`。启用 `clarifications=true` 的 SSE 连接还接收临时 `research_live` 帧，按任务修订和作业号匹配。公开步骤和终态可回放，临时摘要和流式答复不进入事件库。
+
+明确要求补研时仍可用 `POST /api/tasks/{id}/research/feedback`。下例中的版本引用需原样取自当前任务和草稿。
 
 ```json
 {"command_id":"feedback-1","expected_revision":4,"goal_version":{"object_id":"goal-a","version":1,"content_hash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"draft_version":{"object_id":"plan-goal-a","version":1,"content_hash":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},"feedback":"保留第一项，再找兼容 pandas 1.5 的方案","keep_candidate_ids":["a"]}

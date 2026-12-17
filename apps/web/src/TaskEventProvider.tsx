@@ -71,6 +71,9 @@ function useTaskStream(task: Task) {
   );
   const [events, setEvents] = useState(() => buffer.flush());
   const cursor = useRef(events.at(-1)?.seq ?? 0);
+  const [live, setLive] = useState<{
+    revision: number; job_id: string; seq: number; stage: string; reasoning: string; text: string;
+  }>();
   const [ready, setReady] = useState(false);
   const [connection, setConnection] = useState<Connection>("读取历史");
   const [loading, setLoading] = useState(true);
@@ -184,6 +187,14 @@ function useTaskStream(task: Task) {
       if (closed) return;
       setConnection("已连接");
     };
+    source.addEventListener?.("research_live", event => {
+      if (closed) return;
+      try {
+        const frame = JSON.parse((event as MessageEvent<string>).data);
+        if (!["text","reasoning","stage","job_id"].every(k => typeof frame[k] === "string")) return;
+        setLive(last => last?.job_id === frame.job_id && last!.seq >= frame.seq ? last : frame);
+      } catch { /* Next preview is a complete snapshot. */ }
+    });
     source.addEventListener?.("clarification", (event) => {
       if (closed) return;
       try {
@@ -244,7 +255,7 @@ function useTaskStream(task: Task) {
     return () => window.removeEventListener("online", online);
   }, [error, stopped, connection]);
 
-  return { events, connection, stopped, loading, error, retryHistory, reconnect };
+  return { live: live?.revision === task.revision ? live : undefined, events, connection, stopped, loading, error, retryHistory, reconnect };
 }
 
 const EventContext = createContext<ReturnType<typeof useTaskStream> | null>(null);

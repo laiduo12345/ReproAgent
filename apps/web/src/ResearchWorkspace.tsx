@@ -1,3 +1,4 @@
+import { ResearchChat } from "./ResearchChat";
 import { ResearchReviewActions, ReviewHistory } from "./ResearchReviewActions";
 import { ResearchActivity } from "./ResearchActivity";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
@@ -20,6 +21,17 @@ function ResearchStatus({ children }: { children: ReactNode }) {
 }
 
 export function ResearchWorkspace({ task }: { task: Schema["TaskDetail"] }) {
+  const [details, open] = useState(false);
+  if (!task.research_chat || !task.goal_version || task.status === "EXECUTING" || task.status === "COMPLETED")
+    return <ResearchDetails task={task}/>;
+  if (!details) return <ResearchChat task={task} details={() => open(true)}/>;
+  return <>
+    <div className="px-4 pt-2"><Button size="sm" onClick={() => open(false)}>返回研究对话</Button></div>
+    <ResearchDetails task={task}/>
+  </>;
+}
+
+function ResearchDetails({task}: {task: Schema["TaskDetail"]}) {
   const {
     beforeGoal,
     researching,

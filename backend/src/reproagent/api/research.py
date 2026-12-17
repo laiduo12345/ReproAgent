@@ -2,7 +2,11 @@
 
 from contextlib import closing
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
+from reproagent.application import uploads, research_chat
+from reproagent.application.commands import replay_command, setting
+from reproagent.infrastructure.search.importer import UnsupportedSource
+from reproagent.domain.ports import RunnerError
 from pydantic import BaseModel
 
 from reproagent.application.research_review import ResearchFeedback, submit_feedback
@@ -10,7 +14,7 @@ from reproagent.domain.models import GoalCardVersion, IssuePackageVersion, PlanD
 from reproagent.infrastructure.storage.database import connect
 
 from .schemas import PlanDraft
-from .tasks import CONFIRMATION_CONFLICT, NOT_FOUND, OUTBOUND_DENIED, Services
+from .tasks import CONFIRMATION_CONFLICT, NOT_FOUND, OUTBOUND_DENIED, Services, WritableServices, _error
 
 router = APIRouter(prefix="/api/tasks/{id}/research", responses={404: NOT_FOUND})
 
@@ -36,8 +40,36 @@ class FrozenPackage(BaseModel):
 class ResearchVersions(BaseModel):
     revision: int
     goals: list[GoalCardVersion]
+    active_job_id: str | None = None
+    options: str | None = None
     drafts: list[ReviewedDraft]
     packages: list[FrozenPackage]
+
+
+@router.post("/messages", status_code=202, responses={403: OUTBOUND_DENIED, 409: CONFIRMATION_CONFLICT})
+async def message(id: str, body: research_chat.ResearchMessage, services: WritableServices,
+                  request: Request) -> ResearchReceipt:
+    path = services.tasks.path
+    previous = replay_command(path, id, "research_chat", body)
+    if previous:
+        return ResearchReceipt(**previous)
+    source, imported = None, ""
+    if body.url:
+        if not services.importer:
+            raise _error(403, "outbound_denied", "离线模式请粘贴讨论内容。")
+        if services.outbound:
+            services.outbound.reserve(id)
+        try:
+            source, imported = await services.importer.load(body.url)
+        except UnsupportedSource as exc:
+            raise _error(400, "unsupported_url", str(exc)) from exc
+        except RunnerError as exc:
+            raise _error(502, "import_failed", str(exc)) from exc
+    files = await uploads.materialize(services, id, body.attachment_ids)
+    if await request.is_disconnected():
+        raise _error(409, "confirmation_conflict", "已取消提交。")
+    scope = services.outbound.scope if services.outbound else None
+    return ResearchReceipt(**research_chat.send(path, id, body, scope, files, source, imported))
 
 
 @router.post("/feedback", responses={403: OUTBOUND_DENIED, 409: CONFIRMATION_CONFLICT})
@@ -77,4 +109,8 @@ def research_versions(id: str, services: Services) -> ResearchVersions:
                 (id,),
             )
         ]
-        return ResearchVersions(revision=task.revision, goals=goals, drafts=drafts, packages=packages)
+        active = research_chat.active_job(db, id)
+        options = setting(db, "research-options:" + id) or {}
+        return ResearchVersions(revision=task.revision, goals=goals, drafts=drafts, packages=packages,
+                                active_job_id=active[0] if active else None,
+                                options=options.get("text") if options.get("revision") == task.revision else None)

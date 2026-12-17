@@ -46,6 +46,7 @@ class TaskSummary(TaskState):
 
 
 class TaskDetail(TaskSummary):
+    research_chat: bool | None = None
     initial_message: TaskMessage | None = None
     clarification_id: NonEmptyStr | None = None
     created_at: UtcDatetime

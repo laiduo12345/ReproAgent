@@ -676,6 +676,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/tasks/{id}/research/messages": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Message */
+        post: operations["message_api_tasks__id__research_messages_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/tasks/{id}/research/versions": {
         parameters: {
             query?: never;
@@ -1813,6 +1830,12 @@ export interface components {
             /** Notice */
             notice: string;
         };
+        /** PlanCitation */
+        PlanCitation: {
+            /** Candidate Id */
+            candidate_id: string;
+            version: components["schemas"]["VersionRef"];
+        };
         /** PlanConfirmationRequest */
         PlanConfirmationRequest: {
             /** Expected Revision */
@@ -1982,6 +2005,30 @@ export interface components {
             /** Research Job Id */
             research_job_id?: string | null;
         };
+        /** ResearchMessage */
+        ResearchMessage: {
+            /**
+             * Action
+             * @default auto
+             * @enum {string}
+             */
+            action: "auto" | "answer" | "research" | "goal";
+            /**
+             * Attachment Ids
+             * @default []
+             */
+            attachment_ids: string[];
+            citation?: components["schemas"]["PlanCitation"] | null;
+            /** Command Id */
+            command_id: string;
+            /** Expected Revision */
+            expected_revision: number;
+            goal_version: components["schemas"]["VersionRef"];
+            /** Text */
+            text: string;
+            /** Url */
+            url?: string | null;
+        };
         /**
          * ResearchMode
          * @enum {string}
@@ -2104,10 +2151,14 @@ export interface components {
         ResearchStatus: "reviewable" | "not_found" | "needs_input" | "budget_exhausted" | "failed";
         /** ResearchVersions */
         ResearchVersions: {
+            /** Active Job Id */
+            active_job_id?: string | null;
             /** Drafts */
             drafts: components["schemas"]["ReviewedDraft"][];
             /** Goals */
             goals: components["schemas"]["GoalCardVersion"][];
+            /** Options */
+            options?: string | null;
             /** Packages */
             packages: components["schemas"]["FrozenPackage"][];
             /** Revision */
@@ -2426,6 +2477,8 @@ export interface components {
             latest_run_id?: string | null;
             origin?: components["schemas"]["CloneOrigin"] | null;
             package_version?: components["schemas"]["VersionRef"] | null;
+            /** Research Chat */
+            research_chat?: boolean | null;
             research_status?: components["schemas"]["ResearchStatus"] | null;
             /** Revision */
             revision: number;
@@ -4901,6 +4954,68 @@ export interface operations {
         responses: {
             /** @description Successful Response */
             200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchReceipt"];
+                };
+            };
+            /** @description Missing authorization or insufficient request allowance */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Task or requested resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Reviewed revision or task state conflicts */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    message_api_tasks__id__research_messages_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResearchMessage"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
                 headers: {
                     [name: string]: unknown;
                 };

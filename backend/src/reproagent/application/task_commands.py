@@ -29,7 +29,7 @@ from reproagent.infrastructure.storage.task_repository import TaskRepository, _a
 
 from .clarification import is_confirmation
 from .clarification_stream import ClarificationStream, Turn
-from .commands import put
+from .commands import put, setting
 from .orchestrator import ReviewContext, TaskOrchestrator
 from .workspace_inputs import workspace_inputs
 
@@ -363,7 +363,17 @@ class _TaskWrite:
         confirmed_inputs = None
         if isinstance(change, ConfirmGoal):
             messages = self.tasks.list_messages(task_id, connection=self.db)
-            confirmed_inputs = workspace_inputs(message for message in messages if message.role == "user")
+            approved = []
+            for message in messages:
+                if message.role != "user" or not message.attachments:
+                    continue
+                selection = setting(self.db, "research-files:" + message.message_id)
+                if selection is not None:
+                    message = message.model_copy(update={"attachments": tuple(
+                        a for a in message.attachments if a.filename in selection["inputs"]
+                    )})
+                approved.append(message)
+            confirmed_inputs = workspace_inputs(approved)
         result = self.tasks.commit_transition(
             task_id, expected_revision, change, at=at, connection=self.db,
         )
