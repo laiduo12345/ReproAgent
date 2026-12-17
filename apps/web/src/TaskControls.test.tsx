@@ -51,6 +51,7 @@ it("keeps a live sandbox in CANCELLING until the supervisor confirms retention a
   const first = mountResource(<LiveControls id="demo-4" />);
   await user.click(await screen.findByLabelText("任务控制"));
   await screen.findByText(/sb-demo-4 · 活动中/);
+  expect(screen.queryByText(/修订 \d+/)).toBeNull();
   expect(screen.queryByText(/sb-demo-8/)).toBeNull();
   await user.click(screen.getByLabelText(/允许保留/));
   await user.click(screen.getByText("确认取消任务"));

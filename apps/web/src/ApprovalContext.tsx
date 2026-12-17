@@ -82,7 +82,6 @@ function BudgetChange({ item, pending }: { item: Item; pending: boolean }) {
 export function ApprovalContext({ item, pending }: { item: Item; pending: boolean }) {
   return <>
     <div className="space-y-1 text-ink-secondary">
-      <p>请求 {item.request_id} · 任务修订 {item.revision}</p>
       <p>{new Date(item.created_at).toLocaleString()}
         {item.expires_at != null && " · 截止 " + new Date(item.expires_at).toLocaleString()}</p>
       {item.run_id && <p>运行或作业 · {item.run_id}</p>}

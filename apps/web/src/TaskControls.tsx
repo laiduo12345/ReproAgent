@@ -87,7 +87,7 @@ export function TaskControls({ task, inline = false }: { task: Schema["TaskDetai
       {pending && <span className="text-amber-200">{pending === "pause" ? "等待暂停" : "等待停止"}</span>}
     </Button>
     {open && <Dialog title="任务控制" onDismiss={() => setOpen(false)}>
-      <p className="text-sm font-medium [overflow-wrap:anywhere]">{task.title} · {statusLabels[task.status]} · 修订 {task.revision}</p>
+      <p className="text-sm font-medium [overflow-wrap:anywhere]">{task.title} · {statusLabels[task.status]}</p>
       {pending === "pause" && <p>已请求暂停，等待当前阶段保存结果。期间仍可能产生费用。</p>}
       {pending === "cancel" && <p role="status">已撤销排队，正在等待工作进程或沙箱停止。
         {controls?.retention_policy === "retain_until_ttl" ? "允许停止后保留至原定 TTL。" : "停止后释放沙箱。"}</p>}

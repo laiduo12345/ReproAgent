@@ -269,12 +269,12 @@ SSE 的 `id` 等于 `event_id`，客户端可通过标准 `message` 事件接收
 `GET /api/settings/defaults` 返回 `revision`（初始为 1）和完整的 `budget`。用当前修订号提交 `PUT /api/settings/defaults`，成功返回 200 和递增后的版本。例如
 
 ```json
-{"expected_revision":1,"budget":{"max_search_rounds":3,"max_iterations":2,"max_execution_ms":120000,"sandbox_ttl_ms":300000,"max_tokens":20000,"max_cost_usd_micros":null}}
+{"expected_revision":1,"budget":{"max_search_rounds":20,"max_iterations":20,"max_execution_ms":3600000,"sandbox_ttl_ms":3600000,"max_tokens":100000000,"max_cost_usd_micros":null}}
 ```
 
 执行时限和 TTL 为正整数毫秒，搜索轮次、迭代和 Token 上限允许为零。费用用非负整数微美元，`null` 表示未设置，0 表示没有额度。超出 Web 安全整数范围或非法值返回 422。并发写入旧版本返回 `409 budget_revision_conflict`，请重新读取后再编辑。
 
-创建任务时保存当时的默认值，包括空白任务。后续自动澄清或手工首次建卡均沿用该值，升级前没有快照的空任务保留原默认值。修改默认配额不改变既有任务、冻结版本、外发次数或已发生的消耗。
+未手动设置时，新任务默认允许搜索 20 轮、迭代 20 次，执行时限和沙箱 TTL 各为 1 小时，Token 上限为 1 亿，费用未设上限。已保存的自定义配额优先。创建任务时保存当时的默认值，包括空白任务。后续自动澄清或手工首次建卡均沿用该值，升级前没有快照的空任务保留原默认值。修改默认配额不改变既有任务、冻结版本、外发次数或已发生的消耗。
 
 ## 本地沙箱
 

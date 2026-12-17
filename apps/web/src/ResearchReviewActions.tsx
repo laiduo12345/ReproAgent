@@ -26,7 +26,7 @@ export function ReviewHistory({ task }: { task: Task }) {
     {open && <Dialog title="版本与勾选记录" onDismiss={() => setOpen(false)}>
       {history.isPending && <p>正在读取确认记录…</p>}
       {(history.error || (!history.isPending && !current)) && <p role="alert">
-        {history.error?.message ?? "任务版本已经变化，请刷新后再查看。"}
+        {history.error?.message ?? "任务已更新，请刷新后再查看。"}
         <Button size="sm" onClick={() => void history.refetch()}>重新读取</Button>
       </p>}
       {current && !current.drafts.length && <p>暂无可回读的历史草稿。</p>}

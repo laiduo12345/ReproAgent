@@ -85,7 +85,7 @@ function confirmRoute(kind: "goal" | "plan") {
         !reviewed || !isText(reviewed.object_id) || !isInteger(reviewed.version, 1) ||
         typeof reviewed.content_hash !== "string" || !/^[0-9a-f]{64}$/.test(reviewed.content_hash) ||
         !isInteger(input.expected_revision, 0)) {
-      return invalid("body", "reviewed", "需要对象编号、版本、内容摘要及任务修订号");
+      return invalid("body", "reviewed", "确认信息不完整，请重新打开审阅卡。");
     }
     const body = { reviewed, expected_revision: input.expected_revision };
     const selected = input.selected_candidate_ids;
@@ -416,7 +416,7 @@ export const handlers = [
     if (!current) return notFound();
     const input = await readBody<{ action: DemoAction; expected_revision: number }>(request);
     if (!input?.action || !Object.hasOwn(demoActions, input.action) || !isInteger(input.expected_revision, 0)) {
-      return invalid("body", "action", "需要演示动作和任务修订号");
+      return invalid("body", "action", "请刷新页面后重新操作。");
     }
     if (input.expected_revision !== current.detail.revision) {
       return error(409, "stale_confirmation", "演示步骤已改变，请重新审阅");

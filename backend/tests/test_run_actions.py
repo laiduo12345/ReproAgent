@@ -147,7 +147,7 @@ class RunActionsTests(TestCase):
         self.assertEqual(self.client.get(url + "/artifacts/" + self.oracle).status_code,404)
         goal = self.get("/goal",url)
         self.assertNotEqual(goal["goal_id"],self.goal["object_id"])
-        self.assertEqual(goal["budget"]["max_iterations"],2)
+        self.assertEqual(goal["budget"], self.client.get("/api/settings/defaults").json()["budget"])
         self.assertEqual(goal["version"],1)
         changed = self.client.patch(url + "/goal",json={"expected_revision":clone["revision"],"goal":"新目标"})
         self.assertEqual(changed.status_code,200,changed.text)

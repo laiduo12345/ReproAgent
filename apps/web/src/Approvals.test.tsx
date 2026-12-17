@@ -36,6 +36,7 @@ it("compares the requested scope to the exact frozen package and exposes evidenc
     artifacts: [{ artifact_id: "reason.txt", size_bytes: 17, sha256: "a".repeat(64) }],
   });
   await screen.findByText("移除 · reproduce.py");
+  expect(screen.queryByText(/任务修订|req-1/)).toBeNull();
   expect(screen.getByText("新增 · new.py")).toBeTruthy();
   expect(screen.getByText("新增 · packages.example")).toBeTruthy();
   expect(screen.getByText("4321")).toBeTruthy();

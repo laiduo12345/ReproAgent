@@ -98,7 +98,10 @@ class TaskApiTests(unittest.TestCase):
         endpoint = "/api/settings/defaults"
         with TestClient(create_app(self.database)) as api:
             initial = api.get(endpoint).json()
-            self.assertIsNone(initial["budget"]["max_cost_usd_micros"])
+            self.assertEqual(initial["budget"], {
+                "max_search_rounds": 20, "max_iterations": 20, "max_execution_ms": 3_600_000,
+                "sandbox_ttl_ms": 3_600_000, "max_tokens": 100_000_000, "max_cost_usd_micros": None,
+            })
             _, old = self._create(api)
             _, legacy = self._create(api)
             with closing(connect(self.database)) as db:
@@ -116,7 +119,11 @@ class TaskApiTests(unittest.TestCase):
                                     "budget": {**changed, "max_cost_usd_micros": 1}})
             for path in (old, legacy):
                 self.assertEqual(api.post(path + "/messages", json={"text": _PROMPT}).status_code, 201)
-                self.assertEqual(api.get(path + "/goal").json()["budget"], initial["budget"])
+            self.assertEqual(api.get(old + "/goal").json()["budget"], initial["budget"])
+            self.assertEqual(api.get(legacy + "/goal").json()["budget"], {
+                "max_search_rounds": 3, "max_iterations": 2, "max_execution_ms": 120_000,
+                "sandbox_ttl_ms": 300_000, "max_tokens": 20_000, "max_cost_usd_micros": None,
+            })
             goal = api.patch(new + "/goal", json={"expected_revision": 0, "goal": "CSV"}).json()
             self.assertEqual(goal["budget"], changed)
             self.assertEqual(api.delete(new).status_code, 204)

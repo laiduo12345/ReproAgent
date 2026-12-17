@@ -36,17 +36,21 @@ class LedgerTests(TestCase):
         ))
 
     def test_concurrent_admission_replay_immutable_settlement_and_restart(self):
+        limit = self.ledger.read(self.task).limits.max_tokens
+        # Each reservation fits on its own, but both together exceed the task budget.
+        estimate = limit // 2 + 1
+
         def submit(op):
             try:
-                return self.reserve(op, tokens=15000)
+                return self.reserve(op, tokens=estimate)
             except BudgetExceeded:
                 return None
         with ThreadPoolExecutor(max_workers=2) as pool:
             first, second = pool.map(submit, ["a", "b"])
         self.assertEqual(bool(first) + bool(second), 1)
         op, ticket = ("a", first) if first else ("b", second)
-        self.assertEqual(self.reserve(op, tokens=15000), ticket)
-        self.assertEqual(self.client.get(self.url).json()["reserved"]["tokens"], 15000)
+        self.assertEqual(self.reserve(op, tokens=estimate), ticket)
+        self.assertEqual(self.client.get(self.url).json()["reserved"]["tokens"], estimate)
         self.ledger = SQLiteBudgetLedger(self.path)
         for _ in range(2):
             asyncio.run(self.ledger.settle(ticket, BudgetUsage(tokens=112), estimate_basis="fixture"))
@@ -54,7 +58,7 @@ class LedgerTests(TestCase):
             asyncio.run(self.ledger.settle(ticket, BudgetUsage(tokens=113)))
         row = self.client.get(self.url).json()
         self.assertEqual(row["used"]["tokens"], 112)
-        self.assertEqual(row["remaining"]["tokens"], 19888)
+        self.assertEqual(row["remaining"]["tokens"], limit - 112)
         self.assertEqual(row["charges"][0]["measurement"], "estimated")
         self.assertEqual(len(row["charges"]), 1)
 

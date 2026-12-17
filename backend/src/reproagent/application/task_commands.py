@@ -316,7 +316,7 @@ class TaskCommands:
                         goal_version = result_task.draft.reference().model_dump(mode="json")
                     text = turn.text or "\n".join(result.questions)
                     if not turn.text and result.confirms_goal and not result.fact_updates:
-                        text = "请先审阅当前目标卡片，再附上当前版本和修订号确认。"
+                        text = "请核对目标卡片，确认无误后点击「确认目标」。"
                     if not text.strip():
                         text = ("已更新目标卡片，请审阅。" if goal_version else "已记录这条补充，当前目标没有变化。")
                     status = "completed"

@@ -89,7 +89,6 @@ export function Charges({ charges }: { charges: Charge[] }) {
             {c.model_info.model === "宿主默认" && !c.model_info.reported_model && " · 实际模型未知"}
             {c.model_info.reported_model && c.model_info.reported_model !== c.model_info.model &&
               " · 服务返回 " + c.model_info.reported_model}
-            {" · 选择 v" + c.model_info.selection_revision}
           </p>}
           {c.category === "model" && !c.model_info && <p className="text-ink-muted">模型未记录</p>}
           {timings([c])}
