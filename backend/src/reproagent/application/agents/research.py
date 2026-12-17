@@ -131,16 +131,15 @@ class ClarificationDraft(ClarificationResult):
 class _OracleDraft(BaseModel):
     path: RelativePath
     script: str = Field(min_length=1, max_length=20_000)
-    failure_assertions: tuple[NonEmptyStr, ...] = Field(min_length=1)
     acceptance_assertions: tuple[NonEmptyStr, ...] = Field(min_length=1)
     regression_assertions: tuple[NonEmptyStr, ...] = ()
 
     @model_validator(mode="after")
     def check_assertion_ids(self) -> Self:
         # Match OracleFreezer before publishing a draft for user review.
-        for phase in (self.failure_assertions, self.acceptance_assertions + self.regression_assertions):
-            if len(set(phase)) != len(phase) or any(not item.strip() for item in phase):
-                raise ValueError("Assertion IDs must be nonblank and unique within each phase.")
+        ids = self.acceptance_assertions + self.regression_assertions
+        if len(set(ids)) != len(ids) or any(not item.strip() for item in ids):
+            raise ValueError("Assertion IDs must be nonblank and unique.")
         return self
 
 
@@ -530,17 +529,15 @@ class ResearchAgent:
                        preflight: _Preflight | None, problem: str | None = None) -> ResearchResult:
         instruction = (
             "Propose bounded fixes, a reproducible environment and steps, and a small Python test script "
-            "with failure and acceptance assertion IDs. Reproduction steps must be argv commands "
+            "for post-repair acceptance and regression only. Reproduction steps must be argv commands "
             "for the approved workspace, without shell syntax. observed_behavior is a user's description, "
             "not a required substring. Trigger the real symptom and expose diagnostic output at the first "
             "failing step or the last successful step for incorrect results. Never echo a description or "
-            "manufacture a failure. Independent baseline assertions must test the actual failure mode "
-            "or wrong values, not merely a nonzero exit or a verbatim description. Distinguish unrelated "
-            "setup failures. The Python Oracle receives the phase "
-            "baseline or fix in sys.argv[1], reads workspace files from its working directory, prints "
+            "manufacture a failure. The execution agent derives the fault assertion later from actual output. "
+            "Do not predict an exception or write a baseline test. The Python Oracle runs only after repair "
+            "with sys.argv[1] equal to 'fix', reads workspace files from its working directory, prints "
             "one JSON object with an assertions array of {id, passed, expected, observed}, and exits "
-            "0 when all checks pass or 1 otherwise. Baseline emits exactly failure_assertions IDs "
-            "and fix emits exactly acceptance_assertions and regression_assertions IDs. "
+            "0 when all checks pass or 1 otherwise. Emit exactly acceptance_assertions and regression_assertions IDs. "
             "The interpreter uses -I, so use a file-based import if loading a workspace module. "
             "Use unique assertion IDs within each phase. Keep expected and observed fields as nonempty "
             "JSON strings. Do not modify any workspace file. "
@@ -821,7 +818,7 @@ class ResearchAgent:
             files += (OracleFile(path=MANIFEST, artifact=manifest), *inputs)
         return OracleSpec(
             files=files,
-            failure_assertions=draft.failure_assertions,
+            failure_assertions=(),
             acceptance_assertions=draft.acceptance_assertions,
             regression_assertions=draft.regression_assertions,
         )

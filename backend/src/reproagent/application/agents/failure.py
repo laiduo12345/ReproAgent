@@ -33,7 +33,11 @@ class FailureMatcher:
             "of the target. Distinguish actual output from echoed source or prompts. Return only JSON with "
             "decision (same, different, uncertain), reason (brief, in the user's language), stream (stdout or "
             "stderr) and excerpt (a short distinctive exact single-line substring of that output, without "
-            "unstable paths, timestamps or line numbers). Use same only with positive evidence. Use different "
+            "unstable paths, timestamps or line numbers). For same, generate a positive fault assertion by "
+            "choosing stream and excerpt: this text must recur on a clean rerun of the same step with the "
+            "same exit code and disappear after a successful repair. Choose the actual diagnostic or wrong "
+            "value, never the desired behavior, a common banner or a bare exit status. "
+            "Use same only with positive evidence. Use different "
             "for a clearly different outcome. If evidence is insufficient return uncertain and omit stream "
             "and excerpt.\n" + json.dumps(observation, ensure_ascii=False)
         )

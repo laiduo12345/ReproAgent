@@ -71,7 +71,9 @@ function Verification({ draft }: { draft: ReviewContent }) {
                 ))}
               </ul>
             ) : (
-              <span className="text-ink-secondary">未提供</span>
+              <span className="text-ink-secondary">{label === "故障"
+                ? "执行时由 Agent 根据实际输出生成断言，在新沙箱中复现通过后冻结。"
+                : "未提供"}</span>
             )}
           </Detail>
         ))}

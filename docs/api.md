@@ -167,11 +167,13 @@ URL 导入接受公开的 GitHub Issue（含 `#issuecomment-...`）和 Stack Ove
 
 目标卡的 `observed_behavior` 可以填写自然语言现象。真实 Worker 将触发命令、退出码、环境、问题现象、预期行为及 stdout、stderr 各自末尾至多 4096 个字符交给 Execution 模型。命令输出被沙箱截断时直接记为 `INCONCLUSIVE`。每个新 Run 独立判断，沿用任务请求额度和账单。
 
-报告 JSON 在 `replay.observed_behavior` 中保留原描述。`replay.failure_assessment` 记录 `decision`、`reason`、从 1 开始的 `step`、`exit_code`、`stream`、原文片段 `excerpt` 和日志引用 `evidence`。尚未取得判断时该字段为空，旧报告可能没有该字段。阶段说明见 `baseline_reproduction.detail`。
+第二阶段生成的新方案在 `verification_oracle.failure_assertions` 中返回空数组，表示故障断言将在第三阶段根据实际复现结果生成。研究脚本只负责修复后的验收和回归。已确认的历史方案和离线案例若含有非空的故障断言，仍按原约定执行。
+
+报告 JSON 在 `replay.observed_behavior` 中保留原描述。`replay.failure_assessment` 记录 `decision`、`reason`、从 1 开始的 `step`、`exit_code`、`stream`、原文片段 `excerpt` 和首次日志引用 `evidence`。新方案的故障特征通过复核后还包含第二份日志引用 `confirmation`。独立断言 `observed_failure` 的结果和证据见 `baseline_reproduction.assertions`。复核失败时保留日志和阶段说明，未冻结的候选特征不会传给修复模型。
 
 | 判断 | 运行结果 |
 | --- | --- |
-| `same` | 片段可核对并且独立故障断言全部通过后开始修复。断言不通过则为 `NOT_REPRODUCED`。 |
+| `same` | 新方案在全新沙箱中复核。触发步骤、退出码、输出流及选定片段均匹配后才冻结基线并开始修复。两次结果冲突时返回 `INCONCLUSIVE`。 |
 | `different` | 有证据表明实际结果与目标不同，返回 `NOT_REPRODUCED`，不尝试修复。 |
 | `uncertain` | 无法判断、模型回复无效或所引片段无法核对，返回 `INCONCLUSIVE`，保留证据，不冻结基线。 |
 

@@ -20,7 +20,7 @@ export function FrozenCriteria({ run, versions }: { run: Run; versions?: Version
       <br />SHA-256 {run.package_version.content_hash}</p>}
     {oracle ? <>
       <p>判据摘要 {oracle.bundle_hash}</p>
-      <p>故障 · {oracle.failure_assertions.join("、") || "无"}</p>
+      <p>故障 · {oracle.failure_assertions.join("、") || "执行时生成并验证"}</p>
       <p>验收 · {oracle.acceptance_assertions.join("、") || "无"}</p>
       <p>回归 · {oracle.regression_assertions.join("、") || "无"}</p>
     </> : <p>未找到与本次运行匹配的冻结判据。</p>}

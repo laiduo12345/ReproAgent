@@ -179,6 +179,74 @@ class VerificationTests(unittest.IsolatedAsyncioTestCase):
         self.verifier = IndependentVerifier(self.sandbox, self.artifacts, matcher=FailureMatcher(backend))
         return backend
 
+    def derive_failure_at_runtime(self):
+        fields = self.package.model_dump(exclude={"content_hash"})
+        spec = fields["verification_oracle"]
+        del spec["bundle_hash"]
+        spec["failure_assertions"] = ()
+        fields["verification_oracle"] = VerificationOracle.freeze(**spec)
+        self.package = IssuePackageVersion.freeze(**fields)
+
+    async def test_opencv_repeats_on_pristine_inputs_then_freezes_positive_failure_before_fix(self):
+        self.derive_failure_at_runtime()
+        signature = "ImportError: numpy.core.multiarray failed to import"
+        model = self.use_matcher(excerpt=signature)
+        digest = self.package.content_hash
+        self.sandbox.trigger = result(code=1, stderr=("NumPy 2.1.0\n" + signature).encode())
+        # The research script would return false if invoked before the repair.
+        self.sandbox.baseline = assertion_report(("baseline_cv2_import_succeeds", False), code=1)
+        self.sandbox.create = AsyncMock(side_effect=("discovery", "confirmation"))
+        outcome = await self.verifier.run_baseline(self.context, self.package)
+        self.assertTrue(outcome.experiment.reproduced)
+        self.assertEqual(self.package.content_hash, digest)
+        self.assertEqual(self.sandbox.create.await_args.args[0].base_image, "sha256:" + "d" * 64)
+        self.assertEqual(self.sandbox.create.await_args.args[1].setup_network_hosts, ())
+        self.assertEqual([call for call in self.sandbox.calls if call[0] == "snapshot"],
+                         [("snapshot", "confirmation")])
+        self.assertEqual([call[1] for call in self.sandbox.calls if call[0] == "write"],
+                         ["discovery", "confirmation"])
+        self.assertFalse(any(call[-1] == "baseline" for call in self.sandbox.calls if call[0] == "exec"))
+        first, second = outcome.experiment.artifacts
+        self.assertEqual((outcome.assessment.evidence, outcome.assessment.confirmation), (first, second))
+        check, = outcome.baseline_reproduction.assertions
+        self.assertTrue(check.passed)
+        self.assertIn(signature, check.expected)
+        self.assertEqual(check.evidence, second)
+        self.assertEqual((await self.verify(outcome)).verdict, VerificationVerdict.REPRODUCED_UNRESOLVED)
+        self.sandbox.trigger = result(b"[[0, 29], [150, 76]]")
+        self.assertEqual((await self.verify(outcome)).verdict, VerificationVerdict.VERIFIED_CONDITIONAL)
+        model.run.assert_awaited_once()
+
+    async def test_unstable_or_truncated_confirmation_cannot_freeze_a_fault(self):
+        self.derive_failure_at_runtime()
+        self.use_matcher()
+        for repeat in (result(b"healthy"), result(code=1, stderr=b"unrelated failure"),
+                       result(code=2, stderr=b"actual failure"), result(b"actual failure", code=1),
+                       result(code=1, stderr=b"actual failure", truncated=True)):
+            with self.subTest(repeat=repeat):
+                original = self.sandbox.exec_cmd
+                results = iter((result(code=1, stderr=b"actual failure"), repeat))
+
+                async def run(sid, argv, **kwargs):
+                    if argv == ("python", "reproduce.py"):
+                        return next(results)
+                    return await original(sid, argv, **kwargs)
+
+                self.sandbox.exec_cmd = run
+                outcome = await self.verifier.run_baseline(self.context, self.package)
+                self.sandbox.exec_cmd = original
+                self.assertEqual(outcome.terminal_result.verdict, VerificationVerdict.INCONCLUSIVE)
+                self.assertIsNone(outcome.assessment)
+                self.assertIsNone(outcome.experiment.snapshot_id)
+                self.assertEqual(len(outcome.experiment.artifacts), 2)
+                self.assertFalse(any(call[0] == "snapshot" for call in self.sandbox.calls))
+
+    async def test_no_matcher_cannot_treat_an_empty_assertion_list_as_success(self):
+        self.derive_failure_at_runtime()
+        outcome = await self.verifier.run_baseline(self.context, self.package)
+        self.assertEqual(outcome.terminal_result.verdict, VerificationVerdict.INCONCLUSIVE)
+        self.assertFalse(self.sandbox.calls)
+
     async def test_vague_symptoms_are_preserved_and_grounded_once_before_repair(self):
         examples = (
             ("导出的 CSV 找不到第一列", "KeyError: 'id'"),
@@ -208,6 +276,7 @@ class VerificationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(self.package.observed_behavior, symptom)
 
     async def test_wrong_value_with_successful_exit_cannot_persist_despite_passing_fix_oracle(self):
+        self.derive_failure_at_runtime()
         backend = self.use_matcher(stream="stdout", excerpt="port = 8000")
         self.sandbox.trigger = result(b"port = 8000")
         baseline = await self.verifier.run_baseline(self.context, self.package)
@@ -265,6 +334,7 @@ class VerificationTests(unittest.IsolatedAsyncioTestCase):
         backend.run.assert_awaited_once()
 
     async def test_replay_binds_the_matching_step_stream_and_exit_to_its_original_evidence(self):
+        self.derive_failure_at_runtime()
         values = self.package.model_dump(exclude={"content_hash"})
         values["reproduction_steps"] = ("python setup.py", "python reproduce.py", "python unreachable.py")
         self.package = IssuePackageVersion.freeze(**values)
@@ -310,6 +380,8 @@ class VerificationTests(unittest.IsolatedAsyncioTestCase):
                 check_observation(dest, commands, failure, step, subprocess.CompletedProcess([], code, stdout, stderr))
         with self.assertRaises(ValueError):
             check_observation(dest, commands, dict(failure, excerpt="new path"), 2, current)
+        with self.assertRaises(ValueError):
+            check_observation(dest, commands, dict(failure, confirmation=failure["evidence"]), 2, current)
         (dest / "artifacts" / failure["evidence"]["sha256"]).write_bytes(b"tampered")
         with self.assertRaises(ValueError):
             check_observation(dest, commands, failure, 2, current)

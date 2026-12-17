@@ -291,7 +291,8 @@ class OracleFile(_FrozenModel):
 
 class OracleSpec(_FrozenModel):
     files: tuple[OracleFile, ...] = Field(min_length=1)
-    failure_assertions: tuple[NonEmptyStr, ...] = Field(min_length=1)
+    # Empty means derive the fault predicate at runtime. Older packages keep their approved checks.
+    failure_assertions: tuple[NonEmptyStr, ...]
     acceptance_assertions: tuple[NonEmptyStr, ...] = Field(min_length=1)
     regression_assertions: tuple[NonEmptyStr, ...] = ()
 
@@ -418,6 +419,7 @@ class FailureAssessment(FailureJudgment):
     step: PositiveInt
     exit_code: int
     evidence: ArtifactRef
+    confirmation: ArtifactRef | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class BaselineExperiment(_FrozenModel):

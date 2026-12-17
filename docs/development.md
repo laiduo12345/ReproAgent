@@ -219,7 +219,7 @@ uv run --locked python -m reproagent.infrastructure.agent.connection_check resea
 
 回归 NumPy 2.1 案例时，使用包含 `numpy==2.1.0`、`numpy==1.26.4` 和 `opencv-python-headless==4.9.0.80` 三个独立版本目录的实验镜像。上传 [reproduce.py](../tests/e2e_cases/case_numpy_opencv_compat/reproduce.py) 和基线固定为 NumPy 2.1.0、OpenCV 4.9.0.80 的 `requirements.txt`，描述「升级到 NumPy 2.1 后 import cv2 就失败了，希望保留现有 OpenCV，在 Python 3.11 下导入并转换灰度图」。预期方案自动选择含基线版本的镜像，安装依赖为空。仓库中原始黄金案例的基线为 2.0.0，不能用该版本代替 2.1.0。
 
-每次真实运行取得完整的触发结果后，Execution 模型用一个计费回合判断现象，所有候选共享这次结果。核对报告中的基线说明、原始日志和 [故障判断](api.md#故障判断)。独立判据按 `baseline` 和 `fix` 返回相应断言 ID，退出码为 0 或 1。独立验证还会重跑原触发步骤，请使用可重复执行的命令。ZIP 重演无需访问模型。独立调用验证器的离线黄金案例使用预先给定的准确报错，不请求模型。
+第二阶段只拟定修复验收和回归判据。第三阶段取得完整触发结果后，Execution 模型用一个计费回合判断现象并选出可复核的故障特征。验证器释放首次运行的容器，在同一镜像和相同输入的新沙箱中独立重跑。核对报告中的 `baseline.trigger`、`baseline.confirm` 两份命令日志和 [故障判断](api.md#故障判断)。通过后所有候选共享同一份基线。修复后验证器执行 `fix` 脚本并重跑原触发步骤，请使用可重复执行的命令。ZIP 重演核对两份日志及其摘要，无需访问模型。离线黄金案例和有预设故障断言的旧方案仍保留 `baseline` 脚本。
 
 pandas CSV 与可空整数问题优先读取 `read_csv` 和可空整数指南。确认的环境中有唯一明确的 pandas 版本时使用对应文档，否则使用当前文档。社区检索使用固定关键词 `pandas read_csv dtype nullable Int64`。每页文档消耗 1 次请求，两家社区来源合计 2 次。检索扣减时为起草保留至少 1 次请求空间，模型调用和重试各自按次扣减。
 

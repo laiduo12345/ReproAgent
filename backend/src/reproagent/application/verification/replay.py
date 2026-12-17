@@ -271,18 +271,36 @@ def trigger_fixed(failure, step, code, stdout, stderr):
     return step == failure["step"] and code == 0 and not contains_feature(failure, stdout, stderr)
 
 
-def check_observation(root, commands, failure, step, result):
-    ref = failure["evidence"]
+def failure_assertion(failure, step, code, stdout, stderr):
+    """The model selects the positive signal. Runtime and offline replay use the same predicate."""
+    stream = failure["stream"]
+    hit = contains_feature(failure, stdout, stderr)
+    return {
+        "id": "observed_failure",
+        "passed": step == failure["step"] and code == failure["exit_code"] and hit,
+        "expected": f'第 {failure["step"]} 步退出码 {failure["exit_code"]}，{stream} 包含「{failure["excerpt"]}」',
+        "observed": f"第 {step} 步退出码 {code}，{stream} " + ("出现该特征" if hit else "未出现该特征"),
+    }
+
+
+def check_log(root, commands, failure, ref, label):
     log = json_value(verified(root / "artifacts" / ref["sha256"], ref["sha256"], ref["size_bytes"]))
-    if (failure["decision"] not in ("same", "different") or log["label"] != "baseline.trigger"
+    if (failure["decision"] not in ("same", "different") or log["label"] != label
             or log["truncated"] or not 1 <= failure["step"] <= len(commands)
             or log["argv"] != commands[failure["step"] - 1] or log["exit_code"] != failure["exit_code"]
             or failure["stream"] not in ("stdout", "stderr") or not failure["excerpt"]
             or failure["excerpt"] not in log[failure["stream"]]):
         raise ValueError("The recorded failure feature does not match its command log.")
-    if (step != failure["step"] or result.returncode != failure["exit_code"]
-            or not contains_feature(failure, result.stdout, result.stderr)):
+
+
+def check_observation(root, commands, failure, step, result):
+    check_log(root, commands, failure, failure["evidence"], "baseline.trigger")
+    if failure.get("confirmation"):
+        check_log(root, commands, failure, failure["confirmation"], "baseline.confirm")
+    check = failure_assertion(failure, step, result.returncode, result.stdout, result.stderr)
+    if not check["passed"]:
         raise RuntimeError("The recorded sandbox observation did not recur.")
+    return check
 
 
 def run_trigger(execute, commands, remaining):
@@ -339,14 +357,18 @@ def replay(root):
             failure = plan.get("failure_assessment")
             step, result = run_trigger(execute, plan["reproduction_argv"], remaining)
             if failure:
-                check_observation(root, plan["reproduction_argv"], failure, step, result)
+                check = check_observation(root, plan["reproduction_argv"], failure, step, result)
                 matched = failure["decision"] == "same"
             else:
                 matched = result.returncode and any(
                     plan["original_failure"].strip() in stream.decode("utf-8", "replace")
                     for stream in (result.stdout, result.stderr)
                 )
-            if matched:
+            if matched and not oracle["failure_assertions"]:
+                if not failure or not failure.get("confirmation"):
+                    raise ValueError("The runtime fault assertion lacks independent confirmation.")
+                reproduction = [check]
+            elif matched:
                 reproduction = run_oracle(
                     execute, script, digests, "baseline", oracle["failure_assertions"], remaining,
                 )

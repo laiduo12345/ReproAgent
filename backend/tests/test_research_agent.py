@@ -135,7 +135,7 @@ class ResearchAgentTests(unittest.IsolatedAsyncioTestCase):
             "oracle": {
                 "path": "test_dtype.py",
                 "script": "def test_dtype():\n    assert str(dtype) == 'Int64'\n",
-                "failure_assertions": ["Float dtype before patch"],
+                "failure_assertions": ["baseline_must_already_be_fixed"],
                 "acceptance_assertions": ["Int64 dtype after patch"],
             },
         }))
@@ -152,6 +152,7 @@ class ResearchAgentTests(unittest.IsolatedAsyncioTestCase):
         draft = await self.agent._research(self.ctx, {}, "pandas read_csv Int64")
         self.assertEqual([candidate.candidate_id for candidate in draft.candidates], ["p"])
         self.assertEqual(draft.oracle_draft.files[0].artifact.artifact_id, "oracle")
+        self.assertEqual(draft.oracle_draft.failure_assertions, ())
         self.assertEqual(draft.evidence[0].evidence_id, "source-1")
         prompt = self.model.run.await_args.args[0]
         payload = json.loads(prompt.split("Input data:\n", 1)[1])

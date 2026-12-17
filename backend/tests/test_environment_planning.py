@@ -32,7 +32,7 @@ def proposal(tag, dependencies=(), scope=OFFLINE):
         candidates=[dict(candidate_id="pin", title="Keep OpenCV", steps=["Pin NumPy"], evidence_ids=["source-1"])],
         environment_spec=dict(ENV.model_dump(), base_image=tag, dependencies=dependencies),
         proposed_scope=scope.model_dump(), reproduction_steps=["python -I -B reproduce.py"],
-        oracle=dict(path="oracle.py", script="pass", failure_assertions=["import"], acceptance_assertions=["gray"]),
+        oracle=dict(path="oracle.py", script="pass", acceptance_assertions=["gray"]),
     )))
 
 

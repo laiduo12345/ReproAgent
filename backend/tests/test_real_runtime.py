@@ -111,7 +111,7 @@ class FixtureSandbox(FakeSandbox):
                 return result(code=1, stderr=failure)
             return result(b"Module")
         if argv[-1] == "baseline":
-            return assertion_report(("reproduced", True))
+            raise AssertionError("A research script cannot decide whether a new baseline reproduced.")
         if argv[-1] == "fix":
             return assertion_report(("fixed", files["reproduce.py"] == b"print('after')\n"))
         if argv != ("python", "reproduce.py"):
@@ -585,6 +585,7 @@ class RealRuntimeTests(unittest.TestCase):
                                                 ("acceptance_criteria", "Retain empty cells"))
                         ]}))
                     if "Propose bounded fixes" in prompt:
+                        self.assertNotIn("failure_assertions", prompt.split("Input data:\n", 1)[0])
                         data = json.loads(prompt.split("Input data:\n", 1)[1])
                         objective = data["objective"]
                         self.assertEqual(objective["environment"][0]["name"], "python")
@@ -602,7 +603,7 @@ class RealRuntimeTests(unittest.TestCase):
                             "reproduction_steps": ["python reproduce.py"],
                             "proposed_scope": {"writable_paths": ["reproduce.py"]},
                             "oracle": {"path": "oracle.py", "script": "raise SystemExit(1)",
-                                       "failure_assertions": ["reproduced"], "acceptance_assertions": ["fixed"]},
+                                       "acceptance_assertions": ["fixed"]},
                         }))
                     if prompt.startswith("Classify the observed sandbox result"):
                         observation = json.loads(prompt.split("\n", 1)[1])
@@ -730,6 +731,7 @@ class RealRuntimeTests(unittest.TestCase):
                     before_research = client.get(path + "/events").json()["items"][-1]
                     self.assertTrue(asyncio.run(worker.run_once()))
                     plan = client.get(path + "/plan").json()
+                    self.assertEqual(plan["verification_oracle"]["failure_assertions"], [])
                     history = client.get(path + "/events", params={"cursor": before_research["event_id"]})
                     self.assertEqual(history.status_code, 200, history.text)
                     events = history.json()["items"]
@@ -826,6 +828,13 @@ class RealRuntimeTests(unittest.TestCase):
                         self.assertNotIn("original_failure", replay)
                         self.assertEqual(assessment["decision"], "same" if verified else "different")
                         self.assertEqual(assessment["evidence"], report["baseline_logs"][0])
+                        if verified:
+                            self.assertEqual(assessment["confirmation"], report["baseline_logs"][1])
+                            self.assertEqual(replay["expected"]["baseline_reproduction"]["assertions"][0]["id"],
+                                             "observed_failure")
+                        else:
+                            self.assertNotIn("confirmation", assessment)
+                            self.assertEqual(len(report["baseline_logs"]), 1)
                         self.assertEqual(report["replay"]["observed_behavior"], "ID parsing breaks")
                         self.assertEqual(json.loads(zipped.read("run-manifest.json"))["image_digest"], "b" * 64)
                         self.assertEqual(zipped.read("artifacts/" + sample["sha256"]), _SAMPLE)

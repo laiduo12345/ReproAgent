@@ -8,7 +8,7 @@ from uuid import uuid4
 from reproagent.application.agents.failure import FailureMatcher
 from reproagent.domain.enums import ExecutionStage, RunStatus, VerificationStageStatus as Stage, VerificationVerdict as Verdict
 from reproagent.domain.models import (
-    ArtifactRef, BaselineExperiment, ExecutionScope, IssuePackageVersion, SolutionAttempt, VerificationResult,
+    ArtifactRef, AssertionResult, BaselineExperiment, ExecutionScope, IssuePackageVersion, SolutionAttempt, VerificationResult,
     VerificationStage,
 )
 from reproagent.domain.ports import (
@@ -18,7 +18,7 @@ from reproagent.domain.ports import (
 
 from .evidence import Deadline, publish_command
 from .oracle import OracleEvidenceError, OracleFreezer
-from .replay import trigger_fixed
+from .replay import failure_assertion, trigger_fixed
 
 
 _BOUNDARIES = (
@@ -78,6 +78,12 @@ class BaselineRunner:
         self._oracle = oracle
         self._matcher = matcher
 
+    async def _prepare(self, sandbox_id, frozen, deadline):
+        await self._sandbox.disable_network(sandbox_id)
+        await self._oracle.mount(sandbox_id, frozen)
+        await self._oracle.check_mount(sandbox_id, frozen, deadline)
+        await self._oracle.seed_baseline(sandbox_id, frozen)
+
     async def run_baseline(self, context: RunContext, package: IssuePackageVersion) -> BaselineOutcome:
         baseline_id = uuid4().hex
         sandbox_id = None
@@ -89,11 +95,15 @@ class BaselineRunner:
         verdict: Verdict | None = None
         snapshot_id = None
         assessment = None
+        assertions = ()
         try:
             if package.task_id != context.task_id:
                 raise OracleEvidenceError("The approved package belongs to a different task.")
             commands = reproduction_argv(package.reproduction_steps)
             frozen = await self._oracle.freeze(package)
+            derive = not frozen.specification.failure_assertions
+            if derive and not self._matcher:
+                raise OracleEvidenceError("动态故障断言需要执行 Agent。")
             await context.emit_event(RunnerEvent(
                 type=ExecutionStage.ENVIRONMENT_SETUP, message="Preparing a clean baseline sandbox.",
             ))
@@ -107,11 +117,8 @@ class BaselineRunner:
                 package.environment_spec, scope, ttl_ms=package.budget.sandbox_ttl_ms,
             )
             image_digest = self._sandbox.image_digest(sandbox_id)
-            await self._sandbox.disable_network(sandbox_id)
-            await self._oracle.mount(sandbox_id, frozen)
             deadline = Deadline(package.budget.max_execution_ms)
-            await self._oracle.check_mount(sandbox_id, frozen, deadline)
-            await self._oracle.seed_baseline(sandbox_id, frozen)
+            await self._prepare(sandbox_id, frozen, deadline)
             setup_elapsed_ms = round((monotonic() - setup_started) * 1000)
             setup = VerificationStage(
                 status=Stage.PASSED,
@@ -140,11 +147,35 @@ class BaselineRunner:
                     signature in stream.decode("utf-8", "replace") for stream in (result.stdout, result.stderr)
                 )
 
-            if observed:
+            if observed and derive:
+                # Discard the discovery workspace, including any side effects of the first trigger.
+                # Reuse the quota slot, exact image and verified input bytes, never a mutable tag.
+                if not image_digest:
+                    raise OracleEvidenceError("缺少用于独立复现的镜像摘要。")
+                await self._sandbox.destroy(sandbox_id)
+                sandbox_id = None
+                pinned = package.environment_spec.model_copy(update={"base_image": f"sha256:{image_digest}"})
+                sandbox_id = await self._sandbox.create(
+                    pinned, scope.model_copy(update={"setup_network_hosts": ()}), ttl_ms=package.budget.sandbox_ttl_ms,
+                )
+                if self._sandbox.image_digest(sandbox_id) != image_digest:
+                    raise OracleEvidenceError("独立复现使用的镜像与首次运行不一致。")
+                await self._prepare(sandbox_id, frozen, deadline)
+                second_step, repeat, confirmation = await _trigger(
+                    self._sandbox, self._artifacts, sandbox_id, commands, deadline, evidence, "baseline.confirm",
+                )
+                check = failure_assertion(assessment.model_dump(), second_step, repeat.exit_code,
+                                          repeat.stdout, repeat.stderr)
+                assertions = (AssertionResult(
+                    assertion_id=check["id"], passed=check["passed"], expected=check["expected"],
+                    observed=check["observed"], evidence=confirmation,
+                ),)
+                if not check["passed"]:
+                    raise OracleEvidenceError("两次复现结果不一致，无法冻结故障特征。" + check["observed"])
+                assessment = assessment.model_copy(update={"confirmation": confirmation})
+            elif observed:
                 assertions = await self._oracle.run(sandbox_id, frozen, "baseline", deadline, evidence)
                 observed = all(item.passed for item in assertions)
-            else:
-                assertions = ()
             if observed:
                 deadline.remaining_ms()
                 snapshot_id = await self._sandbox.snapshot(sandbox_id)
@@ -172,6 +203,7 @@ class BaselineRunner:
             status = Stage.FAILED if verdict is Verdict.ENVIRONMENT_UNSUPPORTED else Stage.INCONCLUSIVE
             failed = VerificationStage(
                 status=status, detail=str(error) or "Baseline verification timed out.", artifacts=tuple(evidence),
+                assertions=assertions,
             )
             if setup_is_ready:
                 reproduction = failed
@@ -208,6 +240,8 @@ class BaselineRunner:
             type="verification.baseline", message=message,
             artifacts=tuple(evidence),
         ))
+        if not snapshot_id and assessment and assessment.decision == "same" and not package.verification_oracle.failure_assertions:
+            assessment = None
         return BaselineOutcome(
             experiment=experiment, environment_setup=setup, baseline_reproduction=reproduction,
             terminal_result=terminal, image_digest=image_digest, assessment=assessment,
@@ -246,6 +280,10 @@ class IndependentVerifier:
                 or attempt.baseline_id != experiment.baseline_id
                 or attempt.candidate_id not in package.selected_candidate_ids
                 or attempt.status is not RunStatus.FINISHED
+                or (not package.verification_oracle.failure_assertions and (
+                    not baseline.assessment or baseline.assessment.decision != "same"
+                    or not baseline.assessment.confirmation
+                ))
             ):
                 raise OracleEvidenceError("The completed candidate does not match a reproduced baseline and approved package.")
 
