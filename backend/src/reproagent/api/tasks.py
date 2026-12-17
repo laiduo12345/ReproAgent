@@ -1,12 +1,14 @@
 """REST routes for the persistent task lifecycle and its event stream."""
 
 import asyncio
+import json
 from collections.abc import AsyncIterator
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from time import monotonic
 from typing import Annotated
 from urllib.parse import quote
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import StreamingResponse
@@ -68,6 +70,7 @@ def _services(request: Request) -> ApiServices:
 
 
 Services = Annotated[ApiServices, Depends(_services)]
+Submission = Annotated[UUID | None, Header(alias='X-Submission-ID')]
 
 
 def _writable(id: str, services: Services) -> ApiServices:
@@ -125,7 +128,7 @@ def check_submission_scope(policy: OutboundPolicy | None, consent: str | None) -
 
 @router.post("/tasks", status_code=201, responses={403: OUTBOUND_DENIED, 409: CONFIRMATION_CONFLICT})
 async def create_task(
-    body: TaskCreateRequest, services: Services,
+    body: TaskCreateRequest, services: Services, submission: Submission = None,
     consent: Annotated[str | None, Header(alias="X-ReproAgent-Consent")] = None,
 ) -> TaskDetail:
     policy = services.outbound
@@ -137,17 +140,27 @@ async def create_task(
         actual = {role: binding.fingerprint for role, binding in (policy.bindings or {}).items()} if policy else {}
         if body.expected_model_fingerprints != actual:
             raise _error(409, "model_revision_conflict", "模型配置已变更，请重新选择模型后发送。")
-    task_id = await services.commands.create(body.prompt, outbound=policy)
-    return _detail(services.queries.overview(task_id))
+    task_id = (submission or uuid4()).hex
+    message = services.commands.create(body.prompt, task_id=task_id, outbound=policy)
+    return _detail(services.queries.overview(task_id)).model_copy(update={
+        "initial_message": message, "clarification_id": message.message_id if message else None,
+    })
 
 
 @router.get("/tasks/{id}", responses={404: NOT_FOUND})
-def get_task(id: str, services: Services) -> TaskDetail:
-    return _detail(services.queries.overview(id))
+async def get_task(id: str, services: Services) -> TaskDetail:
+    detail = _detail(services.queries.overview(id))
+    active = services.commands.stream.active.get(id)
+    return detail.model_copy(update={"clarification_id": active.turn_id if active else None})
+
+
+@router.post("/tasks/{id}/clarifications/{turn_id}/stop", responses={404: NOT_FOUND, 409: CONFIRMATION_CONFLICT})
+async def stop_clarification(id: str, turn_id: str, services: Services) -> dict[str, str]:
+    return {"status": services.commands.stop(id, turn_id)}
 
 
 @router.delete("/tasks/{id}", status_code=204, responses={404: NOT_FOUND, 409: CONFIRMATION_CONFLICT})
-def delete_task(id: str, services: Services) -> Response:
+async def delete_task(id: str, services: Services) -> Response:
     services.commands.delete_draft(id)
     return Response(status_code=204)
 
@@ -163,25 +176,28 @@ def list_messages(id: str, services: Services) -> list[TaskMessage]:
     responses={400: INVALID_INPUT, 403: OUTBOUND_DENIED, 404: NOT_FOUND, 409: CONFIRMATION_CONFLICT, 413: INPUT_LIMIT,
                503: ADAPTER_UNAVAILABLE},
 )
-async def add_message(id: str, body: MessageCreateRequest, services: WritableServices) -> TaskMessage:
+async def add_message(id: str, body: MessageCreateRequest, services: WritableServices,
+                      submission: Submission = None) -> TaskMessage:
     review = None
     if body.reviewed_goal is not None:
         review = ReviewContext(
             reviewed=body.reviewed_goal.reviewed, expected_revision=body.reviewed_goal.expected_revision,
         )
-    message = TaskMessage(message_id=uuid4().hex, role="user", text=body.text, created_at=datetime.now(UTC))
-    await services.commands.submit(id, message, review)
+    message = TaskMessage(message_id=(submission or uuid4()).hex, role="user", text=body.text, created_at=datetime.now(UTC))
+    services.commands.submit(id, message, review)
     return message
 
 
 @router.post(
     "/tasks/{id}/attachments", status_code=201,
-    responses={400: INVALID_INPUT, 403: OUTBOUND_DENIED, 404: NOT_FOUND, 413: INPUT_LIMIT, 503: ADAPTER_UNAVAILABLE},
+    responses={400: INVALID_INPUT, 403: OUTBOUND_DENIED, 404: NOT_FOUND, 409: CONFIRMATION_CONFLICT, 413: INPUT_LIMIT, 503: ADAPTER_UNAVAILABLE},
 )
 async def upload_attachment(
-    id: str, services: WritableServices, file: Annotated[UploadFile, File()],
-    text: Annotated[str | None, Form()] = None,
+    id: str, services: WritableServices, request: Request, file: Annotated[UploadFile, File()],
+    text: Annotated[str | None, Form()] = None, submission: Submission = None,
+    previous: Annotated[str | None, Header(alias='X-Previous-Input')] = None,
 ) -> TaskMessage:
+    prior = previous if previous is not None else services.commands.latest_input(id)
     filename = _filename(file.filename or "", fallback="attachment")
     capacity = upload_capacity(services.tasks.list_messages(id), filename)
     if file.size is not None and file.size > capacity:
@@ -197,11 +213,13 @@ async def upload_attachment(
 
     artifact = await services.artifacts.publish(chunks(), media_type="application/octet-stream")
     message = TaskMessage(
-        message_id=uuid4().hex, role="user", text=(text or "").strip() or filename,
+        message_id=(submission or uuid4()).hex, role="user", text=(text or "").strip() or filename,
         created_at=datetime.now(UTC),
         attachments=(MessageAttachment(**artifact.model_dump(), filename=filename),),
     )
-    await services.commands.submit(id, message, None)
+    if await request.is_disconnected():
+        raise _error(409, "confirmation_conflict", "已取消提交。")
+    services.commands.submit(id, message, None, prior_input=prior or None, check_order=True)
     return message
 
 
@@ -211,11 +229,15 @@ async def upload_attachment(
         400: {"model": ApiError, "description": "Unsupported discussion URL"},
         403: OUTBOUND_DENIED,
         404: NOT_FOUND,
+        409: CONFIRMATION_CONFLICT,
         502: {"model": ApiError, "description": "Public discussion could not be retrieved"},
         503: ADAPTER_UNAVAILABLE,
     },
 )
-async def import_url(id: str, body: UrlImportRequest, services: WritableServices) -> TaskMessage:
+async def import_url(id: str, body: UrlImportRequest, services: WritableServices, request: Request,
+                     submission: Submission = None,
+                     previous: Annotated[str | None, Header(alias='X-Previous-Input')] = None) -> TaskMessage:
+    prior = previous if previous is not None else services.commands.latest_input(id)
     if services.importer is None:
         raise _error(403, "outbound_denied", "离线模式不访问外部讨论。请粘贴需要分析的内容。")
     if services.outbound:
@@ -227,9 +249,11 @@ async def import_url(id: str, body: UrlImportRequest, services: WritableServices
     except RunnerError as error:
         raise _error(502, "import_failed", str(error)) from error
     message = TaskMessage(
-        message_id=uuid4().hex, role="user", text=text, created_at=datetime.now(UTC), source=source,
+        message_id=(submission or uuid4()).hex, role="user", text=text, created_at=datetime.now(UTC), source=source,
     )
-    await services.commands.submit(id, message, None)
+    if await request.is_disconnected():
+        raise _error(409, "confirmation_conflict", "已取消提交。")
+    services.commands.submit(id, message, None, prior_input=prior or None, check_order=True)
     return message
 
 
@@ -413,7 +437,7 @@ def list_events(
     response_class=Response,
     responses={
         200: {
-            "description": "SSE stream. Each data field is one JSON TaskEvent.",
+            "description": "Default events are TaskEvent. With clarifications=true, named clarification frames use a separate sequence.",
             "content": {
                 "text/event-stream": {
                     "schema": {"type": "string"},
@@ -429,6 +453,7 @@ def stream_events(
     id: str, services: Services,
     last_event_id: Annotated[str | None, Header(alias="Last-Event-ID", min_length=1)] = None,
     after_seq: Annotated[int | None, Query(ge=0, le=9223372036854775807)] = None,
+    clarifications: bool = False,
 ) -> Response:
     services.tasks.get_task(id)
     start = _cursor_seq(services, id, last_event_id) if last_event_id is not None else (after_seq or 0)
@@ -437,18 +462,35 @@ def stream_events(
         after = start
         last_sent = monotonic()
         yield ": connected\n\n"
-        while True:
-            rows = await asyncio.to_thread(services.events.list_after, id, after_seq=after)
-            for row in rows:
-                event = TaskEvent.from_stored(row)
-                yield f"id: {row.event_id}\ndata: {event.model_dump_json()}\n\n"
-                last_sent = monotonic()
-                after = row.seq
-            if not rows:
+        subscription = services.commands.stream.subscribe(id) if clarifications else nullcontext()
+        with subscription as queue:
+            poll_at = 0.0
+            while True:
+                now = monotonic()
+                if now >= poll_at:
+                    rows = await asyncio.to_thread(services.events.list_after, id, after_seq=after)
+                    for row in rows:
+                        event = TaskEvent.from_stored(row)
+                        yield f"id: {row.event_id}\ndata: {event.model_dump_json()}\n\n"
+                        last_sent = monotonic()
+                        after = row.seq
+                    if rows:
+                        continue
+                    poll_at = monotonic() + _POLL_SECONDS
                 if monotonic() - last_sent >= _HEARTBEAT_SECONDS:
                     yield ": heartbeat\n\n"
                     last_sent = monotonic()
-                await asyncio.sleep(_POLL_SECONDS)
+                timeout = max(0, poll_at - monotonic())
+                if queue is None:
+                    await asyncio.sleep(timeout)
+                    continue
+                try:
+                    update = await asyncio.wait_for(queue.get(), timeout)
+                except TimeoutError:
+                    continue
+                # Ephemeral frames must never advance the persistent Last-Event-ID cursor.
+                yield f"event: clarification\ndata: {json.dumps(update, ensure_ascii=False)}\n\n"
+                last_sent = monotonic()
 
     return StreamingResponse(
         frames(), media_type="text/event-stream",

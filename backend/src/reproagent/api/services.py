@@ -22,12 +22,12 @@ class ApiServices:
     outbound: OutboundPolicy | None
 
     @classmethod
-    def build(cls, path: Path, *, importer: PublicDiscussionImporter | None, clarify,
+    def build(cls, path: Path, *, importer: PublicDiscussionImporter | None, clarify, stream,
               outbound: OutboundPolicy | None = None):
         tasks = TaskRepository(path)
         events = EventRepository(path)
         return cls(
-            tasks=tasks, queries=TaskQueries(path), commands=TaskCommands(path, tasks, events, clarify),
+            tasks=tasks, queries=TaskQueries(path), commands=TaskCommands(path, tasks, events, clarify, stream, outbound),
             artifacts=LocalArtifactStore(path), events=events, importer=importer,
             outbound=outbound,
         )

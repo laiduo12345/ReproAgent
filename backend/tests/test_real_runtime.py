@@ -10,8 +10,10 @@ from time import sleep
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from urllib.parse import parse_qs, urlsplit
+from urllib.request import Request
 from zipfile import ZipFile
 
+import httpx
 from fastapi.testclient import TestClient
 
 from reproagent.api.main import create_app
@@ -31,6 +33,15 @@ from reproagent.worker.stubs import FakeSandbox
 
 from test_domain_contracts import ARTIFACT, make_goal, make_package
 from test_verification import assertion_report, result
+from wait_clarification import settled
+
+
+def model_transport(handler):
+    def respond(request):
+        body = handler(Request(str(request.url), request.content, dict(request.headers)), timeout=60)
+        return httpx.Response(200, content=body.read())
+    return patch("httpx.AsyncHTTPTransport.handle_async_request",
+                 side_effect=httpx.MockTransport(respond).handle_async_request)
 
 
 _PATCH = """diff --git a/reproduce.py b/reproduce.py
@@ -130,8 +141,12 @@ class RealRuntimeTests(unittest.TestCase):
             })
             self.assertNotIn("private-key", str(grant))
             model.run.assert_not_awaited()
-            self.assertEqual(client.post(first + "/messages", json={"text": "private"}).status_code, 503)
-            self.assertEqual(client.post(first + "/messages", json={"text": "retry"}).status_code, 403)
+            self.assertEqual(client.post(first + "/messages", json={"text": "private"}).status_code, 201)
+            settled(client, first)
+            self.assertEqual(client.get(first + "/messages").json()[-1]["generation_status"], "failed")
+            self.assertEqual(client.post(first + "/messages", json={"text": "retry"}).status_code, 201)
+            settled(client, first)
+            self.assertEqual(client.get(first + "/messages").json()[-1]["generation_status"], "failed")
             self.assertEqual(client.get(second + "/consent").json()["used"], 0)
             self.assertEqual(client.delete(second).status_code, 204)
             self.assertEqual(client.get(second + "/consent").status_code, 404)
@@ -192,6 +207,7 @@ class RealRuntimeTests(unittest.TestCase):
                                 return_value=SimpleNamespace(open=receive_public)))
         self.enterContext(patch("reproagent.infrastructure.agent.openai_compatible.build_opener",
                                 return_value=SimpleNamespace(open=receive_model)))
+        self.enterContext(model_transport(receive_model))
         client = self.enterContext(TestClient(create_app(database, clarify=None)))
         self.assertEqual((public, prompts), ([], []))
         task = client.post("/api/tasks", json={}).json()["id"]
@@ -204,6 +220,7 @@ class RealRuntimeTests(unittest.TestCase):
             self.assertEqual(client.post(path + "/imports", json=link).status_code, 403)
         self.assertEqual((public, prompts), ([], []))
         self.assertEqual(client.post(path + "/imports", json=link).status_code, 201)
+        settled(client, path)
         self.assertEqual(public, [("api.github.com", "/repos/example/test/issues/1", {})])
         self.assertIn("discussion-excerpt", prompts[0]["conversation"][0]["text"])
 
@@ -265,6 +282,7 @@ class RealRuntimeTests(unittest.TestCase):
               TestClient(create_app(database, clarify=None)) as client):
             model.return_value.run = AsyncMock(side_effect=AgentBackendError("unavailable"))
             task = client.post("/api/tasks", json={"prompt": "原始输入"}).json()
+            settled(client, "/api/tasks/" + task["id"])
             path = "/api/tasks/" + task["id"]
             saved = client.get(path + "/consent").json()
             self.assertEqual(saved["used"], 1)
@@ -290,6 +308,7 @@ class RealRuntimeTests(unittest.TestCase):
             created = client.post("/api/tasks", json=body)
             self.assertEqual(created.status_code, 201)
             path = "/api/tasks/" + created.json()["id"]
+            settled(client, path)
             messages = client.get(path + "/messages").json()
             self.assertEqual(messages[0]["text"], body["prompt"])
             self.assertIn("已保存", messages[1]["text"])
@@ -297,6 +316,7 @@ class RealRuntimeTests(unittest.TestCase):
             model.run.side_effect = None
             model.run.return_value = AgentTurn('{"questions":["Which version?"]}')
             self.assertEqual(client.post(path + "/messages", json={"text": "continue"}).status_code, 201)
+            settled(client, path)
             self.assertEqual(len(client.get("/api/tasks").json()), 1)
             model.run.assert_awaited()
 
@@ -330,6 +350,7 @@ class RealRuntimeTests(unittest.TestCase):
                 "text": "确认目标，但必须保留 Python 3.12", "reviewed_goal": review,
             })
             self.assertEqual(response.status_code, 201, response.text)
+            settled(client, path)
             updated = client.get(path + "/goal").json()
             self.assertGreater(updated["version"], goal["version"])
             self.assertEqual(updated["constraints"][0]["value"], "Keep Python 3.12")
@@ -382,6 +403,7 @@ class RealRuntimeTests(unittest.TestCase):
               patch("reproagent.api.main.model_backend", return_value=model),
               TestClient(create_app(database, clarify=None)) as client):
             created = client.post("/api/tasks", json={"prompt": "start"}).json()
+            created = settled(client, "/api/tasks/" + created["id"])
             policy = OutboundPolicy.configured(database)
             source = AsyncMock()
             search = TaskSearch(source, policy, created["id"])
@@ -390,7 +412,10 @@ class RealRuntimeTests(unittest.TestCase):
             source.search.assert_not_awaited()
             messages = f"/api/tasks/{created['id']}/messages"
             self.assertEqual(client.post(messages, json={"text": "second"}).status_code, 201)
-            self.assertEqual(client.post(messages, json={"text": "third"}).status_code, 403)
+            settled(client, messages.removesuffix("/messages"))
+            self.assertEqual(client.post(messages, json={"text": "third"}).status_code, 201)
+            settled(client, messages.removesuffix("/messages"))
+            self.assertEqual(client.get(messages).json()[-1]["generation_status"], "failed")
             self.assertEqual(model.run.await_count, 2)
             with self.assertRaises(OutboundDenied):
                 OutboundPolicy.configured(database).reserve(created["id"])
@@ -433,6 +458,7 @@ class RealRuntimeTests(unittest.TestCase):
         database = Path(self.enterContext(TemporaryDirectory())) / "tasks.sqlite3"
         with TestClient(create_app(database)) as client:
             task = client.post("/api/tasks", json={"prompt": "目标：private\n实际：a\n预期：b"}).json()
+            task = settled(client, "/api/tasks/" + task["id"])
             path = "/api/tasks/" + task["id"]
             goal = client.get(path + "/goal").json()
             response = client.post(path + "/goal/confirm", json={
@@ -570,6 +596,7 @@ class RealRuntimeTests(unittest.TestCase):
                     }).encode())
 
                 with (patch.dict(os.environ, configured, clear=True),
+                      model_transport(complete),
                       patch("reproagent.infrastructure.agent.openai_compatible.build_opener",
                             return_value=SimpleNamespace(open=complete)),
                       patch("reproagent.worker.runtime.sys", SimpleNamespace(platform="linux")),
@@ -612,11 +639,14 @@ class RealRuntimeTests(unittest.TestCase):
                     task = client.post("/api/tasks", json={}).json()
                     path = "/api/tasks/" + task["id"]
                     self.assertEqual(client.post(path + "/attachments", files={"file": ("sample.csv", b"id\n1\n")}).status_code, 201)
+                    settled(client, path)
                     upload = client.post(path + "/attachments", files={"file": ("sample.csv", _SAMPLE)})
                     self.assertEqual(upload.status_code, 201, upload.text)
+                    settled(client, path)
                     attachment = upload.json()["attachments"][0]
                     self.assertEqual(client.post(path + "/attachments",
                         files={"file": ("reproduce.py", b"print('before')\n")}).status_code, 201)
+                    settled(client, path)
                     goal = client.get(path + "/goal").json()
                     if failures:
                         update = client.patch(path + "/goal", json={

@@ -11,6 +11,8 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
+from wait_clarification import settled
+
 from reproagent.api.main import create_app
 from reproagent.infrastructure.agent.codex import CodexLaunchError, CodexTimeout, LoginRequired
 from reproagent.infrastructure.agent.outbound import OutboundDenied, OutboundPolicy
@@ -213,6 +215,7 @@ class ModelSettingsTests(TestCase):
             body = {"prompt": "synthetic input"}
             task = self.client.post("/api/tasks", json=body).json()
             path = "/api/tasks/" + task["id"]
+            settled(self.client, path)
             grant = self.client.get(path + "/consent").json()
             self.assertEqual(grant["used"], 1)
             self.assertEqual(self.client.get(path + "/budget").json()["used"]["tokens"], 7)
@@ -223,6 +226,7 @@ class ModelSettingsTests(TestCase):
         self.assertEqual(self.client.post(path + "/messages", json={"text": "retry"}).status_code, 403)
         self.assertEqual(self.calls, [])
         new = self.client.post("/api/tasks", json=body).json()
+        settled(self.client, "/api/tasks/" + new["id"])
         self.assertNotEqual(new["id"], task["id"])
         self.assertEqual(len(self.calls), 1)
         self.assertEqual(self.client.get(path + "/consent").json(), {**grant, "state": "mismatch"})

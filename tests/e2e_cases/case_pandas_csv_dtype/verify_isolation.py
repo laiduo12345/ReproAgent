@@ -8,7 +8,7 @@ from io import BytesIO
 import json
 import logging
 from pathlib import Path
-from time import monotonic
+from time import monotonic, sleep
 from zipfile import ZipFile
 
 from fastapi.testclient import TestClient
@@ -98,6 +98,12 @@ def queue_research(client, package):
         "prompt": f"目标：保留整数\n实际：{package.observed_behavior}\n预期：{package.expected_behavior}",
     }).json()
     path = f"/api/tasks/{task['id']}"
+    deadline = monotonic() + 10
+    while task.get("clarification_id"):
+        if monotonic() >= deadline:
+            raise TimeoutError("Initial clarification did not finish")
+        sleep(0.01)
+        task = get(client, path).json()
     goal = get(client, path + "/goal").json()
     client.post(path + "/goal/confirm", json={
         "reviewed": {"object_id": goal["goal_id"], "version": goal["version"], "content_hash": goal["content_hash"]},

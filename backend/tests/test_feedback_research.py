@@ -10,6 +10,8 @@ from unittest.mock import AsyncMock, call, patch
 
 from fastapi.testclient import TestClient
 
+from wait_clarification import settled
+
 from reproagent.api.main import create_app
 from reproagent.application.agents.research import ResearchAgent
 from reproagent.domain.enums import ResearchMode
@@ -288,6 +290,7 @@ class SameGoalFeedbackDrill(unittest.TestCase):
         }, headers={"X-ReproAgent-Consent": self.policy.scope}), 201)
         task_id = created["id"]
         url = "/api/tasks/" + task_id
+        created = settled(self.client, url)
 
         def get(suffix=""):
             return self.json_response(self.client.get(url + suffix))

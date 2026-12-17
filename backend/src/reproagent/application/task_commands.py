@@ -1,7 +1,9 @@
 """User input and review commands, with event writes in the same SQLite transaction."""
 
+import asyncio
+import logging
 from collections import defaultdict, deque
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -22,6 +24,8 @@ from reproagent.infrastructure.storage.database import connect
 from reproagent.infrastructure.storage.events import EventRepository
 from reproagent.infrastructure.storage.task_repository import TaskRepository, _at_to_millis
 
+from .clarification import is_confirmation
+from .clarification_stream import ClarificationStream, Turn
 from .commands import put
 from .orchestrator import ReviewContext, TaskOrchestrator
 from .workspace_inputs import workspace_inputs
@@ -34,26 +38,53 @@ def can_edit_goal(task: Task) -> bool:
     return task.status is TaskStatus.CREATED or task.waiting_reason is WaitingReason.CONFIRM_GOAL
 
 
-async def _ignore_clarification_event(event) -> None:
-    pass
+def _latest_input(db, task_id):
+    row = db.execute("SELECT message_id FROM messages WHERE task_id=? AND role='user' ORDER BY seq DESC LIMIT 1",
+                     (task_id,)).fetchone()
+    return row[0] if row else None
+
+
+def active_id(db: Connection, task_id: str) -> str | None:
+    row = db.execute("SELECT turn_id FROM clarification_turns WHERE task_id=? AND status='generating'",
+                     (task_id,)).fetchone()
+    return row[0] if row else None
+
+
+def require_idle(db: Connection, task_id: str):
+    if active_id(db, task_id):
+        raise ConfirmationConflict("目标正在更新，请在更新后重新审阅。")
 
 
 class TaskCommands:
-    def __init__(
-        self, path: Path, tasks: TaskRepository, events: EventRepository, clarify: Callable[..., Awaitable],
-    ) -> None:
+    def __init__(self, path: Path, tasks: TaskRepository, events: EventRepository,
+                 clarify: Callable, stream: ClarificationStream, outbound: OutboundPolicy | None):
         self.path = path
         self.tasks = tasks
         self.events = events
         self.clarify = clarify
+        self.stream = stream
+        self.outbound = outbound
 
-    async def create(self, prompt: str | None, *, outbound: OutboundPolicy | None = None) -> str:
-        task_id = uuid4().hex
+    def recover(self):
+        """An API restart cannot resume an upstream transport. Never charge for an automatic retry."""
+        with self._transaction() as tx:
+            for task_id, reply_id in tx.db.execute(
+                "SELECT task_id,reply_id FROM clarification_turns WHERE status='generating'"
+            ).fetchall():
+                tx.db.execute("UPDATE clarification_turns SET status='failed' WHERE reply_id=?", (reply_id,))
+                tx.add_message(task_id, TaskMessage(
+                    message_id=reply_id, role="assistant", created_at=datetime.now(UTC),
+                    text="服务重启，本轮澄清已中断。请在本对话中继续。",
+                ))
+
+    def create(self, prompt: str | None, *, outbound: OutboundPolicy | None, task_id: str):
         at = datetime.now(UTC)
         message = TaskMessage(
             message_id=uuid4().hex, role="user", text=prompt, created_at=at,
         ) if prompt is not None else None
         with self._transaction() as tx:
+            if tx.db.execute("SELECT 1 FROM tasks WHERE task_id=?", (task_id,)).fetchone():
+                raise ConfirmationConflict("该任务已保存，请重新读取。")
             task = self.tasks.create_task(task_id, at=at, connection=tx.db)
             freeze_task_defaults(tx.db, task_id, _at_to_millis(at))
             if outbound:
@@ -61,43 +92,46 @@ class TaskCommands:
             tx.status_event(task, at)
             if message is not None:
                 tx.add_message(task_id, message)
+                turn = self._register(tx, task, message)
         if message is not None:
-            try:
-                await self._clarify(task, sent=message)
-            except RunnerError as error:
-                # Creation already committed. Return its ID so both Web entry points
-                # open the saved conversation instead of retrying POST /tasks.
-                with self._transaction() as tx:
-                    tx.add_message(task_id, TaskMessage(
-                        message_id=uuid4().hex, role="assistant", created_at=datetime.now(UTC),
-                        text=("任务和首条消息已保存。" + str(error) if isinstance(error, (OutboundDenied, CredentialUnavailable))
-                              else "任务和首条消息已保存，澄清服务暂时不可用。请稍后在本对话中继续。"),
-                    ))
-        return task_id
+            self.stream.start(turn, self._clarify(turn, message, outbound))
+        return message
 
-    async def submit(self, task_id: str, message: TaskMessage, review: ReviewContext | None) -> None:
-        result = None
-        if review is not None:
-            goal = self.tasks.get_goal_draft(task_id)
-            result = await self.clarify(
-                self._context(task_id), self._conversation(task_id, extra=message), goal=goal,
-            )
-            if result.confirms_goal and not result.fact_updates:
-                with self._transaction() as tx:
-                    TaskOrchestrator(tx).confirm_goal_from_message(
-                        task_id, _conversation_message(message), result, reviewed_goal=review,
-                    )
-                    tx.add_message(task_id, message)
-                return
+    def latest_input(self, task_id: str) -> str | None:
+        with closing(connect(self.path)) as db:
+            return _latest_input(db, task_id)
 
+    def submit(self, task_id: str, message: TaskMessage, review: ReviewContext | None, *,
+               prior_input: str | None = None, check_order: bool = False):
+        previous = self.stream.active.get(task_id)
         with self._transaction() as tx:
             task = self.tasks.get_task(task_id, connection=tx.db)
-            if review is not None and task.revision != review.expected_revision:
-                raise StaleConfirmation("The task revision has changed.")
-            tx.add_message(task_id, message)
+            if tx.db.execute("SELECT 1 FROM messages WHERE message_id=?", (message.message_id,)).fetchone():
+                raise ConfirmationConflict("该消息已保存，请重新读取。")
+            if check_order and prior_input != _latest_input(tx.db, task_id):
+                raise ConfirmationConflict("已有更新的输入，请核对后重新发送。")
+            explicit_confirmation = not message.attachments and not message.source and is_confirmation(message.text)
+            if review is not None or explicit_confirmation:
+                require_idle(tx.db, task_id)
+            if review is not None:
+                goal = self.tasks.get_goal_draft(task_id, connection=tx.db)
+                if task.revision != review.expected_revision or not goal or goal.reference() != review.reviewed:
+                    raise StaleConfirmation("The task revision has changed.")
+                # Only exact, explicit confirmation phrases may freeze the reviewed version.
+                # A message with new constraints must go back through normal clarification.
+                if explicit_confirmation:
+                    TaskOrchestrator(tx).confirm_goal_from_message(
+                        task_id, _conversation_message(message), ClarificationResult(confirms_goal=True),
+                        reviewed_goal=review,
+                    )
+                    tx.add_message(task_id, message)
+                    return
             if not can_edit_goal(task):
+                tx.add_message(task_id, message)
                 return
-            # Make any pending clarification for an earlier input stale before leaving the transaction.
+            if previous:
+                stopped = self._finish(tx, previous, "stopped", previous.text)
+            tx.add_message(task_id, message)
             revision = task.revision + 1
             tx.db.execute(
                 "UPDATE tasks SET revision = ?, updated_at = ? WHERE task_id = ?",
@@ -105,15 +139,53 @@ class TaskCommands:
             )
             task = task.model_copy(update={"revision": revision})
             tx.status_event(task, message.created_at)
+            turn = self._register(tx, task, message)
+        # No await between the commit and replacing the live turn on the application loop.
+        if previous:
+            self.stream.finish(previous, "stopped", stopped)
+        self.stream.start(turn, self._clarify(turn, message, self.outbound))
 
-        # A reviewed message that changes the goal was already classified above.
-        await self._clarify(task, sent=message, result=result)
+    def _register(self, tx, task, message):
+        turn = Turn(task.task_id, message.message_id, task.revision)
+        tx.db.execute("INSERT INTO clarification_turns VALUES (?,?,?,'generating')",
+                      (turn.turn_id, turn.task_id, turn.reply_id))
+        return turn
+
+    def _finish(self, tx, turn: Turn, status: str, text: str) -> TaskMessage | None:
+        updated = tx.db.execute(
+            "UPDATE clarification_turns SET status=? WHERE turn_id=? AND status='generating'",
+            (status, turn.turn_id),
+        )
+        if not updated.rowcount or not text.strip():
+            return None
+        reply = TaskMessage(
+            message_id=turn.reply_id, role="assistant", created_at=datetime.now(UTC), text=text,
+            generation_status=status if status in ("failed", "stopped") else None,
+        )
+        tx.add_message(turn.task_id, reply)
+        return reply
+
+    def stop(self, task_id: str, turn_id: str):
+        turn = self.stream.active.get(task_id)
+        with self._transaction() as tx:
+            row = tx.db.execute("SELECT status FROM clarification_turns WHERE task_id=? AND turn_id=?",
+                                (task_id, turn_id)).fetchone()
+            if not row:
+                raise NotFound("Unknown clarification.")
+            if row[0] != "generating":
+                return row[0]
+            if not turn or turn.turn_id != turn_id:
+                raise ConfirmationConflict("该轮次已经变化，请刷新对话。")
+            reply = self._finish(tx, turn, "stopped", turn.text)
+        self.stream.finish(turn, "stopped", reply)
+        return "stopped"
 
     def edit_goal(
         self, task_id: str, expected_revision: int, fields: dict,
     ) -> GoalCardVersion:
         with self._transaction() as tx:
             task = self.tasks.get_task(task_id, connection=tx.db)
+            require_idle(tx.db, task_id)
             if task.revision != expected_revision:
                 raise StaleConfirmation("The task revision has changed.")
             if not can_edit_goal(task):
@@ -134,6 +206,7 @@ class TaskCommands:
 
     def confirm_goal(self, task_id: str, review: ReviewContext) -> Transition:
         with self._transaction() as tx:
+            require_idle(tx.db, task_id)
             return TaskOrchestrator(tx).confirm_goal(task_id, review)
 
     def confirm_plan(self, task_id: str, review: ReviewContext, candidates: tuple[str, ...]) -> Transition:
@@ -154,48 +227,73 @@ class TaskCommands:
                           "(SELECT 'model-charge:' || reservation_id FROM budget_ledger WHERE task_id=?)", (task_id,))
             tx.db.execute("DELETE FROM tasks WHERE task_id = ?", (task_id,))
 
-    def _conversation(
-        self, task_id: str, *, extra: TaskMessage | None = None,
-    ) -> tuple[ConversationMessage, ...]:
-        messages = self.tasks.list_messages(task_id)
-        if extra is not None:
-            messages.append(extra)
-        return tuple(_conversation_message(message) for message in messages)
+        if turn := self.stream.active.get(task_id):
+            self.stream.finish(turn, "stopped", None)
 
-    @staticmethod
-    def _context(task_id: str) -> RunContext:
-        return RunContext(task_id=task_id, run_id=f"clarification-{task_id}", emit_event=_ignore_clarification_event)
+    async def _clarify(self, turn: Turn, sent: TaskMessage, policy: OutboundPolicy | None):
+        task_id = turn.task_id
 
-    async def _clarify(
-        self, task: Task, *, sent: TaskMessage, result: ClarificationResult | None = None,
-    ) -> None:
+        def delta(kind, value):
+            self.stream.emit(turn, kind, value)
+
+        async def emit(event):
+            delta(event.type, event.message)
+
+        def current():
+            return self.stream.active.get(task_id) is turn
+
+        context = RunContext(task_id=task_id, run_id=turn.turn_id, emit_event=emit,
+                             tool_call_allowed=current, on_delta=delta)
         try:
-            goal = self.tasks.get_goal_draft(task.task_id)
-            if result is None:
-                result = await self.clarify(
-                    self._context(task.task_id), self._conversation(task.task_id), goal=goal,
-                )
+            goal = self.tasks.get_goal_draft(task_id)
+            messages = tuple(_conversation_message(m) for m in self.tasks.list_messages(task_id)
+                             if not m.generation_status)
+            delta("stage", "正在提取事实")
+            if not sent.attachments and not sent.source and is_confirmation(sent.text):
+                # A plain confirmation without a reviewed version can never authorize research.
+                result = ClarificationResult(confirms_goal=True)
+            elif self.outbound is None:
+                result = await self.clarify(context, messages, goal=goal)
+            else:
+                result = await self.clarify(context, messages, goal=goal, policy=policy)
+            if not current():
+                return
+            delta("stage", "正在更新目标卡片")
+            goal_version = None
             with self._transaction() as tx:
-                current = self.tasks.get_task(task.task_id, connection=tx.db)
-                if current.revision != task.revision or not can_edit_goal(current):
-                    return
-                at = datetime.now(UTC)
-                facts = _goal_updates(result.fact_updates, goal)
-                if facts or (goal is None and not result.confirms_goal):
-                    if goal is None and "goal" not in facts and sent.text.strip():
-                        facts["goal"] = _user_fact(sent.text.strip().splitlines()[0][:160], sent.message_id)
-                    draft = _next_goal(tx.db, task.task_id, goal, facts, at)
-                    tx.commit_transition(task.task_id, task.revision, draft, at=at)
-                questions = result.questions
-                if result.confirms_goal:
-                    questions = ("请先审阅当前目标卡片，再附上当前版本和修订号确认。",)
-                if questions:
-                    tx.add_message(task.task_id, TaskMessage(
-                        message_id=uuid4().hex, role="assistant", text="\n".join(questions), created_at=at,
-                    ))
-        except NotFound:
-            # The user may delete the draft after the input is saved and before clarification ends.
-            return
+                task = self.tasks.get_task(task_id, connection=tx.db)
+                if task.revision != turn.revision or not can_edit_goal(task):
+                    status = "stopped"
+                    reply = self._finish(tx, turn, status, turn.text)
+                else:
+                    at = datetime.now(UTC)
+                    facts = _goal_updates(result.fact_updates, goal)
+                    if facts or (goal is None and not result.confirms_goal):
+                        if goal is None and "goal" not in facts and sent.text.strip():
+                            facts["goal"] = _user_fact(sent.text.strip().splitlines()[0][:160], sent.message_id)
+                        draft = _next_goal(tx.db, task_id, goal, facts, at)
+                        result_task = tx.commit_transition(task_id, turn.revision, draft, at=at)
+                        goal_version = result_task.draft.reference().model_dump(mode="json")
+                    text = turn.text or "\n".join(result.questions)
+                    if not turn.text and result.confirms_goal and not result.fact_updates:
+                        text = "请先审阅当前目标卡片，再附上当前版本和修订号确认。"
+                    status = "completed"
+                    reply = self._finish(tx, turn, status, text)
+            self.stream.finish(turn, status, reply, goal_version=goal_version)
+        except asyncio.CancelledError:
+            # Stop and supersession already published a terminal state. Shutdown is recovered at startup.
+            raise
+        except Exception as error:
+            if not current():
+                return
+            if not isinstance(error, RunnerError):
+                logging.getLogger(__name__).error("Clarification %s failed (%s)", turn.turn_id, type(error).__name__)
+            reason = (str(error) if isinstance(error, (OutboundDenied, CredentialUnavailable))
+                      else "澄清服务暂时不可用，请稍后在本对话中继续。")
+            text = turn.text or "任务和消息已保存。" + reason
+            with self._transaction() as tx:
+                reply = self._finish(tx, turn, "failed", text)
+            self.stream.finish(turn, "failed", reply)
 
     @contextmanager
     def _transaction(self):
