@@ -13,7 +13,7 @@ import time
 import unittest
 from unittest.mock import AsyncMock
 
-from fastapi.testclient import TestClient
+from api_client import TestClient
 from httpx import AsyncClient, ConnectError
 
 from reproagent.api.events import TaskEvent

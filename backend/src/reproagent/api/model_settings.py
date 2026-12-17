@@ -81,7 +81,7 @@ class _SensitiveRoute(APIRoute):
 
         async def handle(request: Request):
             if self.path.startswith("/api/settings/") and (
-                not request.client or request.client.host not in {"127.0.0.1", "::1"}
+                request.app.state.remote or not request.client or request.client.host not in {"127.0.0.1", "::1"}
             ):
                 raise HTTPException(403, {"code": "outbound_denied", "message": "请在本机管理模型配置。"})
             try:

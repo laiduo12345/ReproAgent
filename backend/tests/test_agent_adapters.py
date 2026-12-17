@@ -268,7 +268,7 @@ class CodexAdapterTests(unittest.IsolatedAsyncioTestCase):
         from reproagent.api.main import create_app
         from reproagent.infrastructure.agent.metering import MeteredModel
         from reproagent.infrastructure.agent.outbound import TaskModel
-        from fastapi.testclient import TestClient
+        from api_client import TestClient
         from types import SimpleNamespace
 
         waiting = asyncio.Event()

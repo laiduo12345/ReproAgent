@@ -8,7 +8,7 @@ from dataclasses import replace
 import unittest
 from unittest.mock import AsyncMock, call, patch
 
-from fastapi.testclient import TestClient
+from api_client import TestClient
 
 from reproagent.api.main import create_app
 from reproagent.application.agents.research import ResearchAgent

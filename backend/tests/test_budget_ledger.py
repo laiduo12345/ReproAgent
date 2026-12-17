@@ -8,7 +8,7 @@ from unittest import TestCase
 from unittest.mock import AsyncMock, Mock, patch
 import os
 
-from fastapi.testclient import TestClient
+from api_client import TestClient
 
 from reproagent.api.main import create_app
 from reproagent.domain.models import BudgetUsage

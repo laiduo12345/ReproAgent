@@ -788,7 +788,7 @@ export interface components {
              * Code
              * @enum {string}
              */
-            code: "model_revision_conflict" | "invalid_model_settings" | "credential_unavailable" | "credential_bridge_unavailable" | "credential_store_locked" | "credential_access_denied" | "credential_write_failed" | "credential_read_failed" | "credential_missing" | "credential_env_invalid" | "credential_env_mismatch" | "credential_env_missing" | "idempotency_conflict" | "stale_revision" | "invalid_transition" | "approval_resolved" | "approval_expired" | "outbound_consent_required" | "outbound_denied" | "sandbox_conflict" | "not_found" | "stale_confirmation" | "confirmation_conflict" | "invalid_cursor" | "attachment_too_large" | "invalid_workspace_input" | "unsupported_url" | "import_failed" | "adapter_unavailable" | "budget_revision_conflict";
+            code: "model_revision_conflict" | "invalid_model_settings" | "credential_unavailable" | "credential_bridge_unavailable" | "credential_store_locked" | "credential_access_denied" | "credential_write_failed" | "credential_read_failed" | "credential_missing" | "credential_env_invalid" | "credential_env_mismatch" | "credential_env_missing" | "idempotency_conflict" | "stale_revision" | "invalid_transition" | "approval_resolved" | "approval_expired" | "outbound_consent_required" | "outbound_denied" | "sandbox_conflict" | "not_found" | "stale_confirmation" | "confirmation_conflict" | "invalid_cursor" | "attachment_too_large" | "invalid_workspace_input" | "unsupported_url" | "import_failed" | "adapter_unavailable" | "budget_revision_conflict" | "service_unauthorized" | "origin_denied" | "local_only" | "https_required";
             /** Message */
             message: string;
             /** Scope */
@@ -2586,6 +2586,24 @@ export interface operations {
                     "application/json": components["schemas"]["DashboardSummary"];
                 };
             };
+            /** @description Missing or invalid service Bearer token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Client access or operation denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
         };
     };
     health_api_health_get: {
@@ -2604,6 +2622,24 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HealthResponse"];
+                };
+            };
+            /** @description Missing or invalid service Bearer token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Client access or operation denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
                 };
             };
         };
@@ -2626,6 +2662,24 @@ export interface operations {
                     "application/json": components["schemas"]["Selection"];
                 };
             };
+            /** @description Missing or invalid service Bearer token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Client access or operation denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
         };
     };
     list_sandboxes_api_sandboxes_get: {
@@ -2644,6 +2698,24 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SandboxDetail"][];
+                };
+            };
+            /** @description Missing or invalid service Bearer token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Client access or operation denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
                 };
             };
         };
@@ -2670,6 +2742,24 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SandboxDetail"];
+                };
+            };
+            /** @description Missing or invalid service Bearer token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Client access or operation denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
                 };
             };
             /** @description Task or requested resource not found */
@@ -2725,6 +2815,24 @@ export interface operations {
                     "application/json": components["schemas"]["SandboxDetail"];
                 };
             };
+            /** @description Missing or invalid service Bearer token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Client access or operation denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
             /** @description Task or requested resource not found */
             404: {
                 headers: {
@@ -2772,6 +2880,24 @@ export interface operations {
                     "application/json": components["schemas"]["BudgetDefaults"];
                 };
             };
+            /** @description Missing or invalid service Bearer token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Client access or operation denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
         };
     };
     put_budget_defaults_api_settings_defaults_put: {
@@ -2794,6 +2920,24 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["BudgetDefaults"];
+                };
+            };
+            /** @description Missing or invalid service Bearer token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Client access or operation denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
                 };
             };
             /** @description Default budget revision changed */
@@ -2834,6 +2978,24 @@ export interface operations {
                     "application/json": components["schemas"]["CatalogView"];
                 };
             };
+            /** @description Missing or invalid service Bearer token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Client access or operation denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
             /** @description Service Unavailable */
             503: {
                 headers: {
@@ -2863,6 +3025,24 @@ export interface operations {
                     "application/json": {
                         [key: string]: string | null;
                     };
+                };
+            };
+            /** @description Missing or invalid service Bearer token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Client access or operation denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
                 };
             };
             /** @description Service Unavailable */
@@ -2896,6 +3076,24 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CatalogView"];
+                };
+            };
+            /** @description Missing or invalid service Bearer token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Client access or operation denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
                 };
             };
             /** @description Validation Error */
@@ -2936,6 +3134,24 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ModelSettings"];
+                };
+            };
+            /** @description Missing or invalid service Bearer token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Client access or operation denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
                 };
             };
             /** @description Unprocessable Entity */
@@ -2980,6 +3196,24 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ModelSettings"];
+                };
+            };
+            /** @description Missing or invalid service Bearer token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Client access or operation denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
                 };
             };
             /** @description Conflict */
@@ -3033,6 +3267,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ModelDiagnostic"];
+                };
+            };
+            /** @description Missing or invalid service Bearer token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
                 };
             };
             /** @description Forbidden */
@@ -3097,6 +3340,24 @@ export interface operations {
                     "application/json": components["schemas"]["CatalogView"];
                 };
             };
+            /** @description Missing or invalid service Bearer token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Client access or operation denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -3137,6 +3398,24 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CatalogView"];
+                };
+            };
+            /** @description Missing or invalid service Bearer token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Client access or operation denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
                 };
             };
             /** @description Validation Error */
@@ -3184,6 +3463,24 @@ export interface operations {
                     "application/json": components["schemas"]["ProbeResponse"];
                 };
             };
+            /** @description Missing or invalid service Bearer token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Client access or operation denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -3225,6 +3522,24 @@ export interface operations {
                     "application/json": components["schemas"]["TaskSummary"][];
                 };
             };
+            /** @description Missing or invalid service Bearer token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Client access or operation denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -3258,6 +3573,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TaskDetail"];
+                };
+            };
+            /** @description Missing or invalid service Bearer token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
                 };
             };
             /** @description Missing authorization or insufficient request allowance */
@@ -3300,6 +3624,24 @@ export interface operations {
                     "application/json": components["schemas"]["TaskDetail"];
                 };
             };
+            /** @description Missing or invalid service Bearer token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Client access or operation denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
             /** @description Task or requested resource not found */
             404: {
                 headers: {
@@ -3337,6 +3679,24 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Missing or invalid service Bearer token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Client access or operation denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
             };
             /** @description Task or requested resource not found */
             404: {
@@ -3387,6 +3747,24 @@ export interface operations {
                     "application/json": components["schemas"]["Approval"][];
                 };
             };
+            /** @description Missing or invalid service Bearer token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Client access or operation denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
             /** @description Task or requested resource not found */
             404: {
                 headers: {
@@ -3430,6 +3808,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Approval"];
+                };
+            };
+            /** @description Missing or invalid service Bearer token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
                 };
             };
             /** @description Forbidden */
@@ -3492,6 +3879,24 @@ export interface operations {
                     "application/octet-stream": string;
                 };
             };
+            /** @description Missing or invalid service Bearer token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Client access or operation denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
             /** @description Task or requested resource not found */
             404: {
                 headers: {
@@ -3538,6 +3943,15 @@ export interface operations {
             };
             /** @description The attachment filename is unsupported */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Missing or invalid service Bearer token */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3614,6 +4028,24 @@ export interface operations {
                     "application/json": components["schemas"]["TaskBudget"];
                 };
             };
+            /** @description Missing or invalid service Bearer token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Client access or operation denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
             /** @description Task or requested resource not found */
             404: {
                 headers: {
@@ -3657,6 +4089,24 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Charge"];
+                };
+            };
+            /** @description Missing or invalid service Bearer token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Client access or operation denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
                 };
             };
             /** @description Task or requested resource not found */
@@ -3721,6 +4171,24 @@ export interface operations {
                     "application/json": components["schemas"]["ControlResult"];
                 };
             };
+            /** @description Missing or invalid service Bearer token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Client access or operation denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
             /** @description Task or requested resource not found */
             404: {
                 headers: {
@@ -3774,6 +4242,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CloneReceipt"];
+                };
+            };
+            /** @description Missing or invalid service Bearer token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
                 };
             };
             /** @description Missing authorization or insufficient request allowance */
@@ -3834,6 +4311,24 @@ export interface operations {
                     "application/json": components["schemas"]["OfflineConsent"] | components["schemas"]["OutboundGrant"];
                 };
             };
+            /** @description Missing or invalid service Bearer token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Client access or operation denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
             /** @description Task or requested resource not found */
             404: {
                 headers: {
@@ -3880,6 +4375,24 @@ export interface operations {
             };
             /** @description Cursor cannot be resolved for this task */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Missing or invalid service Bearer token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Client access or operation denied */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3940,6 +4453,24 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
+            /** @description Missing or invalid service Bearer token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Client access or operation denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
             /** @description Task or requested resource not found */
             404: {
                 headers: {
@@ -3978,6 +4509,24 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["GoalCardVersion"];
+                };
+            };
+            /** @description Missing or invalid service Bearer token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Client access or operation denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
                 };
             };
             /** @description Task or requested resource not found */
@@ -4022,6 +4571,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["GoalCardVersion"];
+                };
+            };
+            /** @description Missing or invalid service Bearer token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
                 };
             };
             /** @description Missing authorization or insufficient request allowance */
@@ -4088,6 +4646,15 @@ export interface operations {
             };
             /** @description The attachment filename is unsupported */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Missing or invalid service Bearer token */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4175,6 +4742,15 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
+            /** @description Missing or invalid service Bearer token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
             /** @description Missing authorization or insufficient request allowance */
             403: {
                 headers: {
@@ -4242,6 +4818,24 @@ export interface operations {
                     "application/json": components["schemas"]["TaskMessage"][];
                 };
             };
+            /** @description Missing or invalid service Bearer token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Client access or operation denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
             /** @description Task or requested resource not found */
             404: {
                 headers: {
@@ -4288,6 +4882,15 @@ export interface operations {
             };
             /** @description The attachment filename is unsupported */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Missing or invalid service Bearer token */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4371,6 +4974,24 @@ export interface operations {
                     "application/json": components["schemas"]["Selection"];
                 };
             };
+            /** @description Missing or invalid service Bearer token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Client access or operation denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -4406,6 +5027,24 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Selection"];
+                };
+            };
+            /** @description Missing or invalid service Bearer token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Client access or operation denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
                 };
             };
             /** @description Validation Error */
@@ -4450,6 +5089,24 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ControlResult"];
+                };
+            };
+            /** @description Missing or invalid service Bearer token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Client access or operation denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
                 };
             };
             /** @description Task or requested resource not found */
@@ -4501,6 +5158,24 @@ export interface operations {
                     "application/json": components["schemas"]["PlanDraft"];
                 };
             };
+            /** @description Missing or invalid service Bearer token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Client access or operation denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
             /** @description Task or requested resource not found */
             404: {
                 headers: {
@@ -4543,6 +5218,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ConfirmationResponse"];
+                };
+            };
+            /** @description Missing or invalid service Bearer token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
                 };
             };
             /** @description Missing authorization or insufficient request allowance */
@@ -4603,6 +5287,24 @@ export interface operations {
                     "application/json": components["schemas"]["RunProgress"] | null;
                 };
             };
+            /** @description Missing or invalid service Bearer token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Client access or operation denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
             /** @description Task or requested resource not found */
             404: {
                 headers: {
@@ -4641,6 +5343,24 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ResearchOutcome"] | null;
+                };
+            };
+            /** @description Missing or invalid service Bearer token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Client access or operation denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
                 };
             };
             /** @description Task or requested resource not found */
@@ -4685,6 +5405,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ResearchReceipt"];
+                };
+            };
+            /** @description Missing or invalid service Bearer token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
                 };
             };
             /** @description Missing authorization or insufficient request allowance */
@@ -4745,6 +5474,24 @@ export interface operations {
                     "application/json": components["schemas"]["ResearchVersions"];
                 };
             };
+            /** @description Missing or invalid service Bearer token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Client access or operation denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
             /** @description Task or requested resource not found */
             404: {
                 headers: {
@@ -4787,6 +5534,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ControlResult"];
+                };
+            };
+            /** @description Missing or invalid service Bearer token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
                 };
             };
             /** @description Forbidden */
@@ -4847,6 +5603,24 @@ export interface operations {
                     "application/json": components["schemas"]["RunSummary"][];
                 };
             };
+            /** @description Missing or invalid service Bearer token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Client access or operation denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
             /** @description Task or requested resource not found */
             404: {
                 headers: {
@@ -4886,6 +5660,24 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RunDetail"];
+                };
+            };
+            /** @description Missing or invalid service Bearer token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Client access or operation denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
                 };
             };
             /** @description Task or requested resource not found */
@@ -4929,6 +5721,24 @@ export interface operations {
                     "application/json": components["schemas"]["ReportResponse"];
                 };
             };
+            /** @description Missing or invalid service Bearer token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Client access or operation denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
             /** @description Task or requested resource not found */
             404: {
                 headers: {
@@ -4969,6 +5779,24 @@ export interface operations {
                 };
                 content: {
                     "application/zip": string;
+                };
+            };
+            /** @description Missing or invalid service Bearer token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Client access or operation denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
                 };
             };
             /** @description Task or requested resource not found */
@@ -5014,6 +5842,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RunReceipt"];
+                };
+            };
+            /** @description Missing or invalid service Bearer token */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
                 };
             };
             /** @description Missing authorization or insufficient request allowance */

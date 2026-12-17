@@ -11,7 +11,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from fastapi.testclient import TestClient
+from api_client import TestClient
 
 from reproagent.api.main import create_app
 from reproagent.application.orchestrator import TaskOrchestrator

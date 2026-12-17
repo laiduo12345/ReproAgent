@@ -1,6 +1,7 @@
 import asyncio
 import io
 import json
+import os
 import socket
 import subprocess
 import sys
@@ -16,7 +17,7 @@ from zipfile import ZipFile
 
 import httpx
 import uvicorn
-from fastapi.testclient import TestClient
+from api_client import AUTH, EXTENSION, TAURI, TestClient, remote_config
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
 
@@ -677,6 +678,51 @@ class TaskApiTests(unittest.TestCase):
         with client.stream("GET", path + "/events/stream", headers={"Last-Event-ID": history[1]["event_id"]}) as stream:
             lines = stream.iter_lines()
             self.assertEqual([_next_event(lines) for _ in history[2:]], history[2:])
+
+    def test_remote_proxy_stream_reconnect_review_and_downloads(self):
+        with patch.dict(os.environ, remote_config(self.database.parent)):
+            client = self._live_client()
+        # Uvicorn trusts the loopback test proxy, which sets both forwarded headers.
+        client.headers.update({"X-Forwarded-Proto": "https", "X-Forwarded-For": "192.0.2.4", "Origin": EXTENSION})
+        self.assertEqual(client.post("/api/tasks", json={}).status_code, 401)
+        client.headers.update(AUTH)
+        task, path = self._create(client, _PROMPT)
+        client.headers["Origin"] = TAURI
+        self.assertEqual(client.get(path).json(), task)
+        stream_url = path + "/events/stream"
+        with client.stream("GET", stream_url, params={"after_seq": 0}) as stream:
+            self.assertEqual(stream.headers["access-control-allow-origin"], TAURI)
+            first = _next_event(stream.iter_lines())
+
+        review = _goal_review(client.get(path + "/goal").json(), task)
+        self.assertEqual(client.post(path + "/goal/confirm", json=review).status_code, 200)
+        _run_worker(self.database)
+        waiting = client.get(path).json()
+        self.assertEqual(waiting["waiting_reason"], "confirm_package")
+        self.assertEqual(client.get(path + "/runs").json(), [])
+        history = client.get(path + "/events").json()["items"]
+        with client.stream("GET", stream_url, headers={"Last-Event-ID": first["event_id"]}) as stream:
+            lines = stream.iter_lines()
+            self.assertEqual([first] + [_next_event(lines) for _ in history[1:]], history)
+
+        plan = client.get(path + "/plan").json()
+        review = {"reviewed": plan["reference"], "expected_revision": waiting["revision"]}
+        self.assertEqual(client.post(path + "/plan/confirm", json=review).status_code, 422)
+        self.assertEqual(client.get(path + "/runs").json(), [])
+        review["selected_candidate_ids"] = [plan["candidates"][0]["candidate_id"]]
+        confirmed = client.post(path + "/plan/confirm", json=review).json()["task"]
+        _run_worker(self.database)
+        run = path + "/runs/" + confirmed["latest_run_id"]
+        report = client.get(run + "/report").json()["report"]
+        file_url = path + "/artifacts/" + report["artifact_id"]
+        download = client.get(file_url)
+        self.assertEqual(download.status_code, 200)
+        self.assertIn("Content-Disposition", download.headers["access-control-expose-headers"])
+        self.assertEqual(client.get(run + "/reproduction-package").status_code, 200)
+        del client.headers["Authorization"]
+        for url in (path, stream_url, run + "/report", file_url, run + "/reproduction-package"):
+            with client.stream("GET", url) as response:
+                self.assertEqual(response.status_code, 401)
 
     def _live_client(self):
         sock = self.enterContext(socket.socket())

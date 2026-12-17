@@ -24,6 +24,8 @@ from reproagent.infrastructure.storage import LocalArtifactStore
 from reproagent.infrastructure.storage.database import migrate, resolve_database_path
 from reproagent.infrastructure.storage.quota import configure_capacity
 
+from .access import configure_access
+from .schemas import ApiError
 from .catalog import router as catalog_router
 from .selection import router as selection_router
 from .run_actions import router as run_actions_router
@@ -37,6 +39,16 @@ from .services import ApiServices
 from .tasks import router as task_router
 from .runs import router as run_router
 from .approvals import router as approval_router
+
+
+class ReproAgentAPI(FastAPI):
+    def openapi(self):
+        schema = super().openapi()
+        schema["components"].setdefault("securitySchemes", {})["ServiceBearer"] = {
+            "type": "http", "scheme": "bearer", "description": "Required in remote mode over HTTPS.",
+        }
+        schema["security"] = [{"ServiceBearer": {}}] if self.state.remote else [{}, {"ServiceBearer": {}}]
+        return schema
 
 
 class HealthResponse(BaseModel):
@@ -110,7 +122,14 @@ def create_app(
         application.state.services = services
         yield
 
-    application = FastAPI(title="ReproAgent", lifespan=lifespan)
+    application = ReproAgentAPI(
+        title="ReproAgent", lifespan=lifespan,
+        responses={
+            401: {"model": ApiError, "description": "Missing or invalid service Bearer token"},
+            403: {"model": ApiError, "description": "Client access or operation denied"},
+        },
+    )
+    configure_access(application)
     application.add_exception_handler(TransitionError, transition_error)
     application.add_exception_handler(ArtifactNotFound, missing_artifact)
     application.add_exception_handler(WorkspaceInputError, invalid_workspace)

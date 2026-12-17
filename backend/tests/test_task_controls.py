@@ -10,7 +10,7 @@ from time import monotonic, sleep, time_ns
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
-from fastapi.testclient import TestClient
+from api_client import TestClient
 from pydantic import TypeAdapter
 
 from reproagent.api.main import create_app

@@ -1,5 +1,22 @@
 # API 契约
 
+## 客户端访问
+
+连接参数为服务根地址和独立的服务令牌。默认本机模式使用 `http://127.0.0.1:8010`，仅接受来自 `127.0.0.1` 或 `::1` 的请求，原 Web 继续通过 Vite 转发。远程模式使用 `https://<服务域名>`。包括健康检查、事件流、下载和 OpenAPI 在内的每次请求均携带 `Authorization: Bearer <服务令牌>`，仅 CORS 预检免令牌。详见[启用远程访问](development.md#启用远程访问)。
+
+- 按平台配置完整的 `Origin`，包括协议和非默认端口。带来源的请求必须精确匹配，未列入的来源在业务处理前被拒绝。无 `Origin` 的原生请求仍受访问模式和令牌检查。预检允许 GET、POST、PUT、PATCH、DELETE 以及 `Authorization`、`Content-Type`、`X-ReproAgent-Consent`、`Last-Event-ID`。未允许的方法或请求头预检返回 400。
+- 远程客户端用携带请求头的流式 `fetch` 读取 SSE。断线后带上当前令牌与最后一个已处理事件的 `Last-Event-ID`，或带 `after_seq` 续读，按任务和事件 ID 去重。下载同样用带鉴权头的请求，跨域可读 `Content-Disposition`。禁止把令牌拼进 URL、页面跳转链接或日志。
+- 服务令牌授权访问同一工作台的任务，持有者共享数据和控制权限。模型凭据与供应商管理仍限本机模式。首次外发、模型范围变更后的重新授权、确认目标及确认执行方案沿用各自的流程。服务令牌不能填入 `X-ReproAgent-Consent` 代替用户同意。
+
+| 状态与 `detail.code` | 客户端处理 |
+| --- | --- |
+| 401 `service_unauthorized` | 缺少或错误的令牌。停止自动重试，提示更新服务令牌后重连。响应含 `WWW-Authenticate: Bearer`。 |
+| 403 `https_required` / `local_only` | 检查服务地址、访问模式及代理转发设置。 |
+| 403 `origin_denied` | 核对扩展 ID 或 WebView 的实际来源。浏览器可能只报告跨域失败，禁止自动放宽来源限制。 |
+| 403 `outbound_consent_required` / `outbound_denied` | 检查任务外发告知、授权范围与剩余次数，或使用本机管理入口。 |
+
+本地导出的 OpenAPI 描述可选的 `ServiceBearer` 方案，远程运行时导出的契约要求该方案。仓库快照在默认本机配置下生成。
+
 ## `GET /api/health`
 
 用于确认 API 进程可达。成功时返回 HTTP 200，响应体为 `{"status":"ok"}`。Web 工作台据此显示连接状态。

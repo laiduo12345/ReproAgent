@@ -5,7 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 
-from fastapi.testclient import TestClient
+from api_client import TestClient
 
 from reproagent.api.main import create_app
 from reproagent.application.verification.report import chunks

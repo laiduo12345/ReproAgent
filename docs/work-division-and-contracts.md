@@ -78,6 +78,7 @@ flowchart LR
 
 ### 契约 A：前后端通信（Part 1 ↔ Part 2）
 - 载体：[API 契约](api.md) 与 FastAPI 自动导出的 `openapi.json`（Part 1 用 `openapi-typescript` 生成类型）。
+- [客户端访问](api.md#客户端访问)由 Part 2 校验来源与服务令牌。Part 1 按平台配置来源和服务根地址，远程请求含 Bearer 头，事件续读和工件下载沿用同一鉴权方式。
 - 实时与分页约定：
   - 历史操作以任务、运行和冻结引用定位。重跑校验当前授权、输入完整性及任务余额，按命令编号只创建一个新 Run。克隆复制可用用户输入并回读来源，新任务重新确认。两者均不改写历史运行，见 [重跑和克隆](api.md#重跑和克隆)。
   - 历史事件支持分页查询（`GET /api/tasks/{id}/events?cursor=...&limit=...`）；

@@ -85,6 +85,7 @@ jobs:
         run: |
           uv run --locked python -m unittest discover -s tests -p test_task_api.py
           uv run --locked python -m unittest discover -s tests -p test_api_contract.py
+          uv run --locked python -m unittest discover -s tests -p test_client_access.py
           uv run --locked python -m unittest discover -s tests -p test_worker.py
           uv run --locked python -m unittest discover -s tests -p test_research_agent.py
           uv run --locked python -m unittest discover -s tests -p test_feedback_research.py

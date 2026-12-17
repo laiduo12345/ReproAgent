@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock
 from uuid import uuid4
 from zipfile import ZipFile
 
-from fastapi.testclient import TestClient
+from api_client import TestClient
 
 from reproagent.api.main import create_app
 from reproagent.application.agents.execution import ExecutionAgent

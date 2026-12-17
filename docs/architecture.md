@@ -4,6 +4,8 @@
 
 React 工作台通过 `/api/health` 检查 FastAPI 进程是否可达。Web 入口位于 `apps/web/`，后端入口位于 `backend/src/reproagent/api/main.py`。
 
+远程客户端经同机 HTTPS 反向代理接入回环监听的 API。代理终止 TLS，API 统一检查来源和服务令牌，Worker 与 Supervisor 无需接触令牌。模型管理保留在本机模式，服务访问和任务外发分别授权。见[启用远程访问](development.md#启用远程访问)。
+
 Web 使用 React Router、TanStack Query、Zustand 和 Tailwind CSS v4，提供默认 Research Agent 对话首页（`/`）及任务、资源和模型配置等工作台路由。Web 客户端与 MSW 共用 FastAPI OpenAPI 生成的类型。在 Mock 模式下，对话和表单创建的任务共用任务记录，后续页面读取同一任务的确认版本、进度、事件和报告。普通开发和默认生产构建使用真实 API，UI-01 至 UI-05 的全流程联调见 [#20](https://github.com/laiduo12345/ReproAgent/issues/20)。启动和生成命令见[开发指南](development.md)。
 
 `backend/src/reproagent/infrastructure/sandbox/` 实现 `SandboxProvider` 的 Docker 适配器，负责环境体检、非特权断网容器、命令输出、资源采样、工作区快照克隆及只读工件。沙箱运行于本地 Linux Docker Engine。适配器可按任务写入共享的 SQLite 沙箱状态。验证命令见[开发指南](development.md#docker-沙箱运行时)。

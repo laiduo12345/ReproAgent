@@ -18,7 +18,7 @@ from time import monotonic
 from zipfile import ZipFile
 from unittest.mock import AsyncMock, patch
 
-from fastapi.testclient import TestClient
+from api_client import TestClient
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
 

@@ -16,6 +16,7 @@ from urllib.error import HTTPError, URLError
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
+from api_client import AUTH, remote_config
 from keyring.errors import KeyringLocked, NoKeyringError
 
 from reproagent.api.main import create_app
@@ -282,7 +283,9 @@ class CatalogTests(TestCase):
     def test_probes_reject_stale_offline_and_remote_requests_before_contacting_the_provider(self):
         revision = self.catalog()["revision"]
         with (TestClient(create_app(self.path), client=("127.0.0.1", 50000)) as offline,
-              TestClient(create_app(self.path, clarify=None), client=("192.0.2.3", 51000)) as remote):
+              patch.dict(os.environ, remote_config(self.path.parent)),
+              TestClient(create_app(self.path, clarify=None), client=("192.0.2.3", 51000),
+                         base_url="https://api.example.org", headers=AUTH) as remote):
             for op, fields in (("test", {"model_id": "a"}), ("discover", {})):
                 url = ADMIN + "/providers/first/" + op
                 for client in (offline, remote):
@@ -294,7 +297,9 @@ class CatalogTests(TestCase):
         self.assertFalse(self.calls)
 
     def test_only_local_clients_manage_connections_and_remote_options_are_redacted(self):
-        with TestClient(create_app(self.path, clarify=None), client=("192.0.2.3", 51000)) as remote:
+        with (patch.dict(os.environ, remote_config(self.path.parent)),
+              TestClient(create_app(self.path, clarify=None), client=("192.0.2.3", 51000),
+                         base_url="https://api.example.org", headers=AUTH) as remote):
             self.assertEqual(remote.get(ADMIN + "/model-catalog").status_code, 403)
             self.assertEqual(remote.get(ADMIN + "/models/research").status_code, 403)
             self.assertEqual(remote.put(ADMIN + "/providers/first", json={}).status_code, 403)

@@ -26,6 +26,47 @@ npm run dev
 
 PowerShell 中使用 `$env:REPROAGENT_API_MODE = "stub"`，再运行 uvicorn 命令。双进程（Web + API）可建单并确认目标。加入第三个独立进程 Worker 后，才会消费研究和执行作业。
 
+## 启用远程访问
+
+默认 `REPROAGENT_ACCESS_MODE=local`，不设置令牌文件。允许本机 Web 与接口文档的 HTTP 来源（`127.0.0.1`、`localhost`、`[::1]` 的 5173 和 8010 端口）。本机扩展或 Tauri 可通过 `REPROAGENT_ALLOWED_ORIGINS` 追加受信任来源。仅在本机回环地址监听，不将本机模式通过代理发布。
+
+远程部署先在本机模式完成模型和凭据管理，再停止本机 API。在 WSL 或 Linux 的 `backend/` 下为 API 单独准备令牌。以下示例使用离线模式，生成的令牌文件放在仓库和任务目录之外。已有文件不会被覆盖。
+
+```sh
+umask 077
+mkdir -p "$HOME/.config/reproagent"
+export REPROAGENT_API_TOKEN_FILE="$HOME/.config/reproagent/access-token"
+python3 -c 'import os,secrets; open(os.environ["REPROAGENT_API_TOKEN_FILE"], "x").write(secrets.token_urlsafe(32))'
+export REPROAGENT_ACCESS_MODE=remote
+export REPROAGENT_ALLOWED_ORIGINS='chrome-extension://abcdefghijklmnopabcdefghijklmnop,http://tauri.localhost,tauri://localhost'
+export REPROAGENT_API_MODE=stub
+uv run --locked uvicorn reproagent.api.main:app --host 127.0.0.1 --port 8010 --proxy-headers --forwarded-allow-ips=127.0.0.1 --no-access-log
+```
+
+将示例来源替换为实际使用的 Chrome、Edge 扩展和 Tauri WebView 的 `Origin`，各项用逗号分隔。按平台也可指定 `https://tauri.localhost` 等 HTTPS 来源。远程模式默认不允许任何浏览器来源，禁止通配符、路径、尾斜杠和 `null`。不要将导入帖子的站点加入允许列表。仅通过受保护的渠道将令牌交给可信客户端，所有持有者都能操作同一工作台。
+
+由同机反向代理终止 TLS，只向外提供 HTTPS。代理应覆盖客户端传入的转发头，透传鉴权、预检和游标头，关闭 SSE 缓冲和缓存，不记录鉴权头或请求体。以下片段放在已配置有效证书的 Nginx HTTPS `server` 内。
+
+```nginx
+location /api/ {
+    proxy_pass http://127.0.0.1:8010;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_buffering off;
+    proxy_cache off;
+}
+```
+
+令牌文件为单行 32 至 128 个英文字母、数字、下划线或连字符。启动时读取，缺失或格式错误时远程服务无法启动。轮换时为新文件另取路径，按上面的方式生成新令牌，停止所有旧 API 进程及长连接，以新文件重启，再更新客户端。用旧令牌和新令牌分别请求 `GET /api/health`，应得到 401 和 200。停用远程访问时先撤下代理，再清除这三个访问环境变量并按本地方式启动。
+
+按[客户端访问契约](api.md#客户端访问)配置客户端。后端离线回归可在 `backend/` 运行以下命令。第二条包含通过本机 Uvicorn 验证转发头、事件续读和报告下载。扩展与 Tauri 的实际安装、提示和断线恢复还需在各端复核。
+
+```sh
+uv run --locked python -m unittest discover -s tests -p test_client_access.py
+uv run --locked python -m unittest discover -s tests -p test_task_api.py
+```
+
 ## 前端 M0 演示与契约生成
 
 在 `apps/web/` 执行 `npm run dev:mock` 可独立启动 MSW 演示，无需后端。普通 `npm run dev` 使用真实 API。任务 API 已可用，UI-01 至 UI-05 的全流程联调见 [#20](https://github.com/laiduo12345/ReproAgent/issues/20)。生产构建默认使用真实模式。演示模式不得用于业务验收。
