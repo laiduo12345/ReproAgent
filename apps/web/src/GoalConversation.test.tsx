@@ -367,14 +367,61 @@ it("streams isolated chunks, blocks confirmation and stops the precise turn with
   send("text", 3, "排查");
   send("text", 4, "旧轮", "old");
   await screen.findByText("正在排查");
-  await user.click(screen.getByText("思考摘要"));
-  expect(screen.getByText("核对版本")).toBeTruthy();
+  const summary = screen.getByRole("region", { name: "思考摘要内容" });
+  expect(summary.textContent).toBe("核对版本");
+  const toggle = screen.getByRole("button", { name: "思考摘要", expanded: true });
+  await user.click(toggle);
+  expect(screen.queryByRole("region", { name: "思考摘要内容" })).toBeNull();
+  send("reasoning", 4, "和环境");
+  await user.click(toggle);
+  expect(summary.textContent).toBe("核对版本和环境");
   expect((screen.getByRole("button", { name: "确认目标并开始研究" }) as HTMLButtonElement).disabled).toBe(true);
   const stop = vi.spyOn(api, "stopClarification").mockResolvedValue({status: "stopped"});
   await user.type(screen.getByLabelText("补充问题"), "草稿");
   await user.click(screen.getByRole("button", { name: "停止生成" }));
   await waitFor(() => expect(stop).toHaveBeenCalledWith("t17", "start"));
   expect((screen.getByLabelText("补充问题") as HTMLTextAreaElement).value).toBe("草稿");
+});
+
+it("follows new summary lines until the reader scrolls back and preserves their position on completion", async () => {
+  const user = userEvent.setup();
+  mountApp(["/tasks/t17/chat"]);
+  await ready();
+  await waitFor(() => expect(Stream.instances.length).toBeGreaterThan(0));
+  const stream = Stream.instances.at(-1)!;
+  const send = (part: object) => stream.dispatchEvent(new MessageEvent("clarification", {
+    data: JSON.stringify({ task_id: "t17", turn_id: "msg-0", reply_id: "answer", revision: 4, ...part }),
+  }));
+  send({ kind: "snapshot", seq: 0, stage: "正在整理输入", reasoning: "", text: "" });
+  expect(await screen.findByText("正在整理输入")).toBeTruthy();
+  expect(screen.queryByRole("region", { name: "思考摘要内容" })).toBeNull();
+
+  send({ kind: "reasoning", seq: 1, value: "核对" });
+  const viewport = await screen.findByRole("region", { name: "思考摘要内容" });
+  // jsdom has no layout. Emulate a three-line viewport and a clamped scroll offset.
+  let top = 0;
+  let height = 120;
+  Object.defineProperties(viewport, {
+    clientHeight: { value: 60 },
+    scrollHeight: { get: () => height },
+    scrollTop: { get: () => top, set: (v: number) => { top = Math.min(v, height - 60); } },
+  });
+  send({ kind: "reasoning", seq: 2, value: "版本" });
+  await waitFor(() => expect(top).toBe(60));
+  fireEvent.scroll(viewport, { target: { scrollTop: 10 } });
+  height = 180;
+  send({ kind: "reasoning", seq: 3, value: "完成" });
+  await screen.findByText("核对版本完成");
+  expect(top).toBe(10);
+  await user.click(screen.getByRole("button", { name: "回到最新" }));
+  expect(top).toBe(120);
+  fireEvent.scroll(viewport, { target: { scrollTop: 30 } });
+  send({ kind: "end", seq: 4, status: "completed",
+    reply: { ...message("完整回复"), message_id: "answer", role: "assistant" } });
+  await screen.findByText("完整回复");
+  expect(screen.getByRole("region", { name: "思考摘要内容" })).toBe(viewport);
+  expect(top).toBe(30);
+  expect(screen.getByRole("button", { name: "回到底部" })).toBeTruthy();
 });
 
 it("creates once from home via Enter key, seamlessly navigates to /tasks/:id/chat, and restores on reload", async () => {
