@@ -2,6 +2,7 @@ import {
   createContext, useContext, useEffect, useEffectEvent, useRef, useState, type ReactNode,
 } from "react";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { acceptFrame, MissingDeltaError } from "./clarification";
 import { api } from "./api/client";
 import type { Schema, TaskEvent } from "./api/contracts";
 import { checkEvent, isCurrentEnd, isTerminal, TaskEventBuffer } from "./task-events";
@@ -19,10 +20,14 @@ function refreshResources(client: QueryClient, task: Task, batch: TaskEvent[]) {
         keys.add("model-selection");
         keys.add("consent");
         break;
-      case "message.added":
-        keys.add("messages");
+      case "message.added": {
+        const rows = client.getQueryData<Schema["TaskMessage"][]>(["messages", task.id]);
+        if (!rows?.some(row => row.message_id === event.payload.message_id)) keys.add("messages");
         break;
+      }
       case "goal.updated":
+        if (client.getQueryData<Schema["GoalCardVersion"]>(["goal", task.id])?.content_hash ===
+            event.payload.version.content_hash) break;
         keys.add("goal");
         keys.add("task");
         keys.add("tasks");
@@ -94,6 +99,7 @@ function useTaskStream(task: Task) {
     async function loadHistory() {
       let pageCursor: string | undefined;
       let lastPaint = 0;
+      let latestMessage: Schema["MessageAdded"] | undefined;
       let latestStatus: Schema["TaskStatusChanged"] | undefined;
       do {
         const page = await api.events(id, pageCursor, pageCursor ? 100 : 50, signal);
@@ -102,6 +108,7 @@ function useTaskStream(task: Task) {
         for (const row of items) {
           buffer.add(row);
           if (row.type === "task.status_changed") latestStatus = row;
+          if (row.type === "message.added") latestMessage = row;
         }
         if (!pageCursor) {
           // Use the task-wide first page even if none of its rows belong
@@ -118,8 +125,15 @@ function useTaskStream(task: Task) {
       } while (pageCursor);
 
       const current = currentTask();
+      if (latestMessage) {
+        const rows = client.getQueryData<Schema["TaskMessage"][]>(["messages", id]);
+        if (rows && !rows.some(m => m.message_id === latestMessage!.payload.message_id)) {
+          refreshResources(client, current, [latestMessage]);
+        }
+      }
       if (latestStatus && latestStatus.payload.revision > current.revision) {
         refreshResources(client, current, [latestStatus]);
+        void client.invalidateQueries({ queryKey: ["goal", id] });
       }
       if (latestStatus && isCurrentEnd(latestStatus, current)) {
         setClosedAt(latestStatus.payload.revision);
@@ -170,11 +184,21 @@ function useTaskStream(task: Task) {
     source.onopen = () => {
       if (closed) return;
       setConnection("已连接");
-      // Reconcile REST reads that raced with the first history request.
-      for (const key of ["task", "messages", "goal", "progress", "plan", "research-outcome"]) {
-        void client.invalidateQueries({ queryKey: [key, id] });
-      }
     };
+    source.addEventListener?.("clarification", (event) => {
+      if (closed) return;
+      try {
+        acceptFrame(client, id, (event as MessageEvent<string>).data);
+      } catch (reason) {
+        flush();
+        close();
+        if (reason instanceof MissingDeltaError) {
+          reconnect();
+          return;
+        }
+        setConnection("事件解析失败");
+      }
+    });
     source.onmessage = ({ data }) => {
       if (closed) return;
       let event: TaskEvent;

@@ -83,6 +83,7 @@ flowchart LR
   - 历史事件支持分页查询（`GET /api/tasks/{id}/events?cursor=...&limit=...`）；
   - 实时流（`GET /api/tasks/{id}/events/stream`）采用统一信封 `{event_id, seq, task_id, run_id?, type, timestamp, payload}`，支持 `Last-Event-ID` / `after_seq` 补拉与客户端按 `event_id` 幂等去重。
   - 历史分页和 SSE 共享首轮核心 `TaskEvent` 类型，按 `type` 区分 `payload`。目标、方案草案和报告更新事件携带引用，前端收到通知后通过 REST 读取详情。
+  - Web 预分配提交编号并乐观写入消息，回执按编号合并。任务流通过 `clarifications=true` 另收命名事件 `clarification`，按轮次快照和增量渲染，详见 [历史分页和 SSE](api.md#历史分页和-sse)。
 - 并行方式：Part 1 基于 MSW 模拟 REST 与 SSE，独立完成全部页面开发。
 
 - 主动补研通过 `POST /api/tasks/{id}/research/feedback` 绑定任务修订、冻结目标与当前草稿或追问作业。Part 2 负责回执、作业、历史版本和任务总账，Part 3 消费旧稿、反馈与保留候选，Part 1 通过 `GET /api/tasks/{id}/research/versions` 回读正式选择。每次换版须重新审阅。
@@ -136,7 +137,8 @@ Supervisor 和 Provider 在写事务中领取清理，记录 `cleanup_reason`、
 
 - [enums.py](../backend/src/reproagent/domain/enums.py) 是序列化值的来源。`WAITING_USER` 必须提供原因。Run 状态、Sandbox 状态和 Verification 裁决独立记录。
 - [models.py](../backend/src/reproagent/domain/models.py) 的版本化模型通过 `freeze()` 生成摘要，通过 `model_validate` 或 `model_validate_json` 读取并复核已保存的摘要。v1 规范化使用键排序、紧凑 UTF-8 JSON 和 SHA-256，保留业务数组顺序，拒绝非有限数。进入模型的时间统一为 UTC。目标和方案的 `content_hash` 排除自身和顶层创建时间，绑定版本标识与授权内容。Oracle 的 `bundle_hash` 绑定按相对路径排列的测试文件及其工件摘要和断言，Verifier 负责复核实际文件。
-- [TaskOrchestrator](../backend/src/reproagent/application/orchestrator.py) 的按钮和对话确认共用版本校验。消息接口接受前端显示的审阅上下文（`reviewed_goal` 含 `reviewed` 与 `expected_revision`）。前端接入见 [#17](https://github.com/laiduo12345/ReproAgent/issues/17) 与 [#20](https://github.com/laiduo12345/ReproAgent/issues/20)。Part 3 的 `ClarificationResult.confirms_goal` 只标记明确确认原目标的用户消息，版本和修订号取自发送消息时捕获的审阅上下文。版本、摘要或修订号变化返回 `stale_confirmation`，阶段或候选选择冲突返回 `confirmation_conflict`，缺少资源返回 `not_found`。
+- [TaskOrchestrator](../backend/src/reproagent/application/orchestrator.py) 的按钮和对话确认共用版本校验。消息端点仅在澄清空闲、明确确认原目标且 `reviewed_goal` 绑定当前 `reviewed` 与 `expected_revision` 时冻结目标。模型的 `confirms_goal` 不能单独触发确认。版本、摘要或修订号变化返回 `stale_confirmation`，阶段或候选选择冲突返回 `confirmation_conflict`，缺少资源返回 `not_found`。
+- 澄清通过 `RunContext.on_delta` 推送阶段、可展示摘要及正文。Research Agent 从首轮 JSON 提取 `reply`，校验失败只修复结构化目标数据。控制平面负责停止、保存正文和发布终态。Web 在本轮结束后重新读取目标供用户审阅。
 - 方案确认一次提交已审阅草稿的版本号、摘要及选择。后端按已确认的目标校验草稿，冻结已审阅的 Oracle 引用及正式方案包。`Confirmation` 绑定正式版本的任务、类型、对象 ID、版本号与摘要。
 - [TaskRepository.commit_transition](../backend/src/reproagent/infrastructure/storage/task_repository.py) 在同一 SQLite 事务写入已确认版本、`Confirmation`、递增的任务修订号和首条 `QUEUED` 作业。Worker 按 `jobs.kind` 分派。`research` 从载荷 `goal_version` 读取准确的 `VersionRef`。`execute` 从载荷 `package_version` 读取准确的 `VersionRef`，并使用同事务创建的 `run_id`。两类作业的 `operation_id` 均为作业类型、冒号与正式版本摘要的拼接。发布审阅草稿也递增修订号，确认只读取当前持久化的草稿。
 - Worker 持有有效租约时才能写入作业结果。方案草稿或任务终态、运行结果与对应的 `plan.updated`、`report.ready`、`task.status_changed` 事件和作业终态在同一 SQLite 事务提交，实验工件通过 ArtifactStore 提前发布。研究作业没有 `run_id`，调用 `ResearchRunner` 时以 `job_id` 作为上下文关联标识。

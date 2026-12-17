@@ -1,8 +1,13 @@
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, Protocol
 
 JSON = dict[str, Any]
+
+# Scoped to a single model invocation, including through policy and metering decorators.
+# Non-chat callers keep the complete-response path (including tool calls).
+model_stream: ContextVar[Callable[[str, str], None] | None] = ContextVar("model_stream", default=None)
 
 
 @dataclass(frozen=True, slots=True)

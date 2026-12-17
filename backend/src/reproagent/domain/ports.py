@@ -84,6 +84,7 @@ class RunContext:
     task_id: str
     run_id: str
     emit_event: Callable[[RunnerEvent], Awaitable[None]]
+    on_delta: Callable[[str, str], None] | None = None
     tool_call_allowed: Callable[[], bool] | None = None
     job_id: str | None = None
     revision: int | None = None

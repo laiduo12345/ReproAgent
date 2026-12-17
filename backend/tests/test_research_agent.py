@@ -7,7 +7,7 @@ from reproagent.application.agents.research import ResearchAgent
 from reproagent.domain.enums import FactLevel, ResearchMode
 from reproagent.domain.models import ArtifactRef, EnvironmentFact, GoalFact
 from reproagent.domain.ports import ArtifactStore, ConversationMessage, ExecutionBlocker, RunContext, RunnerError
-from reproagent.infrastructure.agent.adapters import AgentBackendAdapter, AgentTurn
+from reproagent.infrastructure.agent.adapters import AgentBackendAdapter, AgentTurn, model_stream
 from reproagent.infrastructure.mcp.research import PublicResearch
 from reproagent.infrastructure.search.public import CommunityResearch, documentation_for
 
@@ -22,6 +22,33 @@ class ResearchAgentTests(unittest.IsolatedAsyncioTestCase):
         self.events = AsyncMock()
         self.ctx = RunContext(task_id="task", run_id="run", emit_event=self.events)
         self.agent = ResearchAgent(self.model, self.source, self.store)
+
+    async def test_clarification_stream_keeps_displayed_reply_when_only_facts_are_repaired(self):
+        shown = []
+        text = '保留 "引号" 和换行\n版本？🧩'
+        raw = json.dumps({"reply": text, "facts": "invalid"})
+
+        async def respond(prompt):
+            send = model_stream.get()
+            if "Repair only" in prompt:
+                self.assertIn(text.splitlines()[1], prompt)
+                send("content", '{"reply":"replacement"}')
+                return AgentTurn('{"facts":[]}')
+            for char in raw:
+                send("content", char)
+            self.assertEqual("".join(shown), text)
+            return AgentTurn(raw)
+
+        self.model.run.side_effect = respond
+        def emit(kind, value):
+            if kind == "text":
+                shown.append(value)
+        context = replace(self.ctx, on_delta=emit)
+        result = await self.agent.clarify(context, (ConversationMessage(message_id="m", role="user", text="test"),))
+        self.assertEqual(result.questions, (text,))
+        self.assertEqual("".join(shown), text)
+        self.assertEqual(self.model.run.await_count, 2)
+        self.assertIsNone(model_stream.get())
 
     async def test_clarify_keeps_only_attributed_facts(self):
         self.model.run.return_value = AgentTurn(json.dumps({

@@ -20,6 +20,7 @@ API 启动后可在 FastAPI 的交互式文档中查看接口结构并发起请�
 | `DELETE /api/tasks/{id}` | `204` | 删除尚未确认目标的任务草稿。 |
 | `GET /api/tasks/{id}/messages` | `200 TaskMessage[]` | 读取当前对话消息。 |
 | `POST /api/tasks/{id}/messages` | `201 TaskMessage` | 提交文本消息，JSON 请求体包含 `text`，对话确认另带审阅上下文。 |
+| `POST /api/tasks/{id}/clarifications/{turn_id}/stop` | `200` | 停止指定澄清，返回 `status`。重复请求返回已有终态，不会停止新一轮。 |
 | `POST /api/tasks/{id}/attachments` | `201 TaskMessage` | 上传一份文件并保存为任务消息，采用 multipart 的 `file` 和可选的 `text`。 |
 | `POST /api/tasks/{id}/imports` | `201 TaskMessage` | 导入公开讨论正文，JSON 请求体包含 `url`。 |
 | `GET /api/tasks/{id}/goal` | `200 GoalCardVersion` | 读取最新的目标卡片快照。 |
@@ -63,7 +64,11 @@ API 启动后可在 FastAPI 的交互式文档中查看接口结构并发起请�
 {"prompt":"目标：复现 pandas CSV 类型推断\n实际：id 列读成 float64\n预期：id 列读成 Int64"}
 ```
 
-建单后首次澄清失败仍返回 `201` 和已保存的任务，助手会在对话中提示继续。请沿用返回的任务编号。已有任务的澄清服务不可用时返回 `503 adapter_unavailable`，额度不足时返回 `403 outbound_denied`。消息可能已保存，请读取对话后再决定是否重试。
+建单、发消息、上传和导入在用户输入保存后返回 `201`。建单回执用 `initial_message` 返回首条消息，空白任务无首条消息。任务详情的 `clarification_id` 为当前澄清所用的用户消息编号，空闲时为 `null`。其余三个端点直接返回已保存的用户消息。需要最新目标的调用方应等本轮结束，再读取任务修订号和目标卡片。
+
+客户端可发送 UUID 请求头 `X-Submission-ID`。建单将它用作任务编号，其他输入将它用作消息编号，存储时去掉连字符。重复提交返回 `409`，回执丢失时按编号回读即可。上传和导入可用 `X-Previous-Input` 指定此前最后一条用户消息编号，空串表示尚无输入。准备期间若有更新的输入，提交返回 `409`。文件校验、存储或链接抓取失败不会打断当前轮。
+
+新输入提交成功时，服务端在同一事务中停止旧轮并登记新轮。手动停止和被新消息打断都会保留已输出的部分正文，消息带 `generation_status=stopped`，尚无正文时不增加空消息。模型失败会保留正文或给出提示，标记 `failed`。这些消息不进入后续模型上下文。目标数据校验失败时只重试一次结构化字段，仍失败则保留原目标。提交前的授权和参数错误仍由原端点返回。
 
 目标卡片缺少实际现象或预期时，API 保存当前草稿，任务处于 `CREATED`，并通过助手消息提示补充。目标信息齐全时任务进入 `WAITING_USER(confirm_goal)`。删除仅适用于目标未确认的草稿，目标一经确认，删除请求返回 `409 confirmation_conflict`。草稿删除移除任务及其消息、版本草稿和事件，附件随之失去任务下载入口。
 
@@ -136,7 +141,7 @@ URL 导入接受公开的 GitHub Issue（含 `#issuecomment-...`）和 Stack Ove
 
 研究预算为零时不调用研究服务，指定方案也需要先授权预算。部分来源失败但仍有可执行方案时保留审阅。审阅页同时展示研究结果中的追问与警告。无可读草稿时 `/plan` 返回 404，具体原因以研究结果为准。使用下文的补研命令追加条件。
 
-两阶段确认均提交 `reviewed`（含 `object_id`、`version`、`content_hash`）和读取任务时取得的 `expected_revision`。目标确认的 `object_id` 来自目标卡片的 `goal_id`，方案确认的 `reviewed` 对应 `PlanDraft.reference`，还需提交非空的 `selected_candidate_ids`。后端根据已审阅内容校验并固化正式方案包，返回任务详情和绑定正式版本的 `Confirmation`。按钮与明确的对话确认遵守同一版本校验，确认渠道由服务端记录。对话确认将 `reviewed` 和 `expected_revision` 放在消息端点的 `reviewed_goal` 中，并提交明确的 `text`，例如「确认目标」。消息端点仍返回 `TaskMessage`，客户端读任务详情或监听 `task.status_changed` 获取确认结果。缺少审阅上下文的确认文字会作为普通消息保存，并提示审阅当前版本。
+两阶段确认均提交 `reviewed`（含 `object_id`、`version`、`content_hash`）和读取任务时取得的 `expected_revision`。目标确认的 `object_id` 来自目标卡片的 `goal_id`，方案确认的 `reviewed` 对应 `PlanDraft.reference`，还需提交非空的 `selected_candidate_ids`。后端根据已审阅内容校验并固化正式方案包，返回任务详情和绑定正式版本的 `Confirmation`。按钮与明确的对话确认遵守同一版本校验，确认渠道由服务端记录。对话确认将 `reviewed` 和 `expected_revision` 放在消息端点的 `reviewed_goal` 中，并提交明确的 `text`，例如「确认目标」。消息端点仍返回 `TaskMessage`，客户端读任务详情或监听 `task.status_changed` 获取确认结果。缺少审阅上下文的确认文字会作为普通消息保存，并提示审阅当前版本。澄清或目标修复期间，目标编辑和确认均返回 `409`。客户端应在更新完成后重新展示最新版本，等待用户重新确认。附带新条件的消息按补充信息处理。
 
 任务或所需资源不存在时，返回 HTTP 404 和 `detail.code = "not_found"`。例如，在报告发布前读取报告。确认的版本、摘要或修订号已变化时返回 HTTP 409 和 `stale_confirmation`，前端重新读取详情并请用户审阅。当前状态或选择无法完成确认时返回 HTTP 409 和 `confirmation_conflict`。业务错误采用 `{"detail":{"code":"…","message":"…"}}`。字段验证失败保留 FastAPI HTTP 422 的 `detail` 数组。
 
@@ -205,7 +210,7 @@ URL 导入接受公开的 GitHub Issue（含 `#issuecomment-...`）和 Stack Ove
 
 历史查询的 `limit` 为 1 到 100，默认 50。首页可省略 `cursor`，按 `seq` 升序返回。后续请求原样传回 `next_cursor`，该字段为 `null` 时已到末页。`cursor` 是任务内的不透明字符串。
 
-历史 `items` 与 SSE 的 `data` 使用同一 `TaskEvent` 联合类型。信封字段为 `event_id`、`seq`、`task_id`、可选的 `run_id`、`type`、`timestamp` 和 `payload`。时间使用带时区的 ISO 8601 字符串，服务端统一为 UTC。任务级事件可省略 `run_id` 或返回 `null`，运行级事件必须提供 `run_id`。
+历史 `items` 与 SSE 默认 `message` 事件的 `data` 使用同一 `TaskEvent` 联合类型。信封字段为 `event_id`、`seq`、`task_id`、可选的 `run_id`、`type`、`timestamp` 和 `payload`。时间使用带时区的 ISO 8601 字符串，服务端统一为 UTC。任务级事件可省略 `run_id` 或返回 `null`，运行级事件必须提供 `run_id`。
 
 | `type` | `payload` | 客户端行为 |
 | --- | --- | --- |
@@ -229,6 +234,17 @@ data: {"event_id":"evt-101","seq":101,"task_id":"task-1","type":"plan.updated","
 ```
 
 SSE 的 `id` 等于 `event_id`，客户端可通过标准 `message` 事件接收 JSON。自动重连时优先采用 `Last-Event-ID`，也可用 `after_seq` 请求同一任务内 `seq` 严格大于给定值的事件。游标无法在该任务下解析时返回 HTTP 400 和 `invalid_cursor`。无游标时从该任务最早的事件开始。服务端空闲约 15 秒发送 SSE 注释心跳。历史分页与 SSE 可覆盖同一事件，客户端合并后按 `seq` 排序，按 `event_id` 去重。`seq` 在单个任务内可能跳号。
+
+在同一连接增加查询参数 `clarifications=true` 可接收名为 `clarification` 的 SSE 事件。它们没有 SSE `id`，不进入历史，也不推进持久事件游标。每次订阅先发送当前轮的完整快照或空闲通知。
+
+| `kind` | 处理方式 |
+| --- | --- |
+| `idle` | 仅含任务编号和类型。若本地仍显示生成中，回读消息和目标。 |
+| `snapshot` | 用 `text`、`reasoning`、`stage` 和 `steps` 替换本地进度。慢客户端也可能收到新快照。 |
+| `stage`、`text`、`reasoning` | `value` 分别为阶段名称、正文增量和模型提供的可展示摘要增量。 |
+| `end` | 按 `status`（`completed`、`stopped`、`failed`）收尾，使用 `reply` 中的已保存消息替换临时回复，无正文时可为空。更新目标时附带新卡片引用 `goal_version`，便于及时重新审阅。 |
+
+除 `idle` 外，每帧都带 `task_id`、`turn_id`、`reply_id`、`revision` 和轮内 `seq`。用轮次和序号去重，序号不连续时重新订阅以获取快照。正文最终通过消息接口回读，摘要只在实时通道提供。
 
 ## 新任务默认配额
 

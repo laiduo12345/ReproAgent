@@ -9,6 +9,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from reproagent.application.agents.research import ResearchAgent
+from reproagent.application.clarification_stream import ClarificationStream
 from reproagent.application.clarification import clarify_offline
 from reproagent.application.workspace_inputs import WorkspaceInputError, WorkspaceLimitExceeded
 from reproagent.domain.ports import ArtifactNotFound, RunnerError
@@ -87,17 +88,20 @@ def create_app(
         if mode not in {"real", "stub"}:
             raise RuntimeConfigurationError("REPROAGENT_API_MODE must be real or stub.")
 
+        stream = ClarificationStream()
+
         def services(task_id=None):
             if mode == "stub":
-                return ApiServices.build(path, importer=importer, clarify=clarify or clarify_offline)
+                return ApiServices.build(path, stream=stream, importer=importer, clarify=clarify or clarify_offline)
             policy = OutboundPolicy.lookup(path, task_id)
 
-            async def clarify_task(context, messages, *, goal):
-                model = bind_turn(path, context.task_id, "research", model_backend)
+            async def clarify_task(context, messages, *, goal, policy):
+                model = await asyncio.to_thread(bind_turn, path, context.task_id, "research", model_backend,
+                                                policy=policy)
                 agent = ResearchAgent(model, CommunityResearch(), LocalArtifactStore(path))
                 return await agent.clarify(context, messages, goal=goal)
 
-            return ApiServices.build(path, importer=importer or PublicDiscussionImporter(),
+            return ApiServices.build(path, stream=stream, importer=importer or PublicDiscussionImporter(),
                                      clarify=clarify_task, outbound=policy)
 
         application.state.real = mode == "real"
@@ -108,7 +112,11 @@ def create_app(
         capacity = sandbox_capacity if sandbox_capacity is not None else int(getenv("REPROAGENT_SANDBOX_CAPACITY", "1"))
         configure_capacity(path, capacity)
         application.state.services = services
-        yield
+        services().commands.recover()
+        try:
+            yield
+        finally:
+            await stream.close()
 
     application = FastAPI(title="ReproAgent", lifespan=lifespan)
     application.add_exception_handler(TransitionError, transition_error)

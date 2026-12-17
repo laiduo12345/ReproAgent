@@ -9,6 +9,8 @@ from unittest.mock import AsyncMock
 
 from fastapi.testclient import TestClient
 
+from wait_clarification import settled
+
 from reproagent.api.main import create_app
 from reproagent.application.approvals import SQLiteApprovalBridge
 from reproagent.domain.enums import RunStatus
@@ -29,6 +31,7 @@ class ResearchReviewTests(TestCase):
         task = self.client.post("/api/tasks", json={"prompt": "目标：整数转换\n实际：浮点\n预期：整数"}).json()
         self.task = task["id"]
         self.url = "/api/tasks/" + self.task
+        settled(self.client, self.url)
         self.feedback = self.url + "/research/feedback"
         self.goal = self.confirm_goal()
 

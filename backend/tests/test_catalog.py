@@ -18,6 +18,8 @@ from uuid import uuid4
 from fastapi.testclient import TestClient
 from keyring.errors import KeyringLocked, NoKeyringError
 
+from wait_clarification import settled
+
 from reproagent.api.main import create_app
 from reproagent.infrastructure.agent.outbound import OutboundDenied
 from reproagent.infrastructure.agent.windows_vault import BridgeUnavailable
@@ -104,6 +106,7 @@ class CatalogTests(TestCase):
     def create(self, **body):
         resp = self.client.post("/api/tasks", json=body)
         self.assertEqual(resp.status_code, 201, resp.text)
+        settled(self.client, "/api/tasks/" + resp.json()["id"])
         return "/api/tasks/" + resp.json()["id"]
 
     def change(self, path, role, model, command=None, status=200):
@@ -146,8 +149,9 @@ class CatalogTests(TestCase):
             task = self.create(prompt="initial")
             self.assertIn("找不到已保存", self.client.get(task + "/messages").text)
             result = self.client.post(task + "/messages", json={"text": "retry"})
-            self.assertEqual(result.status_code, 503)
-            self.assertEqual(result.json()["detail"]["code"], "credential_missing")
+            self.assertEqual(result.status_code, 201)
+            settled(self.client, task)
+            self.assertIn("找不到已保存", self.client.get(task + "/messages").json()[-1]["text"])
             self.assertEqual(self.client.get(task + "/consent").json()["used"], 0)
         self.assertFalse(self.calls)
 
@@ -250,6 +254,7 @@ class CatalogTests(TestCase):
         asyncio.run(turn.run("finish the previous round"))
         asyncio.run(turn.run("retry within that round"))
         self.assertEqual(self.client.post(a + "/messages", json={"text": "continue"}).status_code, 201)
+        settled(self.client, a)
         self.assertEqual(self.change(a, "execution", "b")["selected"], dict(research="c", execution="b"))
         asyncio.run(bind_turn(self.path, task_id, "execution", model_backend).run("repair"))
         self.assertEqual(self.client.get(a + "/consent").json()["used"], 4)
@@ -280,6 +285,7 @@ class CatalogTests(TestCase):
         self.assertEqual(self.client.post(a + "/messages", json={"text": "blocked"}).status_code, 403)
         self.change(a, "execution", "c")
         self.assertEqual(self.client.post(a + "/messages", json={"text": "ok"}).status_code, 201)
+        settled(self.client, a)
         self.assertEqual(len(self.calls), 1)
         self.assertEqual(self.calls[0][-1], "Bearer rotated-secret")
 
@@ -371,4 +377,5 @@ class CatalogTests(TestCase):
                              "legacy-research-model")
             self.assertEqual(client.get(task + "/consent").json()["state"], "active")
             self.assertEqual(client.post(task + "/messages", json={"text": "hi"}).status_code, 201)
+            settled(client, task)
             self.assertEqual(self.calls[-1][1], "old")

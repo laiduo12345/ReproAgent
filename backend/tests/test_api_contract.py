@@ -25,7 +25,7 @@ class ApiContractTests(unittest.TestCase):
         stream = schema["paths"]["/api/tasks/{id}/events/stream"]["get"]
         self.assertEqual(
             {(parameter["name"], parameter["in"]) for parameter in stream["parameters"]},
-            {("id", "path"), ("Last-Event-ID", "header"), ("after_seq", "query")},
+            {("id", "path"), ("Last-Event-ID", "header"), ("after_seq", "query"), ("clarifications", "query")},
         )
 
         self.assertEqual(

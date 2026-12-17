@@ -37,6 +37,8 @@ from reproagent.worker.__main__ import stub_worker
 from reproagent.worker.service import Worker
 from reproagent.worker.workflow import Workflow
 
+from wait_clarification import settled
+
 
 _PROMPT = "目标：复现 pandas CSV 类型推断\n实际：id 列读成 float64\n预期：id 列读成 Int64"
 
@@ -66,7 +68,8 @@ class TaskApiTests(unittest.TestCase):
         response = client.post("/api/tasks", json={"prompt": prompt} if prompt else {})
         self.assertEqual(response.status_code, 201, response.text)
         task = response.json()
-        return task, f"/api/tasks/{task['id']}"
+        path = f"/api/tasks/{task['id']}"
+        return (settled(client, path) if prompt else task), path
 
     def test_budget_defaults_are_fixed_at_creation_across_restarts_and_both_first_card_paths(self):
         endpoint = "/api/settings/defaults"
@@ -208,7 +211,7 @@ class TaskApiTests(unittest.TestCase):
         self.assertEqual(client.post(path + "/goal/confirm", json=review).status_code, 409)
         without_review = client.post(path + "/messages", json={"text": "确认目标"})
         self.assertEqual(without_review.status_code, 201)
-        self.assertIsNone(client.get(path).json()["goal_version"])
+        self.assertIsNone(settled(client, path)["goal_version"])
         edited = client.patch(path + "/goal", json={
             "expected_revision": client.get(path).json()["revision"], "expected_behavior": "id 列应为 Int64",
         })
@@ -678,12 +681,128 @@ class TaskApiTests(unittest.TestCase):
             lines = stream.iter_lines()
             self.assertEqual([_next_event(lines) for _ in history[2:]], history[2:])
 
-    def _live_client(self):
+    def test_inputs_return_while_model_waits_and_only_saved_inputs_interrupt(self):
+        started = []
+        cancelled = []
+
+        async def blocked(context, messages, *, goal):
+            started.append(messages)
+            await context.emit_event(RunnerEvent(type="text", message="半段回复"))
+            try:
+                await asyncio.Future()
+            finally:
+                cancelled.append(context.run_id)
+
+        importer = PublicDiscussionImporter(lambda _: json.dumps({"body": "new evidence"}))
+        client = self._live_client(clarify=blocked, importer=importer)
+        header = {"X-Submission-ID": "23638b763ac44bceba96085f57f213de"}
+        created = client.post("/api/tasks", json={"prompt": "A"}, headers=header).json()
+        self.assertEqual(created["id"], header["X-Submission-ID"])
+        self.assertEqual(client.post("/api/tasks", json={"prompt": "A"}, headers=header).status_code, 409)
+        path = "/api/tasks/" + created["id"]
+        first = created["initial_message"]["message_id"]
+        self.assertEqual(first, created["clarification_id"])
+        self.assertEqual(client.get(path + "/messages").json(), [created["initial_message"]])
+        self.assertEqual(client.post(path + "/imports", json={"url": "https://invalid.test"}).status_code, 400)
+        self.assertEqual(client.post(path + "/attachments", files={"file": ("verification.json", b"x")}).status_code, 400)
+        self.assertEqual(client.get(path).json()["clarification_id"], first)
+        with patch("starlette.requests.Request.is_disconnected", AsyncMock(return_value=True)):
+            response = client.post(path + "/imports", json={"url": "https://github.com/pandas-dev/pandas/issues/1"})
+            self.assertEqual(response.status_code, 409)
+        self.assertEqual(cancelled, [])
+        second = client.post(path + "/messages", json={"text": "B"})
+        self.assertEqual(second.status_code, 201)
+        self.assertEqual(client.post(f"{path}/clarifications/{first}/stop").json(), {"status": "stopped"})
+        self.assertEqual(client.get(path).json()["clarification_id"], second.json()["message_id"])
+        duplicate = client.post(path + "/messages", json={"text": "B"},
+                                headers={"X-Submission-ID": second.json()["message_id"]})
+        self.assertEqual(duplicate.status_code, 409)
+        self.assertEqual([m.text for m in started[1]], ["A", "B"])
+        stale = client.post(path + "/attachments", headers={"X-Previous-Input": first},
+                            files={"file": ("stale.txt", b"late")})
+        self.assertEqual(stale.status_code, 409)
+        third = client.post(path + "/attachments", files={"file": ("log.txt", b"ok")})
+        self.assertEqual(third.status_code, 201, third.text)
+        fourth = client.post(path + "/imports", json={"url": "https://github.com/pandas-dev/pandas/issues/1"})
+        self.assertEqual(fourth.status_code, 201, fourth.text)
+        last = fourth.json()["message_id"]
+        for _ in range(2):
+            self.assertEqual(client.post(f"{path}/clarifications/{last}/stop").json()["status"], "stopped")
+        self.assertIsNone(client.get(path).json()["clarification_id"])
+        rows = client.get(path + "/messages").json()
+        self.assertEqual([m["text"] for m in rows[::2]], ["A", "B", "log.txt", "new evidence"])
+        self.assertEqual([m["generation_status"] for m in rows[1::2]], ["stopped"] * 4)
+        self.assertEqual(cancelled, [m["message_id"] for m in rows[::2]])
+        self.assertEqual(client.get(path + "/goal").status_code, 404)
+
+    def test_live_snapshot_deltas_reconnect_and_review_guard(self):
+        advance = Event()
+        async def clarify(context, messages, *, goal):
+            await context.emit_event(RunnerEvent(type="reasoning", message="公开进度"))
+            context.on_delta("text", "半")
+            if await asyncio.to_thread(advance.wait, 5):
+                context.on_delta("text", "句")
+            try:
+                await asyncio.Future()
+            except asyncio.CancelledError:
+                context.on_delta("text", "迟到")
+                return ClarificationResult(questions=("late",))
+
+        def frame(lines):
+            for line in lines:
+                if line == "event: clarification":
+                    return json.loads(next(lines).removeprefix("data: "))
+            self.fail("Missing named SSE frame")
+
+        client = self._live_client(clarify=clarify)
+        _, path = self._create(client)
+        goal = client.patch(path + "/goal", json={"expected_revision": 0, "observed_behavior": "error",
+                            "expected_behavior": "ok", "goal": "Check"}).json()
+        turn = client.post(path + "/messages", json={"text": "补充"}).json()["message_id"]
+        review = _goal_review(goal, client.get(path).json())
+        self.assertEqual(client.post(path + "/goal/confirm", json=review).status_code, 409)
+        self.assertEqual(client.post(path + "/messages", json={
+            "text": "确认目标", "reviewed_goal": review}).status_code, 409)
+        self.assertEqual(client.post(path + "/messages", json={"text": "确认目标"}).status_code, 409)
+        self.assertEqual(client.get(path).json()["clarification_id"], turn)
+        endpoint = path + "/events/stream?clarifications=true"
+        with client.stream("GET", endpoint) as stream:
+            lines = stream.iter_lines()
+            snapshot = frame(lines)
+            self.assertEqual((snapshot["text"], snapshot["reasoning"]), ("半", "公开进度"))
+            advance.set()
+            delta = frame(lines)
+            self.assertEqual((delta["value"], delta["seq"]), ("句", snapshot["seq"] + 1))
+        with client.stream("GET", endpoint) as stream:
+            lines = stream.iter_lines()
+            self.assertEqual(frame(lines)["text"], "半句")
+            client.post(f"{path}/clarifications/{turn}/stop").raise_for_status()
+            end = frame(lines)
+            self.assertEqual(end["reply"]["generation_status"], "stopped")
+        self.assertEqual(client.get(path + "/goal").json(), goal)
+        self.assertEqual(client.get(path + "/messages").json()[-1]["text"], "半句")
+        self.assertNotIn("公开进度", client.get(path + "/events").text)
+
+    def test_restart_marks_interrupted_turn_without_reissuing_it(self):
+        called = []
+        async def wait(context, messages, *, goal):
+            called.append(context.run_id)
+            await asyncio.Future()
+
+        with TestClient(create_app(self.database, clarify=wait)) as first:
+            task = first.post("/api/tasks", json={"prompt": "hello"}).json()
+        with TestClient(create_app(self.database, clarify=wait)) as second:
+            path = "/api/tasks/" + task["id"]
+            self.assertIsNone(second.get(path).json()["clarification_id"])
+            self.assertEqual(second.get(path + "/messages").json()[-1]["generation_status"], "failed")
+            self.assertEqual(called, [task["clarification_id"]])
+
+    def _live_client(self, **options):
         sock = self.enterContext(socket.socket())
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
         server = uvicorn.Server(uvicorn.Config(
-            create_app(self.database), log_level="error", timeout_graceful_shutdown=2,
+            create_app(self.database, **options), log_level="error", timeout_graceful_shutdown=2,
         ))
         thread = Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
         thread.start()

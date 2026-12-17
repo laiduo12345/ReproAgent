@@ -11,7 +11,7 @@ from platform import machine
 from tempfile import TemporaryDirectory
 from typing import Literal
 
-from .adapters import AgentBackendError, AgentTurn, JSON, reported_token_count
+from .adapters import AgentBackendError, AgentTurn, JSON, model_stream, reported_token_count
 from .codex_approval import ProposalCapture
 
 ApprovalDecision = Literal["accept", "decline", "cancel"]
@@ -123,6 +123,12 @@ class CodexAppServerClient:
                 return await self._run_turn(connection, prompt)
         except asyncio.CancelledError as error:
             # Keep the original cancellation for asyncio.timeout and lease-loss handling.
+            if connection.turn_id and model_stream.get():
+                with suppress(OSError, TimeoutError):
+                    async with asyncio.timeout(0.5):
+                        await connection.send({"id": "stop", "method": "turn/interrupt", "params": {
+                            "threadId": connection.thread_id, "turnId": connection.turn_id,
+                        }})
             error.codex_total_tokens = connection.total_tokens
             raise
         except AgentBackendError as error:
@@ -220,6 +226,8 @@ class CodexAppServerClient:
         if method.startswith("item/") and params.get("turnId") == connection.turn_id:
             if connection.capture and method in ("item/started", "item/completed"):
                 connection.capture.observe(method, params["item"])
+            if emit := model_stream.get():
+                connection.stream_item(method, params, emit)
             if self._on_item:
                 self._on_item(method, params)
             if method == "item/completed" and params["item"]["type"] == "agentMessage":
@@ -245,6 +253,25 @@ class _Connection:
         self.thread_id: str | None = None
         self.turn_id: str | None = None
         self.total_tokens: int | None = None
+        self.commentary: set[str] = set()
+        self.streamed: set[str] = set()
+
+    def stream_item(self, method: str, params: JSON, emit) -> None:
+        item = params.get("item") or {}
+        item_id = params.get("itemId") or item.get("id")
+        if item.get("type") == "agentMessage":
+            if item.get("phase") == "commentary":
+                self.commentary.add(item_id)
+            elif item.get("phase") == "final_answer":
+                self.commentary.discard(item_id)
+        delta = params.get("delta")
+        if method == "item/reasoning/summaryTextDelta" and isinstance(delta, str):
+            emit("reasoning", delta)
+        elif method == "item/agentMessage/delta" and isinstance(delta, str):
+            self.streamed.add(item_id)
+            emit("reasoning" if item_id in self.commentary else "content", delta)
+        elif method == "item/completed" and item.get("type") == "agentMessage" and item_id not in self.streamed:
+            emit("reasoning" if item_id in self.commentary else "content", item["text"])
 
     async def send(self, message: JSON) -> None:
         self._writer.write(json.dumps(message).encode() + b"\n")

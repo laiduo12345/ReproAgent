@@ -384,6 +384,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/tasks/{id}/clarifications/{turn_id}/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Stop Clarification */
+        post: operations["stop_clarification_api_tasks__id__clarifications__turn_id__stop_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/tasks/{id}/clone": {
         parameters: {
             query?: never;
@@ -2349,6 +2366,8 @@ export interface components {
         };
         /** TaskDetail */
         TaskDetail: {
+            /** Clarification Id */
+            clarification_id?: string | null;
             controls?: components["schemas"]["Controls"] | null;
             /**
              * Created At
@@ -2358,6 +2377,7 @@ export interface components {
             goal_version?: components["schemas"]["VersionRef"] | null;
             /** Id */
             id: string;
+            initial_message?: components["schemas"]["TaskMessage"] | null;
             /** Latest Run Id */
             latest_run_id?: string | null;
             origin?: components["schemas"]["CloneOrigin"] | null;
@@ -2392,6 +2412,8 @@ export interface components {
              * Format: date-time
              */
             created_at: string;
+            /** Generation Status */
+            generation_status?: ("stopped" | "failed") | null;
             /** Message Id */
             message_id: string;
             /**
@@ -3242,6 +3264,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
+                "X-Submission-ID"?: string | null;
                 "X-ReproAgent-Consent"?: string | null;
             };
             path?: never;
@@ -3526,7 +3549,10 @@ export interface operations {
     upload_attachment_api_tasks__id__attachments_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "X-Submission-ID"?: string | null;
+                "X-Previous-Input"?: string | null;
+            };
             path: {
                 id: string;
             };
@@ -3567,6 +3593,15 @@ export interface operations {
             };
             /** @description Task or requested resource not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Reviewed revision or task state conflicts */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3761,6 +3796,58 @@ export interface operations {
             };
         };
     };
+    stop_clarification_api_tasks__id__clarifications__turn_id__stop_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                turn_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: string;
+                    };
+                };
+            };
+            /** @description Task or requested resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Reviewed revision or task state conflicts */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     clone_task_api_tasks__id__clone_post: {
         parameters: {
             query?: never;
@@ -3922,6 +4009,7 @@ export interface operations {
         parameters: {
             query?: {
                 after_seq?: number | null;
+                clarifications?: boolean;
             };
             header?: {
                 "Last-Event-ID"?: string | null;
@@ -3933,7 +4021,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description SSE stream. Each data field is one JSON TaskEvent. */
+            /** @description Default events are TaskEvent. With clarifications=true, named clarification frames use a separate sequence. */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -4156,7 +4244,10 @@ export interface operations {
     import_url_api_tasks__id__imports_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "X-Submission-ID"?: string | null;
+                "X-Previous-Input"?: string | null;
+            };
             path: {
                 id: string;
             };
@@ -4197,6 +4288,15 @@ export interface operations {
             };
             /** @description Task or requested resource not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Reviewed revision or task state conflicts */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4276,7 +4376,9 @@ export interface operations {
     add_message_api_tasks__id__messages_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "X-Submission-ID"?: string | null;
+            };
             path: {
                 id: string;
             };

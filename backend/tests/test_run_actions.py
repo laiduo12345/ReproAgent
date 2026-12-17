@@ -11,6 +11,8 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
+from wait_clarification import settled
+
 from reproagent.api.main import create_app
 from reproagent.application.verification.oracle import MANIFEST
 from reproagent.application.verification.report import chunks
@@ -32,9 +34,11 @@ class RunActionsTests(TestCase):
             "prompt":"目标：保留整数\n实际：浮点\n预期：整数",
         }).json()["id"]
         self.url = "/api/tasks/" + self.task
+        settled(self.client, self.url)
         uploaded = self.client.post(self.url + "/attachments", files={"file": ("input.csv", b"i\n1\n")})
         self.assertEqual(uploaded.status_code, 201, uploaded.text)
         self.input = uploaded.json()["attachments"][0]["artifact_id"]
+        settled(self.client, self.url)
         limits = self.get("/goal")["budget"]
         patch = self.client.patch(self.url + "/goal", json={
             "expected_revision": self.get()["revision"], "budget": {**limits, "max_iterations": 6},

@@ -20,6 +20,7 @@ from reproagent.domain.models import (
     NonNegativeInt,
     OracleSpec,
     SourceEvidence,
+    TaskMessage,
     UtcDatetime,
     VerificationResult,
     VersionRef,
@@ -45,6 +46,8 @@ class TaskSummary(TaskState):
 
 
 class TaskDetail(TaskSummary):
+    initial_message: TaskMessage | None = None
+    clarification_id: NonEmptyStr | None = None
     created_at: UtcDatetime
     revision: NonNegativeInt
     goal_version: VersionRef | None = None

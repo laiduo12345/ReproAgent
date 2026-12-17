@@ -15,7 +15,8 @@ from reproagent.infrastructure.sandbox import _probe, poc
 
 class ControlPlaneTests(unittest.TestCase):
     def test_probe_refuses_direct_root_execution_before_writes(self):
-        with patch.object(_probe.os, "getuid", return_value=0, create=True):
+        with patch.multiple(_probe.os, getuid=lambda: 0, geteuid=lambda: 0, getgid=lambda: 0, getegid=lambda: 0,
+                            create=True):
             with patch.object(Path, "write_text") as write:
                 with self.assertRaisesRegex(RuntimeError, "sandbox UID/GID 10001"):
                     _probe.main()

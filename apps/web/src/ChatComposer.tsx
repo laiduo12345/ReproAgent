@@ -1,5 +1,5 @@
 import { useEffect, useRef, type RefObject } from "react";
-import { ArrowUp, FileText, Link2, Loader2, Paperclip, X } from "lucide-react";
+import { ArrowUp, FileText, Link2, Loader2, Paperclip, Square, X } from "lucide-react";
 import { Button, ErrorNotice } from "./components";
 
 export function formatFileSize(bytes: number): string {
@@ -12,6 +12,9 @@ export function ChatComposer({
   text,
   onTextChange,
   onSend,
+  onStop,
+  onCancelSubmission,
+  stopping,
   stagedFile,
   onSelectFile,
   onRemoveFile,
@@ -31,6 +34,9 @@ export function ChatComposer({
   text: string;
   onTextChange: (value: string) => void;
   onSend: () => void;
+  onStop?: () => void;
+  onCancelSubmission?: () => void;
+  stopping?: boolean;
   stagedFile: File | null;
   onSelectFile: (files: FileList | null) => void;
   onRemoveFile: () => void;
@@ -167,7 +173,7 @@ export function ChatComposer({
           rows={landing ? 2 : 1}
           maxLength={50000}
           value={text}
-          disabled={busy || readOnly}
+          disabled={readOnly}
           onChange={(event) => onTextChange(event.target.value)}
           onKeyDown={(event) => {
             if (
@@ -216,6 +222,20 @@ export function ChatComposer({
             <span className="hidden text-[11px] text-[#667085] @min-[622px]/composer:inline">
               Enter 发送 · Shift+Enter 换行
             </span>
+            {onCancelSubmission && (
+              <button type="button" onClick={onCancelSubmission}
+                className="h-8 rounded-lg px-2 text-xs text-slate-300 hover:bg-slate-800 hover:text-white">
+                取消提交
+              </button>
+            )}
+            {onStop && (
+              <button type="button" onClick={onStop} disabled={stopping}
+                aria-label="停止生成" title="停止生成"
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-600 bg-slate-800 px-2.5 text-xs text-slate-100 hover:bg-slate-700 disabled:opacity-50">
+                <Square className="size-3 fill-current" aria-hidden="true" />
+                <span className="hidden @min-[455px]/composer:inline">{stopping ? "正在停止" : "停止生成"}</span>
+              </button>
+            )}
             <button
               type="submit"
               aria-label="发送"

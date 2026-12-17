@@ -96,15 +96,18 @@ class TaskRepository:
         database = nullcontext(connection) if connection is not None else closing(connect(self.path))
         with database as db:
             rows = db.execute(
-                """SELECT message_id, role, text, created_at, attachments_json, source_json
-                   FROM messages WHERE task_id = ? ORDER BY seq""", (task_id,),
+                """SELECT message_id, role, text, created_at, attachments_json, source_json,
+                          CASE WHEN t.status IN ('stopped','failed') THEN t.status END
+                   FROM messages m LEFT JOIN clarification_turns t ON t.reply_id=m.message_id
+                   WHERE m.task_id = ? ORDER BY seq""", (task_id,),
             ).fetchall()
         return [
             TaskMessage(
                 message_id=message_id, role=role, text=text, created_at=_from_millis(created),
                 attachments=json.loads(attachments), source=json.loads(source) if source else None,
+                generation_status=generation_status,
             )
-            for message_id, role, text, created, attachments, source in rows
+            for message_id, role, text, created, attachments, source, generation_status in rows
         ]
 
     def get_plan_draft(self, task_id: str) -> PlanDraft | None:

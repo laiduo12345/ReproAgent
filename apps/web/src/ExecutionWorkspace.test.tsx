@@ -185,7 +185,7 @@ async function connected() {
 it("starts SSE automatically from the initial history cursor and merges overlap in sequence order", async () => {
   const view = mount();
   const stream = await connected();
-  expect(stream.url).toBe("/api/tasks/task-19/events/stream?after_seq=3");
+  expect(stream.url).toBe("/api/tasks/task-19/events/stream?after_seq=3&clarifications=true");
   expect(requests).toContain("/api/tasks/task-19/events?limit=50");
   expect(screen.queryByText("old run message")).toBeNull();
   act(() => {
@@ -217,7 +217,7 @@ it("keeps native reconnect behavior and reopens manually after the last accepted
   expect(stream.close).toHaveBeenCalled();
   await userEvent.click(screen.getByRole("button", { name: "重新连接日志流" }));
   await waitFor(() => expect(Stream.instances).toHaveLength(2));
-  expect(Stream.instances[1].url).toBe("/api/tasks/task-19/events/stream?after_seq=4");
+  expect(Stream.instances[1].url).toBe("/api/tasks/task-19/events/stream?after_seq=4&clarifications=true");
 });
 it("updates progress from stage events and closes on terminal status without inventing metrics", async () => {
   mount();
@@ -336,7 +336,7 @@ it("can start replay from zero when the history endpoint fails", async () => {
   );
   mount();
   const stream = await connected();
-  expect(stream.url).toBe("/api/tasks/task-19/events/stream?after_seq=0");
+  expect(stream.url).toBe("/api/tasks/task-19/events/stream?after_seq=0&clarifications=true");
   await screen.findByText("历史读取暂时失败");
   act(() => stream.emit(log(2, "replayed current line")));
   await screen.findByText("replayed current line");
