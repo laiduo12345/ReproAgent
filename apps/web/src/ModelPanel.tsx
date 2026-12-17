@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Bot, Cable, KeyRound, LoaderCircle } from "lucide-react";
 import { ApiRequestError, isMock } from "./api/client";
 import {
-  settings, normalizeEndpoint, type ProbeResult, type ModelSettings,
+  settings, normalizeEndpoint, probeFailures, type ProbeResult, type ModelSettings,
   type ModelUpdate, type Role,
 } from "./api/model-settings";
 import { Button, ErrorNotice, Panel, Skeleton } from "./components";
@@ -11,11 +11,7 @@ import { useOutboundConsent } from "./OutboundConsent";
 
 const results: Record<ProbeResult, string> = {
   connected: isMock ? "模拟连接成功" : "模型连接成功",
-  provider_error: "模型服务未返回有效结果，请检查服务和宿主机登录状态。",
-  auth_failed: "鉴权失败，请核对凭据。",
-  login_expired: "CLI 登录已失效，请在宿主机重新登录后测试。",
-  unreachable: "端点不可达或请求超时，请检查地址与网络。",
-  model_not_found: "未找到所选模型，请检查模型名称。",
+  ...probeFailures,
 };
 
 export function ModelPanel({ role }: { role: Role }) {
@@ -112,7 +108,7 @@ function ModelForm({ role, saved, written, onSave }: {
     } catch (error) {
       if (current.signal.aborted) return;
       if (error instanceof ApiRequestError && error.status === 409) setConflict(true);
-      else if (error instanceof ApiRequestError && error.detail?.code === "credential_unavailable") fail(error.message);
+      else if (error instanceof ApiRequestError && error.detail?.code.startsWith("credential_")) fail(error.message);
       else if (error instanceof ApiRequestError && error.status === 403) fail("当前模式或授权不允许测试，请确认真实模式已启用并重新测试。");
       else if (error instanceof Error && error.message.startsWith("已取消连接测试")) fail(error.message);
       else fail(action === "test" ? "无法获取诊断结果，请检查本地服务。" : "保存失败，请检查配置和服务状态。");

@@ -270,7 +270,7 @@ SSE 的 `id` 等于 `event_id`，客户端可通过标准 `message` 事件接收
 
 | 接口 | 约定 |
 | --- | --- |
-| `GET /model-catalog` | 返回 `catalog`（版本、供应商、默认值）和 `references`（条目 ID 到活动任务 ID 列表）。密钥仅有标签、来源、版本和 ID。 |
+| `GET /model-catalog` | 返回 `catalog`（版本、供应商、默认值）和 `references`（条目 ID 到活动任务 ID 列表）。密钥仅有标签、来源、版本和 ID。目录响应还包含 `offline`、`credential_store` 和 `credential_issue`，表示 API 的离线状态、凭据库名称及检测到的问题。读取目录不读写已存密钥。 |
 | `PUT /providers/{id}` | 创建或整体更新单个 `provider` 及其 `keys`、`models`。只写的 `replacements` 按密钥 ID 提交新增或替换的值。修改端点后需重新提供凭据。 |
 | `DELETE /providers/{id}?expected_revision=N` | 删除供应商。默认值或活动任务仍引用的模型可停用，删除返回 409。 |
 | `GET /model-defaults`、`PUT /model-defaults` | GET 返回两项模型 ID。PUT 同时写入 `research`、`execution` 和预期版本，返回更新后的目录视图，仅影响新任务与克隆。 |
@@ -285,13 +285,27 @@ SSE 的 `id` 等于 `event_id`，客户端可通过标准 `message` 事件接收
 - `PUT /api/tasks/{id}/model-selection` 使用 `{"role":"research","model_id":"local-chat","expected_selection_revision":1,"command_id":"choose-01"}` 和 `X-ReproAgent-Consent` 头。头部取对应目标的 `scope`。连续改选排队期间应核对原目标的 `fingerprint`。选择版本冲突返回 409，授权范围失效返回 403。成功返回最新选择，同一命令重试不会重复写入。
 - 下一轮自动使用新模型。同轮重试与工具调用沿用原选择，凭据撤销和停用仍会拦截外发。改选不触发调用，不改变任务修订、已有审批或累计额度。账单的 `model_info` 记录角色、供应商、请求模型、可得的返回模型、选择版本与估算费率，旧记录可为空。
 
+### 模型错误
+
+凭据解析或保存失败时返回 503。客户端按 `detail.code` 区分原因，展示脱敏的 `detail.message`。保存失败不提交新版本。解析失败不向模型服务发送请求。
+
+| 错误码 | 处理 |
+| --- | --- |
+| `credential_unavailable`、`credential_bridge_unavailable` | 检查系统安全凭据库或 [WSL 的 Windows 凭据管理器配置](development.md#模型设置联调)。 |
+| `credential_store_locked`、`credential_access_denied` | 解锁凭据库或检查运行账户权限。 |
+| `credential_write_failed`、`credential_read_failed` | 检查凭据服务及写入限制。 |
+| `credential_missing` | 当前账户下没有对应的已存密钥，核对账户或重新录入。 |
+| `credential_env_invalid`、`credential_env_mismatch`、`credential_env_missing` | 分别检查环境配置有效性、服务与完整端点一致性、原角色环境密钥。 |
+
+单次探测完成后以 200 的 `result` 表达诊断结果。服务返回 401、403、429 分别为 `auth_failed`、`access_denied`、`rate_limited`。接口 404 为 `endpoint_not_found`，明确报告模型不存在时为 `model_not_found`。超时、证书校验失败、连接失败和无效响应分别为 `timeout`、`tls_failed`、`unreachable` 和 `invalid_response`。Codex 无法启动为 `cli_unavailable`，登录失效为 `login_expired`。上游正文不会返回浏览器。
+
 ### 兼容角色接口
 
 目录保存后，旧接口读取对应默认值，写入建立独立的角色配置。对 `/api/settings/models/{role}` 分别操作 `research` 与 `execution`。GET 返回当前生效配置，例如 `{"provider":"openai-compatible","model":"local","endpoint":"http://127.0.0.1:9000/v1","revision":1,"masked_key":null}`。已配置凭据时只返回固定掩码。初始值取自宿主机，离线未配置时为待填写的空表单。
 
 PUT 请求示例为 `{"expected_revision":1,"provider":"openai-compatible","model":"local","endpoint":"http://127.0.0.1:9000/v1","credential":"clear"}`，返回版本递增的配置。只允许 HTTPS 或回环 HTTP，禁止 URL 内凭据、查询串和片段。`keep` 仅保留同角色、提供方及完全相同端点的凭据，`replace` 须额外提交只写字段 `api_key`，`clear` 清除引用且不会再继承环境密钥。Codex 使用宿主登录和可执行路径，提交空端点与 clear，可留空模型。保存不探测。版本过期返回 409 model_revision_conflict，非法输入返回 422 invalid_model_settings，不回显输入，凭据库不可用返回 503 credential_unavailable。
 
-真实模式可向同一路径追加 `/test` 并 POST 相同草稿。首次返回 403 和 `{"detail":{"code":"outbound_consent_required","scope":"<一次性值>","message":"<目的地、探测内容与费用告知>"}}`。确认后 120 秒内向同一 API 进程原样重试，携带 `X-ReproAgent-Consent`。取消无需重试。跨角色、改动草稿或凭据、过期、重放、混用建单授权或离线模式均不探测。一次探测不会写入设置或使用任何任务的请求额度。200 示例为 `{"result":"connected"}`，其他结果包括 auth_failed、login_expired、model_not_found、unreachable、provider_error，不返回上游正文。Codex CLI 无登录账户或已登录但回合返回结构化 `unauthorized` 时报告 `login_expired`，其他未分类的 CLI 故障报告 `provider_error`。
+真实模式可向同一路径追加 `/test` 并 POST 相同草稿。首次返回 403 和 `{"detail":{"code":"outbound_consent_required","scope":"<一次性值>","message":"<目的地、探测内容与费用告知>"}}`。确认后 120 秒内向同一 API 进程原样重试，携带 `X-ReproAgent-Consent`。取消无需重试。跨角色、改动草稿或凭据、过期、重放、混用建单授权或离线模式均不探测。一次探测不会写入设置或使用任何任务的请求额度。200 示例为 `{"result":"connected"}`，未分类的服务故障报告 `provider_error`。其他结果见[模型错误](#模型错误)。
 
 ## 导出 OpenAPI 和生成类型
 

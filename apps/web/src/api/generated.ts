@@ -788,7 +788,7 @@ export interface components {
              * Code
              * @enum {string}
              */
-            code: "model_revision_conflict" | "invalid_model_settings" | "credential_unavailable" | "idempotency_conflict" | "stale_revision" | "invalid_transition" | "approval_resolved" | "approval_expired" | "outbound_consent_required" | "outbound_denied" | "sandbox_conflict" | "not_found" | "stale_confirmation" | "confirmation_conflict" | "invalid_cursor" | "attachment_too_large" | "invalid_workspace_input" | "unsupported_url" | "import_failed" | "adapter_unavailable" | "budget_revision_conflict";
+            code: "model_revision_conflict" | "invalid_model_settings" | "credential_unavailable" | "credential_bridge_unavailable" | "credential_store_locked" | "credential_access_denied" | "credential_write_failed" | "credential_read_failed" | "credential_missing" | "credential_env_invalid" | "credential_env_mismatch" | "credential_env_missing" | "idempotency_conflict" | "stale_revision" | "invalid_transition" | "approval_resolved" | "approval_expired" | "outbound_consent_required" | "outbound_denied" | "sandbox_conflict" | "not_found" | "stale_confirmation" | "confirmation_conflict" | "invalid_cursor" | "attachment_too_large" | "invalid_workspace_input" | "unsupported_url" | "import_failed" | "adapter_unavailable" | "budget_revision_conflict";
             /** Message */
             message: string;
             /** Scope */
@@ -987,6 +987,12 @@ export interface components {
         /** CatalogView */
         CatalogView: {
             catalog: components["schemas"]["Catalog"];
+            /** Credential Issue */
+            credential_issue: string | null;
+            /** Credential Store */
+            credential_store: string | null;
+            /** Offline */
+            offline: boolean;
             /** References */
             references: {
                 [key: string]: string[];
@@ -1638,7 +1644,7 @@ export interface components {
              * Result
              * @enum {string}
              */
-            result: "connected" | "auth_failed" | "login_expired" | "unreachable" | "model_not_found" | "provider_error";
+            result: "connected" | "login_expired" | "cli_unavailable" | "auth_failed" | "access_denied" | "rate_limited" | "timeout" | "tls_failed" | "unreachable" | "model_not_found" | "endpoint_not_found" | "invalid_response" | "provider_error";
         };
         /** ModelSettings */
         ModelSettings: {
@@ -1818,7 +1824,7 @@ export interface components {
              * Result
              * @enum {string}
              */
-            result: "connected" | "auth_failed" | "login_expired" | "unreachable" | "model_not_found" | "provider_error";
+            result: "connected" | "login_expired" | "cli_unavailable" | "auth_failed" | "access_denied" | "rate_limited" | "timeout" | "tls_failed" | "unreachable" | "model_not_found" | "endpoint_not_found" | "invalid_response" | "provider_error";
         };
         /** Provider */
         Provider: {
@@ -2828,6 +2834,15 @@ export interface operations {
                     "application/json": components["schemas"]["CatalogView"];
                 };
             };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
         };
     };
     defaults_api_settings_model_defaults_get: {
@@ -2848,6 +2863,15 @@ export interface operations {
                     "application/json": {
                         [key: string]: string | null;
                     };
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
                 };
             };
         };
@@ -2881,6 +2905,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
                 };
             };
         };
@@ -3075,6 +3108,15 @@ export interface operations {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
         };
     };
     remove_provider_api_settings_providers__provider_id__delete: {
@@ -3106,6 +3148,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
                 };
             };
         };
@@ -3144,6 +3195,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Service Unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
                 };
             };
         };

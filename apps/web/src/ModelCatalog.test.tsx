@@ -5,10 +5,32 @@ import userEvent from "@testing-library/user-event";
 import { ModelCatalog } from "./ModelCatalog";
 import { mountResource } from "./mocks/resource-test";
 
+it("warns before key entry without blocking Codex on a machine with no credential store", async () => {
+  const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({
+    catalog: { defaults: {}, providers: [], revision: 1 }, references: {}, credential_store: null,
+    credential_issue: "请启用 Secret Service。", offline: true,
+  }));
+  const view = mountResource(<ModelCatalog />);
+  try {
+    await userEvent.click(await screen.findByText("新建连接"));
+    expect(screen.getByRole("alert").textContent).toContain("Secret Service");
+    expect(screen.getByText(/离线模式/)).toBeTruthy();
+    expect(screen.getByText<HTMLButtonElement>("添加密钥").disabled).toBe(true);
+    await userEvent.selectOptions(screen.getByLabelText("连接方式"), "codex");
+    fireEvent.change(screen.getByLabelText("供应商名称"), { target: { value: "CLI" } });
+    expect(screen.queryByText("添加密钥")).toBeNull();
+    expect(screen.getByText<HTMLButtonElement>("保存供应商").disabled).toBe(false);
+    expect(screen.getByText<HTMLButtonElement>("测试连接").disabled).toBe(true);
+  } finally {
+    view.unmount();
+    fetch.mockRestore();
+  }
+});
+
 it("keeps key replacements out of caches and clears the field even after a rejected save", async () => {
   const secret = "catalog-private-fixture";
   const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (_, init) =>
-    init?.method === "PUT" ? Response.json({ detail: { code: "credential_unavailable", message: "凭据库不可用" } }, { status: 503 })
+    init?.method === "PUT" ? Response.json({ detail: { code: "credential_write_failed", message: "写入系统凭据库失败" } }, { status: 503 })
       : Response.json({ catalog: { defaults: {}, providers: [], revision: 1 }, references: {} }));
   const view = mountResource(<ModelCatalog />);
   try {
@@ -19,7 +41,7 @@ it("keeps key replacements out of caches and clears the field even after a rejec
     const input = screen.getByLabelText<HTMLInputElement>("API Key 1");
     fireEvent.change(input, { target: { value: secret } });
     await userEvent.click(screen.getByText("保存供应商"));
-    expect(await screen.findByText("凭据库不可用")).toBeTruthy();
+    expect(await screen.findByText("写入系统凭据库失败")).toBeTruthy();
     expect(input.value).toBe("");
     expect(fetch.mock.calls.map(([url]) => String(url))).toHaveLength(2);
     expect(JSON.stringify(view.client.getQueriesData({}))).not.toContain(secret);

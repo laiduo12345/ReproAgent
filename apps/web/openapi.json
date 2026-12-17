@@ -60,6 +60,15 @@
               "model_revision_conflict",
               "invalid_model_settings",
               "credential_unavailable",
+              "credential_bridge_unavailable",
+              "credential_store_locked",
+              "credential_access_denied",
+              "credential_write_failed",
+              "credential_read_failed",
+              "credential_missing",
+              "credential_env_invalid",
+              "credential_env_mismatch",
+              "credential_env_missing",
               "idempotency_conflict",
               "stale_revision",
               "invalid_transition",
@@ -783,6 +792,32 @@
           "catalog": {
             "$ref": "#/components/schemas/Catalog"
           },
+          "credential_issue": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Credential Issue"
+          },
+          "credential_store": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Credential Store"
+          },
+          "offline": {
+            "title": "Offline",
+            "type": "boolean"
+          },
           "references": {
             "additionalProperties": {
               "items": {
@@ -796,7 +831,10 @@
         },
         "required": [
           "catalog",
-          "references"
+          "references",
+          "offline",
+          "credential_store",
+          "credential_issue"
         ],
         "title": "CatalogView",
         "type": "object"
@@ -2755,10 +2793,17 @@
           "result": {
             "enum": [
               "connected",
-              "auth_failed",
               "login_expired",
+              "cli_unavailable",
+              "auth_failed",
+              "access_denied",
+              "rate_limited",
+              "timeout",
+              "tls_failed",
               "unreachable",
               "model_not_found",
+              "endpoint_not_found",
+              "invalid_response",
               "provider_error"
             ],
             "title": "Result",
@@ -3267,10 +3312,17 @@
           "result": {
             "enum": [
               "connected",
-              "auth_failed",
               "login_expired",
+              "cli_unavailable",
+              "auth_failed",
+              "access_denied",
+              "rate_limited",
+              "timeout",
+              "tls_failed",
               "unreachable",
               "model_not_found",
+              "endpoint_not_found",
+              "invalid_response",
               "provider_error"
             ],
             "title": "Result",
@@ -5983,6 +6035,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
           }
         },
         "summary": "Get Catalog"
@@ -6018,6 +6080,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
           }
         },
         "summary": "Defaults"
@@ -6054,6 +6126,16 @@
               }
             },
             "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
           }
         },
         "summary": "Update Defaults"
@@ -6326,6 +6408,16 @@
               }
             },
             "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
           }
         },
         "summary": "Remove Provider"
@@ -6374,6 +6466,16 @@
               }
             },
             "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
           }
         },
         "summary": "Save Provider"
@@ -6453,6 +6555,16 @@
               }
             },
             "description": "Validation Error"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Service Unavailable"
           }
         },
         "summary": "Probe"
