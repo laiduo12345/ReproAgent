@@ -138,8 +138,8 @@ def create_app(
 
     @application.exception_handler(CredentialUnavailable)
     async def missing_credential(request, error):
-        return JSONResponse(status_code=503, content={
-            "detail": {"code": "credential_unavailable", "message": str(error)},
+        return JSONResponse(status_code=503, headers={"Cache-Control": "no-store"}, content={
+            "detail": {"code": error.code, "message": str(error)},
         })
 
     return application

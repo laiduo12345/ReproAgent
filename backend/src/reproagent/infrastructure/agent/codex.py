@@ -51,7 +51,15 @@ def _windows_codex_executable(executable: str) -> str:
         native = shutil.which("codex.exe")
         if native:
             return str(Path(native).absolute())
-    raise AgentBackendError("Could not find a native Codex executable on Windows; pass the path to codex.exe")
+    raise CodexLaunchError("Could not find a native Codex executable on Windows; pass the path to codex.exe")
+
+
+class CodexLaunchError(AgentBackendError):
+    pass
+
+
+class CodexTimeout(AgentBackendError):
+    pass
 
 
 class LoginRequired(AgentBackendError):
@@ -107,7 +115,7 @@ class CodexAppServerClient:
                 limit=4 * 1024 * 1024,
             )
         except OSError as exc:
-            raise AgentBackendError("Could not launch Codex App Server") from exc
+            raise CodexLaunchError("Could not launch Codex App Server") from exc
 
         connection = _Connection(process.stdin, process.stdout, self._on_approval, capture)
         try:
@@ -123,8 +131,8 @@ class CodexAppServerClient:
                 error.partial_usage = True
             raise
         except TimeoutError:
-            raise AgentBackendError("Codex App Server turn timed out", total_tokens=connection.total_tokens,
-                                    partial_usage=True) from None
+            raise CodexTimeout("Codex App Server turn timed out", total_tokens=connection.total_tokens,
+                               partial_usage=True) from None
         except (BrokenPipeError, ConnectionResetError):
             raise AgentBackendError("Codex App Server closed its input", total_tokens=connection.total_tokens,
                                     partial_usage=True) from None

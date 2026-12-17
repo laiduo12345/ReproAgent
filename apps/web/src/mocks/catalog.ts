@@ -12,7 +12,9 @@ let revision = 1;
 let defaults = { research: "demo-research", execution: "demo-execution" };
 const tasks = new Map<string, Selection>();
 const conflict = () => HttpResponse.json({ detail: { code: "model_revision_conflict", message: "模型版本已变更。" } }, { status: 409 });
-const catalog = () => HttpResponse.json<CatalogView>({ catalog: { providers, revision, defaults }, references: {} });
+const catalog = () => HttpResponse.json<CatalogView>({
+  catalog: { providers, revision, defaults }, references: {}, offline: false, credential_store: null, credential_issue: null,
+});
 function options(id?: string): Selection {
   const current = id && tasks.get(id) || {
     offline: false, revision: 1, selected: { ...defaults }, valid: { research: true, execution: true }, history: [],

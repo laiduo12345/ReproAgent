@@ -30,6 +30,7 @@ from reproagent.domain.ports import (
 )
 from reproagent.domain.research_outcome import ResearchOutcome
 from reproagent.domain.state_machine import FinishTask, TransitionError
+from reproagent.infrastructure.agent.settings import CredentialUnavailable
 from reproagent.infrastructure.storage.artifacts import LocalArtifactStore
 from reproagent.infrastructure.storage.budget_ledger import (
     BudgetOperationReplay, SQLiteBudgetLedger, has_job_charges, job_operation,
@@ -127,6 +128,9 @@ class Worker:
             # A lost lease must also reject the shutdown path.
             self._finish(job, task, FinishTask.FAIL, error="Interrupted")
             raise
+        except CredentialUnavailable as error:
+            logger.error("Job %s (%s) failed: %s %s", job.job_id, job.kind, error.code, error)
+            self._finish(job, task, FinishTask.FAIL, error=error.code)
         except Exception as error:
             logger.exception("Job %s (%s) failed", job.job_id, job.kind)
             self._finish(job, task, FinishTask.FAIL, error=type(error).__name__)

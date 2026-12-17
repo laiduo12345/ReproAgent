@@ -1,21 +1,26 @@
 """Integration through the real FastAPI routes with two local, non-billable HTTP receivers."""
 
 import asyncio
+import io
 import json
 import os
 import threading
 from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from ssl import SSLCertVerificationError
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
+from urllib.error import HTTPError, URLError
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
+from keyring.errors import KeyringLocked, NoKeyringError
 
 from reproagent.api.main import create_app
 from reproagent.infrastructure.agent.outbound import OutboundDenied
+from reproagent.infrastructure.agent.windows_vault import BridgeUnavailable
 from reproagent.infrastructure.agent.runtime import model_backend
 from reproagent.infrastructure.agent.turns import bind_turn
 from reproagent.infrastructure.storage.database import connect
@@ -32,7 +37,7 @@ class CatalogTests(TestCase):
                                                   "REPROAGENT_REQUEST_LIMIT": "20"}, clear=True))
         self.path = Path(self.enterContext(TemporaryDirectory())) / "test.db"
         self.keys = {}
-        vault = self.enterContext(patch("reproagent.infrastructure.agent.settings._vault")).return_value
+        self.vault = vault = self.enterContext(patch("reproagent.infrastructure.agent.settings._vault")).return_value
         vault.get_password.side_effect = lambda _, ref: self.keys[ref]
         vault.set_password.side_effect = lambda _, ref, key: self.keys.update({ref: key})
         vault.delete_password.side_effect = lambda _, ref: self.keys.pop(ref)
@@ -114,6 +119,96 @@ class CatalogTests(TestCase):
         self.assertEqual(resp.status_code, status, resp.text)
         self.assertEqual(self.client.put(url, json=payload, headers={HEADER: target["scope"]}).json(), resp.json())
         return resp.json()
+
+    def test_credential_errors_are_distinct_redacted_and_do_not_commit(self):
+        revision = self.catalog()["revision"]
+        url = ADMIN + "/providers/first/test"
+        body = {"expected_revision": revision, "model_id": "a"}
+        for exception, code in (
+            (NoKeyringError, "credential_unavailable"),
+            (KeyringLocked, "credential_store_locked"),
+            (PermissionError, "credential_access_denied"),
+            (BridgeUnavailable, "credential_bridge_unavailable"),
+            (OSError, "credential_write_failed"),
+        ):
+            with self.subTest(code=code), patch.object(self.vault, "set_password", side_effect=exception(SECRET)):
+                result = self.save(self.provider, {"k": "replacement"}, status=503)
+                self.assertEqual(result.json()["detail"]["code"], code)
+                self.assertEqual(result.headers["cache-control"], "no-store")
+                self.assertEqual(self.catalog()["revision"], revision)
+                self.assertIn(SECRET, self.keys.values())
+        with patch.object(self.vault, "get_password", side_effect=OSError(SECRET)):
+            result = self.client.post(url, json=body)
+            self.assertEqual(result.status_code, 503)
+            self.assertEqual(result.json()["detail"]["code"], "credential_read_failed")
+            self.assertNotIn(SECRET, result.text)
+        with patch.object(self.vault, "get_password", return_value=None):
+            result = self.client.post(url, json=body)
+            self.assertEqual(result.json()["detail"]["code"], "credential_missing")
+            task = self.create(prompt="initial")
+            self.assertIn("找不到已保存", self.client.get(task + "/messages").text)
+            result = self.client.post(task + "/messages", json={"text": "retry"})
+            self.assertEqual(result.status_code, 503)
+            self.assertEqual(result.json()["detail"]["code"], "credential_missing")
+            self.assertEqual(self.client.get(task + "/consent").json()["used"], 0)
+        self.assertFalse(self.calls)
+
+    def test_missing_store_leaves_codex_and_anonymous_connections_available(self):
+        with patch("reproagent.infrastructure.agent.settings._vault", side_effect=NoKeyringError(SECRET)):
+            result = self.client.get(ADMIN + "/model-catalog")
+            self.assertEqual(result.status_code, 200)
+            self.assertIsNone(result.json()["credential_store"])
+            self.assertIn("Secret Service", result.json()["credential_issue"])
+            self.assertNotIn(SECRET, result.text)
+            added = self.save(dict(id="cli", name="CLI", kind="codex", endpoint="",
+                                   models=[dict(id="codex", upstream="")]))
+            body = {"expected_revision": added.json()["catalog"]["revision"], "model_id": "c"}
+            response = self.client.post(ADMIN + "/providers/second/test", json=body)
+            self.assertEqual(response.json()["detail"]["code"], "outbound_consent_required")
+            self.assertFalse(self.calls)
+
+    def test_environment_credentials_are_checked_only_when_used(self):
+        path = self.path.with_name("env.db")
+        env = dict(REPROAGENT_MODEL_BACKEND="openai-compatible", REPROAGENT_MODEL_BASE_URL=self.receiver,
+                   REPROAGENT_MODEL_API_KEY=SECRET, REPROAGENT_MODEL="local")
+        with (patch.dict(os.environ, env),
+              TestClient(create_app(path, clarify=None), client=("127.0.0.1", 50000)) as client):
+            result = client.put(ADMIN + "/model-defaults", json={
+                "expected_revision": 1, "research": "legacy-research-model", "execution": "legacy-research-model",
+            })
+            self.assertEqual(result.status_code, 200)
+            for change, code in (
+                ({"REPROAGENT_MODEL_API_KEY": ""}, "credential_env_missing"),
+                ({"REPROAGENT_MODEL_BASE_URL": self.second}, "credential_env_mismatch"),
+                ({"REPROAGENT_MODEL_BACKEND": ""}, "credential_env_invalid"),
+            ):
+                with self.subTest(code=code), patch.dict(os.environ, change):
+                    self.assertEqual(client.get(ADMIN + "/models/research").status_code, 200)
+                    response = client.post(ADMIN + "/providers/legacy-research/discover", json={"expected_revision": 2})
+                    self.assertEqual(response.status_code, 503)
+                    self.assertEqual(response.json()["detail"]["code"], code)
+                    self.assertNotIn(SECRET, response.text)
+            self.assertFalse(self.calls)
+
+    def test_probe_and_discovery_distinguish_provider_failures_from_host_errors(self):
+        for op in ("test", "discover"):
+            url = ADMIN + "/providers/first/" + op
+            body = {"expected_revision": self.catalog()["revision"]}
+            if op == "test":
+                body["model_id"] = "a"
+            for reason, code in ((401, "auth_failed"), (403, "access_denied"), (429, "rate_limited"),
+                                 (404, "endpoint_not_found"), (TimeoutError(), "timeout"),
+                                 (SSLCertVerificationError(), "tls_failed")):
+                with self.subTest(operation=op, code=code), patch(
+                    "reproagent.infrastructure.agent.openai_compatible.build_opener"
+                ) as opener:
+                    error = (HTTPError(self.receiver, reason, SECRET, {}, io.BytesIO(SECRET.encode()))
+                             if isinstance(reason, int) else URLError(reason))
+                    opener.return_value.open.side_effect = error
+                    challenge = self.client.post(url, json=body)
+                    response = self.client.post(url, json=body, headers={HEADER: challenge.json()["detail"]["scope"]})
+                    self.assertEqual(response.json()["result"], code)
+                    self.assertNotIn(SECRET, response.text)
 
     def test_existing_tasks_defaults_billing_and_independent_turns(self):
         a, b = self.create(), self.create()

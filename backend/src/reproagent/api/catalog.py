@@ -16,11 +16,12 @@ from reproagent.infrastructure.agent.openai_compatible import ModelConnectionErr
 from reproagent.infrastructure.agent.runtime import MODEL_ROLES, ModelRole
 from reproagent.infrastructure.storage.database import connect
 
-from .model_settings import ModelUpdate, _SensitiveRoute, _conflict, _invalid, diagnose
+from .model_settings import ModelDiagnostic, ModelUpdate, _SensitiveRoute, _conflict, _invalid, diagnose
+from .schemas import ApiError
 from .tasks import Services
 
 
-router = APIRouter(prefix="/api/settings", route_class=_SensitiveRoute)
+router = APIRouter(prefix="/api/settings", route_class=_SensitiveRoute, responses={503: {"model": ApiError}})
 
 
 class Revision(BaseModel):
@@ -43,17 +44,19 @@ class Probe(Revision):
     model_id: Id | None = None
 
 
-class ProbeResponse(BaseModel):
-    result: Literal["connected", "auth_failed", "login_expired", "unreachable", "model_not_found", "provider_error"]
+class ProbeResponse(ModelDiagnostic):
     models: list[str] = Field(default_factory=list)
 
 
 class CatalogView(BaseModel):
     catalog: Catalog
     references: dict[str, list[str]]
+    offline: bool
+    credential_store: str | None
+    credential_issue: str | None
 
 
-def _view(db, directory):
+def _references(db):
     references = {}
     for task_id, raw in db.execute("""
         SELECT t.task_id,s.value_json FROM tasks t JOIN settings s ON s.key='outbound:' || t.task_id
@@ -63,14 +66,23 @@ def _view(db, directory):
             for key in ("model_id", "provider_id", "key_id"):
                 if binding.get(key):
                     references.setdefault(binding[key], set()).add(task_id)
-    return CatalogView(catalog=directory.catalog, references={k: sorted(v) for k, v in references.items()})
+    return {k: sorted(v) for k, v in references.items()}
+
+
+def _view(db, directory, services):
+    try:
+        store, issue = settings.vault_label(), None
+    except settings.CredentialUnavailable as error:
+        store, issue = None, str(error)
+    return CatalogView(catalog=directory.catalog, references=_references(db), offline=not services.outbound,
+                       credential_store=store, credential_issue=issue)
 
 
 @router.get("/model-catalog")
 def get_catalog(services: Services) -> CatalogView:
     with closing(connect(services.tasks.path)) as db:
         db.execute("BEGIN")
-        return _view(db, Directory.load(db))
+        return _view(db, Directory.load(db), services)
 
 
 @router.get("/model-defaults")
@@ -94,7 +106,7 @@ def update_defaults(body: DefaultUpdate, services: Services) -> CatalogView:
             directory.bind(role, selected)
             directory.catalog.defaults[role] = selected
         directory.save(db)
-        view = _view(db, directory)
+        view = _view(db, directory, services)
         db.execute("COMMIT")
         return view
 
@@ -121,18 +133,17 @@ def _credentials(directory, old, provider, replacements, created):
         if key.id in directory.references and not saved:
             raise _invalid()
         if key.id not in replacements:
-            if not saved or (old.kind, old.endpoint) != (provider.kind, provider.endpoint):
-                raise _invalid()
+            if not saved:
+                raise _invalid("请为新增的密钥输入 API Key。")
+            if (old.kind, old.endpoint) != (provider.kind, provider.endpoint):
+                raise _invalid("服务地址或路径已变化，请重新输入密钥或移除原凭据。")
             key.version, key.source = saved.version, saved.source
             continue
         secret = replacements[key.id].get_secret_value()
         if not secret or len(secret) > 4096 or not secret.isascii() or not secret.isprintable() or " " in secret:
-            raise _invalid()
+            raise _invalid("API Key 必须为 1 至 4096 个可见 ASCII 字符，不能含空格或换行。")
         ref = "catalog-" + uuid4().hex
-        try:
-            settings._vault().set_password("ReproAgent", ref, secret)
-        except Exception:
-            raise settings.CredentialUnavailable() from None
+        settings.store_key(ref, secret)
         created.append(ref)
         directory.references[key.id] = ref
         key.source = "vault"
@@ -152,7 +163,7 @@ def _change(services, provider_id, revision, provider=None, replacements=None):
             if not provider and not old:
                 raise _invalid()
             if old:
-                used = _view(db, directory).references
+                used = _references(db)
                 removed = {m.id for m in old.models} - ({m.id for m in provider.models} if provider else set())
                 if any(i in used or i in catalog.defaults.values() for i in removed):
                     raise HTTPException(409, {"code": "invalid_transition",
@@ -170,12 +181,12 @@ def _change(services, provider_id, revision, provider=None, replacements=None):
             else:
                 catalog.providers.remove(old)
             directory.save(db)
-            view = _view(db, directory)
+            view = _view(db, directory, services)
             db.execute("COMMIT")
     except Exception as error:
         for ref in created:
             settings._remove(ref)
-        if isinstance(error, ValueError) and not isinstance(error, settings.CredentialUnavailable):
+        if isinstance(error, ValueError):
             raise _invalid() from None
         raise
     for ref in refs - set(directory.references.values()):
@@ -200,9 +211,8 @@ def remove_provider(provider_id: Id, expected_revision: int, services: Services)
 async def probe(provider_id: Id, operation: Literal["test", "discover"], body: Probe, request: Request,
                 services: Services, consent: Annotated[str | None, Header(alias="X-ReproAgent-Consent")] = None
                 ) -> ProbeResponse:
-    denied = HTTPException(403, {"code": "outbound_denied", "message": "离线模式或授权不允许此操作。"})
     if not services.outbound:
-        raise denied
+        raise HTTPException(403, {"code": "outbound_denied", "message": "离线模式无法测试或获取列表，请使用真实模式启动 API。"})
     directory = Directory.read(services.tasks.path)
     _version(directory, body.expected_revision)
     provider = next((p for p in directory.catalog.providers if p.id == provider_id and p.enabled), None)
@@ -212,7 +222,7 @@ async def probe(provider_id: Id, operation: Literal["test", "discover"], body: P
         binding = directory.bind(body.role, body.model_id)
         if binding.provider_id != provider_id:
             raise _invalid()
-        config = directory.settings(body.role, binding, secret=True).resolved()
+        config = directory.settings(body.role, binding).resolved()
         action = "发送一次 ping，可能产生费用"
     else:
         if provider.kind == "codex" or body.model_id:
@@ -226,7 +236,7 @@ async def probe(provider_id: Id, operation: Literal["test", "discover"], body: P
         raise HTTPException(403, {"code": "outbound_consent_required", "scope": tokens.issue(digest),
                                   "message": f"向 {config.destination} 提交鉴权信息并{action}。不发送任务内容。"})
     if not tokens.consume(consent, digest):
-        raise denied
+        raise HTTPException(403, {"code": "outbound_denied", "message": "单次授权已失效或配置已变更，请重新发起操作。"})
     if operation == "test":
         return ProbeResponse(result=(await diagnose(body.role, config)).result)
     try:

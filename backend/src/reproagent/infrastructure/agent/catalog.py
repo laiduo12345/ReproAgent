@@ -15,7 +15,7 @@ from reproagent.domain.models import canonical_json_sha256
 from reproagent.infrastructure.storage.database import connect
 
 from . import settings
-from .runtime import MODEL_ROLES, ModelConfiguration, ModelRole, RuntimeConfigurationError, model_configuration
+from .runtime import MODEL_ROLES, ModelConfiguration, ModelRole, RuntimeConfigurationError
 
 Id = Annotated[str, StringConstraints(pattern=r"^[a-zA-Z0-9_-]{1,96}$")]
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)]
@@ -185,27 +185,21 @@ class Directory:
             raise Unavailable()
         return binding, config
 
-    def settings(self, role: ModelRole, binding: Binding, *, secret: bool = False):
+    def settings(self, role: ModelRole, binding: Binding):
         self.bind(role, binding.model_id, pinned=binding)
         provider, model = self.catalog.find(binding.model_id)
-        return self.connection(role, provider, model.upstream, binding.key_id, secret=secret)
+        return self.connection(role, provider, model.upstream, binding.key_id)
 
-    def connection(self, role, provider, upstream, key, *, secret=True):
-        reference = self.references[key] if key else None
-        api_key = None
+    def connection(self, role, provider, upstream, key):
+        # An unresolved reference must never turn into anonymous access.
+        reference = self.references.get(key, "") if key else None
+        env_role = None
         if reference and reference.startswith("env:"):
-            if secret:
-                try:
-                    env = model_configuration(reference[4:])
-                except RuntimeConfigurationError:
-                    raise settings.CredentialUnavailable() from None
-                if (env.kind, env.base_url) != (provider.kind, provider.endpoint):
-                    raise settings.CredentialUnavailable()
-                api_key = env.api_key
+            env_role = reference[4:]
             reference = "environment"
         executable = settings.codex_executable(role) if provider.kind == "codex" else None
-        config = ModelConfiguration(provider.kind, provider.endpoint, upstream, executable, api_key)
-        return settings.RoleSettings(self.catalog.revision, config, reference)
+        config = ModelConfiguration(provider.kind, provider.endpoint, upstream, executable, None)
+        return settings.RoleSettings(self.catalog.revision, config, reference, env_role)
 
     def billing(self, role, binding, revision):
         provider, model = self.catalog.find(binding.model_id)

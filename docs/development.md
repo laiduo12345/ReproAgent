@@ -68,6 +68,20 @@ TanStack Query 管理请求和缓存，Zustand 保存任务列表的搜索和筛
 
 ### 模型设置联调
 
+网页以 API 所在系统的凭据库保存 Key。Linux 支持 Secret Service 和 KWallet。安全凭据库不可用时，页面提示原因并禁用新密钥输入。匿名端点、环境变量和 Codex CLI 仍可使用。单独登录 Codex 不会配置系统凭据库。
+
+WSL 可以显式使用同一 Windows 账户的凭据管理器。先在 Windows PowerShell 的仓库根目录准备专用环境，避免覆盖 WSL 的 `backend/.venv`。
+
+```powershell
+$env:UV_PROJECT_ENVIRONMENT = Join-Path $env:LOCALAPPDATA 'ReproAgent\vault-python'
+uv sync --locked --project backend --python 3.12
+wsl.exe -d Ubuntu --exec wslpath -u (Join-Path $env:UV_PROJECT_ENVIRONMENT 'Scripts\python.exe')
+```
+
+在 Ubuntu 中把输出的绝对路径赋给 `REPROAGENT_WINDOWS_VAULT_PYTHON` 并 export，在 API 和 Worker 进程使用同一值。Windows 环境与 WSL 使用同版项目。WSL 需能运行 Windows 程序。此选项指定了接收密钥的 Windows 解释器，仅使用自己管理的可信环境。凭据通过子进程管道传递，命令行和数据库中不包含密钥。配置后若 Windows 互操作失败，请检查启动会话与路径。切换凭据库不会自动迁移已存的 Key。
+
+在模型配置页核对凭据库名称。该名称只说明检测到的后端，不能证明读写权限。可在测试数据库用合成密钥保存一个回环供应商，刷新后测试连接，核对另一进程也能读取，再删除测试供应商。
+
 从“资源与模型”进入“模型配置”。添加两个 OpenAI 兼容回环服务，先保存连接，获取列表或手动添加模型，再保存两个默认值。核对[接口契约](api.md#模型配置和单次探测)。保存不联网，获取列表和测试连接各需一次授权，取消后不向上游发请求。更改地址或路径需重新配置密钥。Codex 使用宿主机登录，可按角色测试。离线 API 可预填配置，禁用外发探测。
 
 在首页输入框底栏选一个模型并建单，生成期间再改选一次。当前回复及其重试应保持原模型，下一轮开始使用新模型。展开同一菜单可以单独更换另一角色。检查刷新、授权历史、请求总数和账单明细，确认其他任务不变。后端在 `backend/` 运行 `uv run --locked python -m unittest discover -s tests -p test_catalog.py` 和 `uv run --locked python -m unittest discover -s tests -p test_real_runtime.py`。
@@ -179,7 +193,7 @@ uv run --locked python -m reproagent.infrastructure.agent.connection_check resea
 uv run --locked python -m reproagent.infrastructure.agent.connection_check research --consent '复制上一步返回的 scope'
 ```
 
-输出的 `result` 区分 `connected`、`auth_failed`、`unreachable`、`model_not_found` 和 `provider_error`。仅在模型服务明确返回 `model_not_found` 时报告模型不存在。此命令只读取宿主环境变量。目录内模型的诊断在设置页执行。
+输出的 `result` 可区分[模型服务错误](api.md#模型错误)。仅在模型服务明确返回 `model_not_found` 时报告模型不存在。此命令只读取宿主环境变量。目录内模型的诊断在设置页执行。
 - API 使用 `REPROAGENT_API_MODE=real`，运行 `uv run --locked uvicorn reproagent.api.main:app --port 8010`。Worker 运行 `uv run --locked python -m reproagent.worker --mode real`。允许启动后再配置模型。创建真实任务前需选齐两个角色。Worker 缺少 Docker CLI、套接字或显式指定的 wheel 目录时直接报错。仍可显式选用离线模式。
 - 在网页上创建真实任务时，先核对服务、数据范围和请求上限，再决定是否授权。API 调用方见[任务输入](api.md#任务输入)。离线与真实 Worker 只领取与各自配置匹配的作业。仅当配置与告知范围都能恢复时，旧任务才可继续。升级改变告知范围时，旧记录保留，须新建任务或从报告克隆并重新授权。Codex CLI 使用宿主当前登录，进程不会验证登录账号。
 - API 与 Worker 共用持久化的任务额度。模型每回合、URL 导入及文档读取各占一次，社区搜索同时访问 GitHub 和 Stack Overflow，占两次。调用前扣减，失败不退，重试另计。该额度不统计 CLI 内部 HTTP 请求、Token 或费用。

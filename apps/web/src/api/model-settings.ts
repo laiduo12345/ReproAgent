@@ -6,6 +6,20 @@ export type ModelSettings = Schema["ModelSettings"];
 export type ModelFields = Pick<ModelSettings, "provider" | "endpoint" | "model">;
 export type ModelUpdate = Schema["ModelUpdate"];
 export type ProbeResult = Schema["ModelDiagnostic"]["result"];
+export const probeFailures: Record<Exclude<ProbeResult, "connected">, string> = {
+  auth_failed: "服务拒绝了鉴权（401），请检查 API Key。",
+  access_denied: "服务拒绝访问（403），请检查账户和模型权限。",
+  cli_unavailable: "无法启动 Codex CLI，请检查安装路径和执行权限。",
+  login_expired: "Codex 登录已失效，请在运行 API 的环境中执行 codex login。",
+  unreachable: "无法连接模型服务，请核对地址、端口和网络。",
+  timeout: "请求超时，请检查网络或稍后重试。",
+  tls_failed: "证书验证失败，请检查域名和证书链。",
+  rate_limited: "服务限流或额度不足（429），请检查配额并稍后重试。",
+  endpoint_not_found: "未找到接口（404），请检查 Base URL 和 API 路径。",
+  model_not_found: "服务未找到所选模型，请核对上游模型 ID。",
+  invalid_response: "返回格式不符合 OpenAI 兼容协议，请核对服务类型和路径。",
+  provider_error: "模型服务未返回有效结果，请检查服务状态。",
+};
 // Diagnostics simulated by the offline examples.
 export type Diagnostic = "connected" | "auth_failed" | "login_expired" | "unreachable" | "model_not_found";
 export type Defaults = Schema["BudgetDefaults"];

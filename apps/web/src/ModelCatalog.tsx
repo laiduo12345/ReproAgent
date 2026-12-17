@@ -4,7 +4,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, Bot, Cable, ChevronRight, Download, KeyRound, Network, Plus, Server, Terminal, Trash2 } from "lucide-react";
 import { models, type CatalogView, type Provider } from "./api/catalog";
 import { isMock } from "./api/client";
-import type { Role } from "./api/model-settings";
+import { probeFailures, type Role } from "./api/model-settings";
 import { Button, ErrorNotice, Panel, Skeleton } from "./components";
 import { Dialog } from "./Dialog";
 import { useOutboundConsent } from "./OutboundConsent";
@@ -16,11 +16,7 @@ const fresh = (): Provider => ({
   id: uid(), name: "", kind: "openai-compatible", endpoint: "", keys: [], models: [], enabled: true,
 });
 const roles = { research: "Research Agent", execution: "Execution Agent" };
-const diagnostics = {
-  connected: isMock ? "模拟连接成功" : "连接成功", auth_failed: "鉴权失败，请检查密钥",
-  login_expired: "登录失效，请在宿主机重新登录", unreachable: "无法连接服务",
-  model_not_found: "模型不存在", provider_error: "服务返回异常",
-};
+const diagnostics = { connected: isMock ? "模拟连接成功" : "连接成功", ...probeFailures };
 const message = (e: unknown) => e instanceof Error ? e.message : "操作失败，请重试。";
 
 export function ModelCatalog() {
@@ -56,12 +52,17 @@ export function ModelCatalog() {
           <ArrowLeft className="size-3.5" />资源与模型
         </Link>
         <h1 className="mt-1 text-2xl font-semibold tracking-tight text-ink">模型配置</h1>
-        <p className="mt-1 text-[13px] text-ink-secondary">{isMock ? "MSW 演示 · 请勿填写真实凭据" : "管理本机模型连接，在对话框底部切换当前任务的模型。"}</p>
+        <p className="mt-1 text-[13px] text-ink-secondary">{isMock ? "MSW 演示 · 请勿填写真实凭据"
+          : data?.offline ? "离线模式 · 可保存配置，获取列表与连接测试需要以 real 模式启动 API。"
+          : "管理本机模型连接，在对话框底部切换当前任务的模型。"}</p>
       </div>
       <Button variant="primary" disabled={!data || !!creating} onClick={() => change()}><Plus className="size-4" />添加供应商</Button>
     </header>
+    {data?.credential_issue && <p role="alert" className="text-xs leading-5 text-amber-200">
+      {data.credential_issue} Codex CLI 登录和环境变量凭据仍可使用。
+    </p>}
     {notice && !dirty && <p role="status" className="text-xs text-emerald-300">{notice}</p>}
-    {query.isError ? <ErrorNotice message="无法读取模型配置。" retry={() => void query.refetch()} /> : !data ? <Skeleton /> :
+    {query.isError ? <ErrorNotice message={message(query.error)} retry={() => void query.refetch()} /> : !data ? <Skeleton /> :
       <>
         <Defaults key={data.catalog.revision} data={data} disabled={dirty || !!creating}
           apply={view => saved(view, "已保存默认模型，仅影响新任务。", active?.id)} />
@@ -204,7 +205,8 @@ function ProviderEditor({ initial, creating, saved, data, dirty, setDirty, cance
         const status = diagnostics[response.result];
         setTests(prev => ({ ...prev, [id]: status }));
         onTest(status + " · " + (model.alias || model.upstream || "宿主默认") + (cli ? " · " + roles[role] : ""));
-      } else if (response.result !== "connected") setError(diagnostics[response.result] + "，可手动添加模型。");
+      } else if (response.result !== "connected") setError(diagnostics[response.result] +
+        (response.result === "endpoint_not_found" ? "也可手动添加模型。" : ""));
       else {
         setCandidates((response.models ?? []).filter(v => !p.models.some(m => m.upstream === v)));
         setChecked([]);
@@ -212,7 +214,7 @@ function ProviderEditor({ initial, creating, saved, data, dirty, setDirty, cance
     } catch (e) { setError(message(e)); }
     finally { setBusy(false); }
   }
-  const probeDisabled = dirty || creating || !p.enabled || busy;
+  const probeDisabled = data.offline || dirty || creating || !p.enabled || busy;
   return <Panel title={creating ? "新供应商" : initial.name} icon={<Cable className="size-4" />} accentBar
     headerRight={<label className="flex items-center gap-2 text-xs text-ink-secondary">
       <input type="checkbox" checked={p.enabled} disabled={busy} onChange={e => edit({ enabled: e.target.checked })} />启用
@@ -242,19 +244,20 @@ function ProviderEditor({ initial, creating, saved, data, dirty, setDirty, cance
         <div className="space-y-3 border-t border-border pt-4">
           <div className="flex items-center justify-between gap-3">
             <h3 className="flex items-center gap-2 font-medium text-ink"><KeyRound className="size-4" />API Key</h3>
-            <Button size="sm" onClick={() => {
+            <Button size="sm" disabled={!!data.credential_issue} onClick={() => {
               const id = uid();
               edit({ keys: [...p.keys, { id, name: "密钥 " + (p.keys.length + 1), source: "vault", version: 1 }],
                 default_key: p.keys.length ? p.default_key : id });
             }}><Plus className="size-3.5" />添加密钥</Button>
           </div>
+          {data.credential_store && <p>密钥保存位置 · {data.credential_store}</p>}
           {changedEndpoint && initial.keys.length > 0 && <p className="text-amber-200">地址已变化，请重新输入或移除原密钥。</p>}
           {p.keys.map((k, i) => <div key={k.id} className="grid items-end gap-2 sm:grid-cols-[1fr_1.6fr_auto]">
             <label>密钥名称<input className="settings-input" value={k.name} onChange={e =>
               edit({ keys: p.keys.map(key => key.id === k.id ? { ...key, name: e.target.value } : key) })} /></label>
             <label>{savedKey(k.id) ? (k.source === "environment" ? "环境变量" : "宿主凭据库") + " · 留空保留" : "新密钥"}
               <input ref={node => { if (node) secrets.current.set(k.id, node); else secrets.current.delete(k.id); }}
-                type="password" autoComplete="new-password" className="settings-input" disabled={isMock}
+                type="password" autoComplete="new-password" className="settings-input" disabled={isMock || !!data.credential_issue}
                 aria-label={"API Key " + (i + 1)} onChange={() => edit({})}
                 placeholder={isMock ? "演示模式" : savedKey(k.id) ? "••••••••" : "仅写入宿主凭据库"} />
             </label>
@@ -284,7 +287,7 @@ function ProviderEditor({ initial, creating, saved, data, dirty, setDirty, cance
             }}><Plus className="size-3.5" />手动添加</Button>
           </div>
         </div>
-        {probeDisabled && <p>保存并启用供应商后，可测试连接{!cli && "或获取模型列表"}。</p>}
+        {!data.offline && (dirty || creating || !p.enabled) && <p>保存并启用供应商后，可测试连接{!cli && "或获取模型列表"}。</p>}
         <div className="max-h-[460px] divide-y divide-border overflow-auto">
           {p.models.map((m, i) => <div key={m.id} className="py-2">
             <div className="flex flex-wrap items-center gap-2">

@@ -2,6 +2,7 @@ import asyncio
 import json
 from collections.abc import Sequence
 from http.client import HTTPException
+from ssl import SSLCertVerificationError
 from typing import Literal
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
@@ -10,7 +11,10 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 from .adapters import AgentBackendError, AgentTurn, JSON, reported_token_count
 
 
-ConnectionFailure = Literal["auth_failed", "unreachable", "model_not_found", "provider_error"]
+ConnectionFailure = Literal[
+    "auth_failed", "access_denied", "rate_limited", "timeout", "tls_failed", "unreachable",
+    "model_not_found", "endpoint_not_found", "invalid_response", "provider_error",
+]
 
 
 class ModelConnectionError(AgentBackendError):
@@ -20,8 +24,14 @@ class ModelConnectionError(AgentBackendError):
 
 
 def _http_failure(error: HTTPError) -> ConnectionFailure:
-    if error.code in {401, 403}:
+    if error.code == 401:
         return "auth_failed"
+    if error.code == 403:
+        return "access_denied"
+    if error.code == 429:
+        return "rate_limited"
+    if error.code in {408, 504}:
+        return "timeout"
     if error.code in {400, 404}:
         try:
             payload = json.loads(error.read(4096))
@@ -29,7 +39,16 @@ def _http_failure(error: HTTPError) -> ConnectionFailure:
                 return "model_not_found"
         except (KeyError, TypeError, ValueError, OSError, HTTPException):
             pass
-    return "provider_error"
+    return "endpoint_not_found" if error.code == 404 else "provider_error"
+
+
+def _network_failure(error) -> ConnectionFailure:
+    cause = error.reason if isinstance(error, URLError) else error
+    if isinstance(cause, TimeoutError):
+        return "timeout"
+    if isinstance(cause, SSLCertVerificationError):
+        return "tls_failed"
+    return "unreachable"
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -64,11 +83,15 @@ def discover_models(base_url: str, api_key: str | None) -> list[str]:
                        and item["id"].isprintable() and item["id"].strip() == item["id"]
                        and (not api_key or api_key not in item["id"])})[:1000]
     except HTTPError as exc:
-        exc.close()
-        raise ModelConnectionError("auth_failed" if exc.code in (401, 403) else "provider_error",
-                                   "Could not list models") from None
-    except (ValueError, TypeError, KeyError, OSError, HTTPException):
-        raise ModelConnectionError("unreachable", "Could not list models") from None
+        try:
+            reason = _http_failure(exc)
+        finally:
+            exc.close()
+        raise ModelConnectionError(reason, "Could not list models") from None
+    except (OSError, HTTPException) as exc:
+        raise ModelConnectionError(_network_failure(exc), "Could not list models") from None
+    except (ValueError, TypeError, KeyError):
+        raise ModelConnectionError("invalid_response", "Invalid model list") from None
 
 
 class OpenAICompatibleModel:
@@ -109,8 +132,8 @@ class OpenAICompatibleModel:
             finally:
                 exc.close()
             raise ModelConnectionError(reason, f"Model endpoint returned HTTP {exc.code}") from None
-        except (URLError, OSError, HTTPException):
-            raise ModelConnectionError("unreachable", "Model endpoint connection failed") from None
+        except (OSError, HTTPException) as exc:
+            raise ModelConnectionError(_network_failure(exc), "Model endpoint connection failed") from None
         except (ValueError, UnicodeError):
             raise AgentBackendError("Model endpoint returned invalid JSON") from None
 

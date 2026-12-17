@@ -1,5 +1,6 @@
 import json
 import os
+import subprocess
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -11,9 +12,10 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 from reproagent.api.main import create_app
-from reproagent.infrastructure.agent.codex import LoginRequired
+from reproagent.infrastructure.agent.codex import CodexLaunchError, CodexTimeout, LoginRequired
 from reproagent.infrastructure.agent.outbound import OutboundDenied, OutboundPolicy
-from reproagent.infrastructure.agent.settings import runtime_roles
+from reproagent.infrastructure.agent.settings import _vault, runtime_roles
+from reproagent.infrastructure.agent.windows_vault import BridgeUnavailable, WindowsVault
 
 from test_real_runtime import _CONFIG, consent
 
@@ -22,6 +24,30 @@ _RESEARCH = "/api/settings/models/research"
 _EXECUTION = "/api/settings/models/execution"
 _HEADER = "X-ReproAgent-Consent"
 _SECRET = "private-fixture-123456"
+
+
+class VaultBridgeTests(TestCase):
+    def test_bridge_uses_pipes_and_never_falls_back_to_another_store(self):
+        ref = "catalog-" + "0" * 32
+        with (patch.dict(os.environ, {"REPROAGENT_WINDOWS_VAULT_PYTHON": sys.executable}),
+              patch("reproagent.infrastructure.agent.windows_vault.subprocess.run") as run,
+              patch("reproagent.infrastructure.agent.settings.keyring.get_keyring") as native):
+            vault = _vault()
+            self.assertIsInstance(vault, WindowsVault)
+            run.return_value = subprocess.CompletedProcess([], 0, stdout=b"null")
+            vault.set_password("ReproAgent", ref, _SECRET)
+            args, kwargs = run.call_args
+            self.assertNotIn(_SECRET, repr(args))
+            self.assertNotIn("env", kwargs)
+            self.assertEqual(json.loads(kwargs["input"]), ["set", "ReproAgent", ref, _SECRET])
+            self.assertEqual(kwargs["stderr"], subprocess.DEVNULL)
+            run.return_value = subprocess.CompletedProcess([], 0, stdout=json.dumps(_SECRET).encode())
+            self.assertEqual(vault.get_password("ReproAgent", ref), _SECRET)
+            run.side_effect = subprocess.TimeoutExpired(_SECRET, 10)
+            with self.assertRaises(BridgeUnavailable) as caught:
+                vault.get_password("ReproAgent", ref)
+            self.assertNotIn(_SECRET, str(caught.exception))
+            native.assert_not_called()
 
 
 class ModelSettingsTests(TestCase):
@@ -202,6 +228,15 @@ class ModelSettingsTests(TestCase):
                 run.assert_not_called()
             self.assertEqual(self.probe(draft), "login_expired")
             run.assert_awaited_once_with("ping")
+
+    def test_codex_launch_timeout_and_login_have_separate_diagnostics(self):
+        draft = dict(provider="codex", model="", endpoint="", expected_revision=1, credential="clear")
+        for error, expected in ((CodexLaunchError, "cli_unavailable"), (CodexTimeout, "timeout"),
+                                (LoginRequired, "login_expired")):
+            with self.subTest(expected=expected), patch(
+                "reproagent.api.model_settings.CodexAppServerClient.run", side_effect=error(_SECRET)
+            ):
+                self.assertEqual(self.probe(draft), expected)
 
     def test_login_failure_preserves_input_and_metering_then_new_role_needs_consent(self):
         draft = dict(provider="codex", model="", endpoint="", expected_revision=1, credential="clear")
