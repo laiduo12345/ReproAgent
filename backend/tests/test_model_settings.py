@@ -89,17 +89,8 @@ class ModelSettingsTests(TestCase):
         self.addCleanup(server.shutdown)
         return f"http://127.0.0.1:{server.server_port}"
 
-    def challenge(self, draft, role=_RESEARCH):
-        response = self.client.post(role + "/test", json=draft)
-        self.assertEqual(response.status_code, 403)
-        self.assertNotIn(_SECRET, response.text)
-        detail = response.json()["detail"]
-        self.assertEqual(detail["code"], "outbound_consent_required")
-        self.assertIn("ping", detail["message"])
-        return {_HEADER: detail["scope"]}
-
     def probe(self, draft, role=_RESEARCH):
-        response = self.client.post(role + "/test", json=draft, headers=self.challenge(draft, role))
+        response = self.client.post(role + "/test", json=draft)
         self.assertNotIn(_SECRET, response.text)
         self.assertEqual(response.status_code, 200)
         return response.json()["result"]
@@ -143,22 +134,9 @@ class ModelSettingsTests(TestCase):
             self.assertNotIn(_SECRET, failed.text)
         self.assertEqual(self.client.get(_RESEARCH).json()["revision"], 1)
 
-    def test_one_use_challenge_cannot_authorize_another_operation_or_secret(self):
-        self.challenge(self.body)  # Cancel by not responding.
-        def post(headers, draft=self.body, role=_RESEARCH):
-            return self.client.post(role + "/test", headers=headers, json=draft).status_code
-
-        self.assertEqual(post(consent(self.client)), 403)
-        self.assertEqual(post(self.challenge(self.body), role=_EXECUTION), 403)
+    def test_direct_probe_sends_only_one_ping_without_saving_the_draft(self):
         second = self.receiver()
-        for change in (dict(endpoint=second), dict(model="other"), dict(api_key="other")):
-            token = self.challenge(self.body)
-            self.assertEqual(post(token, {**self.body, **change}), 403)
-            self.assertEqual(post(token), 403)
-        self.assertEqual(self.calls, [])
-        token = self.challenge(self.body)
-        self.assertEqual(post(token), 200)
-        self.assertEqual(post(token), 403)
+        self.assertEqual(self.probe(self.body), "connected")
         self.assertEqual(self.calls, [(int(self.body["endpoint"].split(":")[-1]), "Bearer " + _SECRET,
                                        {"messages": [{"role": "user", "content": "ping"}], "model": "draft"})])
         for model, result in (("bad", "auth_failed"), ("missing", "model_not_found"), ("error", "provider_error")):
@@ -192,23 +170,16 @@ class ModelSettingsTests(TestCase):
             self.assertNotEqual(current["message"], previous["message"])
             self.assertNotEqual(current["scope"], previous["scope"])
             self.assertNotIn("private-", current["message"])
-            probe = self.client.post(_EXECUTION + "/test", json={**draft, "expected_revision": revision + 1})
-            self.assertEqual(probe.status_code, 403)
-            self.assertNotIn("private-", probe.text)
-            self.assertIn("模型 " + model, probe.json()["detail"]["message"])
+            self.assertEqual(self.probe({**draft, "expected_revision": revision + 1}, _EXECUTION), "connected")
             self.assertNotIn(_SECRET, current["message"])
             stale = self.client.post("/api/tasks", json={}, headers={_HEADER: previous["scope"]})
             self.assertEqual(stale.status_code, 403)
             self.assertEqual(self.client.get(path).json(), {**grant, "state": "mismatch"})
             previous = current
         self.assertEqual(len(self.client.get("/api/tasks").json()), 1)
-        self.assertEqual(self.calls, [])
+        self.assertEqual([call[2]["model"] for call in self.calls], ["one", "one", "two"])
 
-    def test_expired_probe_and_credential_rotation_block_stale_clients(self):
-        with patch("reproagent.api.model_settings.monotonic", return_value=10):
-            token = self.challenge(self.body)
-        with patch("reproagent.api.model_settings.monotonic", return_value=130):
-            self.assertEqual(self.client.post(_RESEARCH + "/test", json=self.body, headers=token).status_code, 403)
+    def test_credential_rotation_blocks_stale_clients(self):
         self.assertEqual(self.client.put(_RESEARCH, json=self.body).status_code, 200)
         original = OutboundPolicy.configured(self.path)
         task = self.client.post("/api/tasks", json={}, headers=consent(self.client)).json()
@@ -271,9 +242,8 @@ class ModelSettingsTests(TestCase):
         policy = OutboundPolicy.configured(self.path)
         task = self.client.post("/api/tasks", json={}, headers=consent(self.client)).json()
         path = "/api/tasks/" + task["id"]
-        token = self.challenge(self.body)
         self.client.put(_RESEARCH, json=self.body)
-        self.assertEqual(self.client.post(_RESEARCH + "/test", headers=token, json=self.body).status_code, 409)
+        self.assertEqual(self.client.post(_RESEARCH + "/test", json=self.body).status_code, 409)
         for endpoint in (self.receiver(), self.body["endpoint"] + "/different"):
             draft = {**self.body, "expected_revision": 2, "credential": "keep", "endpoint": endpoint}
             del draft["api_key"]

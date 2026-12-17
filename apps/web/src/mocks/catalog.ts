@@ -63,10 +63,7 @@ export const catalogHandlers = [
     revision++;
     return catalog();
   }),
-  http.post("*/api/settings/providers/:id/:op", ({ request, params }) => {
-    if (!request.headers.get("X-ReproAgent-Consent")) return HttpResponse.json({ detail: {
-      code: "outbound_consent_required", message: "模拟向供应商发送单次请求。", scope: "demo-probe",
-    } }, { status: 403 });
+  http.post("*/api/settings/providers/:id/:op", ({ params }) => {
     return HttpResponse.json({ result: "connected", models: params.op === "discover" ? ["demo-chat", "demo-fast"] : [] });
   }),
 ];

@@ -44,10 +44,6 @@ async def check_connection(
     """Run the probe only after confirmation of this role and configuration."""
     if config.kind != "openai-compatible":
         return ConnectionCheck("unsupported_provider", "此连通性检查支持 OpenAI-compatible 模型。")
-    try:
-        model = OpenAICompatibleModel(base_url=config.base_url, model=config.model, api_key=config.api_key, timeout=10)
-    except ValueError:
-        return ConnectionCheck("invalid_configuration", "请检查模型端点配置。")
     scope = canonical_json_sha256(["model_connection_check", role, config.public_scope, _PROMPT])
     if consent is None:
         return ConnectionCheck(
@@ -58,6 +54,15 @@ async def check_connection(
     if consent != scope:
         return ConnectionCheck("outbound_denied", "配置或角色已变更，请重新确认测试范围。")
 
+    return await probe_connection(config)
+
+
+async def probe_connection(config: ModelConfiguration) -> ConnectionCheck:
+    """Send one fixed ping without attaching any task data."""
+    try:
+        model = OpenAICompatibleModel(base_url=config.base_url, model=config.model, api_key=config.api_key, timeout=10)
+    except ValueError:
+        return ConnectionCheck("invalid_configuration", "请检查模型端点配置。")
     try:
         await model.complete([{"role": "user", "content": _PROMPT}])
     except ModelConnectionError as exc:

@@ -7,7 +7,6 @@ import { isMock } from "./api/client";
 import { probeFailures, type Role } from "./api/model-settings";
 import { Button, ErrorNotice, Panel, Skeleton } from "./components";
 import { Dialog } from "./Dialog";
-import { useOutboundConsent } from "./OutboundConsent";
 
 const catalogKey = ["model-catalog"];
 const uid = () => crypto.randomUUID();
@@ -151,16 +150,18 @@ function ProviderEditor({ initial, creating, saved, data, dirty, setDirty, cance
   const [tests, setTests] = useState<Record<string, string>>({});
   const [candidates, setCandidates] = useState<string[]>();
   const [checked, setChecked] = useState<string[]>([]);
-  const [confirm, setConfirm] = useState<"delete" | "update">();
+  const [deleting, setDeleting] = useState(false);
   const [role, setRole] = useState<Role>("research");
   const secrets = useRef(new Map<string, HTMLInputElement>());
-  const { ask, consentDialog } = useOutboundConsent("连接测试");
   const cli = p.kind === "codex";
   const revision = data.catalog.revision;
   const changedEndpoint = initial.endpoint !== p.endpoint.trim().replace(/\/+$/, "") || initial.kind !== p.kind;
   const active = data.references[p.id] ?? [];
   const defaults = Object.entries(data.catalog.defaults ?? {}).filter(([, id]) => initial.models.some(m => m.id === id));
-  const affected = active.length > 0 || defaults.length > 0;
+  const references = [
+    ...defaults.map(([r]) => roles[r as Role]),
+    ...(active.length ? [active.length + " 个活动任务"] : []),
+  ].join("、");
   const savedKey = (id: string) => initial.keys.some(k => k.id === id) && !changedEndpoint;
   function edit(change: Partial<Provider>) {
     setDirty(true);
@@ -172,7 +173,7 @@ function ProviderEditor({ initial, creating, saved, data, dirty, setDirty, cance
     edit({ models: p.models.map(m => m.id === id ? { ...m, ...change } : m) });
   }
   async function commit(remove = false) {
-    setConfirm(undefined);
+    setDeleting(false);
     setBusy(true);
     setError("");
     try {
@@ -199,7 +200,7 @@ function ProviderEditor({ initial, creating, saved, data, dirty, setDirty, cance
     setError("");
     try {
       const response = await models.probe(p.id, id ? "test" : "discover",
-        { expected_revision: revision, model_id: id, role }, ask);
+        { expected_revision: revision, model_id: id, role });
       if (id) {
         const model = p.models.find(m => m.id === id)!;
         const status = diagnostics[response.result];
@@ -219,7 +220,6 @@ function ProviderEditor({ initial, creating, saved, data, dirty, setDirty, cance
     headerRight={<label className="flex items-center gap-2 text-xs text-ink-secondary">
       <input type="checkbox" checked={p.enabled} disabled={busy} onChange={e => edit({ enabled: e.target.checked })} />启用
     </label>}>
-    {consentDialog}
     <fieldset disabled={busy} className="min-w-0 space-y-5 text-xs text-ink-secondary">
       <div className="grid gap-3 sm:grid-cols-2">
         <label>供应商名称<input className="settings-input" placeholder="如团队网关" value={p.name} maxLength={128}
@@ -288,6 +288,8 @@ function ProviderEditor({ initial, creating, saved, data, dirty, setDirty, cance
           </div>
         </div>
         {!data.offline && (dirty || creating || !p.enabled) && <p>保存并启用供应商后，可测试连接{!cli && "或获取模型列表"}。</p>}
+        {!isMock && !data.offline && !dirty && !creating && p.enabled && p.models.length > 0 &&
+          <p>测试连接会发送一次 ping，可能产生费用。</p>}
         <div className="max-h-[460px] divide-y divide-border overflow-auto">
           {p.models.map((m, i) => <div key={m.id} className="py-2">
             <div className="flex flex-wrap items-center gap-2">
@@ -320,8 +322,9 @@ function ProviderEditor({ initial, creating, saved, data, dirty, setDirty, cance
         </div>
       </div>
       {error && <ErrorNotice message={error} />}
+      {dirty && references && <p>当前引用 · {references}</p>}
       <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border pt-4">
-        {!creating && <Button className="mr-auto" variant="danger" onClick={() => setConfirm("delete")}>删除供应商</Button>}
+        {!creating && <Button className="mr-auto" variant="danger" onClick={() => setDeleting(true)}>删除供应商</Button>}
         {(dirty || creating) && <Button variant="ghost" onClick={() => {
           set(initial);
           secrets.current.forEach(node => { node.value = ""; });
@@ -329,18 +332,16 @@ function ProviderEditor({ initial, creating, saved, data, dirty, setDirty, cance
           cancel();
         }}>取消</Button>}
         <Button variant="primary" disabled={!dirty || !p.name.trim() || (!cli && (!p.endpoint.trim() || p.models.some(m => !m.upstream.trim())))}
-          onClick={() => affected ? setConfirm("update") : void commit()}>{busy ? "处理中…" : "保存供应商"}</Button>
+          onClick={() => void commit()}>{busy ? "处理中…" : "保存供应商"}</Button>
       </div>
     </fieldset>
-    {confirm && <Dialog title={confirm === "delete" ? "删除供应商" : "核对变更范围"} onDismiss={() => setConfirm(undefined)}>
-      <p>{initial.name} · {defaults.map(([r]) => roles[r as Role]).join("、") || "无默认引用"} · {active.length} 个活动任务</p>
+    {deleting && <Dialog title="删除供应商" onDismiss={() => setDeleting(false)}>
+      <p>将删除 {initial.name} 及其模型和保存的密钥。</p>
+      {references && <p>请先解除以下引用。{references}</p>}
       {active.length > 0 && <p className="max-h-28 overflow-auto font-mono text-xs break-all">{active.join(" · ")}</p>}
-      <p>停用模型、更改地址或撤销密钥后，受影响的任务需要重新选择模型。删除前请先解除引用。</p>
       <div className="flex justify-end gap-2">
-        <Button onClick={() => setConfirm(undefined)}>取消</Button>
-        <Button variant={confirm === "delete" ? "danger" : "primary"} onClick={() => void commit(confirm === "delete")}>
-          {confirm === "delete" ? "确认删除" : "确认保存"}
-        </Button>
+        <Button onClick={() => setDeleting(false)}>取消</Button>
+        <Button variant="danger" onClick={() => void commit(true)}>确认删除</Button>
       </div>
     </Dialog>}
     {candidates && <Dialog title="导入模型" onDismiss={() => setCandidates(undefined)}>

@@ -1,4 +1,4 @@
-import { fetchOk, withConsent, type AskConsent } from "./client";
+import { fetchOk } from "./client";
 import type { Schema } from "./contracts";
 
 export type Selection = Schema["Selection"];
@@ -24,9 +24,8 @@ export const models = {
     request<CatalogView>("settings/providers/" + body.provider.id, "PUT", body),
   remove: (id: string, revision: number) =>
     request<CatalogView>("settings/providers/" + id + "?expected_revision=" + revision, "DELETE"),
-  probe: (id: string, op: "test" | "discover", body: Schema["Probe"], ask: AskConsent) =>
-    withConsent(scope => request<Schema["ProbeResponse"]>("settings/providers/" + id + "/" + op,
-      "POST", body, scope), ask, "已取消，未发送请求。"),
+  probe: (id: string, op: "test" | "discover", body: Schema["Probe"]) =>
+    request<Schema["ProbeResponse"]>("settings/providers/" + id + "/" + op, "POST", body),
   choices: (taskId?: string) => request<Selection>(taskId ? selectionPath(taskId) : "model-options"),
   switch: (taskId: string, body: Schema["Switch"], scope: string) =>
     request<Selection>(selectionPath(taskId), "PUT", body, scope),

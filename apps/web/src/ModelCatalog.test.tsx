@@ -1,9 +1,61 @@
 // @vitest-environment jsdom
-import { expect, it, vi } from "vitest";
+import { beforeAll, expect, it, vi } from "vitest";
 import { screen, fireEvent } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { ModelCatalog } from "./ModelCatalog";
 import { mountResource } from "./mocks/resource-test";
+import { installTestDialog } from "./mocks/dialog-test";
+
+beforeAll(installTestDialog);
+
+it("runs each explicit provider operation exactly once and saves referenced providers directly", async () => {
+  const user = userEvent.setup();
+  const provider = {
+    id: "local", name: "本地网关", kind: "openai-compatible", endpoint: "http://127.0.0.1:8317/v1",
+    enabled: true, models: [{ id: "m", upstream: "mini", enabled: true }], keys: [],
+  };
+  const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+    if (init?.method === "POST") return Response.json({ result: "connected",
+      models: String(url).endsWith("/discover") ? ["mini", "new-model"] : [] });
+    const saved = init?.method === "PUT";
+    return Response.json({
+      catalog: { defaults: { research: "m" }, providers: [saved ? { ...provider, name: "新名称" } : provider],
+        revision: saved ? 5 : 4 },
+      references: { local: ["task-a"] }, offline: false,
+    });
+  });
+  const view = mountResource(<ModelCatalog />);
+  try {
+    const list = await screen.findByText("获取列表");
+    expect(fetch).toHaveBeenCalledTimes(1);
+    await user.click(list);
+    expect(await screen.findByText("new-model")).toBeTruthy();
+    expect(screen.getByRole("dialog").textContent).toContain("导入模型");
+    expect(screen.queryByText("连接测试外发授权")).toBeNull();
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByText("测试连接"));
+    expect((await screen.findByRole("status")).textContent).toBe("连接成功");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    fireEvent.change(screen.getByLabelText("供应商名称"), { target: { value: "新名称" } });
+    await user.click(screen.getByText("保存供应商"));
+    await screen.findByText("供应商已保存。");
+    const writes = fetch.mock.calls.filter(([, init]) => init?.method !== "GET");
+    expect(writes.map(([url, init]) => [url, init?.method, new Headers(init?.headers).has("X-ReproAgent-Consent")]))
+      .toEqual([
+        ["/api/settings/providers/local/discover", "POST", false],
+        ["/api/settings/providers/local/test", "POST", false],
+        ["/api/settings/providers/local", "PUT", false],
+      ]);
+    expect(JSON.parse(String(writes[0][1]?.body))).toEqual({ expected_revision: 4, role: "research" });
+    expect(JSON.parse(String(writes[1][1]?.body))).toMatchObject({ expected_revision: 4, model_id: "m" });
+    await user.click(screen.getByText("删除供应商"));
+    expect(screen.getByText("确认删除")).toBeTruthy();
+    expect(fetch.mock.calls.some(([, init]) => init?.method === "DELETE")).toBe(false);
+  } finally {
+    view.unmount();
+    fetch.mockRestore();
+  }
+});
 
 it("warns before key entry without blocking Codex on a machine with no credential store", async () => {
   const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({

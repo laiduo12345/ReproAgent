@@ -1,13 +1,12 @@
 """Local model administration and one-shot host diagnostics."""
 
 from contextlib import closing
-from hashlib import sha256
-from typing import Annotated, Literal
+from typing import Literal
 from uuid import uuid4
 import asyncio
 import json
 
-from fastapi import APIRouter, Header, HTTPException, Request
+from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 from reproagent.infrastructure.agent import settings
@@ -208,9 +207,8 @@ def remove_provider(provider_id: Id, expected_revision: int, services: Services)
 
 
 @router.post("/providers/{provider_id}/{operation}")
-async def probe(provider_id: Id, operation: Literal["test", "discover"], body: Probe, request: Request,
-                services: Services, consent: Annotated[str | None, Header(alias="X-ReproAgent-Consent")] = None
-                ) -> ProbeResponse:
+async def probe(provider_id: Id, operation: Literal["test", "discover"], body: Probe,
+                services: Services) -> ProbeResponse:
     if not services.outbound:
         raise HTTPException(403, {"code": "outbound_denied", "message": "离线模式无法测试或获取列表，请使用真实模式启动 API。"})
     directory = Directory.read(services.tasks.path)
@@ -223,22 +221,10 @@ async def probe(provider_id: Id, operation: Literal["test", "discover"], body: P
         if binding.provider_id != provider_id:
             raise _invalid()
         config = directory.settings(body.role, binding).resolved()
-        action = "发送一次 ping，可能产生费用"
-    else:
-        if provider.kind == "codex" or body.model_id:
-            raise _invalid()
-        config = directory.connection(body.role, provider, "模型列表", provider.default_key).resolved()
-        action = "读取一次模型列表"
-    tokens = request.app.state.probes
-    digest = sha256(json.dumps([operation, provider_id, body.model_dump(), config.public_scope,
-                               config.api_key]).encode()).digest()
-    if not consent:
-        raise HTTPException(403, {"code": "outbound_consent_required", "scope": tokens.issue(digest),
-                                  "message": f"向 {config.destination} 提交鉴权信息并{action}。不发送任务内容。"})
-    if not tokens.consume(consent, digest):
-        raise HTTPException(403, {"code": "outbound_denied", "message": "单次授权已失效或配置已变更，请重新发起操作。"})
-    if operation == "test":
-        return ProbeResponse(result=(await diagnose(body.role, config)).result)
+        return ProbeResponse(result=(await diagnose(config)).result)
+    if provider.kind == "codex" or body.model_id:
+        raise _invalid()
+    config = directory.connection(body.role, provider, "模型列表", provider.default_key).resolved()
     try:
         models = await asyncio.to_thread(discover_models, config.base_url, config.api_key)
     except ModelConnectionError as error:

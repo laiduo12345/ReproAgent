@@ -1,23 +1,18 @@
-"""Manage one model role and confirm one probe, independently of task grants."""
+"""Manage one model role and run explicit connection tests, independently of task grants."""
 
 from contextlib import closing
-from hashlib import sha256
-import json
-import secrets
 from tempfile import TemporaryDirectory
-from threading import Lock
-from time import monotonic
-from typing import Annotated, Literal
+from typing import Literal
 from urllib.parse import urlsplit
 
-from fastapi import APIRouter, Header, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 
 from reproagent.infrastructure.agent.adapters import AgentBackendError
 from reproagent.infrastructure.agent.codex import CodexAppServerClient, CodexLaunchError, CodexTimeout, LoginRequired
-from reproagent.infrastructure.agent.connection_check import check_connection
+from reproagent.infrastructure.agent.connection_check import probe_connection
 from reproagent.infrastructure.agent.openai_compatible import ConnectionFailure, validate_base_url
 from reproagent.infrastructure.agent.runtime import ModelConfiguration, ModelRole, RuntimeConfigurationError, model_backend
 from reproagent.infrastructure.agent.settings import RoleSettings, StaleSettings, codex_executable, read_role, save_role
@@ -70,27 +65,6 @@ class ModelUpdate(ModelFields):
 
 class ModelDiagnostic(BaseModel):
     result: Literal["connected", "login_expired", "cli_unavailable", ConnectionFailure]
-
-
-class ProbeTokens:
-    """Single-process, short-lived challenges. Never persist a draft or its secret."""
-
-    def __init__(self):
-        self._pending: dict[str, tuple[float, bytes]] = {}
-        self._lock = Lock()
-
-    def issue(self, digest: bytes) -> str:
-        token = secrets.token_urlsafe(32)
-        with self._lock:
-            if len(self._pending) >= 256:
-                self._pending.pop(next(iter(self._pending)))
-            self._pending[token] = monotonic() + 120, digest
-        return token
-
-    def consume(self, token: str, digest: bytes) -> bool:
-        with self._lock:
-            expires, expected = self._pending.pop(token, (0, b""))
-        return expires > monotonic() and secrets.compare_digest(expected, digest)
 
 
 def _invalid(message="请检查角色、模型、端点和凭据操作。"):
@@ -171,30 +145,14 @@ def put_model(role: ModelRole, body: ModelUpdate, services: Services) -> ModelSe
 
 
 @router.post("/{role}/test", responses={**_CONFLICT, 403: {"model": ApiError}})
-async def probe_model(
-    role: ModelRole, body: ModelUpdate, services: Services, request: Request,
-    consent: Annotated[str | None, Header(alias="X-ReproAgent-Consent")] = None,
-) -> ModelDiagnostic:
-    denied = HTTPException(403, {"code": "outbound_denied", "message": "当前模式或授权不允许测试。"})
+async def probe_model(role: ModelRole, body: ModelUpdate, services: Services) -> ModelDiagnostic:
     if services.outbound is None:
-        raise denied
-    current = _current(services, role)
-    config = _prepare(role, current, body)
-    tokens: ProbeTokens = request.app.state.probes
-    digest = sha256(json.dumps([role, current.revision, body.credential, config.public_scope,
-                                config.api_key]).encode()).digest()
-    if consent is None:
-        raise HTTPException(403, {
-            "code": "outbound_consent_required", "scope": tokens.issue(digest),
-            "message": (f"{role} 将向 {config.destination} 发送固定消息 ping "
-                        "和鉴权信息，仅测试一次连接，可能产生费用。不会附加任务对话、文件或实验数据。"),
-        })
-    if not tokens.consume(consent, digest):
-        raise denied
-    return await diagnose(role, config)
+        raise HTTPException(403, {"code": "outbound_denied", "message": "离线模式无法测试连接，请使用真实模式启动 API。"})
+    config = _prepare(role, _current(services, role), body)
+    return await diagnose(config)
 
 
-async def diagnose(role: ModelRole, config: ModelConfiguration) -> ModelDiagnostic:
+async def diagnose(config: ModelConfiguration) -> ModelDiagnostic:
     if config.kind == "codex":
         try:
             with TemporaryDirectory() as cwd:
@@ -211,8 +169,7 @@ async def diagnose(role: ModelRole, config: ModelConfiguration) -> ModelDiagnost
             return ModelDiagnostic(result="provider_error")
         return ModelDiagnostic(result="connected")
 
-    check = await check_connection(role, config)
-    if not check.scope:
+    answer = await probe_connection(config)
+    if answer.result == "invalid_configuration":
         raise _invalid()
-    answer = await check_connection(role, config, consent=check.scope)
     return ModelDiagnostic(result=answer.result)

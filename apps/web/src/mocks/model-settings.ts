@@ -11,7 +11,6 @@ function initial(role: Role): ModelSettings {
   };
 }
 const models = { research: initial("research"), execution: initial("execution") };
-const tests = new Map<Role, { scope: string; draft: string }>();
 const scopes = new Map<string, string>();
 const defaults: Defaults = {
   revision: 1,
@@ -24,7 +23,6 @@ const defaults: Defaults = {
 export function resetModels() {
   models.research = initial("research");
   models.execution = initial("execution");
-  tests.clear();
   scopes.clear();
 }
 
@@ -73,27 +71,8 @@ async function updateModel(role: unknown, request: Request, test: boolean) {
   if (!["keep", "clear", "replace"].includes(credential)) return invalid();
   if (credential === "keep" && (current.provider !== provider || current.endpoint !== endpoint)) return invalid();
 
-  if (test) {
-    const draft = JSON.stringify([current.revision, provider, endpoint, model, credential]);
-    const scope = request.headers.get("X-ReproAgent-Consent");
-    if (!scope) {
-      const token = "demo-test-" + crypto.randomUUID();
-      tests.set(role, { scope: token, draft });
-      return HttpResponse.json({ detail: {
-        code: "outbound_consent_required", scope: token,
-        message: role + " 将向 " + destination(input) +
-          " 发送模型名和固定短消息“ping”，仅用于测试连接。不会附带对话、文件或实验数据。",
-      } }, { status: 403 });
-    }
-    const challenge = tests.get(role);
-    if (challenge?.scope !== scope || challenge.draft !== draft) {
-      return HttpResponse.json({ detail: { code: "outbound_denied", message: "测试授权已失效，请重新测试。" } }, { status: 403 });
-    }
-    tests.delete(role);
-    return HttpResponse.json({ result: diagnose(input) });
-  }
+  if (test) return HttpResponse.json({ result: diagnose(input) });
 
-  tests.delete(role);
   models[role] = {
     revision: current.revision + 1, provider, endpoint, model,
     masked_key: credential === "keep" ? current.masked_key : credential === "replace" ? "••••••••" : null,

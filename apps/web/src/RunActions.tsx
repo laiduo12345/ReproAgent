@@ -6,7 +6,7 @@ import type { Schema } from "./api/contracts";
 import { sameVersion } from "./api/report";
 import { Button } from "./components";
 import { Dialog } from "./Dialog";
-import { useOutboundConsent } from "./OutboundConsent";
+import { useTaskConsentDialog } from "./OutboundConsent";
 
 type Action = "rerun" | "clone";
 
@@ -20,7 +20,7 @@ export function RunActions({ task, run, pinRun }: {
   const active = useRef(false);
   const navigate = useNavigate();
   const client = useQueryClient();
-  const { ask, consentDialog } = useOutboundConsent("任务", action === "clone");
+  const { ask, consentDialog } = useTaskConsentDialog(action === "clone");
   useLayoutEffect(() => {
     active.current = true;
     return () => { active.current = false; };

@@ -4,7 +4,7 @@ import { X } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { api, isMock } from "./api/client";
 import { Button, ErrorNotice } from "./components";
-import { useOutboundConsent } from "./OutboundConsent";
+import { useTaskConsentDialog } from "./OutboundConsent";
 import { GoalConversation } from "./GoalConversation";
 
 export function HomeChat() {
@@ -24,7 +24,7 @@ export function ManualOrchestratorModal({
   const [researchMode, setResearchMode] = useState("多方案自动探索");
   const client = useQueryClient();
   const navigate = useNavigate();
-  const { ask, consentDialog } = useOutboundConsent("任务", open);
+  const { ask, consentDialog } = useTaskConsentDialog(open);
   const create = useMutation({
     retry: false,
     mutationFn: () =>

@@ -3014,9 +3014,7 @@ export interface operations {
     probe_model_api_settings_models__role__test_post: {
         parameters: {
             query?: never;
-            header?: {
-                "X-ReproAgent-Consent"?: string | null;
-            };
+            header?: never;
             path: {
                 role: "research" | "execution";
             };
@@ -3164,9 +3162,7 @@ export interface operations {
     probe_api_settings_providers__provider_id___operation__post: {
         parameters: {
             query?: never;
-            header?: {
-                "X-ReproAgent-Consent"?: string | null;
-            };
+            header?: never;
             path: {
                 provider_id: string;
                 operation: "test" | "discover";

@@ -7,7 +7,6 @@ import {
   type ModelUpdate, type Role,
 } from "./api/model-settings";
 import { Button, ErrorNotice, Panel, Skeleton } from "./components";
-import { useOutboundConsent } from "./OutboundConsent";
 
 const results: Record<ProbeResult, string> = {
   connected: isMock ? "模拟连接成功" : "模型连接成功",
@@ -44,11 +43,9 @@ function ModelForm({ role, saved, written, onSave }: {
   const [hasInput, setHasInput] = useState(false);
   const [pending, setPending] = useState<"save" | "test" | null>(null);
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
-  const [testedKey, setTestedKey] = useState(false);
   const [conflict, setConflict] = useState(false);
   const key = useRef<HTMLInputElement>(null);
   const controller = useRef<AbortController | null>(null);
-  const { ask, consentDialog } = useOutboundConsent("连接测试");
   const compatible = provider === "openai-compatible";
   const address = compatible ? normalizeEndpoint(endpoint) : "";
   const same = compatible && saved.provider === provider && address === saved.endpoint;
@@ -61,7 +58,6 @@ function ModelForm({ role, saved, written, onSave }: {
     if (key.current) key.current.value = "";
     setHasInput(false);
     setClear(false);
-    setTestedKey(false);
   }
   function edit() {
     setFeedback(null);
@@ -76,7 +72,6 @@ function ModelForm({ role, saved, written, onSave }: {
     if (compatible && !address) return fail("请填写不含凭据、查询参数和片段的 HTTPS 端点。本机地址可用 HTTP。");
     if (compatible && !model.trim()) return fail("请填写模型名称。");
     const replace = !!key.current?.value.trim();
-    if (testedKey && !replace) return fail("上次的临时密钥已清除，请重新输入后提交。");
     if (compatible && hasInput && !replace) return fail("密钥不能只包含空格。");
     if (compatible && !reusable && !replace && !clear) return fail("请为此端点输入新密钥或选择不使用凭据。");
 
@@ -90,12 +85,13 @@ function ModelForm({ role, saved, written, onSave }: {
     controller.current = current;
     setFeedback(null);
     setPending(action);
-    setTestedKey(replace);
-    if (key.current) key.current.value = "";
-    setHasInput(false);
+    if (action === "save") {
+      if (key.current) key.current.value = "";
+      setHasInput(false);
+    }
     try {
       if (action === "test") {
-        const response = await settings.test(role, draft, ask, current.signal);
+        const response = await settings.test(role, draft, current.signal);
         if (!current.signal.aborted) setFeedback({
           ok: response.result === "connected", text: results[response.result],
         });
@@ -109,8 +105,7 @@ function ModelForm({ role, saved, written, onSave }: {
       if (current.signal.aborted) return;
       if (error instanceof ApiRequestError && error.status === 409) setConflict(true);
       else if (error instanceof ApiRequestError && error.detail?.code.startsWith("credential_")) fail(error.message);
-      else if (error instanceof ApiRequestError && error.status === 403) fail("当前模式或授权不允许测试，请确认真实模式已启用并重新测试。");
-      else if (error instanceof Error && error.message.startsWith("已取消连接测试")) fail(error.message);
+      else if (error instanceof ApiRequestError && error.status === 403) fail(error.message);
       else fail(action === "test" ? "无法获取诊断结果，请检查本地服务。" : "保存失败，请检查配置和服务状态。");
     } finally {
       if (!current.signal.aborted) setPending(null);
@@ -119,7 +114,6 @@ function ModelForm({ role, saved, written, onSave }: {
 
   return (
     <div className="space-y-3 text-xs" role="group" aria-label={role === "research" ? "研究模型" : "执行模型"}>
-      {consentDialog}
       <fieldset className="space-y-3" disabled={pending === "save" || conflict} onChange={edit}>
         <div className="grid gap-3 sm:grid-cols-2">
           <label>提供方
@@ -143,13 +137,13 @@ function ModelForm({ role, saved, written, onSave }: {
             <label className="block">
               <span className="inline-flex items-center gap-1.5"><KeyRound className="size-3.5 text-ink-muted" />API Key</span>
               <input ref={key} type="password" autoComplete="off" disabled={clear}
-                onChange={(event) => { setTestedKey(false); setHasInput(Boolean(event.target.value)); }}
-                placeholder={testedKey ? "临时密钥已清除，保存前请重新输入" : reusable ? saved.masked_key + "  留空保留，输入以更换" :
+                onChange={(event) => setHasInput(Boolean(event.target.value))}
+                placeholder={reusable ? saved.masked_key + "  留空保留，输入以更换" :
                   isMock ? "仅填演示值，请勿输入真实密钥" : "输入新密钥，或选择不使用凭据"}
                 className="settings-input" />
             </label>
             {!isMock && <p className="text-ink-secondary">
-              本机服务在保存时将密钥写入系统凭据库。测试连接会向所选端点发送凭据，测试后需重新输入临时密钥。
+              本机服务在保存时将密钥写入系统凭据库。测试连接会向所选端点发送凭据和一次 ping，可能产生费用。
             </p>}
             <label className="flex items-center gap-2 text-ink-secondary">
               <input type="checkbox" checked={clear} onChange={(event) => {
