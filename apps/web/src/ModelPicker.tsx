@@ -63,6 +63,18 @@ export function useModelSelection(id?: string) {
 
   return {
     query, picks, choose, error,
+    fingerprints() {
+      // Bind the first send to both models displayed when the user submitted the draft.
+      const data = query.data;
+      if (!data || data.offline) return undefined;
+      const fingerprint = (role: Role) => {
+        const selected = picks[role] ?? data.selected[role];
+        const target = data.models.find(m => m.id === selected)?.targets[role];
+        if (!target) throw new Error("模型配置已变化，请重新选择模型。");
+        return target.fingerprint;
+      };
+      return { research: fingerprint("research"), execution: fingerprint("execution") };
+    },
     async beforeSend() {
       while (writing.current) await writing.current;
       if (failed.current) throw new Error("模型切换失败，请重新选择后发送。");

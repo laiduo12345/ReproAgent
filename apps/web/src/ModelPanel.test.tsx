@@ -81,18 +81,13 @@ it.each([
   expect(response.result).toBe(result);
 });
 
-it("keeps the task grant separate and refuses stale model drafts", async () => {
+it("refuses stale model drafts", async () => {
   const saved = await settings.model(role);
   const draft: ModelUpdate = {
     expected_revision: saved.revision, provider: "codex", endpoint: "", model: "demo", credential: "clear",
   };
   const signal = new AbortController().signal;
   expect((await settings.test(role, draft, signal)).result).toBe("connected");
-  const taskChallenge = await fetch("/api/tasks", {
-    method: "POST", body: "{}", headers: { "Content-Type": "application/json" },
-  });
-  expect(taskChallenge.status).toBe(403);
-  expect((await taskChallenge.json()).detail.code).toBe("outbound_consent_required");
   await settings.saveModel(role, draft);
   await expect(settings.test(role, draft, signal)).rejects.toMatchObject({ status: 409 });
 });
@@ -116,7 +111,7 @@ it("aborts late test results on edit and discards the previous draft's outcome",
 
 it("blocks old task writes after a destination change, and retrieves the original grant", async () => {
   const user = userEvent.setup();
-  const task = await api.createTask({ prompt: "synthetic" }, async () => true);
+  const task = await api.createTask({ prompt: "synthetic" });
   const saved = await settings.model("execution");
   await settings.saveModel("execution", {
     expected_revision: saved.revision, model: "changed", provider: "codex", endpoint: "", credential: "clear",
@@ -125,14 +120,15 @@ it("blocks old task writes after a destination change, and retrieves the origina
   await expect(api.importUrl(task.id, "https://github.com/org/repo/issues/1")).rejects.toMatchObject({ status: 403 });
   expect(await api.messages(task.id)).toHaveLength(1);
   mountResource(<ConsentHistory taskId={task.id} />);
-  await user.click(screen.getByLabelText("外发授权"));
+  await user.click(screen.getByLabelText("外发记录"));
   await screen.findByText(/范围已变更/);
   expect(screen.getByText(/execution.example.test/)).toBeTruthy();
   await user.click(screen.getByText("刷新记录"));
   await screen.findByText(/范围已变更/);
-  const ask = vi.fn().mockResolvedValue(false);
-  await expect(api.createTask({}, ask)).rejects.toThrow("已取消");
-  expect(ask).toHaveBeenCalledWith(expect.stringContaining("Codex CLI"));
+  const next = await api.createTask({});
+  expect((await api.consent(next.id, new AbortController().signal))).toMatchObject({
+    state: "active", notice: expect.stringContaining("Codex CLI"),
+  });
 });
 
 it("reloads the winning revision on conflict without writing a second time", async () => {

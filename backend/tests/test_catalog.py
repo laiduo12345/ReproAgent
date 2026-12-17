@@ -102,9 +102,7 @@ class CatalogTests(TestCase):
         self.assertEqual(resp.status_code, 200, resp.text)
 
     def create(self, **body):
-        challenge = self.client.post("/api/tasks", json=body)
-        self.assertEqual(challenge.status_code, 403, challenge.text)
-        resp = self.client.post("/api/tasks", json=body, headers={HEADER: challenge.json()["detail"]["scope"]})
+        resp = self.client.post("/api/tasks", json=body)
         self.assertEqual(resp.status_code, 201, resp.text)
         return "/api/tasks/" + resp.json()["id"]
 
@@ -209,6 +207,31 @@ class CatalogTests(TestCase):
                     opener.return_value.open.assert_called_once()
                     self.assertEqual(response.json()["result"], code)
                     self.assertNotIn(SECRET, response.text)
+
+    def test_first_send_pins_selected_and_default_targets_without_a_challenge(self):
+        def fingerprints():
+            options = self.client.get("/api/model-options").json()
+            models = {m["id"]: m for m in options["models"]}
+            return {r: models[m]["targets"][r]["fingerprint"] for r, m in
+                    (("research", "b"), ("execution", options["selected"]["execution"]))}
+
+        body = {"prompt": "first", "model_selection": {"research": "b"},
+                "expected_model_fingerprints": fingerprints()}
+        self.defaults("a", "c")
+        stale = self.client.post("/api/tasks", json=body)
+        self.assertEqual(stale.status_code, 409)
+        self.assertEqual(stale.json()["detail"]["code"], "model_revision_conflict")
+        body["expected_model_fingerprints"] = fingerprints()
+        self.save(self.provider, {"k2": "rotated-key"})
+        self.assertEqual(self.client.post("/api/tasks", json=body).status_code, 409)
+        self.assertEqual(self.client.get("/api/tasks").json(), [])
+        self.assertFalse(self.calls)
+        body["expected_model_fingerprints"] = fingerprints()
+        task = self.create(**body)
+        self.assertEqual([call[1:] for call in self.calls], [("beta", "Bearer rotated-key")])
+        self.assertEqual(self.client.get(task + "/model-selection").json()["selected"],
+                         {"research": "b", "execution": "c"})
+        self.assertEqual(self.client.get(task + "/consent").json()["used"], 1)
 
     def test_existing_tasks_defaults_billing_and_independent_turns(self):
         a, b = self.create(), self.create()
@@ -335,8 +358,7 @@ class CatalogTests(TestCase):
         with (patch.dict(os.environ, {"REPROAGENT_MODEL_BACKEND": "openai-compatible",
                                       "REPROAGENT_MODEL": "old", "REPROAGENT_MODEL_BASE_URL": self.receiver}),
               TestClient(create_app(path, clarify=None), client=("127.0.0.1", 50000)) as client):
-            challenge = client.post("/api/tasks", json={}).json()["detail"]
-            created = client.post("/api/tasks", json={}, headers={HEADER: challenge["scope"]}).json()
+            created = client.post("/api/tasks", json={}).json()
             task = "/api/tasks/" + created["id"]
             with closing(connect(path)) as db:
                 db.execute("UPDATE settings SET value_json=json_remove(value_json,'$.bindings','$.catalog_scope',"

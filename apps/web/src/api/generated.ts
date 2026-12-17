@@ -788,11 +788,9 @@ export interface components {
              * Code
              * @enum {string}
              */
-            code: "model_revision_conflict" | "invalid_model_settings" | "credential_unavailable" | "credential_bridge_unavailable" | "credential_store_locked" | "credential_access_denied" | "credential_write_failed" | "credential_read_failed" | "credential_missing" | "credential_env_invalid" | "credential_env_mismatch" | "credential_env_missing" | "idempotency_conflict" | "stale_revision" | "invalid_transition" | "approval_resolved" | "approval_expired" | "outbound_consent_required" | "outbound_denied" | "sandbox_conflict" | "not_found" | "stale_confirmation" | "confirmation_conflict" | "invalid_cursor" | "attachment_too_large" | "invalid_workspace_input" | "unsupported_url" | "import_failed" | "adapter_unavailable" | "budget_revision_conflict";
+            code: "model_revision_conflict" | "invalid_model_settings" | "credential_unavailable" | "credential_bridge_unavailable" | "credential_store_locked" | "credential_access_denied" | "credential_write_failed" | "credential_read_failed" | "credential_missing" | "credential_env_invalid" | "credential_env_mismatch" | "credential_env_missing" | "idempotency_conflict" | "stale_revision" | "invalid_transition" | "approval_resolved" | "approval_expired" | "outbound_denied" | "sandbox_conflict" | "not_found" | "stale_confirmation" | "confirmation_conflict" | "invalid_cursor" | "attachment_too_large" | "invalid_workspace_input" | "unsupported_url" | "import_failed" | "adapter_unavailable" | "budget_revision_conflict";
             /** Message */
             message: string;
-            /** Scope */
-            scope?: string | null;
         };
         /** Approval */
         Approval: {
@@ -2338,6 +2336,10 @@ export interface components {
         };
         /** TaskCreateRequest */
         TaskCreateRequest: {
+            /** Expected Model Fingerprints */
+            expected_model_fingerprints?: {
+                [key: string]: string;
+            } | null;
             /** Model Selection */
             model_selection?: {
                 [key: string]: string;
@@ -3262,6 +3264,15 @@ export interface operations {
             };
             /** @description Missing authorization or insufficient request allowance */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Reviewed revision or task state conflicts */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

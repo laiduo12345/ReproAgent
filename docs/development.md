@@ -32,7 +32,7 @@ PowerShell 中使用 `$env:REPROAGENT_API_MODE = "stub"`，再运行 uvicorn 命
 
 在 `/` 对话首页或 `/tasks` 传统表单创建演示任务，都会出现在左侧历史会话与 `/tasks`。首页发起对话后无缝跳转至 `/tasks/:id/chat`，也可以直接打开 `/tasks/demo-flow/chat`，通过顶部紧凑四阶段切换条与目标/方案确认按钮完成全流程。确认资料包后，执行页自动接收演示事件并结束运行。报告页可下载验证报告和复现 ZIP。Mock 任务记录保存在当前页面内存，刷新后重新初始化。
 
-在两个入口分别用合成文本、公开 URL 或样本文件建单。首次 `POST /api/tasks` 收到 `403 outbound_consent_required` 后应弹出授权说明。按 Esc 返回编辑，不会重试、上传或导入。同意后仅本次建单重试带授权头。任务顶栏的“外发授权”显示演示记录，预置离线任务没有记录。演示模式关闭 MSW 请求日志，不要输入真实敏感信息。
+在两个入口分别用合成文本、公开 URL 或样本文件建单。发送后只提交一次 `POST /api/tasks`，不弹出授权框。任务顶栏的“外发记录”显示演示记录，预置离线任务没有记录。演示模式关闭 MSW 请求日志，不要输入真实敏感信息。
 
 在 `/tasks/demo-4/execution` 检查自动接收、筛选、暂停跟随和复制。打开 `/tasks/demo-8/execution`，切换两次尝试并核对不同补丁。打开 `/tasks/demo-9/execution`，确认失败任务仍能回看日志，报告未发布时可重新查询。打开 `/tasks/waiting-0/execution` 可检查返回研究页的入口。
 
@@ -44,9 +44,9 @@ TanStack Query 管理请求和缓存，Zustand 保存任务列表的搜索和筛
 
 方案变更会按请求中的资料包编号、版本和摘要比对可写路径、安装阶段联网主机。换版后须重新确认。恢复请求可重试或放弃，Codex 请求只能在原授权内允许本次或拒绝。过期或失效请求不可提交。浏览器只读取请求和提交决议。在 `apps/web/` 运行 `npm test -- GoalConversation Approvals TaskControls ExecutionWorkspace ResearchWorkspace`。后端复跑见[预算与审批联合验收记录](m2-e2e/part2-budget-approval.md)。
 
-### 查询首次外发授权
+### 查询任务外发记录
 
-在任务顶栏打开“外发授权”，核对[当前告知和累计次数](api.md#外发授权回读)。对话改选后可展开历史授权。重启服务后选择和计数应保留。修改新任务默认值不影响原任务，撤销实际使用的凭据后应提示在当前对话重选。离线任务显示无记录。
+在任务顶栏打开“外发记录”，核对[当前告知和累计次数](api.md#外发授权回读)。对话改选后可展开历史授权。重启服务后选择和计数应保留。修改新任务默认值不影响原任务，撤销实际使用的凭据后应提示在当前对话重选。离线任务显示无记录。
 
 ### UI-06 资源与模型
 
@@ -90,7 +90,7 @@ wsl.exe -d Ubuntu --exec wslpath -u (Join-Path $env:UV_PROJECT_ENVIRONMENT 'Scri
 
 ### 历史操作联调
 
-在 `backend/` 执行 `uv run --locked python -m unittest discover -s tests -p test_run_actions.py`。离线 Worker 完成一次运行后，在报告页选择“重跑此版本”。确认后按原判据和执行权限创建新 Run，沿用任务剩余额度。若回执丢失，在同一弹窗内重试，核对只生成一个新 Run。再从原报告“克隆任务”，确认对话页显示来源和附件清单，新目标从 v1 开始，待确认并使用当前默认预算。外发模式下单独确认新任务授权。两个候选的报告、ZIP 和原记录回读见[多候选、重跑与克隆验收记录](m2-e2e/part2-multicandidate-run-history.md)。
+在 `backend/` 执行 `uv run --locked python -m unittest discover -s tests -p test_run_actions.py`。离线 Worker 完成一次运行后，在报告页选择“重跑此版本”，直接按原判据和执行权限创建新 Run，沿用任务剩余额度。若回执丢失，在原报告上重试，核对只生成一个新 Run。再从原报告“克隆任务”，确认对话页显示来源和附件清单，新目标从 v1 开始，待确认并使用当前默认预算。新任务按当前默认模型记录外发范围。两个候选的报告、ZIP 和原记录回读见[多候选、重跑与克隆验收记录](m2-e2e/part2-multicandidate-run-history.md)。
 
 ### 契约生成
 
@@ -195,9 +195,9 @@ uv run --locked python -m reproagent.infrastructure.agent.connection_check resea
 
 输出的 `result` 可区分[模型服务错误](api.md#模型错误)。仅在模型服务明确返回 `model_not_found` 时报告模型不存在。此命令只读取宿主环境变量。目录内模型的诊断在设置页执行。
 - API 使用 `REPROAGENT_API_MODE=real`，运行 `uv run --locked uvicorn reproagent.api.main:app --port 8010`。Worker 运行 `uv run --locked python -m reproagent.worker --mode real`。允许启动后再配置模型。创建真实任务前需选齐两个角色。Worker 缺少 Docker CLI、套接字或显式指定的 wheel 目录时直接报错。仍可显式选用离线模式。
-- 在网页上创建真实任务时，先核对服务、数据范围和请求上限，再决定是否授权。API 调用方见[任务输入](api.md#任务输入)。离线与真实 Worker 只领取与各自配置匹配的作业。仅当配置与告知范围都能恢复时，旧任务才可继续。升级改变告知范围时，旧记录保留，须新建任务或从报告克隆并重新授权。Codex CLI 使用宿主当前登录，进程不会验证登录账号。
+- 选择模型并发送消息即可创建真实任务。任务顶栏可查看外发范围、请求上限和已用次数。API 调用方见[任务输入](api.md#任务输入)。离线与真实 Worker 只领取与各自配置匹配的作业。仅当配置与告知范围都能恢复时，旧任务才可继续。升级改变告知范围时，旧记录保留，可新建任务或从报告克隆。Codex CLI 使用宿主当前登录，进程不会验证登录账号。
 - API 与 Worker 共用持久化的任务额度。模型每回合、URL 导入及文档读取各占一次，社区搜索同时访问 GitHub 和 Stack Overflow，占两次。调用前扣减，失败不退，重试另计。该额度不统计 CLI 内部 HTTP 请求、Token 或费用。
-- M1 真实冒烟前，核对 [#50](https://github.com/laiduo12345/ReproAgent/issues/50) 的首次外发告知和 [#47](https://github.com/laiduo12345/ReproAgent/issues/47) 的请求次数保护。用隔离数据库验证拒绝授权时无外发，确认后使用匹配的范围标识，额度耗尽时停止出站请求。完整资源设置和四维账本在 M2 验收。
+- M1 真实冒烟前，核对 [#50](https://github.com/laiduo12345/ReproAgent/issues/50) 的外发记录和 [#47](https://github.com/laiduo12345/ReproAgent/issues/47) 的请求次数保护。用隔离数据库验证目标变化时首条消息不会发往新地址，正常发送时保存匹配的范围标识，额度耗尽时停止出站请求。完整资源设置和四维账本在 M2 验收。
 
 复现包记录基线的镜像摘要，依赖取自该作业冻结的 wheel 目录，宿主目录后续更新不改变打包内容。真实研究在开始处理作业时收集当前任务附件，按文件名使用最近一次上传。在方案的 Oracle 文件清单中检查文件编号和摘要，确认后基线按 `verification.json` 写入已审阅的字节。确认以来的后续上传不会替换运行输入。pandas 案例需提交实际使用的 `sample.csv` 和 `reproduce.py`，在目标中注明实际输出 `id.dtype = float64`、预期输出 `id.dtype = Int64` 及命令 `python -I -B reproduce.py`。核对首条非零退出命令中含有目标卡已确认的原始故障文本，Oracle 按 `baseline` 和 `fix` 返回相应断言 ID，退出码为 0 或 1。
 

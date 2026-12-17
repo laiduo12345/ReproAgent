@@ -256,15 +256,14 @@ class RunActionsTests(TestCase):
         self.assertEqual(reply["origin"]["copied_inputs"], [])
         self.assertEqual(self.get("/messages","/api/tasks/" + reply["task_id"])[0]["attachments"], [])
 
-    def test_clone_needs_fresh_grant_and_rerun_checks_existing_authorization(self):
+    def test_clone_records_current_targets_and_rerun_checks_existing_authorization(self):
         self.prepare_run()
         services = self.app.state.services()
         policy = OutboundPolicy(self.db, "new-scope", "new consent", 10)
         self.app.state.services = lambda: replace(services, outbound=policy)
         self.assertEqual(self.client.post(self.rerun,json=self.intent).status_code,403)
-        self.assertEqual(self.client.post(self.url+"/clone",json=self.copy).status_code,403)
         self.assertEqual(len(self.client.get("/api/tasks").json()),1)
-        result = self.client.post(self.url+"/clone",json=self.copy,headers={"X-ReproAgent-Consent":"new-scope"})
+        result = self.client.post(self.url+"/clone",json=self.copy)
         self.assertEqual(result.status_code,201,result.text)
         grant = self.get("/consent","/api/tasks/"+result.json()["task_id"])
         self.assertEqual((grant["used"],grant["scope"]),(0,"new-scope"))
@@ -303,9 +302,9 @@ class RunActionsTests(TestCase):
             new_intent = {**self.copy, "command_id": "copy-with-current-config"}
             challenge = restarted.post(endpoint, json=new_intent, headers=old_header)
             self.assertEqual(challenge.status_code, 403, challenge.text)
-            self.assertEqual(challenge.json()["detail"]["scope"], current.scope)
+            self.assertEqual(challenge.json()["detail"]["code"], "outbound_denied")
             self.assertEqual(len(restarted.get("/api/tasks").json()), 2)
-            fresh = restarted.post(endpoint, json=new_intent, headers={"X-ReproAgent-Consent": current.scope})
+            fresh = restarted.post(endpoint, json=new_intent)
             self.assertEqual(fresh.status_code, 201, fresh.text)
             self.assertNotEqual(fresh.json()["task_id"], receipt["task_id"])
             new_clone = "/api/tasks/" + fresh.json()["task_id"]

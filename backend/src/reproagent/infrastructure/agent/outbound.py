@@ -1,4 +1,4 @@
-"""One explicit grant and an atomic request ceiling for each real task."""
+"""Freeze each task's outbound targets and enforce its atomic request ceiling."""
 
 from contextlib import closing
 from dataclasses import dataclass, replace
@@ -74,9 +74,11 @@ class OutboundPolicy:
             "公开资料 · 导入链接时向 GitHub 或 Stack Exchange 提交资源标识。检索时向两者发送目标检索词，"
             "并可能读取 Python、pandas、NumPy 和 OpenCV 官方文档。\n\n"
             f"模型请求使用各自的鉴权信息。本任务最多使用 {limit} 次模型调用或资料请求，失败和重试也计数。"
-            "该额度仅统计请求次数。是否允许本任务按以上范围发送数据？"
+            "该额度仅统计请求次数。"
         )
-        scope = canonical_json_sha256([notice, research.public_scope, execution.public_scope])
+        # Keep the original hash input so removing the dialog does not invalidate existing tasks.
+        legacy_notice = notice + "是否允许本任务按以上范围发送数据？"
+        scope = canonical_json_sha256([legacy_notice, research.public_scope, execution.public_scope])
         return cls(database, scope, notice, limit, (roles[0].revision, roles[1].revision))
 
     @classmethod
@@ -131,11 +133,11 @@ class OutboundPolicy:
                     record["catalog_scope"] = False
                 current = self.resolve(self.database, directory, record)
             except Unavailable:
-                raise OutboundDenied("模型配置已变化，请重新确认。") from None
+                raise OutboundDenied("模型配置已变化，请重新选择模型。") from None
             if current.scope != self.scope:
-                raise OutboundDenied("模型配置已变化，请重新确认。")
+                raise OutboundDenied("模型配置已变化，请重新选择模型。")
         elif self.scope == "unavailable" or not db.execute("SELECT 1 WHERE " + _CURRENT, self.revisions).fetchone():
-            raise OutboundDenied("模型配置已变化，请重新确认。")
+            raise OutboundDenied("模型配置已变化，请重新选择模型。")
         record.update(limit=self.limit, used=0)
         db.execute("INSERT INTO settings (key, value_json, updated_at) VALUES (?, ?, ?)",
                    ("outbound:" + task_id, json.dumps(record, ensure_ascii=False), now))

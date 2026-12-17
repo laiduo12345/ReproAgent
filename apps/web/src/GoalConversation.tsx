@@ -1,4 +1,4 @@
-import { consentStatus, useTaskConsentDialog, useTaskConsent } from "./OutboundConsent";
+import { consentStatus, useTaskConsent } from "./OutboundConsent";
 import { ModelPicker, useModelSelection } from "./ModelPicker";
 import { ResearchActivity } from "./ResearchActivity";
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -220,7 +220,6 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
   const { sidebarOpen, toggleSidebar, goalPanelOpen, setGoalPanelOpen } =
     useWorkspace();
 
-  const { ask, consentDialog } = useTaskConsentDialog();
   const selection = useModelSelection(taskId);
   const createdId = useRef(taskId);
   const active = useRef(false);
@@ -295,7 +294,8 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
     const created = await api.createTask({
       ...(prompt && { prompt }),
       ...(Object.keys(selection.picks).length > 0 && { model_selection: selection.picks }),
-    }, ask);
+      expected_model_fingerprints: selection.fingerprints(),
+    });
     createdId.current = created.id;
     client.setQueryData(["task", created.id], created);
     return { id: created.id, wasNew: true };
@@ -402,7 +402,10 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
         });
       }
     },
-    onError: () => {
+    onError: (error) => {
+      if (error instanceof ApiRequestError && error.detail?.code === "model_revision_conflict") {
+        void selection.query.refetch();
+      }
       setPendingTurn(null);
     },
     onSettled: async () => {
@@ -495,7 +498,8 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
   const combinedError =
     inputError || denial ||
     (action.isError
-      ? action.error instanceof ApiRequestError && action.error.status === 409 && action.error.detail?.code !== "invalid_model_settings"
+      ? action.error instanceof ApiRequestError && action.error.status === 409 && action.error.detail?.code !== "invalid_model_settings" &&
+          action.error.detail?.code !== "model_revision_conflict"
         ? `目标或任务状态已变化，已重新读取。请核对最新版本后再次确认。${action.error.message}`
         : action.error.message
       : "");
@@ -530,7 +534,6 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
         {...dropHandlers}
         className="relative flex h-full min-h-0 flex-1 flex-col overflow-y-auto"
       >
-        {consentDialog}
         {/* Minimal floating sidebar expand trigger when sidebar is collapsed */}
         {!sidebarOpen && (
           <div className="sticky top-0 z-10 flex h-12 shrink-0 items-center px-4">

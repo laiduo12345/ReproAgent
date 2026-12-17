@@ -79,7 +79,7 @@ flowchart LR
 ### 契约 A：前后端通信（Part 1 ↔ Part 2）
 - 载体：[API 契约](api.md) 与 FastAPI 自动导出的 `openapi.json`（Part 1 用 `openapi-typescript` 生成类型）。
 - 实时与分页约定：
-  - 历史操作以任务、运行和冻结引用定位。重跑校验当前授权、输入完整性及任务余额，按命令编号只创建一个新 Run。克隆复制可用用户输入并回读来源，新任务重新确认。两者均不改写历史运行，见 [重跑和克隆](api.md#重跑和克隆)。
+  - 历史操作以任务、运行和冻结引用定位。重跑校验当前授权、输入完整性及任务余额，按命令编号只创建一个新 Run。克隆直接复制可用用户输入并回读来源，新任务仍需审阅目标。两者均不改写历史运行，见 [重跑和克隆](api.md#重跑和克隆)。
   - 历史事件支持分页查询（`GET /api/tasks/{id}/events?cursor=...&limit=...`）；
   - 实时流（`GET /api/tasks/{id}/events/stream`）采用统一信封 `{event_id, seq, task_id, run_id?, type, timestamp, payload}`，支持 `Last-Event-ID` / `after_seq` 补拉与客户端按 `event_id` 幂等去重。
   - 历史分页和 SSE 共享首轮核心 `TaskEvent` 类型，按 `type` 区分 `payload`。目标、方案草案和报告更新事件携带引用，前端收到通知后通过 REST 读取详情。
@@ -93,7 +93,7 @@ flowchart LR
 
 - `ResearchRunner` 的 `clarify`、`research`、`research_blocker` 分别返回事实更新、研究草案和补充研究结果。`ExecutionRunner.run_attempt` 接收正式方案包与已分配工作区的单次尝试，返回尝试结果及可选的阻塞证据。
 - 供应商、模型和角色默认值统一存入 settings，密钥只在宿主机凭据库或环境变量中。任务按角色保存选择和授权，选择版本与任务修订独立。API 与 Worker 在轮次开始时固定客户端和费率，领取作业及发出请求前校验授权。Web 消费 `model.changed`，按调用快照展示账单。点击获取列表或测试连接时直接执行一次。两项操作均不携带任务内容，也不改变任务授权。
-- 当前真实模式在建单时记录外发范围与每任务请求上限，API 和 Worker 在每次模型回合、导入或资料请求前共用 SQLite 原子扣减。真实 Worker 仅领取已授权且范围匹配的作业。任务预算账本与请求次数分开核算，Run 之前的预留使用空 run_id。按任务、运行及 operation_id 去重，未结算预留占用额度。
+- 真实模式提交即建单，按选定模型记录外发范围与每任务请求上限。API 和 Worker 在每次模型回合、导入或资料请求前共用 SQLite 原子扣减。真实 Worker 仅领取已授权且范围匹配的作业。任务预算账本与请求次数分开核算，Run 之前的预留使用空 run_id。按任务、运行及 operation_id 去重，未结算预留占用额度。
 - `BudgetLedger.reserve` 按操作 ID 预留预算，`settle` 按预留 ID 结算，预算耗尽时抛出 `BudgetExceeded`。时间统一用毫秒，金额用美元百万分之一整数。
 - `ArtifactStore.publish` 接收字节流并返回带 SHA-256 与大小的 `ArtifactRef`。`read_slice` 采用从零开始、终点不含的区间，单位为字节或行。完整文件可通过 `iter_bytes` 流式读取，也可用 `verify_integrity` 核对工件摘要。
 - `ApprovalBridge.request_approval` 通过稳定的请求 ID 获取人工决定。SQLiteApprovalBridge 将审批与任务、作业上下文及版本绑定，按命令 ID 保存重试结果。预算与不确定恢复决议使用同一审批入口。超出已确认方案的预算或执行边界时，编排器撤销原作业并保存 `WAITING_USER(plan_change)` 审批。桥接端口抛出 `ApprovalRevisionRequired`，调用方应结束当前回合。用户要求换版后，重新确认目标或资料包才会提交新作业。

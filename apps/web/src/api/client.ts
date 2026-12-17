@@ -44,37 +44,6 @@ export const artifactUrl = (id: string, artifactId: string) =>
 const runUrl = (id: string, runId: string) =>
   `${taskUrl(id)}/runs/${encodeURIComponent(runId)}`;
 
-export type AskConsent = (message: string) => Promise<boolean>;
-
-// Only opt in for operations that guarantee a challenge has no side effects.
-async function withTaskConsent<T>(
-  send: (scope?: string) => Promise<T>,
-  ask: AskConsent,
-  cancelled: string,
-): Promise<T> {
-  try {
-    return await send();
-  } catch (error) {
-    if (!(error instanceof ApiRequestError) || error.status !== 403 ||
-        error.detail?.code !== "outbound_consent_required") throw error;
-    const { message, scope } = error.detail;
-    if (typeof message !== "string" || !message.trim() ||
-        typeof scope !== "string" || !/^[!-~]+$/.test(scope)) throw error;
-    if (!(await ask(message))) throw new Error(cancelled);
-    // A changed scope on retry must be reviewed on a new submission.
-    return send(scope);
-  }
-}
-
-function createTask(body: Schema["TaskCreateRequest"], ask: AskConsent) {
-  const init = post(body);
-  return withTaskConsent((scope) => {
-    const headers = new Headers(init.headers);
-    if (scope) headers.set("X-ReproAgent-Consent", scope);
-    return request<Schema["TaskDetail"]>("/api/tasks", { ...init, headers });
-  }, ask, "已取消外发授权，未创建任务。");
-}
-
 async function download(path: string, fallbackName: string) {
   const response = await fetchOk(path);
   const filename = response.headers.get("Content-Disposition")?.match(/filename="([^"]+)"/i)?.[1];
@@ -96,7 +65,8 @@ export const api = {
     const query = params.toString();
     return request<Schema["TaskSummary"][]>(query ? `/api/tasks?${query}` : "/api/tasks");
   },
-  createTask,
+  createTask: (body: Schema["TaskCreateRequest"]) =>
+    request<Schema["TaskDetail"]>("/api/tasks", post(body)),
   approvals: (id: string, signal?: AbortSignal) =>
     request<Schema["Approval"][]>(`${taskUrl(id)}/approvals`, { signal }),
   decide: (id: string, requestId: string, body: Schema["DecisionInput"]) =>
@@ -143,12 +113,8 @@ export const api = {
     request<Schema["TaskBudget"]>(`${taskUrl(id)}/budget` + (runId ? "?run_id=" + encodeURIComponent(runId) : ""), { signal }),
   rerun: (id: string, run: string, body: Schema["RunReplay"]) =>
     request<Schema["RunReceipt"]>(`${runUrl(id, run)}/rerun`, post(body)),
-  clone: (id: string, body: Schema["CloneCommand"], ask: AskConsent) => withTaskConsent(scope => {
-    const init = post(body);
-    const headers = new Headers(init.headers);
-    if (scope) headers.set("X-ReproAgent-Consent", scope);
-    return request<Schema["CloneReceipt"]>(`${taskUrl(id)}/clone`, { ...init, headers });
-  }, ask, "已取消外发授权，未克隆任务。"),
+  clone: (id: string, body: Schema["CloneCommand"]) =>
+    request<Schema["CloneReceipt"]>(`${taskUrl(id)}/clone`, post(body)),
   runs: (id: string, signal?: AbortSignal) =>
     request<Schema["RunSummary"][]>(`${taskUrl(id)}/runs`, { signal }),
   run: (id: string, runId: string, signal?: AbortSignal) =>

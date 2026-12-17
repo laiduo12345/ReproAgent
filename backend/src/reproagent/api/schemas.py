@@ -70,6 +70,7 @@ UserText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1,
 
 
 class TaskCreateRequest(BaseModel):
+    expected_model_fingerprints: dict[Literal["research", "execution"], NonEmptyStr] | None = None
     model_selection: dict[Literal["research", "execution"], NonEmptyStr] | None = None
     prompt: UserText | None = None
 
@@ -182,13 +183,12 @@ class ApiErrorDetail(BaseModel):
         "model_revision_conflict", "invalid_model_settings", CredentialCode,
         "idempotency_conflict", "stale_revision", "invalid_transition",
         "approval_resolved", "approval_expired",
-        "outbound_consent_required", "outbound_denied", "sandbox_conflict",
+        "outbound_denied", "sandbox_conflict",
         "not_found", "stale_confirmation", "confirmation_conflict", "invalid_cursor",
         "attachment_too_large", "invalid_workspace_input", "unsupported_url", "import_failed", "adapter_unavailable",
         "budget_revision_conflict",
     ]
     message: NonEmptyStr
-    scope: str | None = None
 
 
 class ApiError(BaseModel):
