@@ -314,8 +314,8 @@ class TaskCommands:
                     text = turn.text or "\n".join(result.questions)
                     if not turn.text and result.confirms_goal and not result.fact_updates:
                         text = "请先审阅当前目标卡片，再附上当前版本和修订号确认。"
-                    if turn.retry_of and not text:
-                        text = "已重新整理输入，请审阅目标卡片。"
+                    if not text.strip():
+                        text = ("已更新目标卡片，请审阅。" if goal_version else "已记录这条补充，当前目标没有变化。")
                     status = "completed"
                     reply = self._finish(tx, turn, status, text)
             self.stream.finish(turn, status, reply, goal_version=goal_version)
