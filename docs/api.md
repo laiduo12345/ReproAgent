@@ -16,7 +16,7 @@ API 启动后可在 FastAPI 的交互式文档中查看接口结构并发起请�
 | `GET /api/tasks` | `200 TaskSummary[]` | 按可选的 `search` 和 `status` 查询列表。`search` 匹配任务编号或展示名。 |
 | `POST /api/tasks` | `201 TaskDetail` | 创建任务。JSON 请求体可带首次描述 `prompt`，也可提交 `{}` 创建空白任务。 |
 | `GET /api/tasks/{id}` | `200 TaskDetail` | 获取任务状态、修订号、已确认版本和最新运行编号。 |
-| `GET /api/tasks/{id}/consent` | `200 OfflineConsent 或 OutboundGrant` | 读取首次外发告知、确认时间和当前请求计数。 |
+| `GET /api/tasks/{id}/consent` | `200 OfflineConsent 或 OutboundGrant` | 读取当前外发告知、确认时间和累计请求计数。 |
 | `DELETE /api/tasks/{id}` | `204` | 删除尚未确认目标的任务草稿。 |
 | `GET /api/tasks/{id}/messages` | `200 TaskMessage[]` | 读取当前对话消息。 |
 | `POST /api/tasks/{id}/messages` | `201 TaskMessage` | 提交文本消息，JSON 请求体包含 `text`，对话确认另带审阅上下文。 |
@@ -41,7 +41,7 @@ API 启动后可在 FastAPI 的交互式文档中查看接口结构并发起请�
 
 ### 外发授权回读
 
-查询 `GET /api/tasks/{id}/consent` 不触发外发或扣减。任务不存在或已删除返回 404。离线任务返回 `{"state":"offline"}`。有记录时返回建单时的告知、范围标识、UTC 确认时间、已用次数和上限，例如
+查询 `GET /api/tasks/{id}/consent` 不触发外发或扣减。任务不存在或已删除返回 404。离线任务返回 `{"state":"offline"}`。有记录时返回最近一次确认的告知、范围标识、UTC 确认时间、已用次数和上限，例如
 
 ```json
 {"state":"active","scope":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","notice":"允许向测试服务发送对话用于澄清，最多 20 次请求。","at":"2026-12-14T07:00:00Z","used":1,"limit":20}
@@ -49,9 +49,9 @@ API 启动后可在 FastAPI 的交互式文档中查看接口结构并发起请�
 
 当前配置与原范围不符时优先返回 `mismatch`，仍可查看原告知。范围一致时，次数用完返回 `exhausted`，否则返回 `active`。单次操作可消耗多次请求，是否放行由服务端在调用前检查。请求次数与 Token 和费用分开计算。
 
-授权告知分别列出 Research 和 Execution 的用途、数据类别、服务、路径标识和模型。路径标识为端点路径或 CLI 可执行路径字符串的 SHA-256 前 12 位十六进制字符。它仅供辨别同一服务下的不同配置。服务端使用完整角色配置范围和告知文本计算 `scope`，不包含密钥。单纯轮换密钥不会扩大授权，旧修订的调用仍会被拦截。
+授权告知分别列出 Research 和 Execution 的用途、数据类别、服务、路径标识和模型。路径标识为端点路径或 CLI 可执行路径字符串的 SHA-256 前 12 位十六进制字符。它仅供辨别同一服务下的不同配置。服务端使用完整角色配置范围和告知文本计算 `scope`，不包含密钥。目录授权还绑定连接、模型和凭据版本。轮换密钥后，旧凭据的调用会被拦截。
 
-升级到分角色告知后，旧版授权返回 `mismatch`。系统保留原告知和计数，不自动扩大授权。使用新范围时新建任务或从报告克隆并确认。原任务仅在完整范围匹配时允许继续外发。
+外发范围失配时返回 `mismatch`。可以在原任务[重新选择模型](#模型配置和单次探测)。两个角色都失效时，需分别重选后才能继续外发。原告知和计数保留。宿主请求上限变更时，需按新上限创建或克隆任务。
 
 ### 任务输入
 
@@ -210,6 +210,7 @@ URL 导入接受公开的 GitHub Issue（含 `#issuecomment-...`）和 Stack Ove
 | `type` | `payload` | 客户端行为 |
 | --- | --- | --- |
 | `task.status_changed` | `status`、`waiting_reason`（可选）、`revision` | 同步任务状态和修订号。 |
+| `model.changed` | `role`、`revision` | 重新读取任务模型与授权。该版本仅用于模型选择。 |
 | `message.added` | `message_id` | 读取当前对话消息。 |
 | `goal.updated` | `version`（`VersionRef`） | 刷新目标卡片详情。 |
 | `research.progress` | `job_id`、`stage`（`research`）、`kind`、`summary`，工具审计另有 `tool` 和 `outcome` | 研究工具审计、来源、降级、无来源及检索失败。`round` 显示补研轮次，`feedback_summary` 显示新增、保留及排除数量。任务级事件，`run_id` 为 null。 |
@@ -263,7 +264,30 @@ SSE 的 `id` 等于 `event_id`，客户端可通过标准 `message` 事件接收
 
 ## 模型配置和单次探测
 
-仅在可信本机环境使用。对 `/api/settings/models/{role}` 分别操作 `research` 与 `execution`。GET 返回当前生效配置，例如 `{"provider":"openai-compatible","model":"local","endpoint":"http://127.0.0.1:9000/v1","revision":1,"masked_key":null}`。已配置凭据时只返回固定掩码。初始值取自宿主机，离线未配置时为待填写的空表单。
+### 供应商目录
+
+本机管理接口使用 `/api/settings` 前缀。目录初始值来自原角色设置和宿主环境，首次写入时保留原凭据来源和可匹配的任务授权。保存配置不联网。请求体中的 `expected_revision` 取自 `catalog.revision`，过期返回 409。
+
+| 接口 | 约定 |
+| --- | --- |
+| `GET /model-catalog` | 返回 `catalog`（版本、供应商、默认值）和 `references`（条目 ID 到活动任务 ID 列表）。密钥仅有标签、来源、版本和 ID。 |
+| `PUT /providers/{id}` | 创建或整体更新单个 `provider` 及其 `keys`、`models`。只写的 `replacements` 按密钥 ID 提交新增或替换的值。修改端点后需重新提供凭据。 |
+| `DELETE /providers/{id}?expected_revision=N` | 删除供应商。默认值或活动任务仍引用的模型可停用，删除返回 409。 |
+| `GET /model-defaults`、`PUT /model-defaults` | GET 返回两项模型 ID。PUT 同时写入 `research`、`execution` 和预期版本，返回更新后的目录视图，仅影响新任务与克隆。 |
+| `POST /providers/{id}/discover`、`POST /providers/{id}/test` | 提交预期版本和可选的 `role`，测试时还需 `model_id`。两种操作分别取得下述一次性授权。前者通过默认凭据读取兼容服务的 `/models` 并返回去重的 `models`。后者单独测试所选模型，返回诊断结果。 |
+
+供应商、模型和密钥使用独立稳定 ID。兼容服务的最小保存请求可以是 `{"expected_revision":1,"provider":{"id":"local","kind":"openai-compatible","name":"本地服务","endpoint":"http://127.0.0.1:9000/v1","models":[{"id":"local-chat","upstream":"chat","alias":"对话"}]}}`。模型的 `key_id` 优先于供应商的 `default_key`，两者均空时无鉴权。凭据失效会阻止调用。Codex 使用空端点和宿主登录，模型 ID 留空表示宿主默认。
+
+### 对话模型
+
+- `GET /api/model-options` 获取新任务的可选模型和默认值。`POST /api/tasks` 可带 `"model_selection":{"research":"local-chat"}`，其余角色取默认值。缺少有效配置时返回 409。首次授权涵盖实际选择的两个角色。
+- `GET /api/tasks/{id}/model-selection` 返回 `selected`、`valid`、`revision`、`models`、`history` 和 `offline`。菜单显示每个模型的 `targets[role].destination` 与发送内容。用户主动选中才允许提交。离线任务不能通过改选开启外发。
+- `PUT /api/tasks/{id}/model-selection` 使用 `{"role":"research","model_id":"local-chat","expected_selection_revision":1,"command_id":"choose-01"}` 和 `X-ReproAgent-Consent` 头。头部取对应目标的 `scope`。连续改选排队期间应核对原目标的 `fingerprint`。选择版本冲突返回 409，授权范围失效返回 403。成功返回最新选择，同一命令重试不会重复写入。
+- 下一轮自动使用新模型。同轮重试与工具调用沿用原选择，凭据撤销和停用仍会拦截外发。改选不触发调用，不改变任务修订、已有审批或累计额度。账单的 `model_info` 记录角色、供应商、请求模型、可得的返回模型、选择版本与估算费率，旧记录可为空。
+
+### 兼容角色接口
+
+目录保存后，旧接口读取对应默认值，写入建立独立的角色配置。对 `/api/settings/models/{role}` 分别操作 `research` 与 `execution`。GET 返回当前生效配置，例如 `{"provider":"openai-compatible","model":"local","endpoint":"http://127.0.0.1:9000/v1","revision":1,"masked_key":null}`。已配置凭据时只返回固定掩码。初始值取自宿主机，离线未配置时为待填写的空表单。
 
 PUT 请求示例为 `{"expected_revision":1,"provider":"openai-compatible","model":"local","endpoint":"http://127.0.0.1:9000/v1","credential":"clear"}`，返回版本递增的配置。只允许 HTTPS 或回环 HTTP，禁止 URL 内凭据、查询串和片段。`keep` 仅保留同角色、提供方及完全相同端点的凭据，`replace` 须额外提交只写字段 `api_key`，`clear` 清除引用且不会再继承环境密钥。Codex 使用宿主登录和可执行路径，提交空端点与 clear，可留空模型。保存不探测。版本过期返回 409 model_revision_conflict，非法输入返回 422 invalid_model_settings，不回显输入，凭据库不可用返回 503 credential_unavailable。
 

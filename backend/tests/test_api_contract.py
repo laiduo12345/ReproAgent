@@ -40,7 +40,7 @@ class ApiContractTests(unittest.TestCase):
         self.assertEqual(discriminator["propertyName"], "type")
         self.assertEqual(
             set(discriminator["mapping"]),
-            {"task.status_changed", "message.added", "goal.updated", "research.progress", "plan.updated",
+            {"task.status_changed", "model.changed", "message.added", "goal.updated", "research.progress", "plan.updated",
              "execution.stage_changed", "log", "report.ready", "research.outcome"},
         )
 

@@ -157,15 +157,13 @@ class RealRuntimeTests(unittest.TestCase):
             self.assertEqual(client.get(f"/api/tasks/{offline}/consent").json(), {"state": "offline"})
         model.run.assert_awaited_once()
 
-    def test_real_process_reports_missing_model_config_without_stub_fallback(self):
+    def test_empty_real_host_can_configure_models_without_creating_stub_tasks(self):
         database = Path(self.enterContext(TemporaryDirectory())) / "tasks.sqlite3"
-        with patch.dict(os.environ, {"REPROAGENT_API_MODE": "real", "REPROAGENT_MODEL_BACKEND": ""}):
-            with self.assertRaisesRegex(RuntimeConfigurationError, "REPROAGENT_MODEL_BACKEND"):
-                with TestClient(create_app(database, clarify=None)):
-                    self.fail("The API silently started without its model configuration.")
-            with self.assertRaisesRegex(RuntimeConfigurationError, "REPROAGENT_MODEL_BACKEND"):
-                real_worker(database)
-        self.assertFalse(database.exists())
+        with (patch.dict(os.environ, {**_CONFIG, "REPROAGENT_MODEL_BACKEND": ""}, clear=True),
+              TestClient(create_app(database, clarify=None), client=("127.0.0.1", 50000)) as client):
+            self.assertEqual(client.get("/api/settings/model-catalog").json()["catalog"]["providers"], [])
+            self.assertEqual(client.post("/api/tasks", json={}).status_code, 409)
+            self.assertEqual(client.get("/api/tasks").json(), [])
 
     def test_import_clarification_search_and_blocker_at_the_http_boundary(self):
         database = Path(self.enterContext(TemporaryDirectory())) / "tasks.sqlite3"
@@ -560,6 +558,20 @@ class RealRuntimeTests(unittest.TestCase):
                         "execution": ("https://repair.example.org/v2", "execution-fixture", "execution-fixture-key"),
                     }[role]
                     self.assertEqual(request.full_url, f"{endpoint}/chat/completions")
+                    if failures and role == "execution":
+                        if not repairs:
+                            # Switch before the first repair response returns. The same worker/job
+                            # must use the new model only when the next repair round begins.
+                            url = path + "/model-selection"
+                            options = client.get(url).json()
+                            choice = next(m for m in options["models"] if m["id"] == "next-repair")
+                            updated = client.put(url, headers={
+                                "X-ReproAgent-Consent": choice["targets"]["execution"]["scope"],
+                            }, json={"role": role, "model_id": choice["id"], "command_id": "while-running",
+                                     "expected_selection_revision": options["revision"]})
+                            self.assertEqual(updated.status_code, 200, updated.text)
+                        else:
+                            model = "repair-after-switch"
                     self.assertEqual(data["model"], model)
                     self.assertEqual(request.get_header("Authorization"), f"Bearer {key}")
                     self.assertNotIn("fixture-key", prompt)
@@ -578,7 +590,7 @@ class RealRuntimeTests(unittest.TestCase):
                       patch("reproagent.worker.runtime.DockerSandboxProvider", side_effect=provider),
                       patch("reproagent.worker.runtime.host_resources", return_value=HostResources(4000, 2**31, 2**31)),
                       patch("reproagent.worker.runtime.CommunityResearch", return_value=source),
-                      TestClient(create_app(database, clarify=None)) as client):
+                      TestClient(create_app(database, clarify=None), client=("127.0.0.1", 50000)) as client):
                     worker = real_worker(database)
                     previous = consent(client)
                     saved = client.put("/api/settings/models/research", json={
@@ -600,6 +612,14 @@ class RealRuntimeTests(unittest.TestCase):
                     self.assertNotIn("fixture-key", stale_execution.text)
                     stale = client.post("/api/tasks", json={}, headers={"X-ReproAgent-Consent": "stale"})
                     self.assertEqual(stale.status_code, 403)
+                    if failures:
+                        catalog = client.get("/api/settings/model-catalog").json()["catalog"]
+                        execution = next(p for p in catalog["providers"] if p["id"] == "legacy-execution")
+                        execution["models"].append({"id": "next-repair", "upstream": "repair-after-switch"})
+                        result = client.put("/api/settings/providers/legacy-execution", json={
+                            "expected_revision": catalog["revision"], "provider": execution,
+                        })
+                        self.assertEqual(result.status_code, 200, result.text)
                     accepted_scope = consent(client)
                     self.assertEqual(calls, [])
                     task = client.post("/api/tasks", json={}, headers=accepted_scope).json()
@@ -656,6 +676,10 @@ class RealRuntimeTests(unittest.TestCase):
                     self.assertEqual(budget_response.status_code, 200, budget_response.text)
                     budget = budget_response.json()
                     model_charges = [charge for charge in budget["charges"] if charge["category"] == "model"]
+                    if failures:
+                        self.assertEqual([c["model_info"]["model"] for c in model_charges
+                                          if c["model_info"]["role"] == "execution"],
+                                         ["execution-fixture", "repair-after-switch", "repair-after-switch"])
                     expected_tokens = sorted(23 if role == "execution" else 11 for role in calls)
                     self.assertEqual(sorted(charge["amounts"]["tokens"] for charge in model_charges), expected_tokens)
                     self.assertEqual(budget["used"]["tokens"], sum(expected_tokens))

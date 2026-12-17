@@ -45,6 +45,9 @@ export function checkEvent(event: TaskEvent, taskId: string): TaskEvent {
     case "report.ready":
       if (event.run_id) return event;
       break;
+    case "model.changed":
+      if (Number.isSafeInteger(event.payload.revision) && ["research", "execution"].includes(event.payload.role)) return event;
+      break;
     case "task.status_changed":
       if (Number.isSafeInteger(event.payload.revision)) return event;
       break;

@@ -48,6 +48,29 @@ def validate_base_url(base_url: str) -> None:
         raise ValueError("Remote model endpoints require HTTPS")
 
 
+def discover_models(base_url: str, api_key: str | None) -> list[str]:
+    validate_base_url(base_url)
+    headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+    request = Request(base_url.rstrip("/") + "/models", headers=headers)
+    local = urlsplit(base_url).hostname in {"localhost", "127.0.0.1", "::1"}
+    opener = build_opener(_NoRedirect(), ProxyHandler({}) if local else ProxyHandler())
+    try:
+        with opener.open(request, timeout=10) as response:
+            items = json.loads(response.read(2**20))["data"]
+        if not isinstance(items, list):
+            raise ValueError()
+        return sorted({item["id"] for item in items if isinstance(item, dict)
+                       and isinstance(item.get("id"), str) and 0 < len(item["id"]) <= 256
+                       and item["id"].isprintable() and item["id"].strip() == item["id"]
+                       and (not api_key or api_key not in item["id"])})[:1000]
+    except HTTPError as exc:
+        exc.close()
+        raise ModelConnectionError("auth_failed" if exc.code in (401, 403) else "provider_error",
+                                   "Could not list models") from None
+    except (ValueError, TypeError, KeyError, OSError, HTTPException):
+        raise ModelConnectionError("unreachable", "Could not list models") from None
+
+
 class OpenAICompatibleModel:
     """Chat Completions transport. Function calls are returned for host dispatch."""
 
@@ -109,4 +132,8 @@ class OpenAICompatibleModel:
             or (text is None and not tool_calls)
         ):
             raise AgentBackendError("Model response did not contain a complete turn", total_tokens=count)
-        return AgentTurn(text, tuple(tool_calls), total_tokens=count)
+        reported = body.get("model")
+        if (not isinstance(reported, str) or len(reported) > 256 or not reported.isprintable()
+                or self._api_key and self._api_key in reported):
+            reported = None
+        return AgentTurn(text, tuple(tool_calls), total_tokens=count, reported_model=reported)

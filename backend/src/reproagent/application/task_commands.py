@@ -149,6 +149,8 @@ class TaskCommands:
             tx.db.execute("DELETE FROM events WHERE task_id = ?", (task_id,))
             tx.db.execute("DELETE FROM settings WHERE key IN (?, ?, ?)",
                           ("outbound:" + task_id, "budget:" + task_id, "origin:" + task_id))
+            tx.db.execute("DELETE FROM settings WHERE key IN "
+                          "(SELECT 'model-charge:' || reservation_id FROM budget_ledger WHERE task_id=?)", (task_id,))
             tx.db.execute("DELETE FROM tasks WHERE task_id = ?", (task_id,))
 
     def _conversation(

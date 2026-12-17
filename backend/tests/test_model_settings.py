@@ -35,7 +35,7 @@ class ModelSettingsTests(TestCase):
         service.get_password.side_effect = lambda _, ref: self.vault.get(ref)
         service.set_password.side_effect = lambda _, ref, key: self.vault.update({ref: key})
         service.delete_password.side_effect = lambda _, ref: self.vault.pop(ref)
-        self.client = self.enterContext(TestClient(create_app(self.path, clarify=None)))
+        self.client = self.enterContext(TestClient(create_app(self.path, clarify=None), client=("127.0.0.1", 50000)))
         self.calls = []
         self.body = dict(provider="openai-compatible", endpoint=self.receiver(), model="draft",
                          expected_revision=1, credential="replace", api_key=_SECRET)
@@ -89,7 +89,7 @@ class ModelSettingsTests(TestCase):
         self.assertEqual(self.calls, [])
         keep = {**self.body, "expected_revision": 2, "credential": "keep"}
         del keep["api_key"]
-        with TestClient(create_app(self.path, clarify=None)) as restarted:
+        with TestClient(create_app(self.path, clarify=None), client=("127.0.0.1", 50000)) as restarted:
             self.assertEqual(restarted.get(_RESEARCH).json(), response.json())
             self.assertEqual(restarted.put(_RESEARCH, json={**keep, "model": "updated"}).status_code, 200)
         self.assertEqual(runtime_roles(self.path)[0].resolved().api_key, _SECRET)
@@ -197,7 +197,7 @@ class ModelSettingsTests(TestCase):
     def test_codex_and_stub(self):
         draft = dict(provider="codex", model="", endpoint="", expected_revision=1, credential="clear")
         with patch("reproagent.api.model_settings.CodexAppServerClient.run", side_effect=LoginRequired(_SECRET)) as run:
-            with TestClient(create_app(self.path)) as stub:
+            with TestClient(create_app(self.path), client=("127.0.0.1", 50000)) as stub:
                 self.assertEqual(stub.post(_RESEARCH + "/test", json=draft).status_code, 403)
                 run.assert_not_called()
             self.assertEqual(self.probe(draft), "login_expired")

@@ -15,6 +15,10 @@ function refreshResources(client: QueryClient, task: Task, batch: TaskEvent[]) {
   const keys = new Set<string>();
   for (const event of batch) {
     switch (event.type) {
+      case "model.changed":
+        keys.add("model-selection");
+        keys.add("consent");
+        break;
       case "message.added":
         keys.add("messages");
         break;

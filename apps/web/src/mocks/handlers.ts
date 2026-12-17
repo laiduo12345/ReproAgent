@@ -1,4 +1,5 @@
 import { defaultBudget } from "./model-settings";
+import { catalogHandlers, initSelection } from "./catalog";
 import { settingsHandlers } from "./model-settings";
 import { sandboxHandlers } from "./sandboxes";
 import { consentFor, policy } from "./consent";
@@ -123,6 +124,7 @@ function historyCommand(taskId: string, action: string, body: Schema["CloneComma
 export const handlers = [
   ...sandboxHandlers,
   ...settingsHandlers,
+  ...catalogHandlers,
   http.get("*/api/health", () => HttpResponse.json<Schema["HealthResponse"]>({ status: "ok" })),
   http.get("*/api/dashboard/summary", () => HttpResponse.json(dashboardSummary())),
   http.get(tasks, ({ request }) => {
@@ -182,9 +184,11 @@ export const handlers = [
         code: "outbound_consent_required", message: current.notice, scope: current.scope,
       } }, { status: 403 });
     }
-    return HttpResponse.json(createTask(input, {
+    const created = createTask(input, {
       ...current, at: new Date().toISOString(), used: input.prompt ? 1 : 0,
-    }), { status: 201 });
+    });
+    initSelection(created.id, input.model_selection);
+    return HttpResponse.json(created, { status: 201 });
   }),
   http.get("*/api/tasks/:id/consent", ({ params }) => {
     const current = taskFor(String(params.id));

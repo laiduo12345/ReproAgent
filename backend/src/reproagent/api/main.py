@@ -13,16 +13,19 @@ from reproagent.application.clarification import clarify_offline
 from reproagent.application.workspace_inputs import WorkspaceInputError, WorkspaceLimitExceeded
 from reproagent.domain.ports import ArtifactNotFound, RunnerError
 from reproagent.domain.state_machine import NotFound, TransitionError
-from reproagent.infrastructure.agent.metering import MeteredModel
-from reproagent.infrastructure.agent.outbound import OutboundDenied, OutboundPolicy, TaskModel
+from reproagent.infrastructure.agent.outbound import OutboundDenied, OutboundPolicy
 from reproagent.infrastructure.agent.runtime import RuntimeConfigurationError, model_backend
-from reproagent.infrastructure.agent.settings import CredentialUnavailable, runtime_roles
+from reproagent.infrastructure.agent.settings import CredentialUnavailable
+from reproagent.infrastructure.agent.catalog import Unavailable
+from reproagent.infrastructure.agent.turns import bind_turn
 from reproagent.infrastructure.search.importer import PublicDiscussionImporter
 from reproagent.infrastructure.search.public import CommunityResearch
 from reproagent.infrastructure.storage import LocalArtifactStore
 from reproagent.infrastructure.storage.database import migrate, resolve_database_path
 from reproagent.infrastructure.storage.quota import configure_capacity
 
+from .catalog import router as catalog_router
+from .selection import router as selection_router
 from .run_actions import router as run_actions_router
 from .budget import router as task_budget_router
 from .budget_defaults import router as budget_router
@@ -84,25 +87,22 @@ def create_app(
         if mode not in {"real", "stub"}:
             raise RuntimeConfigurationError("REPROAGENT_API_MODE must be real or stub.")
 
-        def services():
+        def services(task_id=None):
             if mode == "stub":
                 return ApiServices.build(path, importer=importer, clarify=clarify or clarify_offline)
-            roles = runtime_roles(path)
-            policy = OutboundPolicy.configured(path, roles)
+            policy = OutboundPolicy.lookup(path, task_id)
 
             async def clarify_task(context, messages, *, goal):
-                backend = model_backend("research", config=roles[0].resolved())
-                model = MeteredModel(TaskModel(backend, policy, context.task_id))
+                model = bind_turn(path, context.task_id, "research", model_backend)
                 agent = ResearchAgent(model, CommunityResearch(), LocalArtifactStore(path))
                 return await agent.clarify(context, messages, goal=goal)
 
             return ApiServices.build(path, importer=importer or PublicDiscussionImporter(),
                                      clarify=clarify_task, outbound=policy)
 
+        application.state.real = mode == "real"
         if mode == "real":
-            roles = runtime_roles(path)
-            model_backend("research", config=roles[0].resolved())
-            OutboundPolicy.configured(path, roles)
+            OutboundPolicy.request_limit()
         migrate(path)
         await asyncio.to_thread(LocalArtifactStore(path).reap_abandoned_temporary_files)
         capacity = sandbox_capacity if sandbox_capacity is not None else int(getenv("REPROAGENT_SANDBOX_CAPACITY", "1"))
@@ -125,8 +125,16 @@ def create_app(
     application.include_router(approval_router)
     application.include_router(sandbox_router)
     application.include_router(model_router)
+    application.include_router(catalog_router)
+    application.include_router(selection_router)
     application.include_router(controls_router)
     application.include_router(research_router)
+
+    @application.exception_handler(Unavailable)
+    async def unavailable(request, error):
+        return JSONResponse(status_code=409, content={"detail": {
+            "code": "invalid_model_settings", "message": str(error),
+        }})
 
     @application.exception_handler(CredentialUnavailable)
     async def missing_credential(request, error):

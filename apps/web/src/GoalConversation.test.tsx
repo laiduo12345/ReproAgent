@@ -27,6 +27,7 @@ import { App } from "./App";
 import { api } from "./api/client";
 import { goalReference, type Schema } from "./api/contracts";
 import { sampleGoal } from "./mocks/pandas";
+import { catalogHandlers } from "./mocks/catalog";
 import { handlers } from "./mocks/handlers";
 import { useWorkspace } from "./store";
 
@@ -88,6 +89,7 @@ const freeze = () => {
 };
 
 const server = setupServer(
+  ...catalogHandlers,
   http.get("*/api/health", () => HttpResponse.json({ status: "ok" })),
   http.get("*/api/tasks", () => HttpResponse.json([task])),
   http.get("*/api/tasks/:id/events", () => HttpResponse.json({ items: [], next_cursor: null })),
@@ -299,6 +301,78 @@ it("creates once from home via Enter key, seamlessly navigates to /tasks/:id/cha
   await ready();
   expect(await screen.findByText("实际：转换异常；预期：Int64")).toBeTruthy();
   expect(creates).toHaveLength(1);
+});
+
+it("selects a model in the composer without sending or losing the first draft", async () => {
+  mountApp(["/"]);
+  const input = screen.getByLabelText<HTMLInputElement>("补充问题");
+  await userEvent.type(input, "待发送的内容");
+  const trigger = await screen.findByRole("button", { name: /Research Agent 模型 · demo-research/ });
+  await userEvent.click(trigger);
+  await userEvent.keyboard("{Escape}");
+  expect(screen.queryByRole("menu")).toBeNull();
+  await userEvent.click(trigger);
+  await userEvent.click(await screen.findByRole("menuitemradio", { name: /demo-coder/ }));
+  expect(document.activeElement).toBe(input);
+  expect(creates).toHaveLength(0);
+  expect(input.value).toBe("待发送的内容");
+  await userEvent.keyboard("{Enter}");
+  await ready();
+  expect(creates).toEqual([{ prompt: "待发送的内容", model_selection: { research: "demo-coder" } }]);
+});
+
+it("waits for a task model change before immediate send and needs no second confirmation", async () => {
+  let release!: () => void;
+  const written = new Promise<void>(resolve => { release = resolve; });
+  const changes: Schema["Switch"][] = [];
+  server.use(http.put("*/api/tasks/t17/model-selection", async ({ request }) => {
+    expect(request.headers.get("X-ReproAgent-Consent")).toContain("demo-coder");
+    changes.push(await request.json() as Schema["Switch"]);
+    await written;
+    const before = await fetch("http://localhost/api/tasks/t17/model-selection").then(res => res.json());
+    return HttpResponse.json({ ...before, selected: { ...before.selected, research: "demo-coder" }, revision: 2 });
+  }));
+  mountApp(["/tasks/t17/chat"]);
+  await ready();
+  const input = screen.getByLabelText("补充问题");
+  await userEvent.type(input, "继续分析");
+  await userEvent.click(await screen.findByRole("button", { name: /Research Agent 模型 · demo-research/ }));
+  await userEvent.click(screen.getByRole("menuitemradio", { name: /demo-coder/ }));
+  await userEvent.keyboard("{Enter}");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(changes[0]).toMatchObject({ role: "research", model_id: "demo-coder", expected_selection_revision: 1 });
+  expect(posts).toHaveLength(0);
+  release();
+  await waitFor(() => expect(posts).toEqual([{ text: "继续分析" }]));
+});
+
+it("does not authorize a changed destination while a second choice is queued", async () => {
+  let release!: () => void;
+  const writing = new Promise<void>(resolve => { release = resolve; });
+  const changes: Schema["Switch"][] = [];
+  server.use(http.put("*/api/tasks/t17/model-selection", async ({ request }) => {
+    changes.push(await request.json() as Schema["Switch"]);
+    await writing;
+    const before: Schema["Selection"] = await fetch("http://localhost/api/tasks/t17/model-selection").then(res => res.json());
+    for (const model of before.models) model.targets.research.fingerprint = "changed";
+    return HttpResponse.json({ ...before, selected: { ...before.selected, research: "demo-coder" }, revision: 2 });
+  }));
+  mountApp(["/tasks/t17/chat"]);
+  await ready();
+  const input = screen.getByLabelText<HTMLTextAreaElement>("补充问题");
+  await userEvent.type(input, "保留草稿");
+  const trigger = await screen.findByRole("button", { name: /Research Agent 模型 · demo-research/ });
+  await userEvent.click(trigger);
+  await userEvent.click(screen.getByRole("menuitemradio", { name: /demo-coder/ }));
+  await userEvent.click(trigger);
+  await userEvent.click(screen.getByRole("menuitemradio", { name: /demo-execution/ }));
+  release();
+  expect(await screen.findByText("模型配置已变化，请重新选择。")).toBeTruthy();
+  await userEvent.keyboard("{Enter}");
+  expect(await screen.findByText("模型切换失败，请重新选择后发送。")).toBeTruthy();
+  expect(changes).toHaveLength(1);
+  expect(posts).toHaveLength(0);
+  expect(input.value).toBe("保留草稿");
 });
 
 const consent = {

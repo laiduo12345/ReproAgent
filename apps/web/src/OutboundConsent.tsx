@@ -1,5 +1,6 @@
 import { useLayoutEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { models } from "./api/catalog";
 import { ShieldCheck } from "lucide-react";
 import { api, type AskConsent, isMock } from "./api/client";
 import type { Schema } from "./api/contracts";
@@ -57,7 +58,7 @@ export type ConsentRecord = Schema["OfflineConsent"] | Schema["OutboundGrant"];
 
 export const consentStatus = {
   active: "授权范围有效",
-  mismatch: "外发范围已变更，此任务已停止外发。请新建任务重新授权，已有报告时也可从报告克隆。",
+  mismatch: "外发范围已变更，此任务已停止外发。请在对话底部重新选择模型并授权。",
   exhausted: "请求额度已耗尽，后续外发已停止。",
 };
 
@@ -75,6 +76,10 @@ export function ConsentHistory({ taskId }: { taskId: string }) {
   const [open, setOpen] = useState(false);
   const query = useTaskConsent(taskId, open);
   const record = query.data;
+  const selection = useQuery({
+    queryKey: ["model-selection", taskId], queryFn: () => models.choices(taskId), retry: false,
+    enabled: open && !!record && record.state !== "offline",
+  });
   return (
     <>
       <Button size="sm" variant="ghost" aria-label="外发授权" title="外发授权" onClick={() => setOpen(true)}>
@@ -97,6 +102,12 @@ export function ConsentHistory({ taskId }: { taskId: string }) {
                   <dt>请求次数</dt><dd>{record.used} / {record.limit}</dd>
                   <dt>范围标识</dt><dd className="font-mono wrap-anywhere">{record.scope}</dd>
                 </dl>
+                {selection.data?.history.map((grant, index) => <details key={index}>
+                  <summary className="cursor-pointer text-xs text-ink-secondary">
+                    历史授权 · {new Date(grant.at).toLocaleString("zh-CN")}
+                  </summary>
+                  <p className="mt-2 whitespace-pre-wrap text-xs leading-5 wrap-anywhere">{grant.notice}</p>
+                </details>)}
               </>
             )}
           {record && !query.isError && <Button size="sm" disabled={query.isFetching} onClick={() => void query.refetch()}>刷新记录</Button>}

@@ -1,5 +1,6 @@
 import { isMock } from "./api/client";
-import { ModelPanel } from "./ModelPanel";
+import { Link } from "react-router-dom";
+import { Bot, ChevronRight } from "lucide-react";
 import { BudgetPanel } from "./BudgetPanel";
 import { SandboxPanel } from "./SandboxPanel";
 
@@ -20,10 +21,14 @@ export function SettingsWorkspace() {
 
       <SandboxPanel />
 
-      <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
-        <ModelPanel role="research" />
-        <ModelPanel role="execution" />
-      </div>
+      <Link to="/settings/models" className="flex items-center gap-3 rounded-xl border border-border bg-surface p-5 hover:border-border-strong hover:bg-elevated">
+        <Bot className="size-5 shrink-0 text-accent-text" />
+        <div className="flex-1">
+          <h2 className="text-sm font-semibold text-ink">模型配置</h2>
+          <p className="mt-1 text-xs text-ink-secondary">管理供应商、API Key 和研究、执行 Agent 的默认模型</p>
+        </div>
+        <ChevronRight className="size-4 text-ink-secondary" />
+      </Link>
       <BudgetPanel />
     </div>
   );

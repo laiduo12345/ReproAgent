@@ -1,4 +1,5 @@
 import { consentStatus, useOutboundConsent, useTaskConsent } from "./OutboundConsent";
+import { ModelPicker, useModelSelection } from "./ModelPicker";
 import { ResearchActivity } from "./ResearchActivity";
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -220,6 +221,7 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
     useWorkspace();
 
   const { ask, consentDialog } = useOutboundConsent("任务");
+  const selection = useModelSelection(taskId);
   const createdId = useRef(taskId);
   const active = useRef(false);
   useLayoutEffect(() => {
@@ -290,7 +292,10 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
 
   async function ensureTask(prompt?: string) {
     if (createdId.current) return { id: createdId.current, wasNew: false };
-    const created = await api.createTask(prompt ? { prompt } : {}, ask);
+    const created = await api.createTask({
+      ...(prompt && { prompt }),
+      ...(Object.keys(selection.picks).length > 0 && { model_selection: selection.picks }),
+    }, ask);
     createdId.current = created.id;
     client.setQueryData(["task", created.id], created);
     return { id: created.id, wasNew: true };
@@ -309,6 +314,7 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
   const action = useMutation({
     retry: false,
     mutationFn: async (value: Action) => {
+      await selection.beforeSend();
       if (value.kind === "send") {
         setPendingTurn({
           text: value.text || undefined,
@@ -417,6 +423,9 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
   const refreshing = goal.isFetching || task.isFetching || goal.isError || task.isError;
   const canConfirm = currentDraft && !refreshing && !editing && task.data.waiting_reason === "confirm_goal";
   const busy = action.isPending || !!editing;
+  const modelPicker = <ModelPicker selection={selection} input={textareaRef} disabled={!taskId && busy}
+    activeRole={task.data?.status === "EXECUTING" || (task.data?.latest_run_id && task.data.status !== "RESEARCHING")
+      ? "execution" : "research"} />;
   const readOnly =
     !!task.data &&
     task.data.status !== "CREATED" &&
@@ -486,7 +495,7 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
   const combinedError =
     inputError || denial ||
     (action.isError
-      ? action.error instanceof ApiRequestError && action.error.status === 409
+      ? action.error instanceof ApiRequestError && action.error.status === 409 && action.error.detail?.code !== "invalid_model_settings"
         ? `目标或任务状态已变化，已重新读取。请核对最新版本后再次确认。${action.error.message}`
         : action.error.message
       : "");
@@ -550,7 +559,7 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
             </p>
           </div>
 
-          <ChatComposer
+          <ChatComposer modelPicker={modelPicker}
             landing
             textareaRef={textareaRef}
             text={text}
@@ -784,6 +793,7 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
                 <span>
                   目标 v{card.version} 已冻结，研究已解锁，当前对话转为只读。
                 </span>
+                {modelPicker}
                 <Link
                   to={`/tasks/${encodeURIComponent(taskId)}/research`}
                   className="inline-flex items-center gap-1.5 rounded-lg bg-[#4F46E5] px-3.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-[#4338CA]"
@@ -795,9 +805,10 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
             ) : readOnly ? (
               <div className="rounded-xl border border-[#1E2433] bg-[#11151E] px-4 py-3 text-center text-xs text-[#8B94A8]">
                 当前任务已进入后续阶段，目标对话只读。可通过顶部阶段条切换查看进展。
+                {modelPicker}
               </div>
             ) : (
-              <ChatComposer
+              <ChatComposer modelPicker={modelPicker}
                 textareaRef={textareaRef}
                 text={text}
                 onTextChange={value => {

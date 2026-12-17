@@ -13,9 +13,9 @@ from reproagent.application.workspace_inputs import workspace_inputs
 from reproagent.application.verification.packager import ReproductionPackager
 from reproagent.application.verification.report import ReportBuilder
 from reproagent.application.verification.runner import IndependentVerifier
-from reproagent.infrastructure.agent.metering import MeteredModel, MeteredSearch
-from reproagent.infrastructure.agent.outbound import OutboundPolicy, TaskModel, TaskSearch, check_task_scope
-from reproagent.infrastructure.agent.settings import read_role, runtime_roles
+from reproagent.infrastructure.agent.metering import MeteredSearch
+from reproagent.infrastructure.agent.outbound import OutboundPolicy, TaskSearch
+from reproagent.infrastructure.agent.turns import JobTurns
 from reproagent.infrastructure.agent.runtime import RuntimeConfigurationError, model_backend
 from reproagent.infrastructure.sandbox.preflight import host_resources
 from reproagent.infrastructure.sandbox.provider import DockerSandboxProvider, SandboxOwner
@@ -29,19 +29,11 @@ from .workflow import Workflow
 
 
 def real_worker(database: Path) -> Worker:
-    def clients():
-        roles = runtime_roles(database)
-        return (
-            model_backend("research", config=roles[0].resolved()),
-            model_backend("execution", config=roles[1].resolved()),
-            OutboundPolicy.configured(database, roles),
-        )
+    OutboundPolicy.request_limit()
 
-    def current_scope(db):
-        roles = read_role(db, "research"), read_role(db, "execution")
-        return OutboundPolicy.configured(database, roles).scope
+    def current_scope(db, task_id):
+        return OutboundPolicy.lookup(database, task_id, db=db).scope
 
-    clients()  # Fail fast at startup, then refresh for each job.
     if sys.platform != "linux":
         raise RuntimeConfigurationError("Real sandbox execution requires Linux or WSL 2.")
     docker = shutil.which("docker")
@@ -59,10 +51,10 @@ def real_worker(database: Path) -> Worker:
 
     @asynccontextmanager
     async def workflow_for_job(job):
-        research_backend, execution_backend, policy = clients()
-        check_task_scope(database, job.task_id, policy.scope)
+        research = JobTurns(database, job, "research", model_backend)
+        execution = JobTurns(database, job, "execution", model_backend)
         inputs = workspace_inputs(tasks.list_messages(job.task_id)) if job.kind == "research" else ()
-        search = MeteredSearch(TaskSearch(CommunityResearch(), policy, job.task_id), job)
+        search = MeteredSearch(TaskSearch(CommunityResearch(), research, job.task_id), job)
         owner = SandboxOwner(
             database=database, task_id=job.task_id, run_id=job.run_id, job_id=job.job_id, worker_id=job.worker_id,
         )
@@ -71,11 +63,11 @@ def real_worker(database: Path) -> Worker:
         ) as sandbox:
             yield Workflow(
                 research=ResearchAgent(
-                    MeteredModel(TaskModel(research_backend, policy, job.task_id), job), search, artifacts, inputs=inputs,
+                    research, search, artifacts, inputs=inputs,
                 ),
                 execution=ExecutionAgent(
-                    MeteredModel(TaskModel(execution_backend, policy, job.task_id), job), sandbox, artifacts,
-                    approvals=SQLiteApprovalBridge(database, job=job, policy=policy), check_python_inputs=True,
+                    execution, sandbox, artifacts,
+                    approvals=SQLiteApprovalBridge(database, job=job, policy=execution), check_python_inputs=True,
                 ),
                 sandbox=sandbox, verification=IndependentVerifier(sandbox, artifacts),
                 reports=ReportBuilder(artifacts),

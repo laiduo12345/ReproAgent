@@ -1,3 +1,4 @@
+import { ModelCatalog } from "./ModelCatalog";
 import { SettingsWorkspace } from "./SettingsWorkspace";
 import { ConsentHistory } from "./OutboundConsent";
 import { TaskControls } from "./TaskControls";
@@ -837,6 +838,10 @@ export function App() {
           <Route path="execution" element={<Execution />} />
           <Route path="report" element={<Suspense fallback={<Skeleton />}><ReportWorkspace /></Suspense>} />
         </Route>
+        <Route
+          path="settings/models"
+          element={<PageScrollContainer><ModelCatalog /></PageScrollContainer>}
+        />
         <Route
           path="settings"
           element={

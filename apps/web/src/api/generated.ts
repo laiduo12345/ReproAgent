@@ -38,6 +38,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/model-options": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Options */
+        get: operations["options_api_model_options_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/sandboxes": {
         parameters: {
             query?: never;
@@ -107,6 +124,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/settings/model-catalog": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Catalog */
+        get: operations["get_catalog_api_settings_model_catalog_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/settings/model-defaults": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Defaults */
+        get: operations["defaults_api_settings_model_defaults_get"];
+        /** Update Defaults */
+        put: operations["update_defaults_api_settings_model_defaults_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/settings/models/{role}": {
         parameters: {
             query?: never;
@@ -136,6 +188,41 @@ export interface paths {
         put?: never;
         /** Probe Model */
         post: operations["probe_model_api_settings_models__role__test_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/settings/providers/{provider_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Save Provider */
+        put: operations["save_provider_api_settings_providers__provider_id__put"];
+        post?: never;
+        /** Remove Provider */
+        delete: operations["remove_provider_api_settings_providers__provider_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/settings/providers/{provider_id}/{operation}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Probe */
+        post: operations["probe_api_settings_providers__provider_id___operation__post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -429,6 +516,24 @@ export interface paths {
         put?: never;
         /** Add Message */
         post: operations["add_message_api_tasks__id__messages_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tasks/{id}/model-selection": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Selection */
+        get: operations["selection_api_tasks__id__model_selection_get"];
+        /** Switch */
+        put: operations["switch_api_tasks__id__model_selection_put"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -865,6 +970,28 @@ export interface components {
             /** Title */
             title: string;
         };
+        /** Catalog */
+        Catalog: {
+            /** Defaults */
+            defaults?: {
+                [key: string]: string | null;
+            };
+            /** Providers */
+            providers?: components["schemas"]["Provider"][];
+            /**
+             * Revision
+             * @default 1
+             */
+            revision: number;
+        };
+        /** CatalogView */
+        CatalogView: {
+            catalog: components["schemas"]["Catalog"];
+            /** References */
+            references: {
+                [key: string]: string[];
+            };
+        };
         /** Charge */
         Charge: {
             amounts: components["schemas"]["Amounts"];
@@ -884,6 +1011,7 @@ export interface components {
              * @enum {string}
              */
             measurement: "actual" | "estimated";
+            model_info?: components["schemas"]["ModelCharge"] | null;
             /** Operation Id */
             operation_id: string;
             reconciliation?: components["schemas"]["BudgetReconciliation"] | null;
@@ -1011,6 +1139,24 @@ export interface components {
             /** Retention Policy */
             retention_policy?: ("destroy_on_stop" | "retain_until_ttl") | null;
         };
+        /** Credential */
+        Credential: {
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /**
+             * Source
+             * @default vault
+             * @enum {string}
+             */
+            source: "environment" | "vault";
+            /**
+             * Version
+             * @default 1
+             */
+            version: number;
+        };
         /** DashboardSummary */
         DashboardSummary: {
             /** Executing */
@@ -1035,6 +1181,15 @@ export interface components {
             limits?: components["schemas"]["BudgetLimits"] | null;
             /** Reason */
             reason: string;
+        };
+        /** DefaultUpdate */
+        DefaultUpdate: {
+            /** Execution */
+            execution: string;
+            /** Expected Revision */
+            expected_revision: number;
+            /** Research */
+            research: string;
         };
         /** EnvironmentFact */
         EnvironmentFact: {
@@ -1397,6 +1552,86 @@ export interface components {
             /** Message Id */
             message_id: string;
         };
+        /** Model */
+        Model: {
+            /**
+             * Alias
+             * @default
+             */
+            alias: string;
+            /**
+             * Enabled
+             * @default true
+             */
+            enabled: boolean;
+            /**
+             * Host Rate
+             * @default false
+             */
+            host_rate: boolean;
+            /** Id */
+            id: string;
+            /** Key Id */
+            key_id?: string | null;
+            /** Rate */
+            rate?: number | null;
+            /** Upstream */
+            upstream: string;
+        };
+        /** ModelChanged */
+        ModelChanged: {
+            /** Event Id */
+            event_id: string;
+            payload: components["schemas"]["ModelChangedPayload"];
+            /** Run Id */
+            run_id?: null;
+            /** Seq */
+            seq: number;
+            /** Task Id */
+            task_id: string;
+            /**
+             * Timestamp
+             * Format: date-time
+             */
+            timestamp: string;
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "model.changed";
+        };
+        /** ModelChangedPayload */
+        ModelChangedPayload: {
+            /** Revision */
+            revision: number;
+            /**
+             * Role
+             * @enum {string}
+             */
+            role: "research" | "execution";
+        };
+        /** ModelCharge */
+        ModelCharge: {
+            /** Host Rate */
+            host_rate: boolean;
+            /** Model */
+            model: string;
+            /** Model Id */
+            model_id: string;
+            /** Provider */
+            provider: string;
+            /** Rate */
+            rate: number | null;
+            /** Reported Model */
+            reported_model?: string | null;
+            /**
+             * Role
+             * @enum {string}
+             */
+            role: "research" | "execution";
+            /** Selection Revision */
+            selection_revision: number;
+        };
         /** ModelDiagnostic */
         ModelDiagnostic: {
             /**
@@ -1450,6 +1685,21 @@ export interface components {
              */
             state: "offline";
         };
+        /** Option */
+        Option: {
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /** Provider */
+            provider: string;
+            /** Targets */
+            targets: {
+                [key: string]: components["schemas"]["Target"];
+            };
+            /** Upstream */
+            upstream: string;
+        };
         /** OracleFile */
         OracleFile: {
             artifact: components["schemas"]["ArtifactRef"];
@@ -1490,6 +1740,13 @@ export interface components {
             state: "active" | "mismatch" | "exhausted";
             /** Used */
             used: number;
+        };
+        /** PastGrant */
+        PastGrant: {
+            /** At */
+            at: number;
+            /** Notice */
+            notice: string;
         };
         /** PlanConfirmationRequest */
         PlanConfirmationRequest: {
@@ -1539,6 +1796,64 @@ export interface components {
              * @enum {string}
              */
             type: "plan.updated";
+        };
+        /** Probe */
+        Probe: {
+            /** Expected Revision */
+            expected_revision: number;
+            /** Model Id */
+            model_id?: string | null;
+            /**
+             * Role
+             * @default research
+             * @enum {string}
+             */
+            role: "research" | "execution";
+        };
+        /** ProbeResponse */
+        ProbeResponse: {
+            /** Models */
+            models?: string[];
+            /**
+             * Result
+             * @enum {string}
+             */
+            result: "connected" | "auth_failed" | "login_expired" | "unreachable" | "model_not_found" | "provider_error";
+        };
+        /** Provider */
+        Provider: {
+            /** Default Key */
+            default_key?: string | null;
+            /**
+             * Enabled
+             * @default true
+             */
+            enabled: boolean;
+            /** Endpoint */
+            endpoint: string;
+            /** Id */
+            id: string;
+            /** Keys */
+            keys?: components["schemas"]["Credential"][];
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "openai-compatible" | "codex";
+            /** Models */
+            models?: components["schemas"]["Model"][];
+            /** Name */
+            name: string;
+        };
+        /** ProviderUpdate */
+        ProviderUpdate: {
+            /** Expected Revision */
+            expected_revision: number;
+            provider: components["schemas"]["Provider"];
+            /** Replacements */
+            replacements?: {
+                [key: string]: string;
+            };
         };
         /** ReleaseSandboxRequest */
         ReleaseSandboxRequest: Record<string, never>;
@@ -1903,6 +2218,25 @@ export interface components {
             /** Used */
             used: number;
         };
+        /** Selection */
+        Selection: {
+            /** History */
+            history: components["schemas"]["PastGrant"][];
+            /** Models */
+            models: components["schemas"]["Option"][];
+            /** Offline */
+            offline: boolean;
+            /** Revision */
+            revision: number;
+            /** Selected */
+            selected: {
+                [key: string]: string | null;
+            };
+            /** Valid */
+            valid: {
+                [key: string]: boolean;
+            };
+        };
         /** SolutionAttempt */
         SolutionAttempt: {
             /**
@@ -1951,6 +2285,29 @@ export interface components {
              */
             retention_policy: "destroy_on_stop" | "retain_until_ttl";
         };
+        /** Switch */
+        Switch: {
+            /** Command Id */
+            command_id: string;
+            /** Expected Selection Revision */
+            expected_selection_revision: number;
+            /** Model Id */
+            model_id: string;
+            /**
+             * Role
+             * @enum {string}
+             */
+            role: "research" | "execution";
+        };
+        /** Target */
+        Target: {
+            /** Destination */
+            destination: string;
+            /** Fingerprint */
+            fingerprint: string;
+            /** Scope */
+            scope: string | null;
+        };
         /** TaskBudget */
         TaskBudget: {
             /** Charges */
@@ -1975,6 +2332,10 @@ export interface components {
         };
         /** TaskCreateRequest */
         TaskCreateRequest: {
+            /** Model Selection */
+            model_selection?: {
+                [key: string]: string;
+            } | null;
             /** Prompt */
             prompt?: string | null;
         };
@@ -2010,7 +2371,7 @@ export interface components {
          * TaskEvent
          * @description An event whose type determines the payload schema.
          */
-        TaskEvent: components["schemas"]["TaskStatusChanged"] | components["schemas"]["MessageAdded"] | components["schemas"]["GoalUpdated"] | components["schemas"]["PlanUpdated"] | components["schemas"]["ResearchOutcomePublished"] | components["schemas"]["ExecutionStageChanged"] | components["schemas"]["LogEvent"] | components["schemas"]["ResearchProgress"] | components["schemas"]["ReportReady"];
+        TaskEvent: components["schemas"]["TaskStatusChanged"] | components["schemas"]["ModelChanged"] | components["schemas"]["MessageAdded"] | components["schemas"]["GoalUpdated"] | components["schemas"]["PlanUpdated"] | components["schemas"]["ResearchOutcomePublished"] | components["schemas"]["ExecutionStageChanged"] | components["schemas"]["LogEvent"] | components["schemas"]["ResearchProgress"] | components["schemas"]["ReportReady"];
         /** TaskMessage */
         TaskMessage: {
             /**
@@ -2241,6 +2602,26 @@ export interface operations {
             };
         };
     };
+    options_api_model_options_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Selection"];
+                };
+            };
+        };
+    };
     list_sandboxes_api_sandboxes_get: {
         parameters: {
             query?: never;
@@ -2429,6 +2810,81 @@ export interface operations {
             };
         };
     };
+    get_catalog_api_settings_model_catalog_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CatalogView"];
+                };
+            };
+        };
+    };
+    defaults_api_settings_model_defaults_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: string | null;
+                    };
+                };
+            };
+        };
+    };
+    update_defaults_api_settings_model_defaults_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DefaultUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CatalogView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_model_api_settings_models__role__get: {
         parameters: {
             query?: never;
@@ -2582,6 +3038,112 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    save_provider_api_settings_providers__provider_id__put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                provider_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProviderUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CatalogView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    remove_provider_api_settings_providers__provider_id__delete: {
+        parameters: {
+            query: {
+                expected_revision: number;
+            };
+            header?: never;
+            path: {
+                provider_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CatalogView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    probe_api_settings_providers__provider_id___operation__post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-ReproAgent-Consent"?: string | null;
+            };
+            path: {
+                provider_id: string;
+                operation: "test" | "discover";
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Probe"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProbeResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -3729,6 +4291,74 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    selection_api_tasks__id__model_selection_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Selection"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    switch_api_tasks__id__model_selection_put: {
+        parameters: {
+            query?: never;
+            header?: {
+                "X-ReproAgent-Consent"?: string | null;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Switch"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Selection"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
