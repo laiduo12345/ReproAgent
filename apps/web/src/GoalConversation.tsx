@@ -15,6 +15,7 @@ import {
   FlaskConical,
   Paperclip,
   PanelLeftOpen,
+  RotateCcw,
   Sparkles,
   Target,
   Upload,
@@ -115,7 +116,12 @@ function CopyTextButton({ text }: { text: string }) {
   );
 }
 
-function MessageRow({ message, summary }: { message: Schema["TaskMessage"] | LiveTurn; summary?: string }) {
+function MessageRow({ message, summary, onRetry, retryDisabled }: {
+  message: Schema["TaskMessage"] | LiveTurn;
+  summary?: string;
+  onRetry?: () => void;
+  retryDisabled?: boolean;
+}) {
   const live = "reply_id" in message;
   if (!live && message.role === "user") {
     return (
@@ -198,6 +204,7 @@ function MessageRow({ message, summary }: { message: Schema["TaskMessage"] | Liv
       <div className="min-w-0 flex-1 space-y-1.5">
         <div className="flex h-6 items-center gap-2 text-xs">
           <span className="font-medium text-[#E5E7EB]">Research Agent</span>
+          {message.retry_of && <span className="text-ink-muted">重新生成</span>}
           {!live && (
             <>
               <time dateTime={message.created_at} className="font-mono text-[11px] text-[#6E778D] tabular-nums">
@@ -209,12 +216,24 @@ function MessageRow({ message, summary }: { message: Schema["TaskMessage"] | Liv
             </>
           )}
         </div>
-        {(live || summary) && <ReasoningPreview text={summary} turn={live ? message : undefined} />}
+        {(live || summary || !!message.generation_steps?.length) && (
+          <ReasoningPreview text={summary} turn={live ? message : undefined}
+            steps={live ? message.steps : message.generation_steps ?? []} />
+        )}
         {message.text && <MarkdownMessage text={message.text} />}
         {!live && message.generation_status && (
-          <span className="inline-flex items-center gap-1.5 rounded-md border border-amber-300/15 bg-amber-400/5 px-2 py-1 text-[11px] text-amber-200">
-            {message.generation_status === "stopped" ? "已停止" : "本轮失败 · 目标卡片未更新"}
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 rounded-md border border-amber-300/15 bg-amber-400/5 px-2 py-1 text-[11px] text-amber-200">
+              {message.generation_status === "stopped" ? "已停止" : "本轮失败 · 目标卡片未更新"}
+            </span>
+            {message.generation_status === "failed" && onRetry && (
+              <button type="button" onClick={onRetry} disabled={retryDisabled}
+                title="使用当前模型重试这条消息，保留原附件和导入内容"
+                className="inline-flex items-center gap-1.5 rounded-md border border-indigo-300/25 bg-indigo-400/10 px-2.5 py-1 text-xs text-indigo-200 hover:bg-indigo-400/20 disabled:opacity-50">
+                <RotateCcw className="size-3" aria-hidden="true" />重试
+              </button>
+            )}
+          </div>
         )}
       </div>
     </article>
@@ -321,6 +340,7 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
   type Action =
     | { kind: "send"; text: string; file: File | null; review?: Schema["ConfirmationRequest"] }
     | { kind: "url"; url: string }
+    | { kind: "retry"; replyId: string }
     | { kind: "confirm"; review: Schema["ConfirmationRequest"] };
 
   const draft = useRef(text);
@@ -331,6 +351,10 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
     retry: false,
     mutationFn: async (value: Action) => {
       await selection.beforeSend();
+      if (value.kind === "retry") {
+        await api.retryClarification(taskId!, value.replyId);
+        return { id: taskId! };
+      }
       if (value.kind === "confirm") {
         await api.confirmGoal(taskId!, value.review);
         return { id: taskId! };
@@ -387,6 +411,11 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
           replace: true, state: { draftText: draft.current } satisfies DraftCarryState,
         });
       }
+      if (value.kind === "retry") {
+        // SSE can finish before the HTTP receipt. Read the current turn rather
+        // than reviving a completed one from the original acknowledgement.
+        return refresh(id);
+      }
       if (value.kind === "confirm" || (value.kind === "send" && value.review)) {
         void refresh(id);
       } else {
@@ -422,7 +451,7 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
     },
   });
 
-  function send(value: Exclude<Action, { kind: "confirm" }>) {
+  function send(value: Exclude<Action, { kind: "confirm" | "retry" }>) {
     if (sending.current) return;
     controller.current = new AbortController();
     const id = crypto.randomUUID().replaceAll("-", "");
@@ -686,6 +715,7 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
   // Keep the same keyed row when SSE hands off to the persisted reply. This
   // preserves the reader's scroll position and their choice to collapse it.
   const saved = messages.data ?? [];
+  const retried = new Set(saved.filter(m => m.retry_of && m.generation_status !== "stopped").map(m => m.retry_of));
   const transcript = live && !saved.some(row => row.message_id === live.reply_id)
     ? [...saved, live]
     : saved;
@@ -739,6 +769,9 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
               const id = "reply_id" in message ? message.reply_id : message.message_id;
               return (
                 <MessageRow key={id} message={message}
+                  onRetry={!readOnly && taskId && !retried.has(id)
+                    ? () => action.mutate({ kind: "retry", replyId: id }) : undefined}
+                  retryDisabled={busy || !!turnId || stop.isPending}
                   summary={live?.reply_id === id ? live.reasoning
                     : client.getQueryData<string>(["replyProgress", taskId, id])} />
               );

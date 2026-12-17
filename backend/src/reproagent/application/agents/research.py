@@ -1,5 +1,6 @@
 import json
 import re
+from asyncio import sleep as retry_sleep
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -18,13 +19,15 @@ from reproagent.domain.models import (
     NonEmptyStr, OracleFile, OracleSpec, PlanDraft, RelativePath, SourceEvidence,
 )
 from reproagent.domain.ports import (
-    ArtifactStore, ClarificationResult, ConversationMessage, ExecutionBlocker,
+    ArtifactStore, ClarificationResult, ClarificationRetriesExhausted, ConversationMessage, ExecutionBlocker,
     FactUpdate, ResearchResult, RunContext, RunnerError, RunnerEvent,
 )
 from reproagent.domain.models import IssuePackageVersion
 from reproagent.application.verification.oracle import MANIFEST
 from reproagent.application.verification.report import chunks
-from reproagent.infrastructure.agent.adapters import AgentBackendAdapter, AgentBackendError, begin_turn, model_stream
+from reproagent.infrastructure.agent.adapters import (
+    AgentBackendAdapter, AgentBackendError, TransientModelError, begin_turn, model_stream,
+)
 from reproagent.infrastructure.mcp.gateway import PolicyGuard, ToolGateway
 from reproagent.infrastructure.mcp.research import PublicResearch, create_research_server
 from reproagent.infrastructure.search.public import documentation_for, is_public_documentation_url
@@ -37,6 +40,9 @@ class _Fact(BaseModel):
     fact: GoalFact
 
 
+_RETRY_DELAYS = (1, 2, 4, 8, 16)
+
+
 class _ReplyStream:
     """Decode only the top-level reply string. Never expose JSON, partial escapes or retry output."""
 
@@ -46,10 +52,22 @@ class _ReplyStream:
         self.shown = ""
         self.repairing = False
         self.complete = False
+        self.replace_text = False
+        self.replace_reasoning = False
+
+    def restart(self):
+        # Keep partial output visible while waiting. Replace it on the first new
+        # delta so that cancelling mid-backoff still saves the visible text.
+        self.replace_reasoning = True
+        if not self.repairing:
+            self.raw = ""
+            self.replace_text = True
+            self.complete = False
 
     def __call__(self, kind: str, value: str):
         if kind == "reasoning":
-            self.emit(kind, value)
+            self.emit("replace_reasoning" if self.replace_reasoning else kind, value)
+            self.replace_reasoning = False
             return
         if self.repairing or self.complete:
             return
@@ -68,7 +86,12 @@ class _ReplyStream:
         if not isinstance(reply, str):
             return
         reply = reply[:50000]
-        if reply.startswith(self.shown) and len(reply) > len(self.shown):
+        if self.replace_text and reply:
+            self.emit("stage", "正在回复")
+            self.emit("replace_text", reply)
+            self.replace_text = False
+            self.shown = reply
+        elif not self.replace_text and reply.startswith(self.shown) and len(reply) > len(self.shown):
             if not self.shown:
                 self.emit("stage", "正在回复")
             self.emit("text", reply[len(self.shown):])
@@ -78,6 +101,15 @@ class _ReplyStream:
 class _GoalRepair(BaseModel):
     facts: list[_Fact] = Field(max_length=32)
     confirms_goal: bool = False
+
+
+def _repair_request(reply: str, data: dict) -> str:
+    return (
+        "Repair only the structured goal fields. The displayed reply is fixed. "
+        "Return JSON with facts and confirms_goal only. Do not repeat the reply.\n"
+        + json.dumps({"schema": _GoalRepair.model_json_schema(), "input": data,
+                      "displayed_reply": reply}, ensure_ascii=False, default=str)
+    )
 
 
 class _Clarification(BaseModel, str_strip_whitespace=True):
@@ -629,7 +661,11 @@ class ResearchAgent:
             f"{json.dumps(schema.model_json_schema(), ensure_ascii=False)}\n"
             f"Input data:\n{json.dumps(data, ensure_ascii=False, default=str)}"
         )
-        for attempt in range(attempts):
+        # Transport retries belong to the entire clarification, including its
+        # optional structure-only repair. They never restart a research job.
+        repairs = 0
+        retries = 0
+        while True:
             if allowed is not None and not allowed():
                 raise RunnerError("The research job no longer authorizes model calls.")
             try:
@@ -644,11 +680,31 @@ class ResearchAgent:
                     return schema.model_validate({"reply": stream.shown, **fields.model_dump()})
                 if stream and not stream.raw:
                     stream("content", raw)
-                return schema.model_validate_json(raw)
+                result = schema.model_validate_json(raw)
+                if stream and stream.replace_text:
+                    # A compatible endpoint may fall back to questions without a reply field.
+                    stream.emit("replace_text", "")
+                return result
+            except TransientModelError as exc:
+                if not stream:
+                    raise RunnerError("Research model could not finish the draft") from None
+                if retries >= len(_RETRY_DELAYS):
+                    raise ClarificationRetriesExhausted(f"模型暂时不可用，已重试 {retries} 次。") from None
+                delay = max(_RETRY_DELAYS[retries], exc.retry_after)
+                retries += 1
+                stream.emit("stage", f"连接中断，{delay} 秒后重试（{retries}/{len(_RETRY_DELAYS)}）")
+                await retry_sleep(delay)
+                if stream.complete and stream.shown and not stream.repairing:
+                    # The network broke after a complete reply, before the facts.
+                    stream.repairing = True
+                    request = _repair_request(stream.shown, data)
+                stream.restart()
+                stream.emit("stage", f"正在重试（{retries}/{len(_RETRY_DELAYS)}）")
             except AgentBackendError:
                 raise RunnerError("Research model could not finish the draft") from None
             except ValidationError as exc:
-                if attempt + 1 == attempts:
+                repairs += 1
+                if repairs >= attempts:
                     break
                 errors = [
                     {"field": list(error["loc"]), "kind": error["type"]}
@@ -657,12 +713,7 @@ class ResearchAgent:
                 if stream:
                     stream.repairing = True
                     stream.emit("stage", "正在修复目标卡片")
-                    request = (
-                        "Repair only the structured goal fields. The displayed reply is fixed. "
-                        "Return JSON with facts and confirms_goal only. Do not repeat the reply.\n"
-                        + json.dumps({"schema": _GoalRepair.model_json_schema(), "input": data,
-                                      "displayed_reply": stream.shown}, ensure_ascii=False, default=str)
-                    )
+                    request = _repair_request(stream.shown, data)
                 request += "\nCorrect these validation failures: " + json.dumps(errors)
         raise RunnerError("Research did not return a valid structured draft")
 

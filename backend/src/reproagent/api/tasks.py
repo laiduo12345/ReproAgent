@@ -154,6 +154,13 @@ async def get_task(id: str, services: Services) -> TaskDetail:
     return detail.model_copy(update={"clarification_id": active.turn_id if active else None})
 
 
+@router.post("/tasks/{id}/messages/{reply_id}/retry", status_code=202,
+             responses={403: OUTBOUND_DENIED, 404: NOT_FOUND, 409: CONFIRMATION_CONFLICT})
+async def retry_clarification(id: str, reply_id: str, services: WritableServices) -> TaskDetail:
+    turn_id = services.commands.retry(id, reply_id)
+    return _detail(services.queries.overview(id)).model_copy(update={"clarification_id": turn_id})
+
+
 @router.post("/tasks/{id}/clarifications/{turn_id}/stop", responses={404: NOT_FOUND, 409: CONFIRMATION_CONFLICT})
 async def stop_clarification(id: str, turn_id: str, services: Services) -> dict[str, str]:
     return {"status": services.commands.stop(id, turn_id)}

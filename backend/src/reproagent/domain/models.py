@@ -143,6 +143,8 @@ class TaskMessage(_FrozenModel):
     attachments: tuple[MessageAttachment, ...] = ()
     source: ImportedSource | None = None
     generation_status: Literal["stopped", "failed"] | None = None
+    retry_of: str | None = None
+    generation_steps: tuple[str, ...] | None = None
 
     @field_validator("created_at")
     @classmethod

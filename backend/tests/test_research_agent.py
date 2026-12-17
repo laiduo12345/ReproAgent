@@ -7,7 +7,7 @@ from reproagent.application.agents.research import ResearchAgent
 from reproagent.domain.enums import FactLevel, ResearchMode
 from reproagent.domain.models import ArtifactRef, EnvironmentFact, GoalFact
 from reproagent.domain.ports import ArtifactStore, ConversationMessage, ExecutionBlocker, RunContext, RunnerError
-from reproagent.infrastructure.agent.adapters import AgentBackendAdapter, AgentTurn, model_stream
+from reproagent.infrastructure.agent.adapters import AgentBackendAdapter, AgentBackendError, AgentTurn, TransientModelError, model_stream
 from reproagent.infrastructure.mcp.research import PublicResearch
 from reproagent.infrastructure.search.public import CommunityResearch, documentation_for
 
@@ -22,6 +22,52 @@ class ResearchAgentTests(unittest.IsolatedAsyncioTestCase):
         self.events = AsyncMock()
         self.ctx = RunContext(task_id="task", run_id="run", emit_event=self.events)
         self.agent = ResearchAgent(self.model, self.source, self.store)
+
+    async def test_five_capped_network_retries_but_no_replay_of_rejected_requests(self):
+        stages = []
+        context = replace(self.ctx, on_delta=lambda k, v: stages.append(v))
+        inputs = (ConversationMessage(message_id="m", role="user", text="hello"),)
+        self.model.run.side_effect = TransientModelError("unreachable")
+        with patch("reproagent.application.agents.research.retry_sleep", new_callable=AsyncMock) as sleep:
+            with self.assertRaisesRegex(RunnerError, "5 次"):
+                await self.agent.clarify(context, inputs)
+            self.assertEqual(self.model.run.await_count, 6)
+            self.assertEqual(sleep.await_args_list, [call(n) for n in (1, 2, 4, 8, 16)])
+            self.assertIn("正在重试（5/5）", stages)
+            self.model.run.side_effect = AgentBackendError("HTTP 401")
+            with self.assertRaises(RunnerError):
+                await self.agent.clarify(context, inputs)
+            self.assertEqual(self.model.run.await_count, 7)
+            self.assertEqual(sleep.await_count, 5)
+            self.assertIsNone(model_stream.get())
+
+    async def test_retry_replaces_incomplete_reply_and_keeps_complete_reply_during_repair(self):
+        seen = []
+        context = replace(self.ctx, on_delta=lambda k, v: seen.append((k, v)))
+        async def respond(prompt):
+            send = model_stream.get()
+            match self.model.run.await_count:
+                case 1:
+                    send("reasoning", "before")
+                    send("content", '{"reply":"partial')
+                    raise TransientModelError("read timeout", retry_after=3)
+                case 2:
+                    send("reasoning", "after")
+                    send("content", '{"reply":"fixed","facts":[')
+                    raise TransientModelError("disconnect")
+                case _:
+                    self.assertIn("Repair only", prompt)
+                    self.assertIn("fixed", prompt)
+                    send("content", '{"reply":"replacement"}')
+                    return AgentTurn('{"facts":[]}')
+        self.model.run.side_effect = respond
+        with patch("reproagent.application.agents.research.retry_sleep", new_callable=AsyncMock) as sleep:
+            result = await self.agent.clarify(context, (ConversationMessage(message_id="m", role="user", text="hello"),))
+            self.assertEqual(sleep.await_args_list, [call(3), call(2)])
+        self.assertEqual(result.questions, ("fixed",))
+        self.assertIn(("replace_reasoning", "after"), seen)
+        self.assertEqual([item for item in seen if item[0].endswith("text")],
+                         [("text", "partial"), ("replace_text", "fixed")])
 
     async def test_clarification_stream_keeps_displayed_reply_when_only_facts_are_repaired(self):
         shown = []

@@ -97,7 +97,7 @@ class TaskRepository:
         with database as db:
             rows = db.execute(
                 """SELECT message_id, role, text, created_at, attachments_json, source_json,
-                          CASE WHEN t.status IN ('stopped','failed') THEN t.status END
+                          CASE WHEN t.status IN ('stopped','failed') THEN t.status END, t.retry_of, t.steps_json
                    FROM messages m LEFT JOIN clarification_turns t ON t.reply_id=m.message_id
                    WHERE m.task_id = ? ORDER BY seq""", (task_id,),
             ).fetchall()
@@ -105,9 +105,10 @@ class TaskRepository:
             TaskMessage(
                 message_id=message_id, role=role, text=text, created_at=_from_millis(created),
                 attachments=json.loads(attachments), source=json.loads(source) if source else None,
-                generation_status=generation_status,
+                generation_status=generation_status, retry_of=retry_of,
+                generation_steps=tuple(json.loads(steps)) if steps else None,
             )
-            for message_id, role, text, created, attachments, source, generation_status in rows
+            for message_id, role, text, created, attachments, source, generation_status, retry_of, steps in rows
         ]
 
     def get_plan_draft(self, task_id: str) -> PlanDraft | None:

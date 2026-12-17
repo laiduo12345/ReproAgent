@@ -3,6 +3,7 @@ import io
 import json
 import os
 import unittest
+from threading import Event
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -21,7 +22,7 @@ from reproagent.application.agents.research import ResearchAgent
 from reproagent.domain.enums import FactLevel
 from reproagent.domain.models import GoalFact, canonical_json_sha256
 from reproagent.domain.ports import ExecutionBlocker, RunContext
-from reproagent.infrastructure.agent.adapters import AgentBackendError, AgentTurn
+from reproagent.infrastructure.agent.adapters import AgentBackendError, AgentTurn, TransientModelError
 from reproagent.infrastructure.agent.outbound import OutboundDenied, OutboundPolicy, TaskModel, TaskSearch
 from reproagent.infrastructure.agent.runtime import RuntimeConfigurationError, model_backend, model_configuration
 from reproagent.infrastructure.search.public import CommunityResearch
@@ -293,6 +294,50 @@ class RealRuntimeTests(unittest.TestCase):
             self.assertNotEqual(current.scope, saved["scope"])
             with self.assertRaises(OutboundDenied):
                 current.reserve(task["id"])
+
+    def test_network_retries_stop_at_task_allowance_and_meter_each_call(self):
+        database = Path(self.enterContext(TemporaryDirectory())) / "tasks.sqlite3"
+        model = AsyncMock()
+        model.run.side_effect = TransientModelError("connection reset")
+        env = {**_CONFIG, "REPROAGENT_REQUEST_LIMIT": "2"}
+        with (patch.dict(os.environ, env), patch("reproagent.api.main.model_backend", return_value=model),
+              patch("reproagent.application.agents.research.retry_sleep", new_callable=AsyncMock),
+              TestClient(create_app(database, clarify=None)) as client):
+            created = client.post("/api/tasks", json={"prompt": "hello"}).json()
+            path = "/api/tasks/" + created["id"]
+            settled(client, path)
+            self.assertEqual(model.run.await_count, 2)
+            rows = client.get(path + "/messages").json()
+            self.assertEqual([m["role"] for m in rows], ["user", "assistant"])
+            self.assertEqual(rows[-1]["generation_status"], "failed")
+            self.assertIn("额度", rows[-1]["text"])
+            self.assertNotIn("connection reset", rows[-1]["text"])
+
+    def test_stop_cancels_real_backoff_before_another_billable_request(self):
+        database = Path(self.enterContext(TemporaryDirectory())) / "tasks.sqlite3"
+        entered, cancelled = Event(), Event()
+
+        async def backoff(delay):
+            self.assertEqual(delay, 1)
+            entered.set()
+            try:
+                await asyncio.Future()
+            finally:
+                cancelled.set()
+
+        model = AsyncMock()
+        model.run.side_effect = TransientModelError("connection reset")
+        with (patch.dict(os.environ, _CONFIG), patch("reproagent.api.main.model_backend", return_value=model),
+              patch("reproagent.application.agents.research.retry_sleep", backoff),
+              TestClient(create_app(database, clarify=None)) as client):
+            task = client.post("/api/tasks", json={"prompt": "test"}).json()
+            self.assertTrue(entered.wait(5))
+            path = "/api/tasks/" + task["id"]
+            turn = task["clarification_id"]
+            self.assertEqual(client.post(f"{path}/clarifications/{turn}/stop").json()["status"], "stopped")
+            self.assertTrue(cancelled.wait(2))
+            self.assertEqual(model.run.await_count, 1)
+            self.assertEqual(len(client.get(path + "/messages").json()), 1)
 
     def test_direct_task_rejects_stale_scope_and_failed_clarification_keeps_the_task_id(self):
         database = Path(self.enterContext(TemporaryDirectory())) / "tasks.sqlite3"

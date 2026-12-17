@@ -783,6 +783,46 @@ class TaskApiTests(unittest.TestCase):
         self.assertEqual(client.get(path + "/messages").json()[-1]["text"], "半句")
         self.assertNotIn("公开进度", client.get(path + "/events").text)
 
+    def test_retry_reuses_failed_attachment_once_with_independent_cancellation(self):
+        seen = []
+        async def clarify(context, messages, *, goal):
+            seen.append((context.run_id, messages))
+            if len(seen) == 1:
+                raise RunnerError("synthetic private details")
+            if len(seen) == 2:
+                await asyncio.Future()
+            return ClarificationResult(questions=("已恢复",))
+
+        client = self._app_client(clarify=clarify)
+        _, path = self._create(client)
+        _, other = self._create(client)
+        original = client.post(path + "/attachments", files={"file": ("input.txt", b"ok")}).json()
+        settled(client, path)
+        failed = client.get(path + "/messages").json()[-1]
+        self.assertEqual(failed["generation_status"], "failed")
+        suffix = "/messages/" + failed["message_id"] + "/retry"
+        self.assertEqual(client.post(other + suffix).status_code, 404)
+        first = client.post(path + suffix)
+        self.assertEqual(first.status_code, 202, first.text)
+        retry = first.json()["clarification_id"]
+        self.assertNotEqual(retry, original["message_id"])
+        self.assertEqual(client.post(path + suffix).status_code, 409)
+        old = client.post(path + "/clarifications/" + original["message_id"] + "/stop")
+        self.assertEqual(old.json()["status"], "failed")
+        self.assertEqual(client.get(path).json()["clarification_id"], retry)
+        self.assertEqual(client.post(f"{path}/clarifications/{retry}/stop").json()["status"], "stopped")
+        self.assertEqual(client.post(path + suffix).status_code, 202)
+        settled(client, path)
+        self.assertEqual(client.post(path + suffix).status_code, 409)
+        rows = client.get(path + "/messages").json()
+        self.assertEqual([m for m in rows if m["role"] == "user"], [original])
+        self.assertEqual(rows[-1]["retry_of"], failed["message_id"])
+        self.assertEqual(rows[-1]["text"], "已恢复")
+        self.assertEqual(len(seen), 3)
+        self.assertEqual(seen[0][1], seen[2][1])
+        self.assertTrue(seen[2][1][-1].attachments)
+        self.assertEqual(client.post(path + "/messages/" + rows[-1]["message_id"] + "/retry").status_code, 409)
+
     def test_restart_marks_interrupted_turn_without_reissuing_it(self):
         called = []
         async def wait(context, messages, *, goal):
