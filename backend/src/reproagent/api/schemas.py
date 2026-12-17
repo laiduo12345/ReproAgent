@@ -102,6 +102,7 @@ class MessageCreateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     text: UserText
+    attachment_ids: list[NonEmptyStr] | None = Field(None, max_length=126)
     reviewed_goal: ConfirmationRequest | None = None
 
 

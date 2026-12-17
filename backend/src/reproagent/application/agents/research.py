@@ -212,11 +212,14 @@ class ResearchAgent:
         for message in messages[-12:]:
             refs.add(message.message_id)
             attachments = []
-            for attachment in message.attachments[:4]:
+            for attachment in message.attachments:
                 artifact_id = attachment.artifact_id
                 refs.add(artifact_id)
-                raw = await self._artifacts.read_slice(artifact_id, start=0, stop=4096, unit="byte")
-                attachments.append({"artifact_id": artifact_id, "untrusted_excerpt": raw.decode(errors="replace")})
+                size = min(4096, 32768 // len(message.attachments))
+                raw = await self._artifacts.read_slice(artifact_id, start=0, stop=size, unit="byte")
+                attachments.append({"artifact_id": artifact_id, "filename": getattr(attachment, "filename", None),
+                                    "truncated": attachment.size_bytes > size,
+                                    "untrusted_excerpt": raw.decode(errors="replace")})
             inputs.append({
                 "id": message.message_id, "role": message.role,
                 "text": message.text[:8_000], "attachments": attachments,

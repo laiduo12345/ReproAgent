@@ -13,6 +13,7 @@ from uuid import UUID, uuid4
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import StreamingResponse
 
+from reproagent.application import uploads
 from reproagent.application.orchestrator import ReviewContext
 from reproagent.application.workspace_inputs import upload_capacity
 from reproagent.application.task_control import controls
@@ -184,15 +185,29 @@ def list_messages(id: str, services: Services) -> list[TaskMessage]:
                503: ADAPTER_UNAVAILABLE},
 )
 async def add_message(id: str, body: MessageCreateRequest, services: WritableServices,
+                      previous: Annotated[str | None, Header(alias="X-Previous-Input")] = None,
                       submission: Submission = None) -> TaskMessage:
     review = None
     if body.reviewed_goal is not None:
         review = ReviewContext(
             reviewed=body.reviewed_goal.reviewed, expected_revision=body.reviewed_goal.expected_revision,
         )
-    message = TaskMessage(message_id=(submission or uuid4()).hex, role="user", text=body.text, created_at=datetime.now(UTC))
-    services.commands.submit(id, message, review)
+    ids = body.attachment_ids or []
+    if ids and review:
+        raise _error(400, "invalid_workspace_input", "请先审阅新增附件。")
+    attachments = await uploads.materialize(services, id, ids)
+    message = TaskMessage(message_id=(submission or uuid4()).hex, role="user", text=body.text,
+                          attachments=attachments, created_at=datetime.now(UTC))
+    services.commands.submit(id, message, review, staged=ids, prior_input=previous or None,
+                             check_order=previous is not None)
     return message
+
+
+@router.post("/tasks/{id}/uploads", status_code=201)
+async def stage_file(id: str, services: WritableServices, file: Annotated[UploadFile, File()]) -> dict[str, str]:
+    filename = _filename(file.filename or "", fallback="attachment")
+    data = await file.read(uploads.MAX + 1)
+    return {"upload_id": uploads.stage(services.tasks.path, id, filename, data)}
 
 
 @router.post(

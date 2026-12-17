@@ -18,10 +18,11 @@ import {
   RotateCcw,
   Sparkles,
   Target,
-  Upload,
+  Upload as UploadIcon,
 } from "lucide-react";
 import { acceptMessage, mergeMessages, type LiveTurn } from "./clarification";
-import { api, ApiRequestError, type Submission } from "./api/client";
+import { appendFiles, clearDraft, draftKey, prepareUploads, useDraft, type Upload } from "./composerDraft";
+import { api, artifactUrl, ApiRequestError, type Submission } from "./api/client";
 import { goalReference, type Schema } from "./api/contracts";
 import { ChatComposer, formatFileSize } from "./ChatComposer";
 import { Dialog } from "./Dialog";
@@ -73,6 +74,7 @@ const starterPrompts = [
 
 interface DraftCarryState {
   draftText?: string;
+  draftFiles?: Upload[];
   draftUrl?: string;
   draftShowUrl?: boolean;
   draftError?: string;
@@ -117,7 +119,8 @@ function CopyTextButton({ text }: { text: string }) {
   );
 }
 
-function MessageRow({ message, summary, onRetry, retryDisabled }: {
+function MessageRow({ taskId, message, summary, onRetry, retryDisabled }: {
+  taskId?: string;
   message: Schema["TaskMessage"] | LiveTurn;
   summary?: string;
   onRetry?: () => void;
@@ -169,7 +172,7 @@ function MessageRow({ message, summary, onRetry, retryDisabled }: {
           {message.attachments.length > 0 && (
             <div className="flex flex-wrap gap-1.5 pt-0.5">
               {message.attachments.map((attachment) => (
-                <div
+                <a href={taskId ? artifactUrl(taskId, attachment.artifact_id) : undefined} download={attachment.filename || true}
                   key={attachment.artifact_id}
                   title={`SHA-256: ${attachment.sha256}`}
                   className="inline-flex max-w-full items-center gap-2 rounded-lg border border-indigo-400/25 bg-[#0F1422] px-2.5 py-1.5 text-xs text-[#D4DCEB]"
@@ -184,7 +187,7 @@ function MessageRow({ message, summary, onRetry, retryDisabled }: {
                   <span className="shrink-0 text-[10px] text-[#8B94A8] tabular-nums">
                     {formatFileSize(attachment.size_bytes)}
                   </span>
-                </div>
+                </a>
               ))}
             </div>
           )}
@@ -261,10 +264,19 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
 
   const [text, setText] = useState(carry?.draftText ?? "");
   const typedReview = useRef<Schema["ConfirmationRequest"] | undefined>(undefined);
-  const [stagedFile, setStagedFile] = useState<File | null>(null);
+  const [files, setFiles] = useState<Upload[]>(carry?.draftFiles ?? []);
+  const stagedFile = files[0]?.file ?? null;
+  const uploads = useRef(files);
+  uploads.current = files;
   const [url, setUrl] = useState(carry?.draftUrl ?? "");
   const [showUrl, setShowUrl] = useState(Boolean(carry?.draftShowUrl));
   const [inputError, setInputError] = useState(carry?.draftError ?? "");
+  useEffect(() => {
+    if (carry?.draftFiles || carry?.draftText || carry?.draftUrl) {
+      navigate(location.pathname, {replace:true, state:null});
+      void clearDraft(draftKey()).catch(() => {});
+    }
+  }, [carry, location.pathname, navigate]);
   const [editing, setEditing] = useState<{ card: Schema["GoalCardVersion"]; revision: number; locked: boolean }>();
   const [dragging, setDragging] = useState(false);
   const [pendingTurn, setPendingTurn] = useState<PendingTurn | null>(null);
@@ -378,8 +390,14 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
           return { id, saved };
         }
       }
+      const batch = value.kind === "send" && value.file && (files.length > 1 || files[0]?.token || files[0]?.error);
+      const ids = batch ? await prepareUploads(id, files, next => {
+        uploads.current = next;
+        setFiles(next);
+      }, input) : [];
       const request = value.kind === "url"
         ? api.importUrl(id, value.url, input)
+        : ids.length ? api.addMessage(id, {text: value.text || files.map(u => u.file.name).join("、"), attachment_ids: ids}, input)
         : value.file ? api.uploadAttachment(id, value.file, value.text || undefined, input)
           : api.addMessage(id, { text: value.text, reviewed_goal: value.review }, input);
       const saved = await request.catch(async error => {
@@ -394,7 +412,11 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
     },
     onSuccess: ({ id, saved }, value) => {
       if (saved) acceptMessage(client, id, saved, sending.current?.id);
-      if (value.kind === "send") setStagedFile(null);
+      if (value.kind === "send") {
+        setFiles([]);
+        if (value.file && draft.current.trim() === value.text) { draft.current = ""; setText(""); }
+      }
+      if (!taskId) void clearDraft(draftKey()).catch(() => {});
       if (value.kind === "url") {
         setUrl("");
         setShowUrl(false);
@@ -431,6 +453,7 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
         navigate(`/tasks/${encodeURIComponent(createdId.current)}/chat`, {
           replace: true, state: {
             draftText: draft.current || (value.kind === "send" ? value.text : ""),
+            draftFiles: uploads.current,
             draftUrl: value.kind === "url" ? value.url : undefined,
             draftShowUrl: value.kind === "url", draftError: error.message,
           } satisfies DraftCarryState,
@@ -445,6 +468,13 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
     },
   });
 
+  const storageError = useDraft(draftKey(taskId), { text, files, url }, saved => {
+    setText(saved.text);
+    setFiles(saved.files);
+    setUrl(saved.url ?? "");
+    setShowUrl(!!saved.url);
+  }, action.isPending);
+
   function send(value: Exclude<Action, { kind: "confirm" | "retry" }>) {
     if (sending.current) return;
     controller.current = new AbortController();
@@ -453,8 +483,7 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
     sending.current = { id, signal: controller.current.signal,
       previous: taskId && (value.kind === "url" || value.file) ? previous ?? "" : undefined };
     if (value.kind === "send") {
-      draft.current = "";
-      setText("");
+      if (!value.file) { draft.current = ""; setText(""); }
       if (taskId && !value.file) {
         acceptMessage(client, taskId, { message_id: id, role: "user", text: value.text,
           attachments: [], created_at: new Date().toISOString() });
@@ -478,7 +507,14 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
     (!task.data.goal_version || card.version > task.data.goal_version.version);
   const refreshing = goal.isFetching || task.isFetching || goal.isError || task.isError;
   const canConfirm = currentDraft && !turnId && !action.isPending && !refreshing && !editing && task.data.waiting_reason === "confirm_goal";
-  const busy = action.isPending || !!editing;
+  const retryFile = useMutation({
+    mutationFn: (index: number) => prepareUploads(taskId!, [files[index]], ([item]) =>
+      setFiles(old => old.map((u, i) => i === index ? item : u)),
+      { id: crypto.randomUUID().replaceAll("-", ""), signal: new AbortController().signal }),
+    onSuccess: () => { setInputError(""); action.reset(); },
+    onError: err => setInputError(err.message),
+  });
+  const busy = action.isPending || !!editing || retryFile.isPending;
   const modelPicker = <ModelPicker selection={selection} input={textareaRef} disabled={!taskId && busy}
     activeRole={task.data?.status === "EXECUTING" || (task.data?.latest_run_id && task.data.status !== "RESEARCHING")
       ? "execution" : "research"} />;
@@ -489,17 +525,12 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
 
   function stageFiles(files: FileList | null) {
     if (!files?.length || busy || readOnly) return;
-    if (files.length > 1) {
-      setInputError("请每次上传一个附件。");
-      return;
+    try {
+      setFiles(appendFiles(uploads.current, files));
+      setInputError("");
+    } catch (error) {
+      setInputError((error as Error).message);
     }
-    const file = files[0];
-    if (file.size > 16 * 1024 * 1024) {
-      setInputError("附件不能超过 16 MiB。");
-      return;
-    }
-    setInputError("");
-    setStagedFile(file);
     textareaRef.current?.focus();
   }
 
@@ -556,7 +587,7 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
     ? consentStatus[state] + " 请先核对已保存的消息。"
     : "";
   const combinedError =
-    inputError || stop.error?.message || denial ||
+    inputError || storageError || stop.error?.message || denial ||
     (action.isError && (taskId || !createdId.current)
       ? action.error instanceof ApiRequestError && action.error.status === 409 && action.error.detail?.code !== "invalid_model_settings" &&
           action.error.detail?.code !== "model_revision_conflict"
@@ -628,9 +659,9 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
             text={text}
             onTextChange={setText}
             onSend={handleSend}
-            stagedFile={stagedFile}
+            stagedFiles={files} onRetryFile={taskId ? i => retryFile.mutate(i) : undefined}
             onSelectFile={stageFiles}
-            onRemoveFile={() => setStagedFile(null)}
+            onRemoveFile={i => setFiles(old => old.filter((_, n) => n !== i))}
             url={url}
             onUrlChange={setUrl}
             showUrl={showUrl}
@@ -676,7 +707,7 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
         {/* Drag Overlay */}
         {dragging && (
           <div className="pointer-events-none absolute inset-3 z-30 flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-indigo-400/70 bg-[#0D111C]/85 backdrop-blur-xs">
-            <Upload className="mb-2 h-7 w-7 text-indigo-300" aria-hidden="true" />
+            <UploadIcon className="mb-2 h-7 w-7 text-indigo-300" aria-hidden="true" />
             <p className="text-sm font-medium text-[#F3F4F6]">
               释放文件以附加到对话
             </p>
@@ -763,7 +794,7 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
             {transcript.map((message) => {
               const id = "reply_id" in message ? message.reply_id : message.message_id;
               return (
-                <MessageRow key={id} message={message}
+                <MessageRow key={id} taskId={taskId} message={message}
                   onRetry={!readOnly && taskId && !retried.has(id)
                     ? () => action.mutate({ kind: "retry", replyId: id }) : undefined}
                   retryDisabled={busy || !!turnId || stop.isPending}
@@ -909,9 +940,9 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
                   setText(value);
                 }}
                 onSend={handleSend}
-                stagedFile={stagedFile}
+                stagedFiles={files} onRetryFile={taskId ? i => retryFile.mutate(i) : undefined}
                 onSelectFile={stageFiles}
-                onRemoveFile={() => setStagedFile(null)}
+                onRemoveFile={i => setFiles(old => old.filter((_, n) => n !== i))}
                 url={url}
                 onUrlChange={setUrl}
                 showUrl={showUrl}
@@ -969,7 +1000,7 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
       {/* Drag Overlay */}
       {dragging && (
         <div className="pointer-events-none absolute inset-3 z-30 flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-indigo-400/70 bg-[#0D111C]/85 backdrop-blur-xs">
-          <Upload className="mb-2 h-7 w-7 text-indigo-300" aria-hidden="true" />
+          <UploadIcon className="mb-2 h-7 w-7 text-indigo-300" aria-hidden="true" />
           <p className="text-sm font-medium text-[#F3F4F6]">
             释放文件以附加到当前对话
           </p>

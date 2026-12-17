@@ -1123,7 +1123,7 @@ it("shares upload validation for dropped files and keeps frozen tasks read-only"
       dataTransfer: { files },
     });
   drop(file, file);
-  expect(screen.getByText("请每次上传一个附件。")).toBeTruthy();
+  expect(screen.getByText("附件重名，请修改文件名后添加。")).toBeTruthy();
   drop(large);
   expect(screen.getByText("附件不能超过 16 MiB。")).toBeTruthy();
   expect(upload).not.toHaveBeenCalled();

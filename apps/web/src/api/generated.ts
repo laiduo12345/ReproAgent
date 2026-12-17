@@ -795,6 +795,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/tasks/{id}/uploads": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Stage File */
+        post: operations["stage_file_api_tasks__id__uploads_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -912,6 +929,14 @@ export interface components {
         AttemptEvidence: {
             attempt: components["schemas"]["SolutionAttempt"];
             verification: components["schemas"]["VerificationResult"] | null;
+        };
+        /** Body_stage_file_api_tasks__id__uploads_post */
+        Body_stage_file_api_tasks__id__uploads_post: {
+            /**
+             * File
+             * Format: binary
+             */
+            file: string;
         };
         /** Body_upload_attachment_api_tasks__id__attachments_post */
         Body_upload_attachment_api_tasks__id__attachments_post: {
@@ -1581,6 +1606,8 @@ export interface components {
         };
         /** MessageCreateRequest */
         MessageCreateRequest: {
+            /** Attachment Ids */
+            attachment_ids?: string[] | null;
             reviewed_goal?: components["schemas"]["ConfirmationRequest"] | null;
             /** Text */
             text: string;
@@ -4398,6 +4425,7 @@ export interface operations {
         parameters: {
             query?: never;
             header?: {
+                "X-Previous-Input"?: string | null;
                 "X-Submission-ID"?: string | null;
             };
             path: {
@@ -5234,6 +5262,43 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    stage_file_api_tasks__id__uploads_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["Body_stage_file_api_tasks__id__uploads_post"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: string;
+                    };
                 };
             };
             /** @description Validation Error */

@@ -36,6 +36,7 @@ import {
 import { reproductionZip } from "./pandas";
 
 const tasks = "*/api/tasks";
+const uploads = new Map<string, File>();
 const task = `${tasks}/:id`;
 
 function error(status: number, code: Schema["ApiErrorDetail"]["code"], message: string): Response {
@@ -218,6 +219,13 @@ export const handlers = [
     const current = taskFor(String(params.id));
     return current ? HttpResponse.json(current.messages) : notFound();
   }),
+  http.post(`${task}/uploads`, async ({ params, request }) => {
+    const file = (await request.formData()).get("file");
+    if (!(file instanceof File)) return invalid("body", "file", "请提供上传文件");
+    const upload_id = crypto.randomUUID();
+    uploads.set(params.id + "/" + upload_id, file);
+    return HttpResponse.json({upload_id}, {status:201});
+  }),
   http.post(`${task}/messages`, async ({ params, request }) => {
     const current = taskFor(String(params.id));
     if (!current) return notFound();
@@ -229,7 +237,11 @@ export const handlers = [
       if (result === "confirmation_conflict") return error(409, result, "当前阶段无法确认目标");
     }
     if (current.grant) current.grant.used++;
-    return HttpResponse.json(addMessage(current, "user", input.text), { status: 201 });
+    const attachments = input.attachment_ids?.map(artifact_id => {
+      const file = uploads.get(params.id + "/" + artifact_id)!;
+      return { artifact_id, filename:file.name, size_bytes:file.size, sha256:"0".repeat(64) };
+    });
+    return HttpResponse.json(addMessage(current, "user", input.text, {attachments:attachments ?? []}), { status: 201 });
   }),
   http.post(`${task}/attachments`, async ({ params, request }) => {
     const current = taskFor(String(params.id));
@@ -248,6 +260,7 @@ export const handlers = [
         sha256: "0".repeat(64),
       }],
     });
+    uploads.set(params.id + "/" + message.attachments[0].artifact_id, file);
     return HttpResponse.json(message, { status: 201 });
   }),
   http.post(`${task}/imports`, async ({ params, request }) => {
@@ -378,6 +391,8 @@ export const handlers = [
   http.get(`${task}/artifacts/:artifactId`, async ({ params }) => {
     const current = taskFor(String(params.id));
     const id = String(params.artifactId);
+    const upload = uploads.get(params.id + "/" + id);
+    if (upload) return download(upload, "application/octet-stream", upload.name);
     const bundles = current ? await Promise.all([current, ...current.earlier ?? []].map(reportFor)) : [];
     const bundle = bundles.find(b => b?.files.has(id) || b?.response.reproduction_package?.artifact_id === id);
     const report = bundle?.response;

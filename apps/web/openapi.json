@@ -473,6 +473,21 @@
         "title": "AttemptEvidence",
         "type": "object"
       },
+      "Body_stage_file_api_tasks__id__uploads_post": {
+        "properties": {
+          "file": {
+            "contentMediaType": "application/octet-stream",
+            "format": "binary",
+            "title": "File",
+            "type": "string"
+          }
+        },
+        "required": [
+          "file"
+        ],
+        "title": "Body_stage_file_api_tasks__id__uploads_post",
+        "type": "object"
+      },
       "Body_upload_attachment_api_tasks__id__attachments_post": {
         "properties": {
           "file": {
@@ -2544,6 +2559,22 @@
       "MessageCreateRequest": {
         "additionalProperties": false,
         "properties": {
+          "attachment_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 126,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Attachment Ids"
+          },
           "reviewed_goal": {
             "anyOf": [
               {
@@ -8336,6 +8367,22 @@
           },
           {
             "in": "header",
+            "name": "X-Previous-Input",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Previous-Input"
+            }
+          },
+          {
+            "in": "header",
             "name": "X-Submission-ID",
             "required": false,
             "schema": {
@@ -9500,6 +9547,62 @@
           }
         },
         "summary": "Rerun Task"
+      }
+    },
+    "/api/tasks/{id}/uploads": {
+      "post": {
+        "operationId": "stage_file_api_tasks__id__uploads_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_stage_file_api_tasks__id__uploads_post"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "title": "Response Stage File Api Tasks  Id  Uploads Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Stage File",
+        "tags": [
+          "Task lifecycle"
+        ]
       }
     }
   }
