@@ -5059,6 +5059,18 @@
       },
       "TaskDetail": {
         "properties": {
+          "clarification_id": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Clarification Id"
+          },
           "controls": {
             "anyOf": [
               {
@@ -5088,6 +5100,16 @@
             "minLength": 1,
             "title": "Id",
             "type": "string"
+          },
+          "initial_message": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TaskMessage"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "latest_run_id": {
             "anyOf": [
@@ -5237,6 +5259,21 @@
             "format": "date-time",
             "title": "Created At",
             "type": "string"
+          },
+          "generation_status": {
+            "anyOf": [
+              {
+                "enum": [
+                  "stopped",
+                  "failed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Generation Status"
           },
           "message_id": {
             "minLength": 1,
@@ -6621,6 +6658,23 @@
         "parameters": [
           {
             "in": "header",
+            "name": "X-Submission-ID",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Submission-Id"
+            }
+          },
+          {
+            "in": "header",
             "name": "X-ReproAgent-Consent",
             "required": false,
             "schema": {
@@ -7021,6 +7075,39 @@
               "title": "Id",
               "type": "string"
             }
+          },
+          {
+            "in": "header",
+            "name": "X-Submission-ID",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Submission-Id"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Previous-Input",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Previous-Input"
+            }
           }
         ],
         "requestBody": {
@@ -7073,6 +7160,16 @@
               }
             },
             "description": "Task or requested resource not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Reviewed revision or task state conflicts"
           },
           "413": {
             "content": {
@@ -7331,6 +7428,81 @@
           }
         },
         "summary": "Cancel Task"
+      }
+    },
+    "/api/tasks/{id}/clarifications/{turn_id}/stop": {
+      "post": {
+        "operationId": "stop_clarification_api_tasks__id__clarifications__turn_id__stop_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "turn_id",
+            "required": true,
+            "schema": {
+              "title": "Turn Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "title": "Response Stop Clarification Api Tasks  Id  Clarifications  Turn Id  Stop Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Task or requested resource not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Reviewed revision or task state conflicts"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Stop Clarification",
+        "tags": [
+          "Task lifecycle"
+        ]
       }
     },
     "/api/tasks/{id}/clone": {
@@ -7613,6 +7785,16 @@
             }
           },
           {
+            "in": "query",
+            "name": "clarifications",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Clarifications",
+              "type": "boolean"
+            }
+          },
+          {
             "in": "header",
             "name": "Last-Event-ID",
             "required": false,
@@ -7642,7 +7824,7 @@
                 }
               }
             },
-            "description": "SSE stream. Each data field is one JSON TaskEvent."
+            "description": "Default events are TaskEvent. With clarifications=true, named clarification frames use a separate sequence."
           },
           "400": {
             "content": {
@@ -7927,6 +8109,39 @@
               "title": "Id",
               "type": "string"
             }
+          },
+          {
+            "in": "header",
+            "name": "X-Submission-ID",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Submission-Id"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Previous-Input",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Previous-Input"
+            }
           }
         ],
         "requestBody": {
@@ -7979,6 +8194,16 @@
               }
             },
             "description": "Task or requested resource not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Reviewed revision or task state conflicts"
           },
           "422": {
             "content": {
@@ -8082,6 +8307,23 @@
             "schema": {
               "title": "Id",
               "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Submission-ID",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Submission-Id"
             }
           }
         ],

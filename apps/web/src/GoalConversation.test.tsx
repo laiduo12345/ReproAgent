@@ -41,13 +41,14 @@ let goalPatches: Schema["GoalUpdateRequest"][];
 let uploads: { name: string; text: string | null }[];
 let imports: unknown[];
 
-class Stream {
+class Stream extends EventTarget {
   static instances: Stream[] = [];
   onopen: (() => void) | null = null;
   onmessage: ((event: MessageEvent) => void) | null = null;
   onerror: (() => void) | null = null;
   close = vi.fn();
   constructor(public url: string) {
+    super();
     Stream.instances.push(this);
   }
   emit(type: Schema["TaskEvent"]["type"], seq: number) {
@@ -283,6 +284,90 @@ const ready = async () => {
   return button;
 };
 
+it("shows the opening message on the chat route before the receipt and carries the next draft", async () => {
+  let finish!: (value: Schema["TaskDetail"]) => void;
+  const receipt = new Promise<Schema["TaskDetail"]>(resolve => { finish = resolve; });
+  vi.spyOn(api, "createTask").mockReturnValueOnce(receipt);
+  const user = userEvent.setup();
+  mountApp(["/"]);
+  await user.type(screen.getByLabelText("补充问题"), "首次发送{Enter}");
+  await waitFor(() => expect(screen.getByTestId("path").textContent).toMatch(/^\/tasks\/[a-f0-9]{32}\/chat$/));
+  expect(screen.getAllByText("首次发送")).toHaveLength(1);
+  expect(screen.queryByText("今天要排查什么故障？")).toBeNull();
+  await user.type(screen.getByLabelText("补充问题"), "草稿");
+  const saved = message("首次发送");
+  messages = [saved];
+  finish({ ...task, initial_message: saved });
+  await ready();
+  expect(screen.getAllByText("首次发送")).toHaveLength(1);
+  expect((screen.getByLabelText("补充问题") as HTMLTextAreaElement).value).toBe("草稿");
+});
+
+it("aborts an unsaved submission and restores the text without leaving a phantom message", async () => {
+  const user = userEvent.setup();
+  const { client } = mountApp(["/tasks/t17/chat"]);
+  await ready();
+  const request = vi.spyOn(api, "addMessage").mockImplementationOnce((_id, _body, submission) =>
+    new Promise((_, reject) => {
+      submission!.signal.addEventListener("abort", () => reject(new Error("已取消提交")));
+    }));
+  await user.type(screen.getByLabelText("补充问题"), "未保存{Enter}");
+  await user.click(await screen.findByRole("button", { name: "取消提交" }));
+  expect(request.mock.calls[0][2]?.signal.aborted).toBe(true);
+  await waitFor(() => expect((screen.getByLabelText("补充问题") as HTMLTextAreaElement).value).toBe("未保存"));
+  expect(client.getQueryData<Schema["TaskMessage"][]>(["messages", "t17"])?.some(
+    row => row.text === "未保存")).toBe(false);
+});
+
+it("keeps a single optimistic message through an old GET and replaces its temporary id on acknowledgement", async () => {
+  let finish!: (value: Schema["TaskMessage"]) => void;
+  const response = new Promise<Schema["TaskMessage"]>(resolve => { finish = resolve; });
+  vi.spyOn(api, "addMessage").mockReturnValueOnce(response);
+  const { client } = mountApp(["/tasks/t17/chat"]);
+  await ready();
+  const user = userEvent.setup();
+  await user.type(screen.getByLabelText("补充问题"), "新的信息{Enter}");
+  expect(screen.getAllByText("新的信息")).toHaveLength(1);
+  await client.refetchQueries({ queryKey: ["messages", "t17"] });
+  expect(screen.getAllByText("新的信息")).toHaveLength(1);
+  const saved = message("新的信息");
+  messages.push(saved);
+  finish(saved);
+  await waitFor(() => expect(document.getElementById("message-" + saved.message_id)).toBeTruthy());
+  expect(screen.getAllByText("新的信息")).toHaveLength(1);
+});
+
+it("streams isolated chunks, blocks confirmation and stops the precise turn without losing a draft", async () => {
+  const user = userEvent.setup();
+  const { client } = mountApp(["/tasks/t17/chat"]);
+  await ready();
+  await waitFor(() => expect(Stream.instances.length).toBeGreaterThan(0));
+  const stream = Stream.instances.at(-1)!;
+  const invalidate = vi.spyOn(client, "invalidateQueries");
+  stream.onopen?.();
+  expect(invalidate).not.toHaveBeenCalled();
+  const send = (kind: string, seq: number, value = "", turn_id = "start") =>
+    stream.dispatchEvent(new MessageEvent("clarification", { data: JSON.stringify({
+      kind, seq, value, task_id: "t17", turn_id, revision: 4, reply_id: "answer",
+      stage: "正在提取事实", reasoning: "", text: "",
+    }) }));
+  send("snapshot", 0);
+  send("reasoning", 1, "核对版本");
+  send("text", 2, "正在");
+  send("text", 2, "重复");
+  send("text", 3, "排查");
+  send("text", 4, "旧轮", "old");
+  await screen.findByText("正在排查");
+  await user.click(screen.getByText("思考摘要"));
+  expect(screen.getByText("核对版本")).toBeTruthy();
+  expect((screen.getByRole("button", { name: "确认目标并开始研究" }) as HTMLButtonElement).disabled).toBe(true);
+  const stop = vi.spyOn(api, "stopClarification").mockResolvedValue({status: "stopped"});
+  await user.type(screen.getByLabelText("补充问题"), "草稿");
+  await user.click(screen.getByRole("button", { name: "停止生成" }));
+  await waitFor(() => expect(stop).toHaveBeenCalledWith("t17", "start"));
+  expect((screen.getByLabelText("补充问题") as HTMLTextAreaElement).value).toBe("草稿");
+});
+
 it("creates once from home via Enter key, seamlessly navigates to /tasks/:id/chat, and restores on reload", async () => {
   const user = userEvent.setup();
   const { view } = mountApp(["/"]);
@@ -295,7 +380,7 @@ it("creates once from home via Enter key, seamlessly navigates to /tasks/:id/cha
   } }]);
   expect(posts).toHaveLength(0);
   expect(Stream.instances[0].url).toBe(
-    "/api/tasks/t17/events/stream?after_seq=0",
+    "/api/tasks/t17/events/stream?after_seq=0&clarifications=true",
   );
   view.unmount();
   expect(Stream.instances[0].close).toHaveBeenCalledOnce();
@@ -702,7 +787,7 @@ it("retains task, composer draft and URL popover after failed first import, then
   );
   await user.click(screen.getByRole("button", { name: "导入" }));
   await screen.findByText("外部站点暂不可用");
-  expect(screen.getByTestId("path").textContent).toBe("/tasks/t17/chat");
+  await waitFor(() => expect(screen.getByTestId("path").textContent).toBe("/tasks/t17/chat"));
   expect(
     (screen.getByRole("textbox", { name: "补充问题" }) as HTMLTextAreaElement)
       .value,
@@ -724,7 +809,8 @@ it("stages file in composer, uploads actual multipart file with text, and reject
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     if (typeof input === "string" && input.endsWith("/attachments")) {
       expect(init?.body).toBeInstanceOf(FormData);
-      expect(init?.headers).toBeUndefined();
+      expect(new Headers(init?.headers).has("content-type")).toBe(false);
+      expect(new Headers(init?.headers).get("X-Submission-ID")).toMatch(/^[0-9a-f]{32}$/);
       const form = init!.body as FormData;
       const file = form.get("file") as File;
       const caption = form.get("text");
@@ -903,7 +989,7 @@ it("batches replay, filters unrelated events and resumes by task sequence", asyn
   await user.click(screen.getByText("前进"));
   await ready();
   expect(Stream.instances.at(-1)?.url).toBe(
-    "/api/tasks/t17/events/stream?after_seq=57",
+    "/api/tasks/t17/events/stream?after_seq=57&clarifications=true",
   );
 });
 
@@ -949,7 +1035,7 @@ it("shares upload validation for dropped files and keeps frozen tasks read-only"
   expect(screen.getByText("sample.csv")).toBeTruthy();
   await userEvent.click(screen.getByRole("button", { name: "发送" }));
   await waitFor(() =>
-    expect(upload).toHaveBeenCalledWith("t17", file, undefined),
+    expect(upload).toHaveBeenCalledWith("t17", file, undefined, expect.objectContaining({ id: expect.any(String) })),
   );
   await ready();
   await userEvent.click(confirm);

@@ -803,6 +803,10 @@ function Execution() {
 }
 
 export function App() {
+  const location = useLocation();
+  // Keep the composing component mounted while the first POST is in flight.
+  // A reload opens the persisted task normally, never an orphaned preview.
+  const startingChat = location.state?.startingChat === performance.timeOrigin;
   const [chatSessionKey, setChatSessionKey] = useState(0);
   const [manualCreateOpen, setManualCreateOpen] = useState(false);
 
@@ -819,7 +823,7 @@ export function App() {
           />
         }
       >
-        <Route index element={<HomeChat key={chatSessionKey} />} />
+        <Route path={startingChat ? "tasks/:id/chat" : "/"} element={<HomeChat key={chatSessionKey} />} />
         <Route
           path="tasks"
           element={

@@ -8,6 +8,7 @@ import {
   ArrowRight,
   Bot,
   Check,
+  ChevronDown,
   Copy,
   ExternalLink,
   FileText,
@@ -18,7 +19,8 @@ import {
   Target,
   Upload,
 } from "lucide-react";
-import { api, ApiRequestError } from "./api/client";
+import { acceptMessage, mergeMessages, type LiveTurn } from "./clarification";
+import { api, ApiRequestError, type Submission } from "./api/client";
 import { goalReference, type Schema } from "./api/contracts";
 import { ChatComposer, formatFileSize } from "./ChatComposer";
 import { Dialog } from "./Dialog";
@@ -113,7 +115,40 @@ function CopyTextButton({ text }: { text: string }) {
   );
 }
 
-function MessageRow({ message }: { message: Schema["TaskMessage"] }) {
+function TurnProgress({ turn }: { turn: LiveTurn }) {
+  return (
+    <article aria-label="正在生成回复" className="flex min-w-0 items-start gap-3">
+      <span className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-lg border border-indigo-400/25 bg-indigo-500/10 text-indigo-300">
+        <Bot className="size-4" aria-hidden="true" />
+      </span>
+      <div className="min-w-0 flex-1 space-y-3">
+        <div className="text-xs font-medium text-slate-200">Research Agent</div>
+        <details className="group rounded-xl border border-indigo-300/15 bg-indigo-400/[0.04]">
+          <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2.5 text-xs text-indigo-200">
+            <Sparkles className="size-3.5 motion-safe:animate-pulse" aria-hidden="true" />
+            <span role="status">{turn.stage}</span>
+            <span className="ml-auto text-[11px] text-slate-400">{turn.reasoning ? "思考摘要" : "处理进度"}</span>
+            <ChevronDown className="size-3.5 transition-transform group-open:rotate-180" aria-hidden="true" />
+          </summary>
+          <div className="max-h-52 overflow-auto whitespace-pre-wrap break-words border-t border-indigo-300/10 px-3 py-2.5 text-[13px] leading-relaxed text-slate-300">
+            <ol className="mb-1 flex flex-wrap items-center gap-3 text-xs">
+              {turn.steps.map((step, i) => <li key={i} className="inline-flex items-center gap-1">
+                {i + 1 === turn.steps.length
+                  ? <span className="size-1.5 rounded-full bg-indigo-300" />
+                  : <Check className="size-3 text-emerald-300" />}
+                {step}
+              </li>)}
+            </ol>
+            {turn.reasoning}
+          </div>
+        </details>
+        {turn.text && <div className="break-words"><MarkdownMessage text={turn.text} /></div>}
+      </div>
+    </article>
+  );
+}
+
+function MessageRow({ message, summary }: { message: Schema["TaskMessage"]; summary?: string }) {
   const isUser = message.role === "user";
 
   if (isUser) {
@@ -206,7 +241,21 @@ function MessageRow({ message }: { message: Schema["TaskMessage"] }) {
             <CopyTextButton text={message.text} />
           </div>
         </div>
+        {summary && (
+          <details className="group rounded-xl border border-indigo-300/15 bg-indigo-400/[0.04]">
+            <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2 text-xs text-indigo-200">
+              <Sparkles className="size-3.5" aria-hidden="true" />思考摘要
+              <ChevronDown className="ml-auto size-3.5 transition-transform group-open:rotate-180" aria-hidden="true" />
+            </summary>
+            <p className="max-h-52 overflow-auto whitespace-pre-wrap break-words px-3 pb-2.5 text-[13px] text-slate-300">{summary}</p>
+          </details>
+        )}
         <MarkdownMessage text={message.text} />
+        {message.generation_status && (
+          <span className="inline-flex items-center gap-1.5 rounded-md border border-amber-300/15 bg-amber-400/5 px-2 py-1 text-[11px] text-amber-200">
+            {message.generation_status === "stopped" ? "已停止" : "本轮失败 · 目标卡片未更新"}
+          </span>
+        )}
       </div>
     </article>
   );
@@ -252,7 +301,8 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
 
   const messages = useQuery({
     queryKey: ["messages", taskId],
-    queryFn: () => api.messages(taskId!),
+    queryFn: async () => mergeMessages(await api.messages(taskId!),
+      client.getQueryData<Schema["TaskMessage"][]>(["messages", taskId])),
     enabled: !!taskId,
     retry: false,
   });
@@ -289,129 +339,153 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
     await client.invalidateQueries({ queryKey: ["dashboard"] });
   }
 
-  async function ensureTask(prompt?: string) {
-    if (createdId.current) return { id: createdId.current, wasNew: false };
-    const created = await api.createTask({
-      ...(prompt && { prompt }),
-      ...(Object.keys(selection.picks).length > 0 && { model_selection: selection.picks }),
-      expected_model_fingerprints: selection.fingerprints(),
-    });
-    createdId.current = created.id;
-    client.setQueryData(["task", created.id], created);
-    return { id: created.id, wasNew: true };
-  }
+  const live = useQuery<LiveTurn | null>({
+    queryKey: ["clarification", taskId], enabled: false, queryFn: () => null,
+  }).data;
+  const turnId = live?.turn_id ?? task.data?.clarification_id;
+  const stop = useMutation({
+    mutationFn: (turn: string) => api.stopClarification(taskId!, turn),
+    onSuccess: async (_, turn) => {
+      // The SSE end frame usually arrives first. Reconcile a disconnected client too.
+      const current = client.getQueryData<LiveTurn>(["clarification", taskId]);
+      if (current?.turn_id === turn || !current) {
+        await refresh(taskId!);
+        if (client.getQueryData<LiveTurn>(["clarification", taskId])?.turn_id === turn) {
+          client.setQueryData(["clarification", taskId], null);
+        }
+      }
+    },
+  });
 
   type Action =
-    | {
-        kind: "send";
-        text: string;
-        file: File | null;
-        review?: Schema["ConfirmationRequest"];
-      }
+    | { kind: "send"; text: string; file: File | null; review?: Schema["ConfirmationRequest"] }
     | { kind: "url"; url: string }
     | { kind: "confirm"; review: Schema["ConfirmationRequest"] };
 
+  const draft = useRef(text);
+  useLayoutEffect(() => { draft.current = text; }, [text]);
+  const sending = useRef<Submission | undefined>(undefined);
+  const controller = useRef<AbortController | undefined>(undefined);
   const action = useMutation({
     retry: false,
     mutationFn: async (value: Action) => {
       await selection.beforeSend();
-      if (value.kind === "send") {
-        setPendingTurn({
-          text: value.text || undefined,
-          filename: value.file?.name,
-          fileSize: value.file?.size,
+      if (value.kind === "confirm") {
+        await api.confirmGoal(taskId!, value.review);
+        return { id: taskId! };
+      }
+      const input = sending.current!;
+      const firstText = value.kind === "send" && !value.file ? value.text : undefined;
+      let id = createdId.current;
+      if (!id) {
+        const created = await api.createTask({
+          ...(firstText && { prompt: firstText }),
+          ...(Object.keys(selection.picks).length > 0 && { model_selection: selection.picks }),
+          expected_model_fingerprints: selection.fingerprints(),
+        }, input).catch(async error => {
+          if (error instanceof ApiRequestError) throw error;
+          // Our submission UUID is also the proposed task ID. A lost receipt is not a new task.
+          const recovered = await api.task(input.id).catch(() => undefined);
+          if (!recovered) throw error;
+          return recovered;
         });
-        if (value.file) {
-          const { id } = await ensureTask();
-          try {
-            await api.uploadAttachment(id, value.file, value.text || undefined);
-          } catch (error) {
-            if (!taskId && active.current) {
-              navigate(`/tasks/${encodeURIComponent(id)}/chat`, {
-                replace: true,
-                state: {
-                  draftText: value.text,
-                  draftError:
-                    error instanceof Error ? error.message : "上传失败",
-                } satisfies DraftCarryState,
-              });
-              return { kind: "redirected" as const, id };
-            }
-            throw error;
+        id = createdId.current = created.id;
+        client.setQueryData(["task", id], created);
+        if (firstText) {
+          const saved = created.initial_message ?? (await api.messages(id))[0];
+          if (input.signal.aborted && created.clarification_id) {
+            await api.stopClarification(id, created.clarification_id);
           }
-          return { kind: value.kind, id };
+          return { id, saved };
         }
-
-        const { id, wasNew } = await ensureTask(value.text);
-        if (!wasNew) {
-          await api.addMessage(id, {
-            text: value.text,
-            reviewed_goal: value.review,
-          });
-        }
-        return { kind: value.kind, id };
       }
-
-      if (value.kind === "url") {
-        setPendingTurn({ url: value.url });
-        const { id } = await ensureTask();
-        try {
-          await api.importUrl(id, value.url);
-        } catch (error) {
-          if (!taskId && active.current) {
-            navigate(`/tasks/${encodeURIComponent(id)}/chat`, {
-              replace: true,
-              state: {
-                draftText: text,
-                draftUrl: value.url,
-                draftShowUrl: true,
-                draftError:
-                  error instanceof Error ? error.message : "导入失败",
-              } satisfies DraftCarryState,
-            });
-            return { kind: "redirected" as const, id };
-          }
-          throw error;
-        }
-        return { kind: value.kind, id };
-      }
-
-      const { id } = await ensureTask();
-      await api.confirmGoal(id, value.review);
-      return { kind: value.kind, id };
+      const request = value.kind === "url"
+        ? api.importUrl(id, value.url, input)
+        : value.file ? api.uploadAttachment(id, value.file, value.text || undefined, input)
+          : api.addMessage(id, { text: value.text, reviewed_goal: value.review }, input);
+      const saved = await request.catch(async error => {
+        if (error instanceof ApiRequestError) throw error;
+        const rows = await api.messages(id).catch(() => []);
+        const found = rows.find(m => m.message_id === input.id);
+        if (!found) throw error;
+        if (input.signal.aborted) await api.stopClarification(id, input.id);
+        return found;
+      });
+      return { id, saved };
     },
-    onSuccess: ({ kind, id }) => {
-      setPendingTurn(null);
-      if (kind === "redirected") return;
-      if (kind === "send") {
-        setText("");
-        setStagedFile(null);
-      }
-      if (kind === "url") {
+    onSuccess: ({ id, saved }, value) => {
+      if (saved) acceptMessage(client, id, saved, sending.current?.id);
+      if (value.kind === "send") setStagedFile(null);
+      if (value.kind === "url") {
         setUrl("");
         setShowUrl(false);
       }
       setInputError("");
       if (!taskId && active.current) {
         navigate(`/tasks/${encodeURIComponent(id)}/chat`, {
-          replace: true,
-          state:
-            kind === "url" && text
-              ? ({ draftText: text } satisfies DraftCarryState)
-              : undefined,
+          replace: true, state: { draftText: draft.current } satisfies DraftCarryState,
         });
       }
+      if (value.kind === "confirm" || (value.kind === "send" && value.review)) {
+        void refresh(id);
+      } else {
+        void client.invalidateQueries({ queryKey: ["tasks"] });
+        void client.invalidateQueries({ queryKey: ["dashboard"] });
+      }
     },
-    onError: (error) => {
+    onError: (error, value) => {
       if (error instanceof ApiRequestError && error.detail?.code === "model_revision_conflict") {
         void selection.query.refetch();
       }
-      setPendingTurn(null);
+      if (value.kind === "send") {
+        const temp = sending.current?.id;
+        if (taskId) client.setQueryData<Schema["TaskMessage"][]>(["messages", taskId],
+          rows => rows?.filter(m => m.message_id !== temp));
+        setText(previous => previous || value.text);
+      }
+      if (!taskId && createdId.current && active.current) {
+        navigate(`/tasks/${encodeURIComponent(createdId.current)}/chat`, {
+          replace: true, state: {
+            draftText: draft.current || (value.kind === "send" ? value.text : ""),
+            draftUrl: value.kind === "url" ? value.url : undefined,
+            draftShowUrl: value.kind === "url", draftError: error.message,
+          } satisfies DraftCarryState,
+        });
+      } else if (taskId) void refresh(taskId);
+      else if (active.current) navigate("/", { replace: true });
     },
-    onSettled: async () => {
-      if (createdId.current) await refresh(createdId.current);
+    onSettled: () => {
+      sending.current = undefined;
+      controller.current = undefined;
+      if (taskId || !createdId.current) setPendingTurn(null);
     },
   });
+
+  function send(value: Exclude<Action, { kind: "confirm" }>) {
+    if (sending.current) return;
+    controller.current = new AbortController();
+    const id = crypto.randomUUID().replaceAll("-", "");
+    const previous = messages.data?.filter(m => m.role === "user").at(-1)?.message_id;
+    sending.current = { id, signal: controller.current.signal,
+      previous: taskId && (value.kind === "url" || value.file) ? previous ?? "" : undefined };
+    if (value.kind === "send") {
+      draft.current = "";
+      setText("");
+      if (taskId && !value.file) {
+        acceptMessage(client, taskId, { message_id: id, role: "user", text: value.text,
+          attachments: [], created_at: new Date().toISOString() });
+      } else setPendingTurn({ text: value.text, filename: value.file?.name, fileSize: value.file?.size });
+    } else setPendingTurn({ url: value.url });
+    action.mutate(value);
+    if (!taskId) navigate(`/tasks/${id}/chat`, {
+      replace: true, state: { startingChat: performance.timeOrigin },
+    });
+  }
+
+  useEffect(() => {
+    const el = transcriptRef.current;
+    if (el && el.scrollHeight - el.scrollTop - el.clientHeight < 130) el.scrollTop = el.scrollHeight;
+  }, [live?.seq]);
 
   const card = goal.data;
   const frozen =
@@ -424,7 +498,7 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
   const currentDraft = !!card && !!task.data && card.task_id === taskId &&
     (!task.data.goal_version || card.version > task.data.goal_version.version);
   const refreshing = goal.isFetching || task.isFetching || goal.isError || task.isError;
-  const canConfirm = currentDraft && !refreshing && !editing && task.data.waiting_reason === "confirm_goal";
+  const canConfirm = currentDraft && !turnId && !action.isPending && !refreshing && !editing && task.data.waiting_reason === "confirm_goal";
   const busy = action.isPending || !!editing;
   const modelPicker = <ModelPicker selection={selection} input={textareaRef} disabled={!taskId && busy}
     activeRole={task.data?.status === "EXECUTING" || (task.data?.latest_run_id && task.data.status !== "RESEARCHING")
@@ -470,14 +544,14 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
       setInputError("请先补全并审阅当前目标卡片，再重新输入确认内容。");
       return;
     }
-    action.mutate({ kind: "send", text: value, file: stagedFile, review });
+    send({ kind: "send", text: value, file: stagedFile, review });
   }
 
   function handleImportUrl() {
     const value = url.trim();
     if (!value || busy || readOnly) return;
     setInputError("");
-    action.mutate({ kind: "url", url: value });
+    send({ kind: "url", url: value });
   }
 
   async function handleEditGoal(update: Schema["GoalUpdateRequest"]) {
@@ -496,8 +570,8 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
     ? consentStatus[state] + " 请先核对已保存的消息。"
     : "";
   const combinedError =
-    inputError || denial ||
-    (action.isError
+    inputError || stop.error?.message || denial ||
+    (action.isError && (taskId || !createdId.current)
       ? action.error instanceof ApiRequestError && action.error.status === 409 && action.error.detail?.code !== "invalid_model_settings" &&
           action.error.detail?.code !== "model_revision_conflict"
         ? `目标或任务状态已变化，已重新读取。请核对最新版本后再次确认。${action.error.message}`
@@ -528,7 +602,7 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
   // =========================================================================
   // LANDING STATE: ChatGPT / Claude-style Centered Empty Conversation
   // =========================================================================
-  if (!taskId) {
+  if (!taskId && !pendingTurn) {
     return (
       <div
         {...dropHandlers}
@@ -630,7 +704,7 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
   // =========================================================================
   // ACTIVE CONVERSATION STATE: Chat Stream + Collapsible Goal Artifact Drawer
   // =========================================================================
-  if (task.isPending) {
+  if (taskId && task.isPending) {
     return (
       <div className="mx-auto w-full max-w-3xl p-6">
         <Skeleton />
@@ -674,7 +748,7 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
                 以下附件已过期或无法校验，请重新上传 · {task.data.origin.skipped_inputs.join("、")}
               </p>}
             </div>}
-            {messages.isPending && <Skeleton />}
+            {taskId && messages.isPending && !pendingTurn && <Skeleton />}
             {messages.isError && (
               <ErrorNotice
                 message={messages.error.message}
@@ -694,13 +768,15 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
             )}
 
             {messages.data?.map((message) => (
-              <MessageRow key={message.message_id} message={message} />
+              <MessageRow key={message.message_id} message={message}
+                summary={client.getQueryData<string>(["replyProgress", taskId, message.message_id])} />
             ))}
 
-            <ResearchActivity chat expanded />
+            {taskId && <ResearchActivity chat expanded />}
+            {live && !messages.data?.some(m => m.message_id === live.reply_id) && <TurnProgress turn={live} />}
 
             {/* Optimistic Pending Turn & Agent Thinking Feedback */}
-            {pendingTurn && (
+            {pendingTurn && !messages.data?.some(m => m.message_id === sending.current?.id) && (
               <div className="space-y-5">
                 <div className="flex justify-end">
                   <div className="max-w-[85%] space-y-1.5 rounded-2xl rounded-br-sm border border-indigo-400/20 bg-[#182034]/75 px-4 py-3 text-[14px] text-[#E5E7EB]/90">
@@ -738,7 +814,7 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
                       className="h-3.5 w-3.5 animate-pulse text-indigo-400"
                       aria-hidden="true"
                     />
-                    Research Agent 正在整理事实与目标…
+                    {pendingTurn.filename ? "正在上传附件…" : pendingTurn.url ? "正在获取公开讨论…" : "正在保存消息…"}
                   </span>
                 </div>
               </div>
@@ -787,8 +863,14 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
               </div>
             )}
 
+            {pendingTurn && (
+              <button type="button" className="text-xs text-slate-300 hover:text-white" onClick={() => controller.current?.abort()}>
+                取消提交
+              </button>
+            )}
+            {turnId && card && <p className="text-xs text-indigo-200">目标卡片正在更新，完成后请重新审阅。</p>}
             {/* Frozen Handoff Bar or Active Composer */}
-            {frozen && card ? (
+            {frozen && card && taskId ? (
               <div
                 role="status"
                 className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-100"
@@ -812,6 +894,10 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
               </div>
             ) : (
               <ChatComposer modelPicker={modelPicker}
+                onStop={turnId && taskId ? () => stop.mutate(turnId) : undefined}
+                onCancelSubmission={action.isPending && controller.current
+                  ? () => controller.current?.abort() : undefined}
+                stopping={stop.isPending}
                 textareaRef={textareaRef}
                 text={text}
                 onTextChange={value => {
@@ -837,7 +923,7 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
         </div>
       </div>
 
-      {editing && card && (
+      {editing && card && task.data && (
         <Suspense fallback={<Dialog title="编辑目标草稿" onDismiss={() => setEditing(undefined)}><Skeleton /></Dialog>}>
           <GoalEditor base={editing} card={card} task={task.data} refreshing={refreshing}
             onSave={handleEditGoal} onClose={() => setEditing(undefined)} />
@@ -845,7 +931,7 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
       )}
 
       {/* Right Collapsible Artifact Drawer (Desktop Side-by-Side / Mobile Slide-Over) */}
-      {goalPanelOpen && (
+      {taskId && task.data && goalPanelOpen && (
         <>
           <div
             aria-hidden="true"
@@ -868,7 +954,7 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
                 const review = reviewed();
                 if (review) action.mutate({ kind: "confirm", review });
               }}
-              onEditGoal={currentDraft && !readOnly && !refreshing ? () =>
+              onEditGoal={currentDraft && !turnId && !readOnly && !refreshing ? () =>
                 setEditing({ card, revision: task.data.revision, locked: !!task.data.goal_version }) : undefined}
               onClose={() => setGoalPanelOpen(false)}
             />

@@ -30,6 +30,32 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return (await fetchOk(path, init)).json();
 }
 
+export interface Submission {
+  id: string;
+  signal: AbortSignal;
+  previous?: string;
+}
+
+async function submit<T>(path: string, init: RequestInit, input?: Submission): Promise<T> {
+  const headers = new Headers(init.headers);
+  if (input) headers.set("X-Submission-ID", input.id);
+  if (input?.previous !== undefined) headers.set("X-Previous-Input", input.previous);
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 60_000);
+  const cancel = () => controller.abort();
+  input?.signal.addEventListener("abort", cancel);
+  if (input?.signal.aborted) cancel();
+  try {
+    return await request<T>(path, { ...init, headers, signal: controller.signal });
+  } catch (error) {
+    if (controller.signal.aborted) throw new Error(input?.signal.aborted ? "已取消提交" : "提交超时，正在核对已保存的消息");
+    throw error;
+  } finally {
+    window.clearTimeout(timer);
+    input?.signal.removeEventListener("abort", cancel);
+  }
+}
+
 function post(body: unknown): RequestInit {
   return {
     method: "POST",
@@ -65,8 +91,8 @@ export const api = {
     const query = params.toString();
     return request<Schema["TaskSummary"][]>(query ? `/api/tasks?${query}` : "/api/tasks");
   },
-  createTask: (body: Schema["TaskCreateRequest"]) =>
-    request<Schema["TaskDetail"]>("/api/tasks", post(body)),
+  createTask: (body: Schema["TaskCreateRequest"], input?: Submission) =>
+    submit<Schema["TaskDetail"]>("/api/tasks", post(body), input),
   approvals: (id: string, signal?: AbortSignal) =>
     request<Schema["Approval"][]>(`${taskUrl(id)}/approvals`, { signal }),
   decide: (id: string, requestId: string, body: Schema["DecisionInput"]) =>
@@ -81,16 +107,18 @@ export const api = {
     await fetchOk(taskUrl(id), { method: "DELETE" });
   },
   messages: (id: string) => request<Schema["TaskMessage"][]>(`${taskUrl(id)}/messages`),
-  addMessage: (id: string, body: Schema["MessageCreateRequest"]) =>
-    request<Schema["TaskMessage"]>(`${taskUrl(id)}/messages`, post(body)),
-  uploadAttachment: (id: string, file: File, text?: string) => {
+  addMessage: (id: string, body: Schema["MessageCreateRequest"], input?: Submission) =>
+    submit<Schema["TaskMessage"]>(`${taskUrl(id)}/messages`, post(body), input),
+  stopClarification: (id: string, turn: string) =>
+    submit<{ status: string }>(`${taskUrl(id)}/clarifications/${encodeURIComponent(turn)}/stop`, post({})),
+  uploadAttachment: (id: string, file: File, text?: string, input?: Submission) => {
     const body = new FormData();
     body.append("file", file);
     if (text?.trim()) body.append("text", text.trim());
-    return request<Schema["TaskMessage"]>(`${taskUrl(id)}/attachments`, { method: "POST", body });
+    return submit<Schema["TaskMessage"]>(`${taskUrl(id)}/attachments`, { method: "POST", body }, input);
   },
-  importUrl: (id: string, url: string) =>
-    request<Schema["TaskMessage"]>(`${taskUrl(id)}/imports`, post({ url })),
+  importUrl: (id: string, url: string, input?: Submission) =>
+    submit<Schema["TaskMessage"]>(`${taskUrl(id)}/imports`, post({ url }), input),
   goal: (id: string) => request<Schema["GoalCardVersion"]>(`${taskUrl(id)}/goal`),
   updateGoal: (id: string, body: Schema["GoalUpdateRequest"]) =>
     request<Schema["GoalCardVersion"]>(`${taskUrl(id)}/goal`, {
@@ -131,7 +159,7 @@ export const api = {
     return request<Schema["EventPage"]>(`${taskUrl(id)}/events?${params}`, { signal });
   },
   eventStreamUrl: (id: string, afterSeq: number) =>
-    `${taskUrl(id)}/events/stream?after_seq=${afterSeq}`,
+    `${taskUrl(id)}/events/stream?after_seq=${afterSeq}&clarifications=true`,
   advanceDemo: (id: string, action: DemoAction, revision: number) =>
     request<Schema["TaskDetail"]>(
       `/api/mock/tasks/${encodeURIComponent(id)}/advance`,

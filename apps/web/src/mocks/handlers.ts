@@ -185,7 +185,8 @@ export const handlers = [
       ...current, at: new Date().toISOString(), used: input.prompt ? 1 : 0,
     });
     initSelection(created.id, input.model_selection);
-    return HttpResponse.json(created, { status: 201 });
+    return HttpResponse.json({ ...created, initial_message: taskFor(created.id)?.messages[0] ?? null,
+      clarification_id: null }, { status: 201 });
   }),
   http.get("*/api/tasks/:id/consent", ({ params }) => {
     const current = taskFor(String(params.id));
