@@ -46,13 +46,13 @@ TanStack Query 管理请求和缓存，Zustand 保存任务列表的搜索和筛
 
 ### 查询首次外发授权
 
-普通模式进入任务，打开顶栏“外发授权”并刷新。核对 [授权记录](api.md#外发授权回读)与建单告知、请求次数一致。重启服务后记录应保留，修改模型配置后旧任务应显示原告知及范围变更。离线任务显示无记录，读取失败可重试。
+在任务顶栏打开“外发授权”，核对[当前告知和累计次数](api.md#外发授权回读)。对话改选后可展开历史授权。重启服务后选择和计数应保留。修改新任务默认值不影响原任务，撤销实际使用的凭据后应提示在当前对话重选。离线任务显示无记录。
 
 ### UI-06 资源与模型
 
-普通模式在 `/settings` 管理本机沙箱、双模型及新任务默认配额。三个面板独立读取[正式接口](api.md#本地沙箱)。使用合成数据和回环模型服务，勿将凭据写入 URL。核对[浏览器及 Docker 验收记录](m2-e2e/part1-settings-consent.md)时关闭 MSW。
+在 `/settings` 管理本机沙箱和新任务默认配额，进入 `/settings/models` 统一管理供应商、模型、凭据及两个 Agent 的默认值。仅从可信本机管理连接。使用合成数据和回环服务，勿将凭据写入 URL。核对[浏览器及 Docker 验收记录](m2-e2e/part1-settings-consent.md)时关闭 MSW。
 
-`npm run dev:mock` 用于演示交互。沙箱指令约 1.2 秒后模拟回写，过期示例保留 30 秒。模型名 `demo-auth`、`demo-timeout`、`demo-missing` 分别模拟鉴权、网络和模型错误。Codex CLI 下用 `demo-expired` 模拟登录过期。MSW 仅接收 `keep`、`replace`、`clear` 操作标记，勿输入真实密钥。
+`npm run dev:mock` 用于演示交互。沙箱指令约 1.2 秒后模拟回写，过期示例保留 30 秒。模型目录与任务改选仅保存在内存，禁用真实密钥输入。
 
 在 `apps/web/` 运行 `npm test -- GoalConversation RunActions SandboxPanel ModelPanel BudgetPanel SettingsWorkspace handlers`。普通模式与演示模式的凭据处理分别由 `ModelPanel.live.test.tsx` 和 `ModelPanel.test.tsx` 回归。
 
@@ -68,7 +68,9 @@ TanStack Query 管理请求和缓存，Zustand 保存任务列表的搜索和筛
 
 ### 模型设置联调
 
-在设置页分别保存研究与执行模型。使用两个回环端点，检查取消外发不产生探测，确认只发送一次 ping，换地址后必须重新选择凭据动作。保存后新建任务应展示新范围，旧任务仍能查看原授权。保存不探测，测试不保存。普通模式的临时密钥在首次请求时提交给本机 API，经确认才随探测发送给指定服务。测试后保存需重新输入。离线 API 可预填设置，禁用外发探测。下文 CLI 诊断只读取宿主环境变量。
+从“资源与模型”进入“模型配置”。添加两个 OpenAI 兼容回环服务，先保存连接，获取列表或手动添加模型，再保存两个默认值。核对[接口契约](api.md#模型配置和单次探测)。保存不联网，获取列表和测试连接各需一次授权，取消后不向上游发请求。更改地址或路径需重新配置密钥。Codex 使用宿主机登录，可按角色测试。离线 API 可预填配置，禁用外发探测。
+
+在首页输入框底栏选一个模型并建单，生成期间再改选一次。当前回复及其重试应保持原模型，下一轮开始使用新模型。展开同一菜单可以单独更换另一角色。检查刷新、授权历史、请求总数和账单明细，确认其他任务不变。后端在 `backend/` 运行 `uv run --locked python -m unittest discover -s tests -p test_catalog.py` 和 `uv run --locked python -m unittest discover -s tests -p test_real_runtime.py`。
 
 替换密钥需要 API 和 Worker 在同一账户下访问同一系统凭据库（Windows 凭据管理器、macOS 钥匙串或 Linux Secret Service / KWallet）。无可用后端时拒绝写入，不降级到明文文件。在无桌面 WSL 中可沿用完全匹配的宿主环境凭据或选择无密钥本地服务。不要把管理 API 暴露给不可信网络。CI 使用模拟凭据库和本地接收端。
 
@@ -168,7 +170,7 @@ API 和 Worker 的真实运行时默认启用，两个进程应使用相同的�
 - Codex CLI 模式设置 `REPROAGENT_MODEL_BACKEND=codex`。进程使用宿主机登录，找不到可执行文件时可用 `REPROAGENT_CODEX_EXECUTABLE` 指定。
 - 兼容服务模式设置 `REPROAGENT_MODEL_BACKEND=openai-compatible`、`REPROAGENT_MODEL_BASE_URL`、`REPROAGENT_MODEL` 和服务需要的 `REPROAGENT_MODEL_API_KEY`。凭据只配置在宿主进程。
 - 如需给澄清与研究、执行修复分别选用模型，使用 `REPROAGENT_RESEARCH_` 或 `REPROAGENT_EXECUTION_` 前缀加上 `MODEL_BACKEND`、`MODEL_BASE_URL`、`MODEL`、`MODEL_API_KEY` 或 `CODEX_EXECUTABLE`。未设置的字段沿用共享配置。共享 API Key 仅用于共享 API 地址，切换地址时为目标角色单独配置密钥。Codex CLI 沿用宿主机登录。
-- 未在界面保存的角色由环境变量初始化，环境变化需重启。界面保存的配置优先，API 按请求、Worker 按领取和作业加载。任务授权绑定两种角色所选的后端、地址和模型，配置或告知范围变化后，应核对原授权并为新任务重新确认。
+- 目录首次保存前按角色读取旧配置和环境变量，保存后以目录为准。API 和 Worker 共用 SQLite 和同一宿主凭据库。环境变量和 CLI 登录仍由宿主管理，变更后需重启并核对账户。任务按轮次解析所选模型，重跑沿用任务选择，克隆读取当前默认值。
 
 在 `backend/` 下可测试宿主机配置的 OpenAI-compatible 模型。先运行第一条命令查看外发说明和对应的 `scope`，再确认是否用第二条命令发送一次测试请求。将 `research` 改为 `execution` 可检查执行模型。测试只发送模型名、固定消息和配置的鉴权信息，使用本地回环服务可离线验证。
 
@@ -177,8 +179,8 @@ uv run --locked python -m reproagent.infrastructure.agent.connection_check resea
 uv run --locked python -m reproagent.infrastructure.agent.connection_check research --consent '复制上一步返回的 scope'
 ```
 
-输出的 `result` 区分 `connected`、`auth_failed`、`unreachable`、`model_not_found` 和 `provider_error`。仅在模型服务明确返回 `model_not_found` 时报告模型不存在。设置页对接及 Codex 登录诊断仍在规划中。
-- API 使用 `REPROAGENT_API_MODE=real`，运行 `uv run --locked uvicorn reproagent.api.main:app --port 8010`。Worker 运行 `uv run --locked python -m reproagent.worker --mode real`。缺少模型配置、Docker CLI、套接字或显式指定的 wheel 目录时直接报错。仍可显式选用离线模式。
+输出的 `result` 区分 `connected`、`auth_failed`、`unreachable`、`model_not_found` 和 `provider_error`。仅在模型服务明确返回 `model_not_found` 时报告模型不存在。此命令只读取宿主环境变量。目录内模型的诊断在设置页执行。
+- API 使用 `REPROAGENT_API_MODE=real`，运行 `uv run --locked uvicorn reproagent.api.main:app --port 8010`。Worker 运行 `uv run --locked python -m reproagent.worker --mode real`。允许启动后再配置模型。创建真实任务前需选齐两个角色。Worker 缺少 Docker CLI、套接字或显式指定的 wheel 目录时直接报错。仍可显式选用离线模式。
 - 在网页上创建真实任务时，先核对服务、数据范围和请求上限，再决定是否授权。API 调用方见[任务输入](api.md#任务输入)。离线与真实 Worker 只领取与各自配置匹配的作业。仅当配置与告知范围都能恢复时，旧任务才可继续。升级改变告知范围时，旧记录保留，须新建任务或从报告克隆并重新授权。Codex CLI 使用宿主当前登录，进程不会验证登录账号。
 - API 与 Worker 共用持久化的任务额度。模型每回合、URL 导入及文档读取各占一次，社区搜索同时访问 GitHub 和 Stack Overflow，占两次。调用前扣减，失败不退，重试另计。该额度不统计 CLI 内部 HTTP 请求、Token 或费用。
 - M1 真实冒烟前，核对 [#50](https://github.com/laiduo12345/ReproAgent/issues/50) 的首次外发告知和 [#47](https://github.com/laiduo12345/ReproAgent/issues/47) 的请求次数保护。用隔离数据库验证拒绝授权时无外发，确认后使用匹配的范围标识，额度耗尽时停止出站请求。完整资源设置和四维账本在 M2 验收。
@@ -402,7 +404,7 @@ python3 "$replay_dir/replay.py"
 
 任务顶栏的“任务预算”始终显示整个任务的上限、已用、预留与剩余。勾选“仅看所选运行”只筛选明细。报告默认按本次 Run 的逐笔记录分项汇总，勾选“查看整个任务”可包含运行前的检索与历次消耗。展开“逐笔明细与计算依据”核对预估、实测、未结算预留和人工核销。工作流耗时已包含内部调用，下载或调度未记录时不按零计算。MSW 的 `/tasks/demo-8/report` 提供示例。账单存储验证见 `backend/tests/test_budget_ledger.py`。
 
-模型服务提供总 Token 时按实结算，否则按 UTF-8 字节估算。若有明确的费用上限，API 与 Worker 需设置相同的 `REPROAGENT_MODEL_USD_MICROS_PER_1K_TOKENS` 非负整数费率，只有确认免费时才填 0。无报价时拒绝有限金额下的模型预留。估算不能保证单次返回量，超额仍完整记录。检索与本机计算仅统计轮次、耗时及迭代，不引入第三方价格。未结算记录保留预留，人工核实后再结算。
+模型服务提供总 Token 时按实结算，否则按 UTF-8 字节估算。在模型配置中按模型填写每千 Token 的非负整数微美元费率，只有确认免费时才填 0。导入的旧配置可继续沿用 `REPROAGENT_MODEL_USD_MICROS_PER_1K_TOKENS`，API 和 Worker 应保持一致。无报价时拒绝有限金额下的模型预留。估算不能保证单次返回量，超额仍完整记录。检索与本机计算仅统计轮次、耗时及迭代，不引入第三方价格。未结算记录保留预留，人工核实后再结算。
 
 ### 运行历史联调
 
