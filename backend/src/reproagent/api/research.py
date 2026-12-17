@@ -3,7 +3,7 @@
 from contextlib import closing
 
 from fastapi import APIRouter, Request
-from reproagent.application import uploads, research_chat
+from reproagent.application import uploads, research_chat, research_recovery
 from reproagent.application.commands import replay_command, setting
 from reproagent.infrastructure.search.importer import UnsupportedSource
 from reproagent.domain.ports import RunnerError
@@ -40,6 +40,8 @@ class FrozenPackage(BaseModel):
 class ResearchVersions(BaseModel):
     revision: int
     goals: list[GoalCardVersion]
+    failed_job_id: str | None = None
+    recoverable: bool | None = None
     active_job_id: str | None = None
     options: str | None = None
     drafts: list[ReviewedDraft]
@@ -78,6 +80,20 @@ def research_feedback(id: str, body: ResearchFeedback, services: Services) -> Re
     return ResearchReceipt(**submit_feedback(services.tasks.path, id, body, scope))
 
 
+@router.post("/jobs/{job_id}/retry", status_code=202, responses={403: OUTBOUND_DENIED, 409: CONFIRMATION_CONFLICT})
+def retry(id: str, job_id: str, body: research_recovery.RetryResearch, services: WritableServices) -> ResearchReceipt:
+    scope = services.outbound.scope if services.outbound else None
+    return ResearchReceipt(**research_recovery.recover(services.tasks.path, id, job_id, body, scope))
+
+
+@router.post("/versions/{version}/revalidate", status_code=202,
+             responses={403: OUTBOUND_DENIED, 409: CONFIRMATION_CONFLICT})
+def revalidate(id: str, version: int, body: research_recovery.RevalidateResearch,
+               services: WritableServices) -> ResearchReceipt:
+    scope = services.outbound.scope if services.outbound else None
+    return ResearchReceipt(**research_recovery.recover(services.tasks.path, id, body.failed_job_id, body, scope, version))
+
+
 @router.get("/versions")
 def research_versions(id: str, services: Services) -> ResearchVersions:
     with closing(connect(services.tasks.path)) as db:
@@ -109,8 +125,12 @@ def research_versions(id: str, services: Services) -> ResearchVersions:
                 (id,),
             )
         ]
+        failed = research_recovery.failed_job(db, task)
+        recoverable = bool(failed and drafts and research_recovery.original_plan(failed[1]) ==
+                           drafts[0].draft.reference.model_dump())
         active = research_chat.active_job(db, id)
         options = setting(db, "research-options:" + id) or {}
         return ResearchVersions(revision=task.revision, goals=goals, drafts=drafts, packages=packages,
-                                active_job_id=active[0] if active else None,
+                                active_job_id=active[0] if active else None, recoverable=recoverable,
+                                failed_job_id=failed[0] if failed else None,
                                 options=options.get("text") if options.get("revision") == task.revision else None)

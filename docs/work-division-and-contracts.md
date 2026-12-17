@@ -87,6 +87,7 @@ flowchart LR
 - 并行方式：Part 1 基于 MSW 模拟 REST 与 SSE，独立完成全部页面开发。
 
 - 浏览器用 IndexedDB 按任务和页面保存草稿、原始文件与暂存回执，发送成功后清除。用户可单独移除或重传失败项。确认目标时服务端按确认编号快照实验输入，Worker 只读取对应版本，旧任务按确认时间回溯。
+- 研究恢复绑定失败作业、当前目标和任务修订。Worker 保留已用预算，按有效断点继续。前端可用 `/research/jobs/{job_id}/retry` 重试，或用 `/research/versions/{version}/revalidate` 校验旧方案并重新审阅。
 - 研究对话使用 `/research/messages`。左栏接收当前作业的进度和回复，右栏独立保存浏览、引用与执行选择。步骤或前提变化后须重新勾选。旧版仅供查看，执行确认始终校验当前草稿。
 - 主动补研通过 `POST /api/tasks/{id}/research/feedback` 绑定任务修订、冻结目标与当前草稿或追问作业。Part 2 负责回执、作业、历史版本和任务总账，Part 3 消费旧稿、反馈与保留候选，Part 1 通过 `GET /api/tasks/{id}/research/versions` 回读正式选择。每次换版须重新审阅。
 

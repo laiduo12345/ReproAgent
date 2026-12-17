@@ -7,10 +7,7 @@ export type Draft = {
   text: string; url?: string; files: Upload[];
   reference?: { id: string; version: number; hash: string; title: string } | null;
 };
-export const draftKey = (id?: string, stage = "chat") => "repro:draft:" + (id || "home") + ":" + stage;
-export async function clearDraft(key: string) {
-  if (typeof indexedDB !== "undefined") await del(key);
-}
+export { clearDraft, draftKey } from "./draftStorage";
 
 // Consumers are keyed by task and phase. Never overwrite text entered during hydration.
 export function useDraft(key: string, value: Draft, restore: (draft: Draft) => void, pending = false) {

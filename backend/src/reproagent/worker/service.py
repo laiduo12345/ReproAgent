@@ -16,7 +16,8 @@ from uuid import uuid4
 from pydantic import TypeAdapter, ValidationError
 
 from reproagent.application.blocker_research import BlockerResearch, enqueue_blocker_research, verify_blocker_source
-from reproagent.application import research_chat
+from reproagent.application import research_chat, research_recovery
+from reproagent.application.research_attempts import attempts, ResearchAttempts
 from reproagent.application.commands import change_status, put, setting
 from reproagent.infrastructure.research_live import publish, current as preview
 from reproagent.application.recovery import RecoveryCoordinator
@@ -157,6 +158,13 @@ class Worker:
                 self._finish(job, task, change, run_output=result)
 
     async def _dispatch(self, job: ClaimedJob, task: Task) -> ResearchWork | RunOutput | None:
+        token = attempts.set(None)
+        try:
+            return await self._run_job(job, task)
+        finally:
+            attempts.reset(token)
+
+    async def _run_job(self, job: ClaimedJob, task: Task) -> ResearchWork | RunOutput | None:
         with self.jobs.active_lease(job) as (db, now):
             output = setting(db, "checkpoint:" + job.job_id)
             if not self.recovery.matches(db, task, job, output):
@@ -254,7 +262,10 @@ class Worker:
                 raise RunnerError("The research job does not refer to the task's confirmed goal.")
             goal = self.tasks.get_goal_version(job.task_id, reference)
             budget = ledger.read(task.task_id)
-            if exhausted := budget.research_exhausted_dimension:
+            session = ResearchAttempts(self.jobs, job, self.tasks.path)
+            attempts.set(session)
+            exhausted = budget.research_exhausted_dimension
+            if exhausted and not (exhausted == "search_rounds" and (session.searches or payload.get("conversation") or payload.get("revalidate"))):
                 result = ResearchResult(evidence=(), candidates=(), budget_exhausted=True)
                 return ResearchWork("budget_exhausted", result, exhausted_dimension=exhausted)
         if blocker_research:
@@ -269,6 +280,21 @@ class Worker:
                 if blocker_research:
                     package = self.tasks.get_package_version(job.task_id, blocker_research.package_version)
                     return await workflow.draft_after_blocker(context, goal, package, blocker_research.blocker)
+                if ref := payload.get("revalidate"):
+                    from .runtime import confirmed_inputs
+                    old = reviewed_plan(self.tasks.path, job.task_id, {"draft_version": ref})
+                    await emit(RunnerEvent(type="research_validate", message=""))
+                    try:
+                        draft, validated = await research_recovery.revalidate(
+                            self.tasks.path, context, workflow, goal, old, payload,
+                            confirmed_inputs(self.tasks.path, self.tasks, job.task_id),
+                        )
+                    except RunnerError as exc:
+                        with self.jobs.active_lease(job) as (db, now):
+                            research_chat.append_message(db, self.tasks.path, task.task_id, now, role="assistant",
+                                                         text=f"方案未恢复。{exc}")
+                        raise
+                    return ResearchWork("reviewable", validated, draft)
                 feedback = payload.get("research_feedback")
                 chat = payload.get("conversation")
                 if chat:
@@ -278,12 +304,14 @@ class Worker:
                         return None
                 if feedback:
                     context = replace(
-                        context, research_feedback=feedback["feedback"], remaining_searches=budget.remaining.search_rounds,
+                        context, research_feedback=feedback["feedback"], remaining_searches=budget.remaining.search_rounds + session.searches,
                         previous_plan=reviewed_plan(self.tasks.path, job.task_id, feedback),
                         keep_candidate_ids=tuple(feedback["keep_candidate_ids"]),
                     )
                 await emit(RunnerEvent(type="research_collect", message=""))
-                work = await workflow.draft_plan(context, goal)
+                async def draft():
+                    return await workflow.draft_plan(context, goal)
+                work = await session.run(draft)
                 if work.draft:
                     await emit(RunnerEvent(type="research_validate", message=""))
                 return work
@@ -324,7 +352,8 @@ class Worker:
         local = research_chat.local_direction(note, chat, draft)
         agent = getattr(workflow, "research", None)
         if hasattr(agent, "discuss") and chat["action"] == "auto":
-            history = [{"role": m.role, "text": m.text[:1200]} for m in messages[-7:-1]]
+            index = messages.index(note)
+            history = [{"role": m.role, "text": m.text[:1200]} for m in messages[max(0,index-6):index]]
             direction = await agent.discuss(context, goal, draft, note, chat, history)
         else:
             direction = local
@@ -335,6 +364,13 @@ class Worker:
         if direction.action == "research":
             with self.jobs.active_lease(job) as (db, now):
                 db.execute("DELETE FROM review_drafts WHERE task_id=? AND kind='plan'", (job.task_id,))
+                key = "research-answer:" + note.message_id
+                if not setting(db, key):
+                    answer = research_chat.append_message(db, path, job.task_id, now, role="assistant",
+                                                          text=direction.reply)
+                    put(db, key, {"message": answer.message_id}, now)
+            if sender := preview.get():
+                sender("replace_text", "")
             if note.attachments:
                 feedback["feedback"] = (feedback["feedback"][:2400] + "\n" + direction.reply[:1500])
             return feedback
@@ -403,6 +439,8 @@ class Worker:
                     retry_reason=retry_reason,
                 )
                 record_research_outcome(db, self.events, job.task_id, next_task.revision, outcome)
+                if status != "failed":
+                    db.execute("DELETE FROM settings WHERE key=?", ("research-steps:" + job.job_id,))
             if run_output is not None:
                 self._append(job, "report.ready", {"report": run_output.report.model_dump()}, db, now)
                 if run_output.blocker_research:

@@ -100,6 +100,15 @@ URL 导入接受公开的 GitHub Issue（含 `#issuecomment-...`）和 Stack Ove
 - 取消可另传 `"retention_policy":"retain_until_ttl"`，默认 `destroy_on_stop`。无活动作业及资源时返回 200 和 `CANCELLED`。正在等待 Worker 退出、租约失效或 Supervisor 回写时返回 202 和 `CANCELLING`。失联和超时强制销毁。历史报告和证据保留。
 - 同任务、同动作、同编号和内容的重试返回原响应，包含最初的 202。改内容复用编号返回 409 `idempotency_conflict`，终态操作返回 409 `invalid_transition`。旧修订返回 409，例如 `{"detail":{"code":"stale_revision","message":"任务已变化，请刷新后重新核对。"}}`。
 
+### 研究失败与恢复
+
+临时连接或模型服务故障在本轮内最多自动重试 5 次，默认等待 1、2、4、8、16 秒，服务商要求等待更久时按其要求执行。检索无结果、需要补充信息、待审批或预算不足各有对应状态。技术失败后读取 `GET /api/tasks/{id}/research/versions` 返回的 `failed_job_id` 和 `recoverable`。
+
+- `POST /api/tasks/{id}/research/jobs/{job_id}/retry` 提交 `command_id`、`expected_revision` 和 `goal_version`。回执为 202，带新作业编号。服务端复用原输入及有效阶段结果，保留原账本。
+- `POST /api/tasks/{id}/research/versions/{version}/revalidate` 额外提交 `failed_job_id` 和 `draft_version`。只有失败轮引用的同目标旧稿可重新校验。校验通过的候选生成新草稿，必须再次确认执行。
+
+两个操作都检查任务修订和原外发范围。相同命令重放得到原回执，过期请求返回 409。作业恢复不会自动追加预算。
+
 ### 目标草稿编辑
 
 `PATCH /api/tasks/{id}/goal` 要求 `expected_revision` 使用当前任务修订号。原有的 `goal`、`observed_behavior`、`expected_behavior` 仍接收文本。一次可只改一个字段，或同时编辑环境、步骤、约束、验收项、研究模式和预算。例如

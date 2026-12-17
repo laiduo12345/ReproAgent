@@ -676,6 +676,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/tasks/{id}/research/jobs/{job_id}/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Retry */
+        post: operations["retry_api_tasks__id__research_jobs__job_id__retry_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/tasks/{id}/research/messages": {
         parameters: {
             query?: never;
@@ -704,6 +721,23 @@ export interface paths {
         get: operations["research_versions_api_tasks__id__research_versions_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tasks/{id}/research/versions/{version}/revalidate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Revalidate */
+        post: operations["revalidate_api_tasks__id__research_versions__version__revalidate_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2155,14 +2189,37 @@ export interface components {
             active_job_id?: string | null;
             /** Drafts */
             drafts: components["schemas"]["ReviewedDraft"][];
+            /** Failed Job Id */
+            failed_job_id?: string | null;
             /** Goals */
             goals: components["schemas"]["GoalCardVersion"][];
             /** Options */
             options?: string | null;
             /** Packages */
             packages: components["schemas"]["FrozenPackage"][];
+            /** Recoverable */
+            recoverable?: boolean | null;
             /** Revision */
             revision: number;
+        };
+        /** RetryResearch */
+        RetryResearch: {
+            /** Command Id */
+            command_id: string;
+            /** Expected Revision */
+            expected_revision: number;
+            goal_version: components["schemas"]["VersionRef"];
+        };
+        /** RevalidateResearch */
+        RevalidateResearch: {
+            /** Command Id */
+            command_id: string;
+            draft_version: components["schemas"]["VersionRef"];
+            /** Expected Revision */
+            expected_revision: number;
+            /** Failed Job Id */
+            failed_job_id: string;
+            goal_version: components["schemas"]["VersionRef"];
         };
         /** ReviewedDraft */
         ReviewedDraft: {
@@ -4999,6 +5056,69 @@ export interface operations {
             };
         };
     };
+    retry_api_tasks__id__research_jobs__job_id__retry_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RetryResearch"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchReceipt"];
+                };
+            };
+            /** @description Missing authorization or insufficient request allowance */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Task or requested resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Reviewed revision or task state conflicts */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     message_api_tasks__id__research_messages_post: {
         parameters: {
             query?: never;
@@ -5083,6 +5203,69 @@ export interface operations {
             };
             /** @description Task or requested resource not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    revalidate_api_tasks__id__research_versions__version__revalidate_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                version: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RevalidateResearch"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResearchReceipt"];
+                };
+            };
+            /** @description Missing authorization or insufficient request allowance */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Task or requested resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Reviewed revision or task state conflicts */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

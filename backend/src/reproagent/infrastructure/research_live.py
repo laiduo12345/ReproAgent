@@ -5,6 +5,7 @@ import hashlib
 import json
 from multiprocessing.shared_memory import SharedMemory
 import os
+from pathlib import Path
 import sys
 import threading
 
@@ -20,7 +21,7 @@ def _name(path, job, worker):
 
 @contextmanager
 def publish(path, job, revision):
-    if os.name != "nt" and sys.version_info < (3, 13):
+    if os.name != "nt" and sys.version_info < (3, 13) and not sys.platform.startswith("linux"):
         # 3.12 POSIX readers cannot opt out of unlinking the writer's shared memory.
         yield
         return
@@ -64,9 +65,19 @@ def read(path, task_id):
     with closing(connect(path)) as db:
         row = db.execute("""SELECT job_id,worker_id FROM jobs WHERE task_id=? AND kind='research'
                             AND status='RUNNING'""", (task_id,)).fetchone()
-    if not row or (os.name != "nt" and sys.version_info < (3, 13)):
+    if not row:
         return None
     try:
+        if os.name != "nt" and sys.version_info < (3, 13):
+            # Linux shared memory is backed by tmpfs. Read without registering a
+            # second resource tracker (track=False was introduced in 3.13).
+            with (Path("/dev/shm") / _name(path, *row)).open("rb") as shared:
+                buf = shared.read(_SIZE)
+            size = int.from_bytes(buf[:4], "little")
+            raw = buf[36:36 + size]
+            if size and hashlib.sha256(raw).digest() == buf[4:36]:
+                return json.loads(raw)
+            return None
         args = {} if os.name == "nt" else {"track": False}
         with closing(SharedMemory(name=_name(path, *row), **args)) as mem:
             size = int.from_bytes(mem.buf[:4], "little")
