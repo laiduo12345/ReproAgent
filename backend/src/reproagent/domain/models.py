@@ -403,6 +403,23 @@ class Confirmation(_FrozenModel):
         )
 
 
+class FailureJudgment(_FrozenModel):
+    """Only the interpretation and a quotation come from the model."""
+
+    decision: Literal["same", "different", "uncertain"]
+    reason: str = Field(min_length=1, max_length=512)
+    stream: Literal["stdout", "stderr"] | None = None
+    excerpt: str | None = Field(default=None, min_length=1, max_length=512)
+
+
+class FailureAssessment(FailureJudgment):
+    """Bind the judgment to the actual command and immutable log."""
+
+    step: PositiveInt
+    exit_code: int
+    evidence: ArtifactRef
+
+
 class BaselineExperiment(_FrozenModel):
     baseline_id: NonEmptyStr
     task_id: NonEmptyStr

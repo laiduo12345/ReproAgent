@@ -48,6 +48,7 @@ class ReportBuilder:
                 "environment_spec": package.environment_spec.model_dump(mode="json"),
                 "reproduction_steps": package.reproduction_steps,
                 "observed_behavior": package.observed_behavior,
+                "failure_assessment": baseline.assessment.model_dump(mode="json") if baseline.assessment else None,
                 "max_execution_ms": package.budget.max_execution_ms,
             },
         }

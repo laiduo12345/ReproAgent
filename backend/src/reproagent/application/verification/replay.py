@@ -262,6 +262,37 @@ def patched_snapshot(snapshot, patch_path, candidate):
     return target.getvalue()
 
 
+def contains_feature(failure, stdout, stderr):
+    data = {"stdout": stdout, "stderr": stderr}[failure["stream"]]
+    return bool(failure["excerpt"]) and failure["excerpt"] in data.decode("utf-8", "replace")
+
+
+def trigger_fixed(failure, step, code, stdout, stderr):
+    return step == failure["step"] and code == 0 and not contains_feature(failure, stdout, stderr)
+
+
+def check_observation(root, commands, failure, step, result):
+    ref = failure["evidence"]
+    log = json_value(verified(root / "artifacts" / ref["sha256"], ref["sha256"], ref["size_bytes"]))
+    if (failure["decision"] not in ("same", "different") or log["label"] != "baseline.trigger"
+            or log["truncated"] or not 1 <= failure["step"] <= len(commands)
+            or log["argv"] != commands[failure["step"] - 1] or log["exit_code"] != failure["exit_code"]
+            or failure["stream"] not in ("stdout", "stderr") or not failure["excerpt"]
+            or failure["excerpt"] not in log[failure["stream"]]):
+        raise ValueError("The recorded failure feature does not match its command log.")
+    if (step != failure["step"] or result.returncode != failure["exit_code"]
+            or not contains_feature(failure, result.stdout, result.stderr)):
+        raise RuntimeError("The recorded sandbox observation did not recur.")
+
+
+def run_trigger(execute, commands, remaining):
+    for step, argv in enumerate(commands, 1):
+        result = execute(*argv, timeout=remaining(), check=False)
+        if result.returncode or step == len(commands):
+            return step, result
+    raise ValueError("Missing reproduction commands.")
+
+
 def replay(root):
     manifest = json_value(root / "run-manifest.json")
     if manifest["schema_version"] != 1 or not manifest["replayable"]:
@@ -305,15 +336,20 @@ def replay(root):
                     PYTHON, "-I", "-B", "-c", workspace, "write", str(path),
                     data=(private / "oracle" / path).read_bytes(), timeout=remaining(),
                 )
-            for argv in plan["reproduction_argv"]:
-                result = execute(*argv, timeout=remaining(), check=False)
-                if result.returncode:
-                    if any(plan["original_failure"].strip() in stream.decode("utf-8", "replace")
-                           for stream in (result.stdout, result.stderr)):
-                        reproduction = run_oracle(
-                            execute, script, digests, "baseline", oracle["failure_assertions"], remaining,
-                        )
-                    break
+            failure = plan.get("failure_assessment")
+            step, result = run_trigger(execute, plan["reproduction_argv"], remaining)
+            if failure:
+                check_observation(root, plan["reproduction_argv"], failure, step, result)
+                matched = failure["decision"] == "same"
+            else:
+                matched = result.returncode and any(
+                    plan["original_failure"].strip() in stream.decode("utf-8", "replace")
+                    for stream in (result.stdout, result.stderr)
+                )
+            if matched:
+                reproduction = run_oracle(
+                    execute, script, digests, "baseline", oracle["failure_assertions"], remaining,
+                )
             if reproduction and all(item["passed"] for item in reproduction):
                 snapshot = execute(PYTHON, "-I", "-B", "-c", workspace, "snapshot", timeout=remaining()).stdout
 
@@ -332,7 +368,11 @@ def replay(root):
                     execute, script, digests, "fix",
                     oracle["acceptance_assertions"] + oracle["regression_assertions"], remaining,
                 )
-            verdict = "VERIFIED_CONDITIONAL" if all(item["passed"] for item in validation) else "REPRODUCED_UNRESOLVED"
+                fixed = all(item["passed"] for item in validation)
+                if failure:
+                    step, result = run_trigger(execute, plan["reproduction_argv"][:failure["step"]], remaining)
+                    fixed = fixed and trigger_fixed(failure, step, result.returncode, result.stdout, result.stderr)
+            verdict = "VERIFIED_CONDITIONAL" if fixed else "REPRODUCED_UNRESOLVED"
         result = {
             "verdict": verdict,
             "environment_setup": {"status": "PASSED", "assertions": []},

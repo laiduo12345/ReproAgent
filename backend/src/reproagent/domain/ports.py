@@ -14,6 +14,7 @@ from .models import (
     CandidateSolution,
     EnvironmentSpec,
     ExecutionScope,
+    FailureAssessment,
     GoalCardVersion,
     GoalFact,
     IssuePackageVersion,
@@ -98,6 +99,7 @@ class RunContext:
     keep_candidate_ids: tuple[str, ...] = ()
     remaining_searches: int | None = None
     charge_iteration: Callable[[str, int], Awaitable[None]] | None = None
+    baseline_failure: FailureAssessment | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -329,6 +331,7 @@ class BaselineOutcome:
     baseline_reproduction: VerificationStage
     terminal_result: VerificationResult | None = None
     image_digest: str | None = None
+    assessment: FailureAssessment | None = None
 
 
 class VerificationRunner(Protocol):

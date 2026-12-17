@@ -1,9 +1,11 @@
 """Reproduce the approved failure, then judge the candidate in a fresh sandbox."""
 
+import asyncio
 import shlex
 from time import monotonic
 from uuid import uuid4
 
+from reproagent.application.agents.failure import FailureMatcher
 from reproagent.domain.enums import ExecutionStage, RunStatus, VerificationStageStatus as Stage, VerificationVerdict as Verdict
 from reproagent.domain.models import (
     ArtifactRef, BaselineExperiment, ExecutionScope, IssuePackageVersion, SolutionAttempt, VerificationResult,
@@ -16,6 +18,7 @@ from reproagent.domain.ports import (
 
 from .evidence import Deadline, publish_command
 from .oracle import OracleEvidenceError, OracleFreezer
+from .replay import trigger_fixed
 
 
 _BOUNDARIES = (
@@ -53,11 +56,27 @@ def reproduction_argv(steps: tuple[str, ...]) -> tuple[tuple[str, ...], ...]:
     return commands
 
 
+async def _trigger(sandbox, artifacts, sandbox_id, commands, deadline, evidence, label):
+    for step, argv in enumerate(commands, 1):
+        result = await sandbox.exec_cmd(sandbox_id, argv, timeout_ms=deadline.remaining_ms())
+        log = await publish_command(artifacts, label, argv, result)
+        evidence.append(log)
+        if result.truncated:
+            raise OracleEvidenceError("The reproduction output is incomplete.")
+        if result.exit_code or step == len(commands):
+            return step, result, log
+    raise OracleEvidenceError("No approved reproduction commands.")
+
+
 class BaselineRunner:
-    def __init__(self, sandbox: SandboxProvider, artifacts: ArtifactStore, oracle: OracleFreezer) -> None:
+    def __init__(
+        self, sandbox: SandboxProvider, artifacts: ArtifactStore, oracle: OracleFreezer,
+        *, matcher: FailureMatcher | None = None,
+    ) -> None:
         self._sandbox = sandbox
         self._artifacts = artifacts
         self._oracle = oracle
+        self._matcher = matcher
 
     async def run_baseline(self, context: RunContext, package: IssuePackageVersion) -> BaselineOutcome:
         baseline_id = uuid4().hex
@@ -69,6 +88,7 @@ class BaselineRunner:
         evidence: list[ArtifactRef] = []
         verdict: Verdict | None = None
         snapshot_id = None
+        assessment = None
         try:
             if package.task_id != context.task_id:
                 raise OracleEvidenceError("The approved package belongs to a different task.")
@@ -102,19 +122,23 @@ class BaselineRunner:
                 type=ExecutionStage.BASELINE_REPRODUCTION, message="Running the approved reproduction commands.",
             ))
 
-            observed = False
-            signature = package.observed_behavior.strip()
-            if not signature:
-                raise OracleEvidenceError("The approved original failure signature is empty.")
-            for argv in commands:
-                result = await self._sandbox.exec_cmd(sandbox_id, argv, timeout_ms=deadline.remaining_ms())
-                log = await publish_command(self._artifacts, "baseline.trigger", argv, result)
-                evidence.append(log)
-                if result.truncated:
-                    raise OracleEvidenceError("The baseline output is incomplete.")
-                if result.exit_code:
-                    observed = any(signature in stream.decode("utf-8", "replace") for stream in (result.stdout, result.stderr))
-                    break
+            step, result, log = await _trigger(
+                self._sandbox, self._artifacts, sandbox_id, commands, deadline, evidence, "baseline.trigger",
+            )
+            if self._matcher:
+                async with asyncio.timeout(deadline.remaining_ms() / 1000):
+                    assessment = await self._matcher.assess(package, step, result, log)
+                if assessment.decision == "uncertain":
+                    raise OracleEvidenceError(f"无法确认是否为同一故障。{assessment.reason}")
+                observed = assessment.decision == "same"
+            else:
+                # Standalone offline fixtures supply a known literal and have no model or outbound scope.
+                signature = package.observed_behavior.strip()
+                if not signature:
+                    raise OracleEvidenceError("The approved original failure signature is empty.")
+                observed = bool(result.exit_code) and any(
+                    signature in stream.decode("utf-8", "replace") for stream in (result.stdout, result.stderr)
+                )
 
             if observed:
                 assertions = await self._oracle.run(sandbox_id, frozen, "baseline", deadline, evidence)
@@ -124,20 +148,31 @@ class BaselineRunner:
             if observed:
                 deadline.remaining_ms()
                 snapshot_id = await self._sandbox.snapshot(sandbox_id)
+                detail = "Original failure matched and the baseline snapshot was frozen."
+                if assessment:
+                    detail = (
+                        f"确认同一故障，独立断言通过。已冻结第 {step} 步 {assessment.stream} 中的"
+                        f"「{assessment.excerpt}」。{assessment.reason}"
+                    )
                 reproduction = VerificationStage(
-                    status=Stage.PASSED, detail="Original failure matched and the baseline snapshot was frozen.",
+                    status=Stage.PASSED, detail=detail,
                     assertions=assertions, artifacts=tuple(evidence),
                 )
             else:
                 verdict = Verdict.NOT_REPRODUCED
+                detail = "The approved original failure was not reproduced."
+                if assessment:
+                    detail = ("独立故障断言未通过。" if assertions else "与目标故障不符。") + assessment.reason
                 reproduction = VerificationStage(
-                    status=Stage.FAILED, detail="The approved original failure was not reproduced.",
+                    status=Stage.FAILED, detail=detail,
                     assertions=assertions, artifacts=tuple(evidence),
                 )
         except _BOUNDARY_ERRORS as error:
             verdict = error_verdict(error)
             status = Stage.FAILED if verdict is Verdict.ENVIRONMENT_UNSUPPORTED else Stage.INCONCLUSIVE
-            failed = VerificationStage(status=status, detail=str(error), artifacts=tuple(evidence))
+            failed = VerificationStage(
+                status=status, detail=str(error) or "Baseline verification timed out.", artifacts=tuple(evidence),
+            )
             if setup_is_ready:
                 reproduction = failed
             else:
@@ -161,23 +196,34 @@ class BaselineRunner:
                 fix_verification=VerificationStage(status=Stage.NOT_RUN),
                 conditions=conditions(package), unverified_boundaries=_BOUNDARIES,
             )
+        # Model reasoning and log excerpts belong in the run report, not the system event stream.
+        message = reproduction.detail or setup.detail or "Baseline ended."
+        if assessment:
+            message = {
+                Stage.PASSED: "已确认原故障并冻结基线。",
+                Stage.FAILED: "未复现目标故障，已停止修复。",
+                Stage.INCONCLUSIVE: "无法确认目标故障，已停止修复。",
+            }[reproduction.status]
         await context.emit_event(RunnerEvent(
-            type="verification.baseline", message=reproduction.detail or setup.detail or "Baseline ended.",
+            type="verification.baseline", message=message,
             artifacts=tuple(evidence),
         ))
         return BaselineOutcome(
             experiment=experiment, environment_setup=setup, baseline_reproduction=reproduction,
-            terminal_result=terminal, image_digest=image_digest,
+            terminal_result=terminal, image_digest=image_digest, assessment=assessment,
         )
 
 
 class IndependentVerifier:
     """Implementation of the shared VerificationRunner port."""
 
-    def __init__(self, sandbox: SandboxProvider, artifacts: ArtifactStore) -> None:
+    def __init__(
+        self, sandbox: SandboxProvider, artifacts: ArtifactStore, *, matcher: FailureMatcher | None = None,
+    ) -> None:
         self._sandbox = sandbox
+        self._artifacts = artifacts
         self._oracle = OracleFreezer(sandbox, artifacts)
-        self._baseline = BaselineRunner(sandbox, artifacts, self._oracle)
+        self._baseline = BaselineRunner(sandbox, artifacts, self._oracle, matcher=matcher)
 
     async def run_baseline(self, context: RunContext, package: IssuePackageVersion) -> BaselineOutcome:
         return await self._baseline.run_baseline(context, package)
@@ -219,10 +265,20 @@ class IndependentVerifier:
             deadline = Deadline(package.budget.max_execution_ms)
             assertions = await self._oracle.run(sandbox_id, frozen, "fix", deadline, evidence)
             passed = all(item.passed for item in assertions)
+            detail = "All approved assertions passed." if passed else "An approved acceptance or regression assertion failed."
+            if baseline.assessment:
+                failure = baseline.assessment
+                commands = reproduction_argv(package.reproduction_steps)[:failure.step]
+                step, result, _ = await _trigger(
+                    self._sandbox, self._artifacts, sandbox_id, commands, deadline, evidence, "fix.trigger",
+                )
+                if not trigger_fixed(failure.model_dump(), step, result.exit_code, result.stdout, result.stderr):
+                    passed = False
+                    detail = "重新执行触发命令仍出现原故障特征或命令执行失败。"
             verdict = Verdict.VERIFIED_CONDITIONAL if passed else Verdict.REPRODUCED_UNRESOLVED
             stage = VerificationStage(
                 status=Stage.PASSED if passed else Stage.FAILED,
-                detail="All approved assertions passed." if passed else "An approved acceptance or regression assertion failed.",
+                detail=detail,
                 assertions=assertions, artifacts=tuple(evidence),
             )
         except _BOUNDARY_ERRORS as error:
@@ -231,7 +287,9 @@ class IndependentVerifier:
                 setup = VerificationStage(status=Stage.FAILED, detail=str(error))
                 stage = VerificationStage(status=Stage.NOT_RUN, artifacts=tuple(evidence))
             else:
-                stage = VerificationStage(status=Stage.INCONCLUSIVE, detail=str(error), artifacts=tuple(evidence))
+                stage = VerificationStage(
+                    status=Stage.INCONCLUSIVE, detail=str(error) or "Verification timed out.", artifacts=tuple(evidence),
+                )
         finally:
             if sandbox_id is not None:
                 await self._sandbox.destroy(sandbox_id)
