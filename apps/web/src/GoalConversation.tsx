@@ -1,5 +1,6 @@
 import { consentStatus, useTaskConsent } from "./OutboundConsent";
 import { ModelPicker, useModelSelection } from "./ModelPicker";
+import { ReasoningPreview } from "./ReasoningPreview";
 import { ResearchActivity } from "./ResearchActivity";
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -8,7 +9,6 @@ import {
   ArrowRight,
   Bot,
   Check,
-  ChevronDown,
   Copy,
   ExternalLink,
   FileText,
@@ -115,43 +115,9 @@ function CopyTextButton({ text }: { text: string }) {
   );
 }
 
-function TurnProgress({ turn }: { turn: LiveTurn }) {
-  return (
-    <article aria-label="正在生成回复" className="flex min-w-0 items-start gap-3">
-      <span className="mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-lg border border-indigo-400/25 bg-indigo-500/10 text-indigo-300">
-        <Bot className="size-4" aria-hidden="true" />
-      </span>
-      <div className="min-w-0 flex-1 space-y-3">
-        <div className="text-xs font-medium text-slate-200">Research Agent</div>
-        <details className="group rounded-xl border border-indigo-300/15 bg-indigo-400/[0.04]">
-          <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2.5 text-xs text-indigo-200">
-            <Sparkles className="size-3.5 motion-safe:animate-pulse" aria-hidden="true" />
-            <span role="status">{turn.stage}</span>
-            <span className="ml-auto text-[11px] text-slate-400">{turn.reasoning ? "思考摘要" : "处理进度"}</span>
-            <ChevronDown className="size-3.5 transition-transform group-open:rotate-180" aria-hidden="true" />
-          </summary>
-          <div className="max-h-52 overflow-auto whitespace-pre-wrap break-words border-t border-indigo-300/10 px-3 py-2.5 text-[13px] leading-relaxed text-slate-300">
-            <ol className="mb-1 flex flex-wrap items-center gap-3 text-xs">
-              {turn.steps.map((step, i) => <li key={i} className="inline-flex items-center gap-1">
-                {i + 1 === turn.steps.length
-                  ? <span className="size-1.5 rounded-full bg-indigo-300" />
-                  : <Check className="size-3 text-emerald-300" />}
-                {step}
-              </li>)}
-            </ol>
-            {turn.reasoning}
-          </div>
-        </details>
-        {turn.text && <div className="break-words"><MarkdownMessage text={turn.text} /></div>}
-      </div>
-    </article>
-  );
-}
-
-function MessageRow({ message, summary }: { message: Schema["TaskMessage"]; summary?: string }) {
-  const isUser = message.role === "user";
-
-  if (isUser) {
+function MessageRow({ message, summary }: { message: Schema["TaskMessage"] | LiveTurn; summary?: string }) {
+  const live = "reply_id" in message;
+  if (!live && message.role === "user") {
     return (
       <div
         id={`message-${message.message_id}`}
@@ -222,36 +188,30 @@ function MessageRow({ message, summary }: { message: Schema["TaskMessage"]; summ
 
   return (
     <article
-      id={`message-${message.message_id}`}
-      className="group flex items-start gap-3.5"
+      id={`message-${live ? message.reply_id : message.message_id}`}
+      aria-label={live ? "正在生成回复" : undefined}
+      className="group flex min-w-0 items-start gap-3.5"
     >
       <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-indigo-400/25 bg-indigo-500/12 text-indigo-300">
         <Bot className="h-4 w-4" aria-hidden="true" />
       </span>
       <div className="min-w-0 flex-1 space-y-1.5">
-        <div className="flex items-center gap-2 text-xs">
+        <div className="flex h-6 items-center gap-2 text-xs">
           <span className="font-medium text-[#E5E7EB]">Research Agent</span>
-          <time
-            dateTime={message.created_at}
-            className="font-mono text-[11px] text-[#6E778D] tabular-nums"
-          >
-            {formatMessageTime(message.created_at)}
-          </time>
-          <div className="ml-auto">
-            <CopyTextButton text={message.text} />
-          </div>
+          {!live && (
+            <>
+              <time dateTime={message.created_at} className="font-mono text-[11px] text-[#6E778D] tabular-nums">
+                {formatMessageTime(message.created_at)}
+              </time>
+              <div className="ml-auto">
+                <CopyTextButton text={message.text} />
+              </div>
+            </>
+          )}
         </div>
-        {summary && (
-          <details className="group rounded-xl border border-indigo-300/15 bg-indigo-400/[0.04]">
-            <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2 text-xs text-indigo-200">
-              <Sparkles className="size-3.5" aria-hidden="true" />思考摘要
-              <ChevronDown className="ml-auto size-3.5 transition-transform group-open:rotate-180" aria-hidden="true" />
-            </summary>
-            <p className="max-h-52 overflow-auto whitespace-pre-wrap break-words px-3 pb-2.5 text-[13px] text-slate-300">{summary}</p>
-          </details>
-        )}
-        <MarkdownMessage text={message.text} />
-        {message.generation_status && (
+        {(live || summary) && <ReasoningPreview text={summary} turn={live ? message : undefined} />}
+        {message.text && <MarkdownMessage text={message.text} />}
+        {!live && message.generation_status && (
           <span className="inline-flex items-center gap-1.5 rounded-md border border-amber-300/15 bg-amber-400/5 px-2 py-1 text-[11px] text-amber-200">
             {message.generation_status === "stopped" ? "已停止" : "本轮失败 · 目标卡片未更新"}
           </span>
@@ -323,12 +283,6 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
     },
   });
 
-  useEffect(() => {
-    if (transcriptRef.current) {
-      transcriptRef.current.scrollTop = transcriptRef.current.scrollHeight;
-    }
-  }, [messages.data?.length, pendingTurn]);
-
   async function refresh(id: string) {
     await Promise.all(
       ["task", "messages", "goal"].map((key) =>
@@ -343,6 +297,13 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
     queryKey: ["clarification", taskId], enabled: false, queryFn: () => null,
   }).data;
   const turnId = live?.turn_id ?? task.data?.clarification_id;
+  const lastRowId = live?.reply_id ?? messages.data?.at(-1)?.message_id;
+
+  useEffect(() => {
+    const el = transcriptRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [lastRowId, pendingTurn]);
+
   const stop = useMutation({
     mutationFn: (turn: string) => api.stopClarification(taskId!, turn),
     onSuccess: async (_, turn) => {
@@ -722,6 +683,13 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
     );
   }
 
+  // Keep the same keyed row when SSE hands off to the persisted reply. This
+  // preserves the reader's scroll position and their choice to collapse it.
+  const saved = messages.data ?? [];
+  const transcript = live && !saved.some(row => row.message_id === live.reply_id)
+    ? [...saved, live]
+    : saved;
+
   return (
     <div
       {...dropHandlers}
@@ -767,13 +735,16 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
               </div>
             )}
 
-            {messages.data?.map((message) => (
-              <MessageRow key={message.message_id} message={message}
-                summary={client.getQueryData<string>(["replyProgress", taskId, message.message_id])} />
-            ))}
+            {transcript.map((message) => {
+              const id = "reply_id" in message ? message.reply_id : message.message_id;
+              return (
+                <MessageRow key={id} message={message}
+                  summary={live?.reply_id === id ? live.reasoning
+                    : client.getQueryData<string>(["replyProgress", taskId, id])} />
+              );
+            })}
 
             {taskId && <ResearchActivity chat expanded />}
-            {live && !messages.data?.some(m => m.message_id === live.reply_id) && <TurnProgress turn={live} />}
 
             {/* Optimistic Pending Turn & Agent Thinking Feedback */}
             {pendingTurn && !messages.data?.some(m => m.message_id === sending.current?.id) && (
