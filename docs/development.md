@@ -105,6 +105,19 @@ npm run api:generate
 
 Mock 与真实 API 使用相同的 `TaskEvent` 数据结构。事件流按 `after_seq` 补拉，浏览器自动重连使用 `Last-Event-ID`。终态由本次运行的 `task.status_changed` 事件标识。
 
+## 验证范围
+
+| 范围 | 可重复的检查 | 边界 |
+| --- | --- | --- |
+| Ubuntu 的 `Verify` | Node 24 执行 Web 安装、构建与测试。Python 3.12 执行后端离线发现，检查 API 文档、OpenAPI 快照和 Web 类型 | 本地 HTTP 接收器、模拟模型与固定材料不产生真实供应商账单 |
+| `Windows offline` | 原生 Windows、Python 3.12 执行相同的后端测试发现 | Linux 专用的预检、Oracle 和容器执行仍在 Linux 或 WSL 2 验证。符号链接用例依赖宿主权限 |
+| [Docker 验收](../.github/workflows/docker-gateway.yml) | Ubuntu 上使用真实容器和本地 Responses 服务，按改动路径触发或手动运行 | 只覆盖工作流列出的用例。完整沙箱套件另见[运行时验证](#docker-沙箱运行时) |
+| 外部服务与设备 | 记录实际提交、平台、使用的模型和脱敏结果，分别核对浏览器、桌面和移动端 | 真实外发和设备联调单独验收。扩展与 Tauri 的构建入口尚待交付 |
+
+从仓库根目录进入 `backend/`，保持 `REPROAGENT_DOCKER_TESTS` 与 `REPROAGENT_CODEX_DOCKER_TESTS` 未设置，执行 `uv run --locked python -m unittest discover -s tests -v`。查看末尾统计及每个 `skipped` 的原因。要复核 [M2 原生 Windows 探针问题](m2-e2e/README.md)，追加 `-p test_sandbox_poc.py`。控制平面用例在探针模块内模拟 Linux 的四个身份函数，检查 root 和有效身份不符时在写文件前拒绝运行。真实容器继续检查实际 UID 和 GID。
+
+在 `apps/web/` 执行 `npm ci`、`npm run build`、`npm test`，按[契约生成](#契约生成)重新导出后执行 `git diff --exit-code -- openapi.json src/api/generated.ts`。后端契约测试核对 [API 文档](api.md)中用反引号标出的完整方法和路径、表格中标注的成功状态码、公开错误码与鉴权方案名称。请求示例、交互说明和客户端实际行为仍需人工复核。
+
 ## 验证
 
 对话、研究和有运行编号的执行页共用任务级历史与 SSE。首页建单前不订阅。历史首页读 50 条，之后按 `next_cursor` 每页读至多 100 条。活动任务在首屏后从已接收的任务序号订阅，首次读取失败可从 0 回放。刷新后重新分页恢复，自动重连使用 `Last-Event-ID`，手动重连使用 `after_seq`。记录按 `event_id` 去重、`seq` 排序，允许跨任务跳号。切换任务关闭旧连接并取消分页。
@@ -147,7 +160,6 @@ Diff 在报告发布后读取报告 JSON 的 `attempts[].patch` 引用，再从�
 - 前端在 `apps/web/` 运行 `npm run build`，执行 TypeScript 检查和生产构建。
 - 前端 Mock 契约验证在 `apps/web/` 运行 `npm test`。浏览器检查首页对话、表单建单、任务确认、日志分页与过滤、报告下载，以及桌面和窄屏布局。
 - 后端启动后调用健康检查，并按 API 契约核对响应。[健康检查](http://127.0.0.1:8010/api/health) · [API 契约](api.md)
-- 在 `backend/` 运行 `uv run --locked python -m unittest discover -s tests`，验证领域模型序列化和哈希校验。
 - 在 `backend/` 运行 `uv run --locked python -m unittest discover -s tests -p test_research_agent.py`，离线验证官方文档选取、来源降级、引用修复和 Oracle 草案校验。用 `test_feedback_research.py` 替换文件名可验证补研的预算限制、多轮查询、证据引用和候选变更。
 
 本地实验数据、数据库和运行日志统一放在仓库根目录的 `var/`，该目录由 Git 忽略。
@@ -163,6 +175,33 @@ uv run --locked python -m reproagent.infrastructure.storage migrate
 可加 `--db-path <文件路径>` 初始化独立数据库。相对的自定义路径从当前目录解析。SQLite 需支持严格类型表和 JSON 函数，本地验收使用 uv 管理的 CPython 3.12。API、Worker 和 Resource Supervisor 接入存储时，从 `reproagent.infrastructure.storage` 导入 `connect` 打开已初始化的数据库，操作完成后关闭连接。多语句写入使用显式 SQL 事务。
 
 SQLite 离线验收使用临时目录。可在 `backend/` 运行 `uv run --locked python -m unittest discover -s tests -p test_sqlite_storage.py`，验证初始化、从 v1 升级及保留已有数据。运行 `uv run --locked python -m unittest discover -s tests -p test_task_orchestration.py`，验证两阶段确认、并发修订冲突和入队失败回滚。
+
+## 三进程联调
+
+在 Linux 或 WSL 2 的独立检出中验证 API、Worker 与 Resource Supervisor。准备 Python 3.12、uv 和可访问本机 Engine 的 Docker CLI。先在 `backend/` 检查环境并安装锁定依赖。
+
+```sh
+uv --version
+uv sync --locked
+uv run --locked python --version
+docker -H unix:///var/run/docker.sock info
+```
+
+以下命令使用新的测试目录和离线任务，不访问真实模型。三个终端都在同一份 `backend/` 下，分别执行同一条环境设置，将示例目录名换成该次联调独有的名称。避免与已有任务共用数据库或工件目录。
+
+```sh
+export REPROAGENT_DB_PATH="$PWD/../var/m3-smoke/tasks.sqlite3"
+```
+
+| 终端 | 启动命令 | 核对项 |
+| --- | --- | --- |
+| API | `REPROAGENT_API_MODE=stub uv run --locked uvicorn reproagent.api.main:app --host 127.0.0.1 --port 8010` | `curl -fsS http://127.0.0.1:8010/api/health` 返回 `{"status":"ok"}` |
+| Worker | `uv run --locked python -m reproagent.worker --mode stub` | 日志显示 stub 和测试库路径 |
+| Supervisor | `uv run --locked python -m reproagent.supervisor` | 日志中的数据库与 Worker 相同，扫描无报错 |
+
+按[本地启动](#本地启动)连接 Web，完成[双入口离线联调](#验证)中的任务确认和下载。离线 Worker 使用模拟沙箱，Supervisor 空闲轮询只能证明进程能启动。真实模式的模型、请求上限与镜像准备见 [Agent 接入原型](#agent-接入原型)和 [Docker 沙箱运行时](#docker-沙箱运行时)。
+
+停止提交新任务，等待作业结束或在工作台取消。按需释放保留的沙箱，在 `GET /api/sandboxes` 确认本次资源已回收后，依次用 Ctrl+C 停止 Worker、Supervisor、API 和 Web。等待 Supervisor 退出，检查无待清理容器，再按需归档或删除本次独立测试目录。不要单独移除正在使用的 SQLite WAL 文件。
 
 ## 启动离线 Worker
 

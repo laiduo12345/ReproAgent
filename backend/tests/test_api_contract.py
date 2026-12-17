@@ -1,3 +1,5 @@
+from pathlib import Path
+import re
 import unittest
 
 from pydantic import ValidationError
@@ -18,6 +20,29 @@ VERSION = {"object_id": "plan-1", "version": 4, "content_hash": "a" * 64}
 
 
 class ApiContractTests(unittest.TestCase):
+    def test_documented_operations_and_errors_match_openapi(self):
+        doc = (Path(__file__).resolve().parents[2] / "docs/api.md").read_text(encoding="utf-8")
+        schema = app.openapi()
+        methods = {"get", "post", "put", "patch", "delete", "head", "options", "trace"}
+        operations = {
+            f"{method.upper()} {path}": operation
+            for path, item in schema["paths"].items()
+            for method, operation in item.items() if method in methods
+        }
+        documented = set(re.findall(r"`([A-Z]+ /api/[^`\s]+)`", doc))
+        self.assertSetEqual(set(operations), documented)
+
+        # Check the status column for routes documented in the lifecycle and sandbox tables.
+        for route, status in re.findall(r"^\| `([A-Z]+ /api/[^`]+)` \| `(2\d\d)\b", doc, re.M):
+            self.assertIn(status, operations[route]["responses"], route)
+
+        components = schema["components"]
+        codes = components["schemas"]["ApiErrorDetail"]["properties"]["code"]["enum"]
+        missing = set(codes) - set(re.findall(r"[a-z][a-z0-9_]*", doc))
+        self.assertFalse(missing, f"Undocumented API error codes: {sorted(missing)}")
+        for name in components.get("securitySchemes", {}):
+            self.assertIn(f"`{name}`", doc)
+
     def test_history_and_stream_export_the_same_discriminated_event(self):
         schema = app.openapi()
         components = schema["components"]["schemas"]

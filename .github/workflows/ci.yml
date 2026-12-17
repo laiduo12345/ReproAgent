@@ -78,44 +78,26 @@ jobs:
         run: |
           npm run api:snapshot
           npm run api:generate
+          git ls-files --error-unmatch -- openapi.json src/api/generated.ts
           git diff --exit-code -- openapi.json src/api/generated.ts
 
-      - name: Check task API, event contracts and Worker integration
+      - name: Run backend offline tests and API documentation checks
         working-directory: backend
-        run: |
-          uv run --locked python -m unittest discover -s tests -p test_task_api.py
-          uv run --locked python -m unittest discover -s tests -p test_api_contract.py
-          uv run --locked python -m unittest discover -s tests -p test_worker.py
-          uv run --locked python -m unittest discover -s tests -p test_research_agent.py
-          uv run --locked python -m unittest discover -s tests -p test_feedback_research.py
-          uv run --locked python -m unittest discover -s tests -p test_research_review.py
+        run: uv run --locked python -m unittest discover -s tests -v
 
-      - name: Check backend health contract
+  windows:
+    name: Windows offline
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: '0.11.8'
+          python-version: '3.12'
+
+      - name: Run native Windows offline tests
         working-directory: backend
-        run: |
-          uv run --locked python -m unittest discover -s tests -p test_real_runtime.py
-          uv run --locked python -m unittest discover -s tests -p test_agent_adapters.py
-          uv run --locked python -m unittest discover -s tests -p test_model_settings.py
-          uv run --locked python -m unittest discover -s tests -p test_catalog.py
-          uv run --locked python -m unittest discover -s tests -p test_execution_agent.py
-          uv run --locked python -m unittest discover -s tests -p test_verification.py
-          uv sync --locked
-          uv run --locked python -m unittest discover -s tests -p test_artifact_store.py
-          uv run --locked python -m unittest discover -s tests -p test_attempt_artifacts.py
-          uv run --locked python -m unittest discover -s tests -p test_run_history.py
-          uv run --locked python -m unittest discover -s tests -p test_run_actions.py
-          uv run --locked python -m unittest discover -s tests -p test_event_repository.py
-          uv run --locked python - <<'PY'
-          from reproagent.api.main import app, health
-
-          responses = app.openapi()['paths']['/api/health']['get']['responses']
-          assert '200' in responses
-          assert health().model_dump() == {'status': 'ok'}
-          PY
-          uv run --locked python -m unittest discover -s tests -p test_approval_api.py
-          uv run --locked python -m unittest discover -s tests -p test_research_outcomes.py
-          uv run --locked python -m unittest discover -s tests -p test_sqlite_storage.py
-          uv run --locked python -m unittest discover -s tests -p test_budget_ledger.py
-          uv run --locked python -m unittest discover -s tests -p test_sandbox_quota.py
-          uv run --locked python -m unittest discover -s tests -p test_supervisor.py
-          uv run --locked python -m unittest discover -s tests -p test_task_controls.py
+        run: uv run --locked python -m unittest discover -s tests -v

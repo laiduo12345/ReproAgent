@@ -73,7 +73,7 @@ URL 导入接受公开的 GitHub Issue（含 `#issuecomment-...`）和 Stack Ove
 
 ### 暂停、恢复与取消任务
 
-任务详情的 `controls` 给出 `allowed_actions`、`pending_action`、`resume_stage`、公开的 `checkpoint` 和待处理的 `retention_policy`。以最新详情判断可操作项。向 `/api/tasks/{id}/pause`、`/resume` 或 `/cancel` 发送 POST，后两者使用相同的任务路径前缀。示例为暂停修订 7 的任务。
+任务详情的 `controls` 给出 `allowed_actions`、`pending_action`、`resume_stage`、公开的 `checkpoint` 和待处理的 `retention_policy`。以最新详情判断可操作项。调用 `POST /api/tasks/{id}/pause`、`POST /api/tasks/{id}/resume` 或 `POST /api/tasks/{id}/cancel`。示例为暂停修订 7 的任务。
 
 ```json
 {"command_id":"pause-01","expected_revision":7}
@@ -250,7 +250,7 @@ SSE 的 `id` 等于 `event_id`，客户端可通过标准 `message` 事件接收
 | `POST /api/sandboxes/{id}/stop` | `202 SandboxDetail` | 就绪或活动时提交。发送 `{}` 默认停止后销毁，或显式设置 `retention_policy`。 |
 | `POST /api/sandboxes/{id}/release` | `202 SandboxDetail` | 发送 `{}` 请求销毁就绪、活动或已停止的容器。 |
 
-例如向 `POST /api/sandboxes/sb-1/stop` 提交以下请求可在允许时保留已停止的容器至原截止时间。
+例如将 `id` 替换为 `sb-1`，向 `POST /api/sandboxes/{id}/stop` 提交以下请求可在允许时保留已停止的容器至原截止时间。
 
 ```json
 {"retention_policy":"retain_until_ttl"}
@@ -270,11 +270,11 @@ SSE 的 `id` 等于 `event_id`，客户端可通过标准 `message` 事件接收
 
 | 接口 | 约定 |
 | --- | --- |
-| `GET /model-catalog` | 返回 `catalog`（版本、供应商、默认值）和 `references`（条目 ID 到活动任务 ID 列表）。密钥仅有标签、来源、版本和 ID。目录响应还包含 `offline`、`credential_store` 和 `credential_issue`，表示 API 的离线状态、凭据库名称及检测到的问题。读取目录不读写已存密钥。 |
-| `PUT /providers/{id}` | 创建或整体更新单个 `provider` 及其 `keys`、`models`。只写的 `replacements` 按密钥 ID 提交新增或替换的值。修改端点后需重新提供凭据。 |
-| `DELETE /providers/{id}?expected_revision=N` | 删除供应商。默认值或活动任务仍引用的模型可停用，删除返回 409。 |
-| `GET /model-defaults`、`PUT /model-defaults` | GET 返回两项模型 ID。PUT 同时写入 `research`、`execution` 和预期版本，返回更新后的目录视图，仅影响新任务与克隆。 |
-| `POST /providers/{id}/discover`、`POST /providers/{id}/test` | 提交预期版本和可选的 `role`，测试时还需 `model_id`。每次 POST 直接执行一次，无需 `X-ReproAgent-Consent`。前者通过默认凭据读取兼容服务的 `/models` 并返回去重的 `models`。后者单独测试所选模型，返回诊断结果。 |
+| `GET /api/settings/model-catalog` | 返回 `catalog`（版本、供应商、默认值）和 `references`（条目 ID 到活动任务 ID 列表）。密钥仅有标签、来源、版本和 ID。目录响应还包含 `offline`、`credential_store` 和 `credential_issue`，表示 API 的离线状态、凭据库名称及检测到的问题。读取目录不读写已存密钥。 |
+| `PUT /api/settings/providers/{provider_id}` | 创建或整体更新单个 `provider` 及其 `keys`、`models`。只写的 `replacements` 按密钥 ID 提交新增或替换的值。修改端点后需重新提供凭据。 |
+| `DELETE /api/settings/providers/{provider_id}` | 用查询参数 `expected_revision=N` 指定预期版本并删除供应商。默认值或活动任务仍引用的模型可停用，删除返回 409。 |
+| `GET /api/settings/model-defaults`、`PUT /api/settings/model-defaults` | GET 返回两项模型 ID。PUT 同时写入 `research`、`execution` 和预期版本，返回更新后的目录视图，仅影响新任务与克隆。 |
+| `POST /api/settings/providers/{provider_id}/{operation}` | `operation` 取 `discover` 或 `test`。提交预期版本和可选的 `role`，测试时还需 `model_id`。每次 POST 直接执行一次，无需 `X-ReproAgent-Consent`。`discover` 使用默认凭据读取兼容服务的 `/models` 并返回去重的 `models`。`test` 单独测试所选模型，返回诊断结果。 |
 
 供应商、模型和密钥使用独立稳定 ID。兼容服务的最小保存请求可以是 `{"expected_revision":1,"provider":{"id":"local","kind":"openai-compatible","name":"本地服务","endpoint":"http://127.0.0.1:9000/v1","models":[{"id":"local-chat","upstream":"chat","alias":"对话"}]}}`。模型的 `key_id` 优先于供应商的 `default_key`，两者均空时无鉴权。凭据失效会阻止调用。Codex 使用空端点和宿主登录，模型 ID 留空表示宿主默认。
 
@@ -301,11 +301,11 @@ SSE 的 `id` 等于 `event_id`，客户端可通过标准 `message` 事件接收
 
 ### 兼容角色接口
 
-目录保存后，旧接口读取对应默认值，写入建立独立的角色配置。对 `/api/settings/models/{role}` 分别操作 `research` 与 `execution`。GET 返回当前生效配置，例如 `{"provider":"openai-compatible","model":"local","endpoint":"http://127.0.0.1:9000/v1","revision":1,"masked_key":null}`。已配置凭据时只返回固定掩码。初始值取自宿主机，离线未配置时为待填写的空表单。
+目录保存后，旧接口读取对应默认值，写入建立独立的角色配置。`role` 取 `research` 或 `execution`。`GET /api/settings/models/{role}` 返回当前生效配置，例如 `{"provider":"openai-compatible","model":"local","endpoint":"http://127.0.0.1:9000/v1","revision":1,"masked_key":null}`。已配置凭据时只返回固定掩码。初始值取自宿主机，离线未配置时为待填写的空表单。
 
-PUT 请求示例为 `{"expected_revision":1,"provider":"openai-compatible","model":"local","endpoint":"http://127.0.0.1:9000/v1","credential":"clear"}`，返回版本递增的配置。只允许 HTTPS 或回环 HTTP，禁止 URL 内凭据、查询串和片段。`keep` 仅保留同角色、提供方及完全相同端点的凭据，`replace` 须额外提交只写字段 `api_key`，`clear` 清除引用且不会再继承环境密钥。Codex 使用宿主登录和可执行路径，提交空端点与 clear，可留空模型。保存不探测。版本过期返回 409 model_revision_conflict，非法输入返回 422 invalid_model_settings，不回显输入，凭据库不可用返回 503 credential_unavailable。
+`PUT /api/settings/models/{role}` 请求示例为 `{"expected_revision":1,"provider":"openai-compatible","model":"local","endpoint":"http://127.0.0.1:9000/v1","credential":"clear"}`，返回版本递增的配置。只允许 HTTPS 或回环 HTTP，禁止 URL 内凭据、查询串和片段。`keep` 仅保留同角色、提供方及完全相同端点的凭据，`replace` 须额外提交只写字段 `api_key`，`clear` 清除引用且不会再继承环境密钥。Codex 使用宿主登录和可执行路径，提交空端点与 clear，可留空模型。保存不探测。版本过期返回 409 model_revision_conflict，非法输入返回 422 invalid_model_settings，不回显输入，凭据库不可用返回 503 credential_unavailable。
 
-真实模式向同一路径追加 `/test` 并 POST 相同草稿，即向目标模型发送一次固定的 `ping`，可能产生费用。测试不附带任务内容，不保存草稿，无需授权头或重试。离线模式及非本机请求返回 403，版本过期返回 409。探测不使用任务额度。200 示例为 `{"result":"connected"}`，未分类的服务故障报告 `provider_error`。其他结果见[模型错误](#模型错误)。
+真实模式向 `POST /api/settings/models/{role}/test` 提交相同草稿，即向目标模型发送一次固定的 `ping`，可能产生费用。测试不附带任务内容，不保存草稿，无需授权头或重试。离线模式及非本机请求返回 403，版本过期返回 409。探测不使用任务额度。200 示例为 `{"result":"connected"}`，未分类的服务故障报告 `provider_error`。其他结果见[模型错误](#模型错误)。
 
 ## 导出 OpenAPI 和生成类型
 

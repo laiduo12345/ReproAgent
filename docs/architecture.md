@@ -14,14 +14,16 @@ Web 使用 React Router、TanStack Query、Zustand 和 Tailwind CSS v4，提供�
 
 本机通过[模型配置接口](api.md#模型配置和单次探测)管理供应商、凭据引用、模型和双角色默认值。密钥只在宿主凭据库或环境变量中。任务授权记录绑定角色选择，API 与 Worker 在每轮开始时读取同一份配置。同轮重试沿用该轮客户端，外发前校验授权、连接和凭据版本。切换通过 SSE 更新页面，每次模型调用单独记录用量和计价依据。
 
+API、Worker 和 Supervisor 各自打开同一个本地数据库，工件位于数据库旁的 `artifacts/`。Web 只访问 API。进程启动、停止和平台限制见[三进程联调](development.md#三进程联调)和[验证范围](development.md#验证范围)。
+
 ## 模块职责
 
 课程设计以单机部署为目标。用户确认复现目标后，后台任务整理技术讨论中的候选修复、在隔离容器中复现和测试，并输出验证报告和复现包。
 
 | 目录 | 职责 |
 | --- | --- |
-| `apps/extension/` | 从用户主动选择的讨论页面发起任务 |
-| `apps/tauri/` | Windows 桌面和移动客户端，共用后端 API |
+| `apps/extension/` | 规划中，从用户主动选择的讨论页面发起任务 |
+| `apps/tauri/` | 规划中，桌面和移动客户端共用后端 API |
 | `backend/src/reproagent/api/` | 提供任务 REST 接口和 SSE 进度事件 |
 | `backend/src/reproagent/domain/` | 定义任务状态、实验模型和验收标准 |
 | `backend/src/reproagent/application/` | 编排研究、实验、验证和报告 |

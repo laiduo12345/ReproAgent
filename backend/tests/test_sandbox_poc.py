@@ -15,11 +15,17 @@ from reproagent.infrastructure.sandbox import _probe, poc
 
 class ControlPlaneTests(unittest.TestCase):
     def test_probe_refuses_direct_root_execution_before_writes(self):
-        with patch.object(_probe.os, "getuid", return_value=0, create=True):
-            with patch.object(Path, "write_text") as write:
-                with self.assertRaisesRegex(RuntimeError, "sandbox UID/GID 10001"):
-                    _probe.main()
-            write.assert_not_called()
+        # The workload runs on Linux. Supply its full identity API even on Windows.
+        with patch.object(_probe, "os") as identity, patch.object(Path, "write_text") as write:
+            for uid, euid, gid, egid in ((0, 0, 0, 0), (10001, 0, 10001, 10001), (10001, 10001, 10001, 0)):
+                with self.subTest(uid=uid, euid=euid, gid=gid, egid=egid):
+                    identity.getuid.return_value = uid
+                    identity.geteuid.return_value = euid
+                    identity.getgid.return_value = gid
+                    identity.getegid.return_value = egid
+                    with self.assertRaisesRegex(RuntimeError, "sandbox UID/GID 10001"):
+                        _probe.main()
+                    write.assert_not_called()
 
     def test_docker_client_does_not_inherit_credentials_proxies_or_remote_host(self):
         with tempfile.TemporaryDirectory() as config:
