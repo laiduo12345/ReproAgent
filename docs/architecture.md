@@ -1,5 +1,9 @@
 # 系统架构
 
+## 研究对话
+
+研究消息按任务修订和命令号去重。Worker 每次写回都检查作业租约，新输入落库后旧作业不能发布。Worker 和 API 在同机使用每个租约独立的有界共享内存传输实时预览。读取失败时继续展示持久化的研究进度。Windows 与 Python 3.13 以上的 POSIX 环境支持实时预览，POSIX Python 3.12 仅展示步骤和最终回复。
+
 ## 当前结构
 
 React 工作台通过 `/api/health` 检查 FastAPI 进程是否可达。Web 入口位于 `apps/web/`，后端入口位于 `backend/src/reproagent/api/main.py`。

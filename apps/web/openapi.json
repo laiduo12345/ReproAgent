@@ -3129,6 +3129,23 @@
         "title": "PastGrant",
         "type": "object"
       },
+      "PlanCitation": {
+        "properties": {
+          "candidate_id": {
+            "title": "Candidate Id",
+            "type": "string"
+          },
+          "version": {
+            "$ref": "#/components/schemas/VersionRef"
+          }
+        },
+        "required": [
+          "version",
+          "candidate_id"
+        ],
+        "title": "PlanCitation",
+        "type": "object"
+      },
       "PlanConfirmationRequest": {
         "additionalProperties": false,
         "properties": {
@@ -3634,6 +3651,81 @@
         "title": "ResearchFeedback",
         "type": "object"
       },
+      "ResearchMessage": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "default": "auto",
+            "enum": [
+              "auto",
+              "answer",
+              "research",
+              "goal"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "attachment_ids": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 126,
+            "title": "Attachment Ids",
+            "type": "array"
+          },
+          "citation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PlanCitation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "command_id": {
+            "pattern": "^[a-zA-Z0-9_-]{1,96}$",
+            "title": "Command Id",
+            "type": "string"
+          },
+          "expected_revision": {
+            "minimum": 0.0,
+            "title": "Expected Revision",
+            "type": "integer"
+          },
+          "goal_version": {
+            "$ref": "#/components/schemas/VersionRef"
+          },
+          "text": {
+            "maxLength": 4000,
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "Text",
+            "type": "string"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "maxLength": 2048,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
+          }
+        },
+        "required": [
+          "command_id",
+          "expected_revision",
+          "goal_version",
+          "text"
+        ],
+        "title": "ResearchMessage",
+        "type": "object"
+      },
       "ResearchMode": {
         "enum": [
           "specified",
@@ -3967,6 +4059,17 @@
       },
       "ResearchVersions": {
         "properties": {
+          "active_job_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Active Job Id"
+          },
           "drafts": {
             "items": {
               "$ref": "#/components/schemas/ReviewedDraft"
@@ -3980,6 +4083,17 @@
             },
             "title": "Goals",
             "type": "array"
+          },
+          "options": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Options"
           },
           "packages": {
             "items": {
@@ -5173,6 +5287,17 @@
                 "type": "null"
               }
             ]
+          },
+          "research_chat": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Research Chat"
           },
           "research_status": {
             "anyOf": [
@@ -9090,6 +9215,85 @@
           }
         },
         "summary": "Research Feedback"
+      }
+    },
+    "/api/tasks/{id}/research/messages": {
+      "post": {
+        "operationId": "message_api_tasks__id__research_messages_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResearchMessage"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchReceipt"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Missing authorization or insufficient request allowance"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Task or requested resource not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Reviewed revision or task state conflicts"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Message"
       }
     },
     "/api/tasks/{id}/research/versions": {

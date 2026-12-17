@@ -35,6 +35,34 @@ class ResearchReviewTests(TestCase):
         self.feedback = self.url + "/research/feedback"
         self.goal = self.confirm_goal()
 
+    def chat(self, text, **kwargs):
+        body = dict(command_id="ask-" + str(self.get()["revision"]), expected_revision=self.get()["revision"],
+                    goal_version=self.goal, text=text, **kwargs)
+        url = self.url + "/research/messages"
+        result = self.client.post(url, json=body)
+        self.assertEqual(result.status_code, 202, result.text)
+        self.assertEqual(self.client.post(url, json=body).json(), result.json())
+        return result.json()
+
+    def test_live_intervention_and_answer(self):
+        worker = stub_worker(self.db)
+        old = worker.jobs.claim("old", lease_ms=30000)
+        result = self.chat("将环境从 Python 3.10 改为 3.12")
+        self.assertEqual(self.get("/research/versions")["active_job_id"], result["job_id"])
+        with self.assertRaises(LeaseLost):
+            worker.jobs.finish(old, "SUCCEEDED")
+        asyncio.run(worker.run_once())
+        self.assertEqual(self.get()["waiting_reason"], "confirm_goal")
+        self.assertEqual(self.get("/goal")["environment"][-1]["value"], "3.12")
+        self.goal = self.confirm_goal()
+        asyncio.run(worker.run_once())
+        plan = self.get("/plan")
+        self.chat("为什么？", citation={"version": plan["reference"], "candidate_id": plan["candidates"][0]["candidate_id"]})
+        asyncio.run(worker.run_once())
+        self.assertEqual(self.get("/plan"), plan)
+        self.assertEqual(self.get("/messages")[-1]["role"], "assistant")
+        self.assertEqual(self.get()["waiting_reason"], "confirm_package")
+
     def get(self, path=""):
         response = self.client.get(self.url + path)
         self.assertEqual(response.status_code, 200, response.text)

@@ -139,6 +139,8 @@ export const api = {
     request<Schema["ConfirmationResponse"]>(`${taskUrl(id)}/goal/confirm`, post(body)),
   plan: (id: string) => request<Schema["PlanDraft"]>(`${taskUrl(id)}/plan`),
   researchVersions: (id: string) => request<Schema["ResearchVersions"]>(`${taskUrl(id)}/research/versions`),
+  researchMessage: (id: string, body: Schema["ResearchMessage"], input: Submission) =>
+    submit<Schema["ResearchReceipt"]>(`${taskUrl(id)}/research/messages`, post(body), input),
   researchFeedback: (id: string, body: Schema["ResearchFeedback"]) =>
     request<Schema["ResearchReceipt"]>(`${taskUrl(id)}/research/feedback`, post(body)),
   researchOutcome: (id: string) =>

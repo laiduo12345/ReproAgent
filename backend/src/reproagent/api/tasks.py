@@ -88,6 +88,7 @@ def _detail(overview: TaskOverview) -> TaskDetail:
     task = overview.task
     return TaskDetail(
         id=task.task_id, title=overview.title, status=task.status, waiting_reason=task.waiting_reason,
+        research_chat=True,
         created_at=task.created_at, updated_at=task.updated_at, revision=task.revision,
         goal_version=task.goal_version, package_version=task.package_version, latest_run_id=overview.latest_run_id,
         research_status=overview.research_status, controls=controls(task.status, overview.control), origin=overview.origin,
@@ -481,6 +482,8 @@ def stream_events(
     start = _cursor_seq(services, id, last_event_id) if last_event_id is not None else (after_seq or 0)
 
     async def frames() -> AsyncIterator[str]:
+        from reproagent.infrastructure.research_live import read
+        seen = None
         after = start
         last_sent = monotonic()
         yield ": connected\n\n"
@@ -498,6 +501,11 @@ def stream_events(
                         after = row.seq
                     if rows:
                         continue
+                    if clarifications:
+                        live = await asyncio.to_thread(read, services.tasks.path, id)
+                        if live and seen != (live["job_id"], live["seq"]):
+                            seen = live["job_id"], live["seq"]
+                            yield f"event: research_live\ndata: {json.dumps(live, ensure_ascii=False)}\n\n"
                     poll_at = monotonic() + _POLL_SECONDS
                 if monotonic() - last_sent >= _HEARTBEAT_SECONDS:
                     yield ": heartbeat\n\n"
