@@ -1,5 +1,5 @@
 import { defaultBudget } from "./model-settings";
-import { catalogHandlers, initSelection } from "./catalog";
+import { catalogHandlers, initSelection, matchesSelection } from "./catalog";
 import { settingsHandlers } from "./model-settings";
 import { sandboxHandlers } from "./sandboxes";
 import { consentFor, policy } from "./consent";
@@ -147,10 +147,8 @@ export const handlers = [
     const body = await request.json() as Schema["CloneCommand"];
     return historyCommand(current.detail.id, "clone", body, () => {
       const grant = policy();
-      if (request.headers.get("X-ReproAgent-Consent") !== grant.scope) {
-        return HttpResponse.json({ detail: { code: "outbound_consent_required", message: grant.notice, scope: grant.scope } },
-          { status: 403 });
-      }
+      const scope = request.headers.get("X-ReproAgent-Consent");
+      if (scope !== null && scope !== grant.scope) return error(403, "outbound_denied", "模型配置已变更。");
       if (body.expected_revision !== current.detail.revision) return error(409, "stale_revision", "请刷新任务。");
       const source = body.source_run_id ? versionFor(current, body.source_run_id) : current;
       if (!source || !sameVersion(body.goal_version, source.detail.goal_version) ||
@@ -179,11 +177,10 @@ export const handlers = [
       return invalid("body", "prompt", "请提供任务描述或空对象");
     }
     const current = policy();
-    if (request.headers.get("X-ReproAgent-Consent") !== current.scope) {
-      return HttpResponse.json<Schema["ApiError"]>({ detail: {
-        code: "outbound_consent_required", message: current.notice, scope: current.scope,
-      } }, { status: 403 });
-    }
+    const scope = request.headers.get("X-ReproAgent-Consent");
+    if (scope !== null && scope !== current.scope) return error(403, "outbound_denied", "模型配置已变更。");
+    if (input.expected_model_fingerprints && !matchesSelection(input))
+      return error(409, "model_revision_conflict", "模型配置已变更，请重新选择模型后发送。");
     const created = createTask(input, {
       ...current, at: new Date().toISOString(), used: input.prompt ? 1 : 0,
     });

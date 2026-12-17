@@ -48,10 +48,9 @@ it("retries the original command even if the new run becomes latest before its r
   });
   const user = mountReport();
   await user.click(await screen.findByText("重跑此版本"));
-  await user.click(screen.getByText("确认重跑"));
   await screen.findByText("回执丢失");
   await screen.findByRole("option", { name: /跟随最新运行 · demo-8-run-2/ });
-  await user.click(screen.getByText("确认重跑"));
+  await user.click(screen.getByText("重试本次重跑"));
   await screen.findByText("已进入执行页");
   expect(send.mock.calls[1]).toEqual(send.mock.calls[0]);
   expect(await api.runs(id)).toHaveLength(2);

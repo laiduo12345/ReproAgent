@@ -1,12 +1,12 @@
-"""Commands on historical data. Cloning requires its own creation consent."""
+"""Commands on historical data. Cloning uses a fresh snapshot of the current defaults."""
 
 from typing import Annotated
 
-from fastapi import APIRouter, Header, HTTPException
+from fastapi import APIRouter, Header
 
 from reproagent.application.run_actions import CloneCommand, CloneReceipt, RunReceipt, RunReplay, clone, replay_clone, rerun
 
-from .tasks import CONFIRMATION_CONFLICT, NOT_FOUND, OUTBOUND_DENIED, Services
+from .tasks import CONFIRMATION_CONFLICT, NOT_FOUND, OUTBOUND_DENIED, Services, check_submission_scope
 
 router = APIRouter(prefix="/api/tasks/{id}", responses={
     403: OUTBOUND_DENIED, 404: NOT_FOUND, 409: CONFIRMATION_CONFLICT,
@@ -25,10 +25,5 @@ def clone_task(id: str, body: CloneCommand, services: Services,
     if receipt is not None:
         return CloneReceipt(**receipt)
     policy = services.outbound
-    if policy and policy.scope == "unavailable":
-        raise HTTPException(409, {"code": "invalid_model_settings", "message": policy.notice})
-    if policy and consent != policy.scope:
-        raise HTTPException(status_code=403, detail={
-            "code": "outbound_consent_required", "message": policy.notice, "scope": policy.scope,
-        })
+    check_submission_scope(policy, consent)
     return CloneReceipt(**clone(services.tasks, services.artifacts, id, body, policy))

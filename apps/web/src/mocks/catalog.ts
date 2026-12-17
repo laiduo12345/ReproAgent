@@ -26,6 +26,15 @@ function options(id?: string): Selection {
       targets: { research: target("research"), execution: target("execution") } };
   })) };
 }
+export function matchesSelection(input: Schema["TaskCreateRequest"]) {
+  const current = options();
+  return (["research", "execution"] as const).every(role => {
+    const id = input.model_selection?.[role] ?? current.selected[role];
+    const model = current.models.find(m => m.id === id);
+    return model && model.targets[role].fingerprint === input.expected_model_fingerprints?.[role];
+  });
+}
+
 export function initSelection(id: string, picks: Schema["TaskCreateRequest"]["model_selection"]) {
   tasks.set(id, { ...options(id), selected: { ...defaults, ...picks } });
 }

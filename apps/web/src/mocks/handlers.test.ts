@@ -25,12 +25,8 @@ async function read<T>(request: Promise<Response>, status = 200): Promise<T> {
   return response.json();
 }
 
-async function approvedTask(body: Schema["TaskCreateRequest"]) {
-  const before = await get<Schema["TaskSummary"][]>("/tasks");
-  const { detail } = await read<Schema["ApiError"]>(post("/tasks", body), 403);
-  expect(detail.code).toBe("outbound_consent_required");
-  expect(await get("/tasks")).toEqual(before);
-  return read<Schema["TaskDetail"]>(post("/tasks", body, detail.scope!), 201);
+async function createTask(body: Schema["TaskCreateRequest"]) {
+  return read<Schema["TaskDetail"]>(post("/tasks", body), 201);
 }
 
 const get = <T>(path: string) => read<T>(fetch(`${base}${path}`));
@@ -70,7 +66,7 @@ describe("M0 OpenAPI mock contract", () => {
 
   it("creates a task, sends text, and keeps the message reference in history", async () => {
     const prompt = "保留空值\n运行环境：pandas 2.2.3";
-    const task = await approvedTask({ prompt });
+    const task = await createTask({ prompt });
     const path = `/tasks/${task.id}`;
     expect(task).toMatchObject({ status: "CREATED", title: "保留空值", revision: 0 });
     expect(await get(`${path}/progress`)).toBeNull();
@@ -88,7 +84,7 @@ describe("M0 OpenAPI mock contract", () => {
 
   it("rejects stale grants and blocks further imports when the grant is exhausted", async () => {
     expect((await post("/tasks", {}, "obsolete")).status).toBe(403);
-    const { id } = await approvedTask({});
+    const { id } = await createTask({});
     const path = "/tasks/" + id;
     for (let i = 0; i < 20; i++) {
       expect((await post(path + "/messages", { text: "demo" })).status).toBe(201);
@@ -100,7 +96,7 @@ describe("M0 OpenAPI mock contract", () => {
   });
 
   it("binds both confirmations to the reviewed version and handles conflicting submissions", async () => {
-    const { id } = await approvedTask({});
+    const { id } = await createTask({});
     const path = `/tasks/${id}`;
     expect((await advance(id, 0, "prepare_goal")).status).toBe(200);
     const goal = await get<Schema["GoalCardVersion"]>(`${path}/goal`);

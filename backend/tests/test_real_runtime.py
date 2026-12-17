@@ -108,12 +108,6 @@ _CONFIG = {
 }
 
 
-def consent(client):
-    response = client.post("/api/tasks", json={})
-    assert response.status_code == 403
-    return {"X-ReproAgent-Consent": response.json()["detail"]["scope"]}
-
-
 class RealRuntimeTests(unittest.TestCase):
     def test_consent_is_task_scoped_read_only_and_survives_policy_changes(self):
         database = Path(self.enterContext(TemporaryDirectory())) / "tasks.sqlite3"
@@ -123,19 +117,15 @@ class RealRuntimeTests(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, env, clear=True))
         self.enterContext(patch("reproagent.api.main.model_backend", return_value=model))
         with TestClient(create_app(database, clarify=None)) as client:
-            challenge = client.post("/api/tasks", json={"prompt": "private prompt"})
-            self.assertEqual(challenge.status_code, 403)
-            self.assertEqual(client.get("/api/tasks").json(), [])
-            detail = challenge.json()["detail"]
-            headers = {"X-ReproAgent-Consent": detail["scope"]}
+            policy = OutboundPolicy.lookup(database)
             first, second = [
-                "/api/tasks/" + client.post("/api/tasks", json={}, headers=headers).json()["id"]
+                "/api/tasks/" + client.post("/api/tasks", json={}).json()["id"]
                 for _ in range(2)
             ]
             grant = client.get(first + "/consent").json()
             self.assertRegex(grant["at"], r"^\d{4}-\d\d-\d\dT.*Z$")
             self.assertEqual(grant, {
-                "state": "active", "scope": detail["scope"], "notice": detail["message"],
+                "state": "active", "scope": policy.scope, "notice": policy.notice,
                 "used": 0, "limit": 1, "at": grant["at"],
             })
             self.assertNotIn("private-key", str(grant))
@@ -203,9 +193,8 @@ class RealRuntimeTests(unittest.TestCase):
         self.enterContext(patch("reproagent.infrastructure.agent.openai_compatible.build_opener",
                                 return_value=SimpleNamespace(open=receive_model)))
         client = self.enterContext(TestClient(create_app(database, clarify=None)))
-        headers = consent(client)
         self.assertEqual((public, prompts), ([], []))
-        task = client.post("/api/tasks", json={}, headers=headers).json()["id"]
+        task = client.post("/api/tasks", json={}).json()["id"]
         path = "/api/tasks/" + task
         notice = client.get(path + "/consent").json()["notice"]
         for value in ("GitHub", "Stack Exchange", "Python", "工件摘录", "model.example.org"):
@@ -250,7 +239,9 @@ class RealRuntimeTests(unittest.TestCase):
         with patch.dict(os.environ, shared, clear=True):
             original = OutboundPolicy.configured(database)
             shared_scope = model_configuration().public_scope
-            self.assertEqual(original.scope, canonical_json_sha256([original.notice, shared_scope, shared_scope]))
+            self.assertNotIn("是否允许", original.notice)
+            previous_notice = original.notice + "是否允许本任务按以上范围发送数据？"
+            self.assertEqual(original.scope, canonical_json_sha256([previous_notice, shared_scope, shared_scope]))
             with patch.dict(os.environ, {"REPROAGENT_RESEARCH_MODEL": shared_scope[2]}):
                 self.assertEqual(OutboundPolicy.configured(database).scope, original.scope)
             with patch.dict(os.environ, {"REPROAGENT_EXECUTION_MODEL_API_KEY": "rotated-fixture-key"}):
@@ -273,7 +264,7 @@ class RealRuntimeTests(unittest.TestCase):
               patch("reproagent.api.main.model_backend") as model,
               TestClient(create_app(database, clarify=None)) as client):
             model.return_value.run = AsyncMock(side_effect=AgentBackendError("unavailable"))
-            task = client.post("/api/tasks", json={"prompt": "原始输入"}, headers=consent(client)).json()
+            task = client.post("/api/tasks", json={"prompt": "原始输入"}).json()
             path = "/api/tasks/" + task["id"]
             saved = client.get(path + "/consent").json()
             self.assertEqual(saved["used"], 1)
@@ -281,25 +272,22 @@ class RealRuntimeTests(unittest.TestCase):
             self.assertEqual(client.get(path + "/consent").json(), {**saved, "state": "mismatch"})
             self.assertEqual(client.post(path + "/messages", json={"text": "later"}).status_code, 403)
             self.assertEqual(client.get(path + "/messages").json()[0]["text"], "原始输入")
-            self.assertNotEqual(consent(client)["X-ReproAgent-Consent"], saved["scope"])
+            self.assertNotEqual(current.scope, saved["scope"])
             with self.assertRaises(OutboundDenied):
                 current.reserve(task["id"])
 
-    def test_new_task_requires_consent_and_failed_clarification_keeps_the_task_id(self):
+    def test_direct_task_rejects_stale_scope_and_failed_clarification_keeps_the_task_id(self):
         database = Path(self.enterContext(TemporaryDirectory())) / "tasks.sqlite3"
         model = AsyncMock()
         model.run.side_effect = AgentBackendError("private provider response")
         with (patch.dict(os.environ, _CONFIG), patch("reproagent.api.main.model_backend", return_value=model),
               TestClient(create_app(database, clarify=None)) as client):
             body = {"prompt": "first message"}
-            response = client.post("/api/tasks", json=body)
-            self.assertEqual(response.status_code, 403)
-            self.assertIn("model.example.org", response.json()["detail"]["message"])
             self.assertEqual(client.post("/api/tasks", json=body,
                              headers={"X-ReproAgent-Consent": "stale"}).status_code, 403)
             self.assertEqual(client.get("/api/tasks").json(), [])
             model.run.assert_not_awaited()
-            created = client.post("/api/tasks", json=body, headers=consent(client))
+            created = client.post("/api/tasks", json=body)
             self.assertEqual(created.status_code, 201)
             path = "/api/tasks/" + created.json()["id"]
             messages = client.get(path + "/messages").json()
@@ -328,7 +316,7 @@ class RealRuntimeTests(unittest.TestCase):
         with (patch.dict(os.environ, {**_CONFIG, "REPROAGENT_REQUEST_LIMIT": "1"}),
               patch("reproagent.api.main.model_backend", return_value=model),
               TestClient(create_app(database, clarify=None)) as client):
-            task = client.post("/api/tasks", json={}, headers=consent(client)).json()
+            task = client.post("/api/tasks", json={}).json()
             path = "/api/tasks/" + task["id"]
             goal = client.patch(path + "/goal", json={
                 "expected_revision": task["revision"], "goal": "Reproduce", "observed_behavior": "fails",
@@ -393,7 +381,7 @@ class RealRuntimeTests(unittest.TestCase):
         with (patch.dict(os.environ, {**_CONFIG, "REPROAGENT_REQUEST_LIMIT": "2"}),
               patch("reproagent.api.main.model_backend", return_value=model),
               TestClient(create_app(database, clarify=None)) as client):
-            created = client.post("/api/tasks", json={"prompt": "start"}, headers=consent(client)).json()
+            created = client.post("/api/tasks", json={"prompt": "start"}).json()
             policy = OutboundPolicy.configured(database)
             source = AsyncMock()
             search = TaskSearch(source, policy, created["id"])
@@ -425,7 +413,7 @@ class RealRuntimeTests(unittest.TestCase):
                 with (patch.dict(os.environ, {**_CONFIG, "REPROAGENT_REQUEST_LIMIT": str(limit)}),
                       patch("reproagent.api.main.model_backend", return_value=model),
                       TestClient(create_app(database, clarify=None)) as client):
-                    task_id = client.post("/api/tasks", json={}, headers=consent(client)).json()["id"]
+                    task_id = client.post("/api/tasks", json={}).json()["id"]
                     policy = OutboundPolicy.configured(database)
                     agent = ResearchAgent(TaskModel(model, policy, task_id), TaskSearch(source, policy, task_id), AsyncMock())
                     context = RunContext(task_id=task_id, run_id="research", emit_event=AsyncMock())
@@ -592,13 +580,13 @@ class RealRuntimeTests(unittest.TestCase):
                       patch("reproagent.worker.runtime.CommunityResearch", return_value=source),
                       TestClient(create_app(database, clarify=None), client=("127.0.0.1", 50000)) as client):
                     worker = real_worker(database)
-                    previous = consent(client)
+                    previous = OutboundPolicy.lookup(database).scope
                     saved = client.put("/api/settings/models/research", json={
                         "expected_revision": 1, "provider": "openai-compatible", "credential": "keep",
                         "endpoint": "https://model.example.org/v1", "model": "offline-fixture",
                     })
                     self.assertEqual(saved.status_code, 200)
-                    research_scope = consent(client)
+                    research_scope = OutboundPolicy.lookup(database).scope
                     self.assertNotEqual(previous, research_scope)
                     saved_execution = client.put("/api/settings/models/execution", json={
                         "expected_revision": 1, "provider": "openai-compatible", "credential": "keep",
@@ -606,8 +594,8 @@ class RealRuntimeTests(unittest.TestCase):
                     })
                     self.assertEqual(saved_execution.status_code, 200)
                     self.assertEqual(client.get("/api/settings/models/research").json(), saved.json())
-                    self.assertNotEqual(research_scope, consent(client))
-                    stale_execution = client.post("/api/tasks", json={"prompt": "no transport"}, headers=research_scope)
+                    self.assertNotEqual(research_scope, OutboundPolicy.lookup(database).scope)
+                    stale_execution = client.post("/api/tasks", json={"prompt": "no transport"}, headers={"X-ReproAgent-Consent": research_scope})
                     self.assertEqual(stale_execution.status_code, 403)
                     self.assertNotIn("fixture-key", stale_execution.text)
                     stale = client.post("/api/tasks", json={}, headers={"X-ReproAgent-Consent": "stale"})
@@ -620,9 +608,8 @@ class RealRuntimeTests(unittest.TestCase):
                             "expected_revision": catalog["revision"], "provider": execution,
                         })
                         self.assertEqual(result.status_code, 200, result.text)
-                    accepted_scope = consent(client)
                     self.assertEqual(calls, [])
-                    task = client.post("/api/tasks", json={}, headers=accepted_scope).json()
+                    task = client.post("/api/tasks", json={}).json()
                     path = "/api/tasks/" + task["id"]
                     self.assertEqual(client.post(path + "/attachments", files={"file": ("sample.csv", b"id\n1\n")}).status_code, 201)
                     upload = client.post(path + "/attachments", files={"file": ("sample.csv", _SAMPLE)})
@@ -730,7 +717,7 @@ class RealRuntimeTests(unittest.TestCase):
                         self.assertEqual(patch_bytes, _PATCH.encode())
                         self.assertEqual(len(patch_bytes), patch_ref["size_bytes"])
                         self.assertEqual(sha256(patch_bytes).hexdigest(), patch_ref["sha256"])
-                        other = client.post("/api/tasks", json={}, headers=consent(client)).json()["id"]
+                        other = client.post("/api/tasks", json={}).json()["id"]
                         self.assertEqual(client.get(f"/api/tasks/{other}/artifacts/{patch_ref['artifact_id']}").status_code, 404)
                     else:
                         self.assertEqual(report["attempts"], [])
@@ -770,7 +757,7 @@ class RealRuntimeTests(unittest.TestCase):
               patch("reproagent.worker.runtime.CommunityResearch", return_value=source),
               TestClient(create_app(database, clarify=None)) as client):
             worker = real_worker(database)
-            task = client.post("/api/tasks", json={}, headers=consent(client)).json()
+            task = client.post("/api/tasks", json={}).json()
             path = f"/api/tasks/{task['id']}"
             goal = client.patch(path + "/goal", json={
                 "expected_revision": task["revision"], "goal": "Reproduce the parsing error",
