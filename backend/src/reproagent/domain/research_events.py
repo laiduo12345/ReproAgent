@@ -6,6 +6,8 @@ _AUDIT = re.compile(r"research (search_public|fetch_public|read_artifact_slice|u
 _NOTICES = {
     "research_intent": ("round", "核对用户要求、引用方案和实验输入。"),
     "research_collect": ("round", "正在检索与目标相关的公开资料。"),
+    "research_environment": ("round", "正在预检本机镜像、Python 版本和离线依赖。"),
+    "research_replan": ("round", "当前环境方案不可用，正在根据预检结果重新规划。"),
     "research_generate": ("round", "根据现有证据拟定方案与验证步骤。"),
     "research_validate": ("round", "正在核对方案前置条件和执行范围。"),
     "research_source": ("source", "已记录一条公开来源。"),
