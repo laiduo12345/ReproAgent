@@ -24,6 +24,7 @@ export function ChatComposer({
   readOnly,
   placeholder,
   error,
+  modelPicker,
   landing = false,
   textareaRef,
 }: {
@@ -42,6 +43,7 @@ export function ChatComposer({
   readOnly: boolean;
   placeholder: string;
   error?: string;
+  modelPicker?: React.ReactNode;
   landing?: boolean;
   textareaRef?: RefObject<HTMLTextAreaElement | null>;
 }) {
@@ -181,8 +183,8 @@ export function ChatComposer({
           className="w-full resize-none bg-transparent px-1.5 py-1 text-[14px] leading-relaxed text-[#F3F4F6] placeholder:text-[#6E778D] focus:outline-none"
         />
 
-        <div className="mt-2 flex items-center justify-between gap-2 pt-1">
-          <div className="flex items-center gap-1">
+        <div className="@container/composer mt-2 flex items-center justify-between gap-2 pt-1">
+          <div className="flex min-w-0 items-center gap-1">
             <button
               type="button"
               disabled={busy || readOnly}
@@ -191,7 +193,7 @@ export function ChatComposer({
               className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-[#9CA3B4] transition-colors hover:bg-[#1A2132] hover:text-[#F3F4F6] disabled:opacity-40"
             >
               <Paperclip className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>添加附件</span>
+              <span className="hidden @min-[455px]/composer:inline">添加附件</span>
             </button>
             <button
               type="button"
@@ -205,12 +207,13 @@ export function ChatComposer({
               }`}
             >
               <Link2 className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>导入 URL</span>
+              <span className="hidden @min-[455px]/composer:inline">导入 URL</span>
             </button>
+            {modelPicker}
           </div>
 
-          <div className="flex items-center gap-2.5">
-            <span className="hidden text-[11px] text-[#667085] sm:inline">
+          <div className="flex shrink-0 items-center gap-2.5">
+            <span className="hidden text-[11px] text-[#667085] @min-[622px]/composer:inline">
               Enter 发送 · Shift+Enter 换行
             </span>
             <button

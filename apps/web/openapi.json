@@ -739,6 +739,68 @@
         "title": "CandidateSolution",
         "type": "object"
       },
+      "Catalog": {
+        "properties": {
+          "defaults": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "pattern": "^[a-zA-Z0-9_-]{1,96}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "propertyNames": {
+              "enum": [
+                "research",
+                "execution"
+              ]
+            },
+            "title": "Defaults",
+            "type": "object"
+          },
+          "providers": {
+            "items": {
+              "$ref": "#/components/schemas/Provider"
+            },
+            "title": "Providers",
+            "type": "array"
+          },
+          "revision": {
+            "default": 1,
+            "title": "Revision",
+            "type": "integer"
+          }
+        },
+        "title": "Catalog",
+        "type": "object"
+      },
+      "CatalogView": {
+        "properties": {
+          "catalog": {
+            "$ref": "#/components/schemas/Catalog"
+          },
+          "references": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "title": "References",
+            "type": "object"
+          }
+        },
+        "required": [
+          "catalog",
+          "references"
+        ],
+        "title": "CatalogView",
+        "type": "object"
+      },
       "Charge": {
         "properties": {
           "amounts": {
@@ -793,6 +855,16 @@
             ],
             "title": "Measurement",
             "type": "string"
+          },
+          "model_info": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ModelCharge"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "operation_id": {
             "title": "Operation Id",
@@ -1241,6 +1313,42 @@
         "title": "Controls",
         "type": "object"
       },
+      "Credential": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[a-zA-Z0-9_-]{1,96}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "source": {
+            "default": "vault",
+            "enum": [
+              "environment",
+              "vault"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "version": {
+            "default": 1,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "title": "Credential",
+        "type": "object"
+      },
       "DashboardSummary": {
         "properties": {
           "executing": {
@@ -1321,6 +1429,33 @@
           "reason"
         ],
         "title": "DecisionInput",
+        "type": "object"
+      },
+      "DefaultUpdate": {
+        "additionalProperties": false,
+        "properties": {
+          "execution": {
+            "pattern": "^[a-zA-Z0-9_-]{1,96}$",
+            "title": "Execution",
+            "type": "string"
+          },
+          "expected_revision": {
+            "minimum": 1.0,
+            "title": "Expected Revision",
+            "type": "integer"
+          },
+          "research": {
+            "pattern": "^[a-zA-Z0-9_-]{1,96}$",
+            "title": "Research",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_revision",
+          "research",
+          "execution"
+        ],
+        "title": "DefaultUpdate",
         "type": "object"
       },
       "EnvironmentFact": {
@@ -2420,6 +2555,201 @@
         "title": "MessagePayload",
         "type": "object"
       },
+      "Model": {
+        "additionalProperties": false,
+        "properties": {
+          "alias": {
+            "default": "",
+            "maxLength": 128,
+            "title": "Alias",
+            "type": "string"
+          },
+          "enabled": {
+            "default": true,
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "host_rate": {
+            "default": false,
+            "title": "Host Rate",
+            "type": "boolean"
+          },
+          "id": {
+            "pattern": "^[a-zA-Z0-9_-]{1,96}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "key_id": {
+            "anyOf": [
+              {
+                "pattern": "^[a-zA-Z0-9_-]{1,96}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Key Id"
+          },
+          "rate": {
+            "anyOf": [
+              {
+                "maximum": 1000000000.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rate"
+          },
+          "upstream": {
+            "maxLength": 256,
+            "title": "Upstream",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "upstream"
+        ],
+        "title": "Model",
+        "type": "object"
+      },
+      "ModelChanged": {
+        "properties": {
+          "event_id": {
+            "minLength": 1,
+            "title": "Event Id",
+            "type": "string"
+          },
+          "payload": {
+            "$ref": "#/components/schemas/ModelChangedPayload"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "null"
+          },
+          "seq": {
+            "exclusiveMinimum": 0.0,
+            "title": "Seq",
+            "type": "integer"
+          },
+          "task_id": {
+            "minLength": 1,
+            "title": "Task Id",
+            "type": "string"
+          },
+          "timestamp": {
+            "format": "date-time",
+            "title": "Timestamp",
+            "type": "string"
+          },
+          "type": {
+            "const": "model.changed",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "event_id",
+          "seq",
+          "task_id",
+          "timestamp",
+          "type",
+          "payload"
+        ],
+        "title": "ModelChanged",
+        "type": "object"
+      },
+      "ModelChangedPayload": {
+        "properties": {
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "role": {
+            "enum": [
+              "research",
+              "execution"
+            ],
+            "title": "Role",
+            "type": "string"
+          }
+        },
+        "required": [
+          "role",
+          "revision"
+        ],
+        "title": "ModelChangedPayload",
+        "type": "object"
+      },
+      "ModelCharge": {
+        "properties": {
+          "host_rate": {
+            "title": "Host Rate",
+            "type": "boolean"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "model_id": {
+            "title": "Model Id",
+            "type": "string"
+          },
+          "provider": {
+            "title": "Provider",
+            "type": "string"
+          },
+          "rate": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rate"
+          },
+          "reported_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reported Model"
+          },
+          "role": {
+            "enum": [
+              "research",
+              "execution"
+            ],
+            "title": "Role",
+            "type": "string"
+          },
+          "selection_revision": {
+            "title": "Selection Revision",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "role",
+          "provider",
+          "model",
+          "model_id",
+          "selection_revision",
+          "rate",
+          "host_rate"
+        ],
+        "title": "ModelCharge",
+        "type": "object"
+      },
       "ModelDiagnostic": {
         "properties": {
           "result": {
@@ -2562,6 +2892,48 @@
         "title": "OfflineConsent",
         "type": "object"
       },
+      "Option": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "provider": {
+            "title": "Provider",
+            "type": "string"
+          },
+          "targets": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Target"
+            },
+            "propertyNames": {
+              "enum": [
+                "research",
+                "execution"
+              ]
+            },
+            "title": "Targets",
+            "type": "object"
+          },
+          "upstream": {
+            "title": "Upstream",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "provider",
+          "name",
+          "upstream",
+          "targets"
+        ],
+        "title": "Option",
+        "type": "object"
+      },
       "OracleFile": {
         "additionalProperties": false,
         "properties": {
@@ -2673,6 +3045,24 @@
           "limit"
         ],
         "title": "OutboundGrant",
+        "type": "object"
+      },
+      "PastGrant": {
+        "properties": {
+          "at": {
+            "title": "At",
+            "type": "integer"
+          },
+          "notice": {
+            "title": "Notice",
+            "type": "string"
+          }
+        },
+        "required": [
+          "at",
+          "notice"
+        ],
+        "title": "PastGrant",
         "type": "object"
       },
       "PlanConfirmationRequest": {
@@ -2827,6 +3217,171 @@
           "payload"
         ],
         "title": "PlanUpdated",
+        "type": "object"
+      },
+      "Probe": {
+        "additionalProperties": false,
+        "properties": {
+          "expected_revision": {
+            "minimum": 1.0,
+            "title": "Expected Revision",
+            "type": "integer"
+          },
+          "model_id": {
+            "anyOf": [
+              {
+                "pattern": "^[a-zA-Z0-9_-]{1,96}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Id"
+          },
+          "role": {
+            "default": "research",
+            "enum": [
+              "research",
+              "execution"
+            ],
+            "title": "Role",
+            "type": "string"
+          }
+        },
+        "required": [
+          "expected_revision"
+        ],
+        "title": "Probe",
+        "type": "object"
+      },
+      "ProbeResponse": {
+        "properties": {
+          "models": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Models",
+            "type": "array"
+          },
+          "result": {
+            "enum": [
+              "connected",
+              "auth_failed",
+              "login_expired",
+              "unreachable",
+              "model_not_found",
+              "provider_error"
+            ],
+            "title": "Result",
+            "type": "string"
+          }
+        },
+        "required": [
+          "result"
+        ],
+        "title": "ProbeResponse",
+        "type": "object"
+      },
+      "Provider": {
+        "additionalProperties": false,
+        "properties": {
+          "default_key": {
+            "anyOf": [
+              {
+                "pattern": "^[a-zA-Z0-9_-]{1,96}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Default Key"
+          },
+          "enabled": {
+            "default": true,
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "endpoint": {
+            "maxLength": 2048,
+            "title": "Endpoint",
+            "type": "string"
+          },
+          "id": {
+            "pattern": "^[a-zA-Z0-9_-]{1,96}$",
+            "title": "Id",
+            "type": "string"
+          },
+          "keys": {
+            "items": {
+              "$ref": "#/components/schemas/Credential"
+            },
+            "maxItems": 100,
+            "title": "Keys",
+            "type": "array"
+          },
+          "kind": {
+            "enum": [
+              "openai-compatible",
+              "codex"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "models": {
+            "items": {
+              "$ref": "#/components/schemas/Model"
+            },
+            "maxItems": 1000,
+            "title": "Models",
+            "type": "array"
+          },
+          "name": {
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "kind",
+          "endpoint"
+        ],
+        "title": "Provider",
+        "type": "object"
+      },
+      "ProviderUpdate": {
+        "additionalProperties": false,
+        "properties": {
+          "expected_revision": {
+            "minimum": 1.0,
+            "title": "Expected Revision",
+            "type": "integer"
+          },
+          "provider": {
+            "$ref": "#/components/schemas/Provider"
+          },
+          "replacements": {
+            "patternProperties": {
+              "^[a-zA-Z0-9_-]{1,96}$": {
+                "format": "password",
+                "type": "string",
+                "writeOnly": true
+              }
+            },
+            "title": "Replacements",
+            "type": "object",
+            "writeOnly": true
+          }
+        },
+        "required": [
+          "expected_revision",
+          "provider"
+        ],
+        "title": "ProviderUpdate",
         "type": "object"
       },
       "ReleaseSandboxRequest": {
@@ -4037,6 +4592,75 @@
         "title": "SandboxUsage",
         "type": "object"
       },
+      "Selection": {
+        "properties": {
+          "history": {
+            "items": {
+              "$ref": "#/components/schemas/PastGrant"
+            },
+            "title": "History",
+            "type": "array"
+          },
+          "models": {
+            "items": {
+              "$ref": "#/components/schemas/Option"
+            },
+            "title": "Models",
+            "type": "array"
+          },
+          "offline": {
+            "title": "Offline",
+            "type": "boolean"
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          },
+          "selected": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "propertyNames": {
+              "enum": [
+                "research",
+                "execution"
+              ]
+            },
+            "title": "Selected",
+            "type": "object"
+          },
+          "valid": {
+            "additionalProperties": {
+              "type": "boolean"
+            },
+            "propertyNames": {
+              "enum": [
+                "research",
+                "execution"
+              ]
+            },
+            "title": "Valid",
+            "type": "object"
+          }
+        },
+        "required": [
+          "revision",
+          "selected",
+          "valid",
+          "models",
+          "history",
+          "offline"
+        ],
+        "title": "Selection",
+        "type": "object"
+      },
       "SolutionAttempt": {
         "additionalProperties": false,
         "properties": {
@@ -4181,6 +4805,72 @@
         "title": "StopSandboxRequest",
         "type": "object"
       },
+      "Switch": {
+        "additionalProperties": false,
+        "properties": {
+          "command_id": {
+            "pattern": "^[a-zA-Z0-9_-]{1,96}$",
+            "title": "Command Id",
+            "type": "string"
+          },
+          "expected_selection_revision": {
+            "minimum": 1.0,
+            "title": "Expected Selection Revision",
+            "type": "integer"
+          },
+          "model_id": {
+            "pattern": "^[a-zA-Z0-9_-]{1,96}$",
+            "title": "Model Id",
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "research",
+              "execution"
+            ],
+            "title": "Role",
+            "type": "string"
+          }
+        },
+        "required": [
+          "command_id",
+          "expected_selection_revision",
+          "role",
+          "model_id"
+        ],
+        "title": "Switch",
+        "type": "object"
+      },
+      "Target": {
+        "properties": {
+          "destination": {
+            "title": "Destination",
+            "type": "string"
+          },
+          "fingerprint": {
+            "title": "Fingerprint",
+            "type": "string"
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope"
+          }
+        },
+        "required": [
+          "destination",
+          "fingerprint",
+          "scope"
+        ],
+        "title": "Target",
+        "type": "object"
+      },
       "TaskBudget": {
         "properties": {
           "charges": {
@@ -4268,6 +4958,27 @@
       },
       "TaskCreateRequest": {
         "properties": {
+          "model_selection": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "propertyNames": {
+                  "enum": [
+                    "research",
+                    "execution"
+                  ]
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Selection"
+          },
           "prompt": {
             "anyOf": [
               {
@@ -4407,6 +5118,7 @@
             "goal.updated": "#/components/schemas/GoalUpdated",
             "log": "#/components/schemas/LogEvent",
             "message.added": "#/components/schemas/MessageAdded",
+            "model.changed": "#/components/schemas/ModelChanged",
             "plan.updated": "#/components/schemas/PlanUpdated",
             "report.ready": "#/components/schemas/ReportReady",
             "research.outcome": "#/components/schemas/ResearchOutcomePublished",
@@ -4418,6 +5130,9 @@
         "oneOf": [
           {
             "$ref": "#/components/schemas/TaskStatusChanged"
+          },
+          {
+            "$ref": "#/components/schemas/ModelChanged"
           },
           {
             "$ref": "#/components/schemas/MessageAdded"
@@ -4998,6 +5713,24 @@
         "summary": "Health"
       }
     },
+    "/api/model-options": {
+      "get": {
+        "operationId": "options_api_model_options_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Selection"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Options"
+      }
+    },
     "/api/sandboxes": {
       "get": {
         "operationId": "list_sandboxes_api_sandboxes_get",
@@ -5237,6 +5970,95 @@
         ]
       }
     },
+    "/api/settings/model-catalog": {
+      "get": {
+        "operationId": "get_catalog_api_settings_model_catalog_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CatalogView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Catalog"
+      }
+    },
+    "/api/settings/model-defaults": {
+      "get": {
+        "operationId": "defaults_api_settings_model_defaults_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "propertyNames": {
+                    "enum": [
+                      "research",
+                      "execution"
+                    ]
+                  },
+                  "title": "Response Defaults Api Settings Model Defaults Get",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Defaults"
+      },
+      "put": {
+        "operationId": "update_defaults_api_settings_model_defaults_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DefaultUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CatalogView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Update Defaults"
+      }
+    },
     "/api/settings/models/{role}": {
       "get": {
         "operationId": "get_model_api_settings_models__role__get",
@@ -5274,7 +6096,7 @@
                 }
               }
             },
-            "description": "Unprocessable Entity"
+            "description": "Unprocessable Content"
           },
           "503": {
             "content": {
@@ -5345,7 +6167,7 @@
                 }
               }
             },
-            "description": "Unprocessable Entity"
+            "description": "Unprocessable Content"
           },
           "503": {
             "content": {
@@ -5444,7 +6266,7 @@
                 }
               }
             },
-            "description": "Unprocessable Entity"
+            "description": "Unprocessable Content"
           },
           "503": {
             "content": {
@@ -5458,6 +6280,182 @@
           }
         },
         "summary": "Probe Model"
+      }
+    },
+    "/api/settings/providers/{provider_id}": {
+      "delete": {
+        "operationId": "remove_provider_api_settings_providers__provider_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "provider_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-zA-Z0-9_-]{1,96}$",
+              "title": "Provider Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "expected_revision",
+            "required": true,
+            "schema": {
+              "title": "Expected Revision",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CatalogView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Remove Provider"
+      },
+      "put": {
+        "operationId": "save_provider_api_settings_providers__provider_id__put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "provider_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-zA-Z0-9_-]{1,96}$",
+              "title": "Provider Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProviderUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CatalogView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Save Provider"
+      }
+    },
+    "/api/settings/providers/{provider_id}/{operation}": {
+      "post": {
+        "operationId": "probe_api_settings_providers__provider_id___operation__post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "provider_id",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-zA-Z0-9_-]{1,96}$",
+              "title": "Provider Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "operation",
+            "required": true,
+            "schema": {
+              "enum": [
+                "test",
+                "discover"
+              ],
+              "title": "Operation",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-ReproAgent-Consent",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Reproagent-Consent"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Probe"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProbeResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Probe"
       }
     },
     "/api/tasks": {
@@ -7084,6 +8082,108 @@
         "tags": [
           "Task lifecycle"
         ]
+      }
+    },
+    "/api/tasks/{id}/model-selection": {
+      "get": {
+        "operationId": "selection_api_tasks__id__model_selection_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Selection"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Selection"
+      },
+      "put": {
+        "operationId": "switch_api_tasks__id__model_selection_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-ReproAgent-Consent",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Reproagent-Consent"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Switch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Selection"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Switch"
       }
     },
     "/api/tasks/{id}/pause": {

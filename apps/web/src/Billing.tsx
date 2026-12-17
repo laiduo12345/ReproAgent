@@ -84,6 +84,14 @@ export function Charges({ charges }: { charges: Charge[] }) {
           <p>{categories[c.category]} · {measurements[measurement(c)]} · {usage([c])}</p>
           <p className="text-ink-secondary">{c.run_id ?? "运行前"} · {new Date(c.reserved_at).toLocaleString()}
             {c.category !== "compute" && c.elapsed_ms != null && " · 耗时 " + amount(c.elapsed_ms) + " ms"}</p>
+          {c.model_info && <p className="text-ink-secondary">
+            {c.model_info.role === "research" ? "研究" : "执行"} · {c.model_info.provider} · {c.model_info.model}
+            {c.model_info.model === "宿主默认" && !c.model_info.reported_model && " · 实际模型未知"}
+            {c.model_info.reported_model && c.model_info.reported_model !== c.model_info.model &&
+              " · 服务返回 " + c.model_info.reported_model}
+            {" · 选择 v" + c.model_info.selection_revision}
+          </p>}
+          {c.category === "model" && !c.model_info && <p className="text-ink-muted">模型未记录</p>}
           {timings([c])}
           {c.estimate_basis && <p>估算依据 · {c.estimate_basis}</p>}
           {c.reconciliation && <p>人工核销 · {c.reconciliation.reason}
