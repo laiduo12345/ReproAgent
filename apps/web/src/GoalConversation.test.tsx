@@ -811,23 +811,20 @@ it("refreshes a conflicting edit and omits the frozen budget and linked acceptan
   expect(confirmations).toHaveLength(0);
 });
 
-it("confirms the displayed version through explicit conversation phrase", async () => {
+it("requires an inline review before confirming a natural language request", async () => {
   mountApp(["/tasks/t17/chat"]);
   await ready();
   const user = userEvent.setup();
   await user.type(
     screen.getByRole("textbox", { name: "补充问题" }),
-    "确认目标",
+    "没问题，就这样查",
   );
   await user.click(screen.getByRole("button", { name: "发送" }));
-  await screen.findByText(/目标 v1 已冻结/);
-  expect(posts).toEqual([
-    {
-      text: "确认目标",
-      reviewed_goal: { reviewed: goalReference(goal!), expected_revision: 4 },
-    },
-  ]);
+  expect(posts).toHaveLength(0);
   expect(confirmations).toHaveLength(0);
+  await user.click(await screen.findByRole("button", { name: "确认并启动研究" }));
+  await screen.findByText(/目标 v1 已冻结/);
+  expect(confirmations).toEqual([{ reviewed: goalReference(goal!), expected_revision: 4 }]);
   expect(
     screen.getByRole("link", { name: "查看研究阶段" }).getAttribute("href"),
   ).toBe("/tasks/t17/research");

@@ -99,7 +99,7 @@ function useTaskStream(task: Task) {
     async function loadHistory() {
       let pageCursor: string | undefined;
       let lastPaint = 0;
-      let latestMessage: Schema["MessageAdded"] | undefined;
+      const messageEvents: Schema["MessageAdded"][] = [];
       let latestStatus: Schema["TaskStatusChanged"] | undefined;
       do {
         const page = await api.events(id, pageCursor, pageCursor ? 100 : 50, signal);
@@ -108,7 +108,7 @@ function useTaskStream(task: Task) {
         for (const row of items) {
           buffer.add(row);
           if (row.type === "task.status_changed") latestStatus = row;
-          if (row.type === "message.added") latestMessage = row;
+          if (row.type === "message.added") messageEvents.push(row);
         }
         if (!pageCursor) {
           // Use the task-wide first page even if none of its rows belong
@@ -125,11 +125,10 @@ function useTaskStream(task: Task) {
       } while (pageCursor);
 
       const current = currentTask();
-      if (latestMessage) {
-        const rows = client.getQueryData<Schema["TaskMessage"][]>(["messages", id]);
-        if (rows && !rows.some(m => m.message_id === latestMessage!.payload.message_id)) {
-          refreshResources(client, current, [latestMessage]);
-        }
+      if (messageEvents.length) {
+        const known = new Set(client.getQueryData<Schema["TaskMessage"][]>(["messages", id])?.map(m => m.message_id));
+        const gap = messageEvents.find(event => !known.has(event.payload.message_id));
+        if (gap) refreshResources(client, current, [gap]);
       }
       if (latestStatus && latestStatus.payload.revision > current.revision) {
         refreshResources(client, current, [latestStatus]);

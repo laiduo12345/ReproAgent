@@ -26,6 +26,7 @@ import { goalReference, type Schema } from "./api/contracts";
 import { ChatComposer, formatFileSize } from "./ChatComposer";
 import { Dialog } from "./Dialog";
 import { GoalArtifactPanel } from "./GoalArtifactPanel";
+import { Transcript } from "./Transcript";
 import { MarkdownMessage } from "./MarkdownMessage";
 import { Button, ErrorNotice, Skeleton } from "./components";
 import { useWorkspace } from "./store";
@@ -220,7 +221,7 @@ function MessageRow({ message, summary, onRetry, retryDisabled }: {
           <ReasoningPreview text={summary} turn={live ? message : undefined}
             steps={live ? message.steps : message.generation_steps ?? []} />
         )}
-        {message.text && <MarkdownMessage text={message.text} />}
+        {message.text && <MarkdownMessage text={message.text} streaming={live} />}
         {!live && message.generation_status && (
           <div className="flex flex-wrap items-center gap-2">
             <span className="inline-flex items-center gap-1.5 rounded-md border border-amber-300/15 bg-amber-400/5 px-2 py-1 text-[11px] text-amber-200">
@@ -269,7 +270,7 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
   const [pendingTurn, setPendingTurn] = useState<PendingTurn | null>(null);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const transcriptRef = useRef<HTMLDivElement>(null);
+  const [intent, setIntent] = useState<Schema["ConfirmationRequest"]>();
 
   const task = useQuery({
     queryKey: ["task", taskId],
@@ -316,13 +317,6 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
     queryKey: ["clarification", taskId], enabled: false, queryFn: () => null,
   }).data;
   const turnId = live?.turn_id ?? task.data?.clarification_id;
-  const lastRowId = live?.reply_id ?? messages.data?.at(-1)?.message_id;
-
-  useEffect(() => {
-    const el = transcriptRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [lastRowId, pendingTurn]);
-
   const stop = useMutation({
     mutationFn: (turn: string) => api.stopClarification(taskId!, turn),
     onSuccess: async (_, turn) => {
@@ -368,7 +362,7 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
           ...(Object.keys(selection.picks).length > 0 && { model_selection: selection.picks }),
           expected_model_fingerprints: selection.fingerprints(),
         }, input).catch(async error => {
-          if (error instanceof ApiRequestError) throw error;
+          if (error instanceof ApiRequestError && error.status !== 409 && error.status < 500) throw error;
           // Our submission UUID is also the proposed task ID. A lost receipt is not a new task.
           const recovered = await api.task(input.id).catch(() => undefined);
           if (!recovered) throw error;
@@ -389,7 +383,7 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
         : value.file ? api.uploadAttachment(id, value.file, value.text || undefined, input)
           : api.addMessage(id, { text: value.text, reviewed_goal: value.review }, input);
       const saved = await request.catch(async error => {
-        if (error instanceof ApiRequestError) throw error;
+        if (error instanceof ApiRequestError && error.status !== 409 && error.status < 500) throw error;
         const rows = await api.messages(id).catch(() => []);
         const found = rows.find(m => m.message_id === input.id);
         if (!found) throw error;
@@ -472,11 +466,6 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
     });
   }
 
-  useEffect(() => {
-    const el = transcriptRef.current;
-    if (el && el.scrollHeight - el.scrollTop - el.clientHeight < 130) el.scrollTop = el.scrollHeight;
-  }, [live?.seq]);
-
   const card = goal.data;
   const frozen =
     !!card &&
@@ -527,14 +516,21 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
 
     const isConfirmation =
       !stagedFile &&
-      confirmationPhrases.has(value.replace(/[.。!！]+$/, "").toLowerCase());
+      (confirmationPhrases.has(value.replace(/[.。!！]+$/, "").toLowerCase()) ||
+       /^(?:好的?[，, ]*|没问题[，, ]*)?(?:就这样(?:查|做|研究|开始)|可以开始(?:研究|排查)了?|开始研究|确认并继续|按这个目标(?:继续|研究))([！!。.]*)$/.test(value));
     const review = isConfirmation ? reviewed() : undefined;
     if (isConfirmation && (!review || review.expected_revision !== typedReview.current?.expected_revision ||
         review.reviewed.content_hash !== typedReview.current.reviewed.content_hash)) {
       setInputError("请先补全并审阅当前目标卡片，再重新输入确认内容。");
       return;
     }
-    send({ kind: "send", text: value, file: stagedFile, review });
+    if (review) {
+      setIntent(review);
+      setText("");
+      return;
+    }
+    setIntent(undefined);
+    send({ kind: "send", text: value, file: stagedFile });
   }
 
   function handleImportUrl() {
@@ -728,8 +724,7 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
       {/* Left/Center: Scrollable Conversation Feed + Docked Bottom Composer */}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         {/* Scrollable Transcript */}
-        <div
-          ref={transcriptRef}
+        <Transcript
           className="flex-1 overflow-y-auto px-4 py-6 sm:px-6"
         >
           <div className="mx-auto w-full max-w-3xl space-y-6">
@@ -824,13 +819,23 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
               </div>
             )}
           </div>
-        </div>
+        </Transcript>
 
         {/* Contextual Action Strip + Docked Composer */}
         <div className="shrink-0 bg-gradient-to-t from-[#090B10] via-[#090B10] to-transparent px-4 pb-4 pt-2 sm:px-6">
           <div className="mx-auto w-full max-w-3xl space-y-2.5">
             {/* Inline Confirmation Prompt when Goal Card is ready */}
-            {canConfirm && card && (
+            {intent && card && !frozen && <section className="rounded-xl border border-indigo-400/30 bg-[#161d30] p-4 text-sm">
+              <strong>确认研究目标 · v{card.version}</strong>
+              <p className="mt-2 text-ink-secondary">{card.goal.value}</p>
+              <p className="my-2 text-ink-secondary">预期行为 · {card.expected_behavior.value}</p>
+              {intent.expected_revision !== task.data?.revision || intent.reviewed.content_hash !== card.content_hash
+                ? <p>目标已更新，请重新审阅。</p>
+                : <Button size="sm" variant="primary" disabled={!canConfirm}
+                    onClick={() => action.mutate({ kind: "confirm", review: intent })}>确认并启动研究</Button>}
+              <button className="ml-3 text-xs text-ink-secondary" onClick={() => setIntent(undefined)}>继续补充</button>
+            </section>}
+            {!intent && canConfirm && card && (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-400/30 bg-indigo-500/10 px-3.5 py-2.5 text-xs">
                 <div className="flex items-center gap-2 text-indigo-100">
                   <Target
