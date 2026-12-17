@@ -4,10 +4,13 @@ import asyncio
 import logging
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+
+from packaging.requirements import InvalidRequirement, Requirement
 
 from reproagent.domain.enums import VerificationVerdict
 from reproagent.domain.models import EnvironmentSpec
@@ -16,9 +19,42 @@ from reproagent.infrastructure.storage.quota import HostResources
 
 from .docker_client import DockerClient
 
+PYTHON = "/usr/local/bin/python"
+
 
 class EnvironmentUnsupported(SandboxError):
     verdict = VerificationVerdict.ENVIRONMENT_UNSUPPORTED
+
+
+def registry(image: str) -> str:
+    if image.startswith("-") or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9./:_@-]*", image):
+        raise EnvironmentUnsupported("Invalid Docker image reference.")
+    first, separator, _ = image.partition("/")
+    return first if separator and ("." in first or ":" in first or first == "localhost") else "docker.io"
+
+
+def wheel_requirements(dependencies: tuple[str, ...]) -> tuple[str, ...]:
+    requirements = []
+    for dependency in dependencies:
+        try:
+            requirement = Requirement(dependency)
+        except InvalidRequirement as error:
+            raise EnvironmentUnsupported("Expected a package requirement for offline installation.") from error
+        if requirement.url or requirement.marker:
+            raise EnvironmentUnsupported("Offline packages must use requirements without URLs or markers.")
+        requirements.append(str(requirement))
+    return tuple(requirements)
+
+
+def wheel_files(source: Path | None) -> list[Path]:
+    files = list(source.iterdir()) if source is not None and source.is_dir() else []
+    if not files or any(
+        entry.is_symlink() or not entry.is_file() or entry.suffix != ".whl" for entry in files
+    ):
+        raise EnvironmentUnsupported("Offline dependencies require a dedicated directory of wheel files.")
+    if sum(entry.stat().st_size for entry in files) > 256 * 1024**2:
+        raise EnvironmentUnsupported("The dedicated wheel directory exceeds 256 MiB.")
+    return files
 
 
 def effective_resources(engine_cpus: int, engine_memory: int) -> HostResources:

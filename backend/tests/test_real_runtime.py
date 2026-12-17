@@ -26,6 +26,7 @@ from reproagent.infrastructure.agent.adapters import AgentBackendError, AgentTur
 from reproagent.infrastructure.agent.outbound import OutboundDenied, OutboundPolicy, TaskModel, TaskSearch
 from reproagent.infrastructure.agent.runtime import RuntimeConfigurationError, model_backend, model_configuration
 from reproagent.infrastructure.search.public import CommunityResearch
+from reproagent.infrastructure.sandbox.planning import Image, Inventory
 from reproagent.infrastructure.storage import EventRepository
 from reproagent.infrastructure.storage.jobs import JobRepository
 from reproagent.infrastructure.storage.quota import HostResources
@@ -69,6 +70,11 @@ class FixtureSandbox(FakeSandbox):
 
     def image_digest(self, sandbox_id):
         return "b" * 64
+
+    def environment_planner(self):
+        planner = AsyncMock()
+        planner.inventory.return_value = Inventory((Image("python:3.12-slim", "3.12.10"),), ())
+        return planner
 
     async def __aenter__(self):
         return self
@@ -582,6 +588,8 @@ class RealRuntimeTests(unittest.TestCase):
                         data = json.loads(prompt.split("Input data:\n", 1)[1])
                         objective = data["objective"]
                         self.assertEqual(objective["environment"][0]["name"], "python")
+                        self.assertEqual(data["worker_inventory"]["images"][0]["tag"], "python:3.12-slim")
+                        self.assertEqual(data["untrusted_input_excerpts"]["reproduce.py"], "print('before')\n")
                         self.assertEqual(objective["reproduction_steps"][0]["value"], "python reproduce.py")
                         self.assertEqual(objective["constraints"][0]["value"], "Keep Python version")
                         self.assertEqual(objective["acceptance_criteria"][0]["value"], "Retain empty cells")
@@ -727,7 +735,8 @@ class RealRuntimeTests(unittest.TestCase):
                     events = history.json()["items"]
                     self.assertEqual([event["seq"] for event in events], sorted({event["seq"] for event in events}))
                     progress = [event for event in events if event["type"] == "research.progress"]
-                    self.assertEqual([item["payload"]["kind"] for item in progress], ["tool", "source"])
+                    self.assertEqual([item["payload"]["kind"] for item in progress], ["tool", "source", "round"])
+                    self.assertIn("预检", progress[-1]["payload"]["summary"])
                     self.assertTrue(all(item["run_id"] is None for item in progress))
                     self.assertNotIn("Use an integer parser", history.text)
                     self.assertEqual(events[-2]["type"], "plan.updated")

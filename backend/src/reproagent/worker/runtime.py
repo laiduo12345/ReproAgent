@@ -84,7 +84,7 @@ def real_worker(database: Path) -> Worker:
         ) as sandbox:
             yield Workflow(
                 research=ResearchAgent(
-                    research, search, artifacts, inputs=inputs,
+                    research, search, artifacts, inputs=inputs, planner=sandbox.environment_planner(),
                 ),
                 execution=ExecutionAgent(
                     execution, sandbox, artifacts,

@@ -211,7 +211,13 @@ uv run --locked python -m reproagent.infrastructure.agent.connection_check resea
 
 复现包记录基线的镜像摘要，依赖取自该作业冻结的 wheel 目录，宿主目录后续更新不改变打包内容。真实研究使用确认目标时冻结的实验输入。在方案的 Oracle 文件清单中检查文件编号和摘要，确认后基线按 `verification.json` 写入已审阅的字节。确认以来的后续上传不会替换运行输入。
 
-目标卡可以用自己的话描述现象，无需提供异常原文。例如上传 [GBK 案例](../tests/e2e_cases/case_encoding_or_config/)的 `cities.csv` 和 `reproduce.py`，说明「读取中文销售记录时解码失败，希望读到北京 12、上海 7，只修改读取逻辑」。使用本地镜像 `python:3.11-slim-bookworm`，命令为 `python -I -B reproduce.py`。pandas 案例上传 `sample.csv` 和 `reproduce.py`，说明「编号列有空值时被读成浮点数，希望保留缺失值和 Int64 类型」。
+目标卡可以用自己的话描述现象，无需提供异常原文或指定 Docker 镜像。例如上传 [GBK 案例](../tests/e2e_cases/case_encoding_or_config/)的 `cities.csv` 和 `reproduce.py`，说明「读取中文销售记录时解码失败，希望读到北京 12、上海 7，只修改读取逻辑」。pandas 案例上传 `sample.csv` 和 `reproduce.py`，说明「编号列有空值时被读成浮点数，希望保留缺失值和 Int64 类型」。
+
+第二阶段由真实 Worker 从执行所用的 Docker 引擎读取最多 16 个 `python:*` 和 `reproagent-*:*` 标签。官方 Python 镜像读取版本元数据。`reproagent-*` 前缀用于本机可信实验镜像，Worker 会在只读、断网、限资源、无宿主挂载的临时容器中运行固定 Python 探针。探针列举全局包及 `/opt/packages` 下的独立版本目录，不运行附件。只有用于实验的可信镜像才应使用此前缀。研究模型接收筛选后的镜像名、Python 和包版本、离线 wheel 名称和版本，以及已确认的脚本和依赖文件片段。公开检索不接收这份清单。
+
+研究模型优先选择缓存镜像。镜像中已有的包不需要再列入 `dependencies`。需要额外安装时，预检核对直接依赖的版本要求与离线 wheel 清单，安装和实际导入仍在执行阶段检查。若没有合适的缓存，研究模型可提议从 `docker.io` 拉取带版本的官方 Python 镜像。审阅资料包时可查看「执行边界」和「运行环境与完整预算」。确认后才会拉取，实验容器全程断网。离线任务请在目标中说明禁止下载。
+
+回归 NumPy 2.1 案例时，使用包含 `numpy==2.1.0`、`numpy==1.26.4` 和 `opencv-python-headless==4.9.0.80` 三个独立版本目录的实验镜像。上传 [reproduce.py](../tests/e2e_cases/case_numpy_opencv_compat/reproduce.py) 和基线固定为 NumPy 2.1.0、OpenCV 4.9.0.80 的 `requirements.txt`，描述「升级到 NumPy 2.1 后 import cv2 就失败了，希望保留现有 OpenCV，在 Python 3.11 下导入并转换灰度图」。预期方案自动选择含基线版本的镜像，安装依赖为空。仓库中原始黄金案例的基线为 2.0.0，不能用该版本代替 2.1.0。
 
 每次真实运行取得完整的触发结果后，Execution 模型用一个计费回合判断现象，所有候选共享这次结果。核对报告中的基线说明、原始日志和 [故障判断](api.md#故障判断)。独立判据按 `baseline` 和 `fix` 返回相应断言 ID，退出码为 0 或 1。独立验证还会重跑原触发步骤，请使用可重复执行的命令。ZIP 重演无需访问模型。独立调用验证器的离线黄金案例使用预先给定的准确报错，不请求模型。
 
@@ -221,6 +227,7 @@ pandas CSV 与可空整数问题优先读取 `read_csv` 和可空整数指南。
 
 ```sh
 uv run --locked python -m unittest discover -s tests -p test_real_runtime.py
+uv run --locked python -m unittest discover -s tests -p test_environment_planning.py
 uv run --locked python -m unittest discover -s tests -p test_task_api.py
 uv run --locked python -m unittest discover -s tests -p test_attempt_artifacts.py
 uv run --locked python -m unittest discover -s tests -p test_research_outcomes.py
