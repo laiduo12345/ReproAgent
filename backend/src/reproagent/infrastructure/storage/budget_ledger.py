@@ -58,7 +58,19 @@ class BudgetReconciliation(BaseModel):
     worker_settled_at: int | None = None
 
 
+class ModelCharge(BaseModel):
+    role: Literal["research", "execution"]
+    provider: str
+    model: str
+    model_id: str
+    selection_revision: int
+    rate: int | None
+    host_rate: bool
+    reported_model: str | None = None
+
+
 class Charge(BaseModel):
+    model_info: ModelCharge | None = None
     reservation_id: str
     operation_id: str
     run_id: str | None
@@ -128,15 +140,17 @@ def _snapshot(db: Connection, task_id: str, run_id: str | None) -> TaskBudget:
     charges = []
     for row in db.execute("""
         SELECT reservation_id,operation_id,run_id,category,estimate_basis,coalesce(usage_json,estimate_json),
-               reserved_at,settled_at,COALESCE(settled_cost_known,cost_known),elapsed_ms,download_ms,scheduling_ms,r.value_json
-          FROM budget_ledger b LEFT JOIN settings r ON r.key='budget-reconciliation:' || b.reservation_id
+               reserved_at,settled_at,COALESCE(settled_cost_known,cost_known),elapsed_ms,download_ms,scheduling_ms,r.value_json,m.value_json
+          FROM budget_ledger b LEFT JOIN settings m ON m.key='model-charge:' || b.reservation_id
+          LEFT JOIN settings r ON r.key='budget-reconciliation:' || b.reservation_id
          WHERE task_id=? ORDER BY reserved_at,b.rowid
     """, (task_id,)):
-        rid, op, run, category, basis, raw, start, end, known, elapsed, download, scheduling, reconciliation = row
+        rid, op, run, category, basis, raw, start, end, known, elapsed, download, scheduling, reconciliation, model_info = row
         usage = BudgetUsage.model_validate_json(raw).model_dump()
         if not known:
             usage["cost_usd_micros"] = None
         charges.append(Charge(
+            model_info=ModelCharge.model_validate_json(model_info) if model_info else None,
             reservation_id=rid, operation_id=op, run_id=run, category=category,
             status="settled" if end is not None else "reserved",
             measurement="estimated" if basis or end is None else "actual", estimate_basis=basis,
@@ -174,7 +188,7 @@ class SQLiteBudgetLedger:
 
     async def reserve(self, *, task_id: str, run_id: str | None, operation_id: str, estimate: BudgetUsage,
                       category: Category = "compute", cost_known: bool = True,
-                      job: ClaimedJob | None = None) -> str:
+                      job: ClaimedJob | None = None, model_info: dict | None = None) -> str:
         with closing(connect(self.path)) as db:
             db.execute("BEGIN IMMEDIATE")
             now = time_ns() // 1_000_000
@@ -215,6 +229,10 @@ class SQLiteBudgetLedger:
                                            category,cost_known,reserved_at)
                 VALUES (?,?,?,?,?,?,?,?)
             """, (reservation, task_id, run_id, operation_id, estimate.model_dump_json(), category, cost_known, now))
+            if model_info:
+                db.execute("INSERT INTO settings VALUES (?,?,?)", (
+                    "model-charge:" + reservation, ModelCharge(**model_info).model_dump_json(), now,
+                ))
             db.execute("COMMIT")
             return reservation
 
@@ -246,7 +264,7 @@ class SQLiteBudgetLedger:
     async def settle(self, reservation_id: str, usage: BudgetUsage, *, estimate_basis: str | None = None,
                      elapsed_ms: int | None = None, download_ms: int | None = None,
                      scheduling_ms: int | None = None, timed_out: bool = False,
-                     cost_known: bool | None = None) -> None:
+                     cost_known: bool | None = None, reported_model: str | None = None) -> None:
         with closing(connect(self.path)) as db:
             db.execute("BEGIN IMMEDIATE")
             reconciliation_key = "budget-reconciliation:" + reservation_id
@@ -266,6 +284,9 @@ class SQLiteBudgetLedger:
                     raise ValueError("Conflicting budget settlement.")
                 return
             now = time_ns() // 1_000_000
+            if reported_model:
+                db.execute("UPDATE settings SET value_json=json_set(value_json,'$.reported_model',?) WHERE key=?",
+                           (reported_model, "model-charge:" + reservation_id))
             if awaiting_worker:
                 db.execute("UPDATE settings SET value_json=json_set(value_json,'$.worker_settled_at',?),updated_at=? WHERE key=?",
                            (now, now, reconciliation_key))

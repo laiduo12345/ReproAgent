@@ -44,14 +44,14 @@ def configure_capacity(database: Path, capacity: int) -> None:
         )
 
 
-def fits_host(db: sqlite3.Connection, scope: str | None, limits: HostResources, now: int, *, idle: bool) -> bool:
+def fits_host(db: sqlite3.Connection, limits: HostResources, now: int, *, idle: bool) -> bool:
     """Charge all reservations plus the first eligible execute job against this host."""
     cpu, memory, total_cpu, total_memory = db.execute(
         _OCCUPIED + """, next_job AS (
             SELECT j.run_id FROM jobs j LEFT JOIN settings s ON s.key = 'outbound:' || j.task_id
              WHERE j.status = 'QUEUED' AND j.kind = 'execute' AND j.cancel_requested_at IS NULL
                AND NOT EXISTS (SELECT 1 FROM tasks t WHERE t.task_id=j.task_id AND t.status='PAUSED')
-               AND json_extract(s.value_json, '$.scope') IS :scope
+               AND json_extract(s.value_json, '$.scope') IS task_scope(j.task_id)
              ORDER BY j.created_at, j.job_id LIMIT 1
         ), quotas(incoming, spec) AS (
             SELECT r.run_id IN next_job, json_extract(p.snapshot_json, '$.environment_spec')
@@ -66,7 +66,7 @@ def fits_host(db: sqlite3.Connection, scope: str | None, limits: HostResources, 
                total(json_extract(spec, '$.memory_bytes')) FILTER (WHERE incoming),
                total(json_extract(spec, '$.cpu_millicores')), total(json_extract(spec, '$.memory_bytes'))
           FROM quotas
-        """, {"scope": scope, "now": now},
+        """, {"now": now},
     ).fetchone()
     # An impossible single request needs a terminal preflight verdict. Transient
     # pressure, even for the first job, must leave the approved run queued.

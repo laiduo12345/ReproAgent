@@ -69,6 +69,7 @@ UserText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1,
 
 
 class TaskCreateRequest(BaseModel):
+    model_selection: dict[Literal["research", "execution"], NonEmptyStr] | None = None
     prompt: UserText | None = None
 
 

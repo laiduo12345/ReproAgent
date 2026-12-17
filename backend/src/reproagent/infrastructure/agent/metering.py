@@ -24,12 +24,17 @@ def _tokens(text: str) -> int:
 class MeteredModel:
     model: TaskModel
     job: ClaimedJob | None = None
-    _sequence: count = field(default_factory=lambda: count(1), init=False, repr=False, compare=False)
+    _sequence: count = field(default_factory=lambda: count(1), repr=False, compare=False)
+    info: dict | None = None
 
     async def run(self, prompt: str) -> AgentTurn:
         ledger = SQLiteBudgetLedger(self.model.policy.database)
         rate = getenv("REPROAGENT_MODEL_USD_MICROS_PER_1K_TOKENS")
         price = int(rate) if rate and rate.isdecimal() else None
+
+        if self.info:
+            price = self.info["rate"]
+        reported = None
 
         def usage(tokens):
             return BudgetUsage(tokens=tokens, cost_usd_micros=(tokens * (price or 0) + 999) // 1000)
@@ -40,7 +45,7 @@ class MeteredModel:
             reservation = await ledger.reserve(
                 task_id=self.model.task_id, run_id=self.job.run_id if self.job else None, job=self.job,
                 operation_id=operation, estimate=usage(estimate), category="model",
-                cost_known=price is not None,
+                cost_known=price is not None, model_info=self.info,
             )
         except BudgetExceeded as error:
             if self.job:
@@ -52,6 +57,7 @@ class MeteredModel:
         interrupted = False
         try:
             turn = await self.model.run(prompt)
+            reported = turn.reported_model
             tokens = turn.total_tokens
             fallback = _tokens(prompt) + _tokens(turn.text or "")
             return turn
@@ -74,10 +80,12 @@ class MeteredModel:
             elif interrupted:
                 basis.append("回合中断，仅包含中断前最后一次上报的累计 Token")
             if price is not None and not denied:
-                basis.append(f"宿主费率 {price} 微美元/千 Token")
+                source = "模型估算费率" if self.info and not self.info["host_rate"] else "宿主费率"
+                basis.append(f"{source} {price} 微美元/千 Token")
             await ledger.settle(reservation, usage(fallback if tokens is None else tokens),
                                 elapsed_ms=(perf_counter_ns() - started) // 1_000_000,
-                                estimate_basis="；".join(basis) or None, cost_known=True if denied else None)
+                                estimate_basis="；".join(basis) or None, cost_known=True if denied else None,
+                                reported_model=reported)
 
 
 @dataclass(frozen=True)

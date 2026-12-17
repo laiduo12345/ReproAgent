@@ -71,6 +71,20 @@ class RoleSettings:
 
 
 def read_role(db: Connection | None, role: ModelRole, *, allow_empty: bool = False) -> RoleSettings:
+    if db and db.execute("SELECT 1 FROM settings WHERE key='model-catalog'").fetchone():
+        from .catalog import Directory, Unavailable
+        directory = Directory.load(db)
+        try:
+            selected = directory.bind(role, directory.catalog.defaults[role])
+            return directory.settings(role, selected, secret=True)
+        except Unavailable:
+            if not allow_empty:
+                raise
+            return RoleSettings(directory.catalog.revision, ModelConfiguration("openai-compatible", "", "", None, None), None)
+    return legacy_role(db, role, allow_empty=allow_empty)
+
+
+def legacy_role(db: Connection | None, role: ModelRole, *, allow_empty: bool = False) -> RoleSettings:
     row = db.execute("SELECT value_json FROM settings WHERE key = ?", ("model:" + role,)).fetchone() if db else None
     if not row:
         try:
@@ -123,6 +137,11 @@ def save_role(path: Path, role: ModelRole, current: RoleSettings, config: ModelC
             db.execute("BEGIN IMMEDIATE")
             if read_role(db, role, allow_empty=True).revision != current.revision:
                 raise StaleSettings()
+            if db.execute("SELECT 1 FROM settings WHERE key='model-catalog'").fetchone():
+                from .catalog import legacy_write
+                legacy_write(db, role, updated)
+                db.execute("COMMIT")
+                return updated
             db.execute("""
                 INSERT INTO settings(key, value_json, updated_at) VALUES (?, ?, ?)
                 ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json, updated_at=excluded.updated_at

@@ -106,6 +106,10 @@ class _SensitiveRoute(APIRoute):
         handler = super().get_route_handler()
 
         async def handle(request: Request):
+            if self.path.startswith("/api/settings/") and (
+                not request.client or request.client.host not in {"127.0.0.1", "::1"}
+            ):
+                raise HTTPException(403, {"code": "outbound_denied", "message": "请在本机管理模型配置。"})
             try:
                 response = await handler(request)
             except RequestValidationError:
@@ -186,6 +190,10 @@ async def probe_model(
         })
     if not tokens.consume(consent, digest):
         raise denied
+    return await diagnose(role, config)
+
+
+async def diagnose(role: ModelRole, config: ModelConfiguration) -> ModelDiagnostic:
     if config.kind == "codex":
         try:
             with TemporaryDirectory() as cwd:

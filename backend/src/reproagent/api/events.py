@@ -120,10 +120,22 @@ class ReportReady(_RunEnvelope):
     payload: ReportReadyPayload
 
 
+class ModelChangedPayload(BaseModel):
+    role: Literal["research", "execution"]
+    revision: int
+
+
+class ModelChanged(_Envelope):
+    run_id: None = None
+    type: Literal["model.changed"]
+    payload: ModelChangedPayload
+
+
 class TaskEvent(
     RootModel[
         Annotated[
             TaskStatusChanged
+            | ModelChanged
             | MessageAdded
             | GoalUpdated
             | PlanUpdated

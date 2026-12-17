@@ -25,6 +25,8 @@ def clone_task(id: str, body: CloneCommand, services: Services,
     if receipt is not None:
         return CloneReceipt(**receipt)
     policy = services.outbound
+    if policy and policy.scope == "unavailable":
+        raise HTTPException(409, {"code": "invalid_model_settings", "message": policy.notice})
     if policy and consent != policy.scope:
         raise HTTPException(status_code=403, detail={
             "code": "outbound_consent_required", "message": policy.notice, "scope": policy.scope,

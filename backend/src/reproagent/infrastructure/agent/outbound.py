@@ -14,7 +14,8 @@ from reproagent.infrastructure.search.public import CommunityResearch
 from reproagent.infrastructure.storage.database import connect
 
 from .adapters import AgentBackendAdapter, AgentBackendError, AgentTurn
-from .runtime import RuntimeConfigurationError
+from .catalog import Binding, Directory, Unavailable
+from .runtime import MODEL_ROLES, ModelRole, RuntimeConfigurationError
 from .settings import RoleSettings, runtime_roles
 
 
@@ -31,7 +32,7 @@ def check_task_scope(database: Path, task_id: str, expected: str | None) -> None
         row = db.execute("SELECT json_extract(value_json, '$.scope') FROM settings WHERE key = ?",
                          ("outbound:" + task_id,)).fetchone()
     if (row[0] if row else None) != expected:
-        raise OutboundDenied("外发范围已变更。请查看原授权记录，新建任务时重新确认。")
+        raise OutboundDenied("外发范围已变更。请在当前对话重新选择模型。")
 
 
 class OutboundDenied(RunnerError):
@@ -46,15 +47,23 @@ class OutboundPolicy:
     limit: int
     revisions: tuple[int, int] = (1, 1)
 
-    @classmethod
-    def configured(cls, database: Path, roles: tuple[RoleSettings, RoleSettings] | None = None) -> "OutboundPolicy":
-        # Called after model_backend() has validated the adapter configuration.
+    bindings: dict[ModelRole, Binding] | None = None
+    selection_revision: int = 1
+    pinned_role: ModelRole | None = None
+
+    @staticmethod
+    def request_limit() -> int:
         try:
             limit = int(getenv("REPROAGENT_REQUEST_LIMIT", ""))
             if not 1 <= limit <= 2**31 - 1:
                 raise ValueError
         except ValueError:
             raise RuntimeConfigurationError("Set a positive per-task REPROAGENT_REQUEST_LIMIT.") from None
+        return limit
+
+    @classmethod
+    def configured(cls, database: Path, roles: tuple[RoleSettings, RoleSettings] | None = None) -> "OutboundPolicy":
+        limit = cls.request_limit()
         roles = roles or runtime_roles(database)
         research, execution = (role.config for role in roles)
         notice = (
@@ -70,42 +79,112 @@ class OutboundPolicy:
         scope = canonical_json_sha256([notice, research.public_scope, execution.public_scope])
         return cls(database, scope, notice, limit, (roles[0].revision, roles[1].revision))
 
+    @classmethod
+    def resolve(cls, path, directory: Directory, record=None, changes=None):
+        """Use frozen key references for unchanged roles, even if the provider default moved."""
+        record = record or {}
+        changes = changes or {}
+        if record.get("pending") and record["pending"] not in changes:
+            raise Unavailable()
+        bindings = {}
+        for role in MODEL_ROLES:
+            saved = record.get("bindings", {}).get(role)
+            pinned = Binding.model_validate(saved) if saved and role not in changes else None
+            selected = pinned.model_id if pinned else changes.get(role, directory.catalog.defaults[role])
+            bindings[role] = directory.bind(role, selected, pinned=pinned)
+        roles = tuple(directory.settings(role, bindings[role]) for role in MODEL_ROLES)
+        policy = cls.configured(path, roles)
+        # Existing grants use the original public scope until their first explicit switch.
+        scope = policy.scope
+        if changes or record.get("catalog_scope") or (directory.stored and not record):
+            scope = canonical_json_sha256([scope, *[b.fingerprint for b in bindings.values()]])
+        return replace(policy, scope=scope, bindings=bindings, selection_revision=record.get("revision", 1))
+
+    @classmethod
+    def lookup(cls, path, task_id=None, *, db=None):
+        if db is None:
+            with closing(connect(path)) as connection:
+                connection.execute("BEGIN")
+                return cls.lookup(path, task_id, db=connection)
+        record = grant_record(db, task_id) if task_id else None
+        try:
+            return cls.resolve(path, Directory.load(db), record)
+        except Unavailable:
+            return cls(path, "unavailable", str(Unavailable()), cls.request_limit())
+
+    def snapshot(self, now):
+        data = dict(scope=self.scope, notice=self.notice, at=now, revision=self.selection_revision)
+        if self.bindings:
+            data["bindings"] = {role: binding.model_dump() for role, binding in self.bindings.items()}
+            data["catalog_scope"] = True
+        return data
+
     def grant(self, db: Connection, task_id: str) -> None:
-        if not db.execute("SELECT 1 WHERE " + _CURRENT, self.revisions).fetchone():
-            raise OutboundDenied("模型配置已变化，请重新确认。")
         now = time_ns() // 1_000_000
-        record = {"scope": self.scope, "notice": self.notice, "at": now, "limit": self.limit, "used": 0}
+        record = self.snapshot(now)
+        if self.bindings:
+            directory = Directory.load(db)
+            try:
+                if not directory.stored and self.scope == self.configured(self.database, tuple(
+                    directory.settings(role, self.bindings[role]) for role in MODEL_ROLES
+                )).scope:
+                    record["catalog_scope"] = False
+                current = self.resolve(self.database, directory, record)
+            except Unavailable:
+                raise OutboundDenied("模型配置已变化，请重新确认。") from None
+            if current.scope != self.scope:
+                raise OutboundDenied("模型配置已变化，请重新确认。")
+        elif self.scope == "unavailable" or not db.execute("SELECT 1 WHERE " + _CURRENT, self.revisions).fetchone():
+            raise OutboundDenied("模型配置已变化，请重新确认。")
+        record.update(limit=self.limit, used=0)
         db.execute("INSERT INTO settings (key, value_json, updated_at) VALUES (?, ?, ?)",
                    ("outbound:" + task_id, json.dumps(record, ensure_ascii=False), now))
 
     def check_current(self, db: Connection, task_id: str) -> None:
-        """Recheck consent after a human wait without charging another outbound call."""
-        if not db.execute(
-            "SELECT 1 FROM settings WHERE key=? AND json_extract(value_json, '$.scope')=? AND " + _CURRENT,
-            ("outbound:" + task_id, self.scope, *self.revisions),
-        ).fetchone():
-            raise OutboundDenied("模型配置或授权已变化，已停止本次操作。")
+        record = grant_record(db, task_id)
+        denied = OutboundDenied("模型配置或授权已变化，请在当前对话重新选择模型。")
+        if not record:
+            raise denied
+        if not self.bindings:
+            if record["scope"] != self.scope or not db.execute("SELECT 1 WHERE " + _CURRENT, self.revisions).fetchone():
+                raise denied
+            return
+        directory = Directory.load(db)
+        try:
+            if self.pinned_role:
+                # Only a turn already admitted against that exact revision can finish on it.
+                match = next((r for r in [record, *record.get("history", [])]
+                              if r["scope"] == self.scope and r.get("revision", 1) == self.selection_revision), None)
+                if not match or self.limit != self.request_limit():
+                    raise denied
+                directory.settings(self.pinned_role, self.bindings[self.pinned_role])
+            elif record["scope"] != self.scope or self.resolve(self.database, directory, record).scope != self.scope:
+                raise denied
+        except Unavailable:
+            raise denied from None
 
     def reserve(self, task_id: str, count: int = 1, *, leave_for_model: bool = False) -> None:
-        # Single atomic UPDATE shared by API, Worker and concurrent retries.
-        # Keep failed attempts charged because a request may already have left the host.
-        # Lookups need a subsequent model turn. Check for that room without charging it twice.
-        required = count + int(leave_for_model)
         with closing(connect(self.database)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            self.check_current(db, task_id)
             updated = db.execute("""
                 UPDATE settings
                    SET value_json = json_set(value_json, '$.used', json_extract(value_json, '$.used') + ?),
                        updated_at = ?
-                 WHERE key = ? AND json_extract(value_json, '$.scope') = ?
-                   AND NOT EXISTS (
+                 WHERE key = ? AND NOT EXISTS (
                        SELECT 1 FROM tasks WHERE 'outbound:' || task_id = settings.key
                        AND status IN ('CANCELLING','CANCELLED','PAUSED')
                    )
                    AND json_extract(value_json, '$.used') + ? <= json_extract(value_json, '$.limit')
-                   AND """ + _CURRENT, (count, time_ns() // 1_000_000, "outbound:" + task_id, self.scope,
-                                        required, *self.revisions))
+            """, (count, time_ns() // 1_000_000, "outbound:" + task_id, count + int(leave_for_model)))
             if not updated.rowcount:
                 raise OutboundDenied("外发授权不匹配或本任务的请求额度不足，已停止本次调用。")
+            db.execute("COMMIT")
+
+
+def grant_record(db, task_id):
+    row = db.execute("SELECT value_json FROM settings WHERE key=?", ("outbound:" + task_id,)).fetchone()
+    return json.loads(row[0]) if row else None
 
 
 @dataclass(frozen=True)

@@ -19,7 +19,8 @@ from reproagent.domain.models import GoalCardVersion, MessageAttachment, TaskMes
 from reproagent.domain.ports import RunnerError
 from reproagent.domain.research_outcome import ResearchOutcome
 from reproagent.domain.state_machine import NotFound
-from reproagent.infrastructure.agent.outbound import check_task_scope
+from reproagent.infrastructure.agent.catalog import Directory, Unavailable
+from reproagent.infrastructure.agent.outbound import OutboundPolicy, check_task_scope
 from reproagent.infrastructure.search.importer import UnsupportedSource
 from reproagent.infrastructure.storage.task_queries import TaskOverview
 
@@ -60,6 +61,9 @@ router = APIRouter(prefix="/api", tags=["Task lifecycle"])
 
 
 def _services(request: Request) -> ApiServices:
+    if request.app.state.real:
+        task_id = request.path_params.get("id")
+        return request.app.state.services(None if request.url.path.endswith("/clone") else task_id)
     return request.app.state.services()
 
 
@@ -117,6 +121,11 @@ async def create_task(
     consent: Annotated[str | None, Header(alias="X-ReproAgent-Consent")] = None,
 ) -> TaskDetail:
     policy = services.outbound
+    if policy and body.model_selection:
+        policy = OutboundPolicy.resolve(services.tasks.path, Directory.read(services.tasks.path),
+                                        changes=body.model_selection)
+    if policy and policy.scope == "unavailable":
+        raise Unavailable()
     if policy and consent != policy.scope:
         raise HTTPException(status_code=403, detail={
             "code": "outbound_consent_required", "message": policy.notice, "scope": policy.scope,

@@ -1,0 +1,55 @@
+"""Resolve a model once per turn. Concurrent attempts never share mutable clients."""
+
+from contextlib import closing
+from contextvars import ContextVar
+from dataclasses import replace
+from itertools import count
+
+from reproagent.infrastructure.storage.database import connect
+
+from .adapters import TurnBackend
+from .catalog import Directory
+from .metering import MeteredModel
+from .outbound import OutboundDenied, OutboundPolicy, TaskModel
+from .runtime import RuntimeConfigurationError
+
+
+def bind_turn(path, task_id, role, factory, job=None, sequence=None):
+    with closing(connect(path)) as db:
+        db.execute("BEGIN")
+        policy = OutboundPolicy.lookup(path, task_id, db=db)
+        policy.check_current(db, task_id)
+        directory = Directory.load(db)
+        binding = policy.bindings[role]
+        info = directory.billing(role, binding, policy.selection_revision)
+    try:
+        config = directory.settings(role, binding, secret=True).resolved()
+        backend = factory(role, config=config)
+    except RuntimeConfigurationError:
+        raise OutboundDenied("模型连接或宿主凭据不可用，请检查模型配置。") from None
+    model = TaskModel(backend, replace(policy, pinned_role=role), task_id)
+    return MeteredModel(model, job, sequence or count(1), info)
+
+
+class JobTurns(TurnBackend):
+    def __init__(self, path, job, role, factory):
+        self.path, self.job, self.role, self.factory = path, job, role, factory
+        self.sequence = count(1)
+        self.current = ContextVar(f"model:{role}")
+
+    def begin_turn(self):
+        self.current.set(bind_turn(self.path, self.job.task_id, self.role, self.factory, self.job, self.sequence))
+
+    async def run(self, prompt):
+        return await self.current.get().run(prompt)
+
+    def check_current(self, db, task_id):
+        self.current.get().model.policy.check_current(db, task_id)
+
+    def reserve(self, task_id, *args, **kwargs):
+        # MCP tool dispatch may run in a sibling task. Retrieval has the same scope across model choices.
+        OutboundPolicy.lookup(self.path, task_id).reserve(task_id, *args, **kwargs)
+
+    @property
+    def database(self):
+        return self.path

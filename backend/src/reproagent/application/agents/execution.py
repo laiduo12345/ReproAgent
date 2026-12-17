@@ -17,7 +17,7 @@ from reproagent.domain.ports import (
     ArtifactIntegrityError, ArtifactNotFound, ArtifactStore, CommandOutput, ExecutionBlocker, ExecutionOutcome, RunContext, RunnerError,
     RunnerEvent, SandboxError, SandboxProvider,
 )
-from reproagent.infrastructure.agent.adapters import AgentBackendAdapter, AgentBackendError, SandboxProposal
+from reproagent.infrastructure.agent.adapters import AgentBackendAdapter, AgentBackendError, SandboxProposal, begin_turn
 from reproagent.infrastructure.agent.codex_approval import VERSION_CHECK
 from reproagent.infrastructure.mcp.execution import create_execution_server
 from reproagent.infrastructure.mcp.gateway import PolicyGuard, ToolGateway
@@ -111,6 +111,7 @@ class ExecutionAgent:
                 # Workflow already admitted round one before cloning the sandbox.
                 if round_number > 1 and context.charge_iteration is not None:
                     await context.charge_iteration(attempt.candidate_id, round_number)
+                begin_turn(self._backend)
                 files = await self._workspace_context(client, guard)
                 prior = await self._context.retain_prior_checks(prior_checks, latest=latest_check)
                 if prior.artifact:

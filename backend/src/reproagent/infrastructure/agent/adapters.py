@@ -20,6 +20,7 @@ class AgentTurn:
     total_tokens: int | None = None
     elapsed_ms: int | None = None
     proposal: SandboxProposal | None = None
+    reported_model: str | None = None
 
 
 def reported_token_count(value: object) -> int | None:
@@ -31,6 +32,18 @@ class AgentBackendAdapter(Protocol):
     """Run one self-contained turn using an agent or model backend."""
 
     async def run(self, prompt: str) -> AgentTurn: ...
+
+
+class TurnBackend:
+    """Production adapters take one snapshot per logical round, including all retries."""
+
+    def begin_turn(self) -> None:
+        raise NotImplementedError
+
+
+def begin_turn(backend: AgentBackendAdapter):
+    if isinstance(backend, TurnBackend):
+        backend.begin_turn()
 
 
 class ModelAdapter(Protocol):

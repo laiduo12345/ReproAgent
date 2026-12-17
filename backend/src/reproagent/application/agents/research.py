@@ -22,7 +22,7 @@ from reproagent.domain.ports import (
 from reproagent.domain.models import IssuePackageVersion
 from reproagent.application.verification.oracle import MANIFEST
 from reproagent.application.verification.report import chunks
-from reproagent.infrastructure.agent.adapters import AgentBackendAdapter, AgentBackendError
+from reproagent.infrastructure.agent.adapters import AgentBackendAdapter, AgentBackendError, begin_turn
 from reproagent.infrastructure.mcp.gateway import PolicyGuard, ToolGateway
 from reproagent.infrastructure.mcp.research import PublicResearch, create_research_server
 from reproagent.infrastructure.search.public import documentation_for, is_public_documentation_url
@@ -240,6 +240,7 @@ class ResearchAgent:
         specified: str | None = None, search_enabled: bool = True, inspect_documentation: bool = True,
         official_urls: tuple[str, ...] = (), candidate_only: bool = False,
     ) -> ResearchResult:
+        begin_turn(self._backend)
         if not query.strip() or not search_enabled:
             message = "请补充需要复现的现象。" if search_enabled else "检索预算为零。"
             return ResearchResult(evidence=(), candidates=_pinned(specified), questions=(message,))
@@ -415,6 +416,7 @@ class ResearchAgent:
                 if not may_search(query):
                     stop = "approval"
                     break
+                begin_turn(self._backend)
                 searched_queries[key] = query
                 await context.emit_event(RunnerEvent(
                     type="research_round", message=f"补充检索第 {len(searched_queries)} 轮",
