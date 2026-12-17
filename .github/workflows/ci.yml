@@ -73,6 +73,10 @@ jobs:
           version: '0.11.8'
           python-version: '3.12'
 
+      - name: Check remote client access
+        working-directory: backend
+        run: uv run --locked python -m unittest discover -s tests -p test_client_access.py
+
       - name: Check OpenAPI snapshot and Web types
         working-directory: apps/web
         run: |
@@ -85,7 +89,6 @@ jobs:
         run: |
           uv run --locked python -m unittest discover -s tests -p test_task_api.py
           uv run --locked python -m unittest discover -s tests -p test_api_contract.py
-          uv run --locked python -m unittest discover -s tests -p test_client_access.py
           uv run --locked python -m unittest discover -s tests -p test_worker.py
           uv run --locked python -m unittest discover -s tests -p test_research_agent.py
           uv run --locked python -m unittest discover -s tests -p test_feedback_research.py

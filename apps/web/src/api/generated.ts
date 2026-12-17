@@ -2338,6 +2338,10 @@ export interface components {
         };
         /** TaskCreateRequest */
         TaskCreateRequest: {
+            /** Expected Model Fingerprints */
+            expected_model_fingerprints?: {
+                [key: string]: string;
+            } | null;
             /** Model Selection */
             model_selection?: {
                 [key: string]: string;
@@ -3586,6 +3590,15 @@ export interface operations {
             };
             /** @description Missing authorization or insufficient request allowance */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Reviewed revision or task state conflicts */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

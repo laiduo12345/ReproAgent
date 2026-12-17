@@ -15,7 +15,7 @@ function change(label: string, value: string) {
 
 it("freezes the task defaults at creation and distinguishes zero from no cost ceiling", async () => {
   const before = await settings.defaults();
-  const task = await api.createTask({}, async () => true);
+  const task = await api.createTask({});
   const user = userEvent.setup();
   mountResource(<BudgetPanel />);
   await screen.findByText("保存默认配额");
@@ -25,7 +25,7 @@ it("freezes the task defaults at creation and distinguishes zero from no cost ce
   change("搜索轮次", "4");
   await user.click(screen.getByText("保存默认配额"));
   await screen.findByText(/已保存/);
-  const next = await api.createTask({}, async () => true);
+  const next = await api.createTask({});
   for (const id of [task.id, next.id]) await api.advanceDemo(id, "prepare_goal", 0);
   expect((await api.goal(task.id)).budget).toEqual(before.budget);
   expect((await api.goal(next.id)).budget).toMatchObject({

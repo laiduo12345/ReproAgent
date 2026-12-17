@@ -6,6 +6,7 @@
 
 - 按平台配置完整的 `Origin`，包括协议和非默认端口。带来源的请求必须精确匹配，未列入的来源在业务处理前被拒绝。无 `Origin` 的原生请求仍受访问模式和令牌检查。预检允许 GET、POST、PUT、PATCH、DELETE 以及 `Authorization`、`Content-Type`、`X-ReproAgent-Consent`、`Last-Event-ID`。未允许的方法或请求头预检返回 400。
 - 远程客户端用携带请求头的流式 `fetch` 读取 SSE。断线后带上当前令牌与最后一个已处理事件的 `Last-Event-ID`，或带 `after_seq` 续读，按任务和事件 ID 去重。下载同样用带鉴权头的请求，跨域可读 `Content-Disposition`。禁止把令牌拼进 URL、页面跳转链接或日志。
+- 远程真实模式建单或首次克隆时，先只带服务令牌提交。收到 403 `outbound_consent_required` 后展示 `detail.message`，用户同意才带 `X-ReproAgent-Consent: <detail.scope>` 重试原请求。范围失效时停止提交并重新获取告知。已完成克隆的同一命令可回读原回执。
 - 服务令牌授权访问同一工作台的任务，持有者共享数据和控制权限。模型凭据与供应商管理仍限本机模式。首次外发、模型范围变更后的重新授权、确认目标及确认执行方案沿用各自的流程。服务令牌不能填入 `X-ReproAgent-Consent` 代替用户同意。
 
 | 状态与 `detail.code` | 客户端处理 |
@@ -33,7 +34,7 @@ API 启动后可在 FastAPI 的交互式文档中查看接口结构并发起请�
 | `GET /api/tasks` | `200 TaskSummary[]` | 按可选的 `search` 和 `status` 查询列表。`search` 匹配任务编号或展示名。 |
 | `POST /api/tasks` | `201 TaskDetail` | 创建任务。JSON 请求体可带首次描述 `prompt`，也可提交 `{}` 创建空白任务。 |
 | `GET /api/tasks/{id}` | `200 TaskDetail` | 获取任务状态、修订号、已确认版本和最新运行编号。 |
-| `GET /api/tasks/{id}/consent` | `200 OfflineConsent 或 OutboundGrant` | 读取当前外发告知、确认时间和累计请求计数。 |
+| `GET /api/tasks/{id}/consent` | `200 OfflineConsent 或 OutboundGrant` | 读取当前外发范围、记录时间和累计请求计数。 |
 | `DELETE /api/tasks/{id}` | `204` | 删除尚未确认目标的任务草稿。 |
 | `GET /api/tasks/{id}/messages` | `200 TaskMessage[]` | 读取当前对话消息。 |
 | `POST /api/tasks/{id}/messages` | `201 TaskMessage` | 提交文本消息，JSON 请求体包含 `text`，对话确认另带审阅上下文。 |
@@ -58,7 +59,7 @@ API 启动后可在 FastAPI 的交互式文档中查看接口结构并发起请�
 
 ### 外发授权回读
 
-查询 `GET /api/tasks/{id}/consent` 不触发外发或扣减。任务不存在或已删除返回 404。离线任务返回 `{"state":"offline"}`。有记录时返回最近一次确认的告知、范围标识、UTC 确认时间、已用次数和上限，例如
+查询 `GET /api/tasks/{id}/consent` 不触发外发或扣减。任务不存在或已删除返回 404。离线任务返回 `{"state":"offline"}`。有记录时返回当前外发说明、范围标识、UTC 记录时间、已用次数和上限，例如
 
 ```json
 {"state":"active","scope":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","notice":"允许向测试服务发送对话用于澄清，最多 20 次请求。","at":"2026-12-14T07:00:00Z","used":1,"limit":20}
@@ -66,13 +67,13 @@ API 启动后可在 FastAPI 的交互式文档中查看接口结构并发起请�
 
 当前配置与原范围不符时优先返回 `mismatch`，仍可查看原告知。范围一致时，次数用完返回 `exhausted`，否则返回 `active`。单次操作可消耗多次请求，是否放行由服务端在调用前检查。请求次数与 Token 和费用分开计算。
 
-授权告知分别列出 Research 和 Execution 的用途、数据类别、服务、路径标识和模型。路径标识为端点路径或 CLI 可执行路径字符串的 SHA-256 前 12 位十六进制字符。它仅供辨别同一服务下的不同配置。服务端使用完整角色配置范围和告知文本计算 `scope`，不包含密钥。目录授权还绑定连接、模型和凭据版本。轮换密钥后，旧凭据的调用会被拦截。
+外发记录分别列出 Research 和 Execution 的用途、数据类别、服务、路径标识和模型。路径标识为端点路径或 CLI 可执行路径字符串的 SHA-256 前 12 位十六进制字符。它仅供辨别同一服务下的不同配置。服务端使用完整角色配置范围和外发说明计算 `scope`，不包含密钥。计算时保留旧版说明的结尾以兼容已有记录。目录授权还绑定连接、模型和凭据版本。轮换密钥后，旧凭据的调用会被拦截。
 
 外发范围失配时返回 `mismatch`。可以在原任务[重新选择模型](#模型配置和单次探测)。两个角色都失效时，需分别重选后才能继续外发。原告知和计数保留。宿主请求上限变更时，需按新上限创建或克隆任务。
 
 ### 任务输入
 
-真实模式下，首次 `POST /api/tasks`（含空白任务）返回 `403 outbound_consent_required`，不会建单或外发。客户端向用户显示 `detail.message`，仅在同意后携带 `X-ReproAgent-Consent: <detail.scope>` 重试本次建单。每个任务单独征求授权。模式或授权范围不匹配时，追加内容、编辑与确认会返回 `403 outbound_denied`。外发额度不足时，模型与资料调用也会被拦截。离线模式无需授权，默认禁止联网导入 URL。
+本机真实模式下，`POST /api/tasks` 直接建单并记录两个角色选定的模型、外发范围和请求上限。提交 `prompt` 即发送首条消息，空白建单不调用模型。读取可选模型请用 `GET /api/model-options`。建单和克隆都无需先请求授权或重发。旧客户端若传入 `X-ReproAgent-Consent`，范围不匹配时仍会拒绝提交。模式或授权范围不匹配时，追加内容、编辑与确认会返回 `403 outbound_denied`。外发额度不足时，模型与资料调用也会被拦截。离线模式无需授权，默认禁止联网导入 URL。
 
 `POST /api/tasks` 可以带首次描述，也可以先创建空白任务，再向其发送消息。Stub 澄清支持 `目标：`、`实际：`、`预期：` 三种字段，也识别英文 `Goal:`、`Observed:`、`Expected:`。例如，首次描述可用下面的 JSON。
 
@@ -214,9 +215,9 @@ URL 导入接受公开的 GitHub Issue（含 `#issuecomment-...`）和 Stack Ove
 {"command_id":"copy-1","expected_revision":8,"goal_version":{"object_id":"goal-a","version":1,"content_hash":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}}
 ```
 
-真实模式沿用新建任务的 403 告知和 `X-ReproAgent-Consent` 重试流程。201 回执提供新 `task_id`、`revision` 和来源 `origin`，任务详情可回读来源。新目标从 v1 开始，等待确认，使用当前默认预算，账单为空。从报告克隆时，复制该运行的正式资料包中冻结的用户附件版本。仅按目标克隆或资料包未保存输入清单时，读取目标确认事务中冻结的用户附件版本。旧目标确认记录没有附件快照时，沿用确认时间筛选。克隆时重建消息和附件编号。失效或损坏的文件名列入 `origin.skipped_inputs`，需重新上传。历史运行、报告、审批、执行权限和原外发授权留在原任务。
+克隆直接创建独立草稿，记录当前默认模型和外发范围，不调用模型。201 回执提供新 `task_id`、`revision` 和来源 `origin`，任务详情可回读来源。新目标从 v1 开始，等待确认，使用当前默认预算，账单为空。从报告克隆时，复制该运行的正式资料包中冻结的用户附件版本。仅按目标克隆或资料包未保存输入清单时，读取目标确认事务中冻结的用户附件版本。旧目标确认记录没有附件快照时，沿用确认时间筛选。克隆时重建消息和附件编号。失效或损坏的文件名列入 `origin.skipped_inputs`，需重新上传。历史运行、报告、审批、执行权限和原外发授权留在原任务。
 
-两条命令中，同一意图重试返回原 201 回执，独立意图需换编号并使用最新任务修订。克隆完成后，重试只读原回执。外发配置变化后，新克隆仍需按当前范围获取授权。跨任务引用返回 404，异参复用编号返回 409，例如 `{"detail":{"code":"idempotency_conflict","message":"同一命令编号不能用于不同内容。"}}`。
+两条命令中，同一意图重试返回原 201 回执，独立意图需换编号并使用最新任务修订。克隆完成后，重试只读原回执。新克隆使用提交时生效的配置。跨任务引用返回 404，异参复用编号返回 409，例如 `{"detail":{"code":"idempotency_conflict","message":"同一命令编号不能用于不同内容。"}}`。
 
 ### 历史分页和 SSE
 
@@ -297,7 +298,7 @@ SSE 的 `id` 等于 `event_id`，客户端可通过标准 `message` 事件接收
 
 ### 对话模型
 
-- `GET /api/model-options` 获取新任务的可选模型和默认值。`POST /api/tasks` 可带 `"model_selection":{"research":"local-chat"}`，其余角色取默认值。缺少有效配置时返回 409。首次授权涵盖实际选择的两个角色。
+- `GET /api/model-options` 获取新任务的可选模型和默认值。`POST /api/tasks` 可带 `"model_selection":{"research":"local-chat"}`，其余角色取默认值。缺少有效配置时返回 409。网页首次发送会把两个角色对应的 `targets[role].fingerprint` 一并放入 `expected_model_fingerprints`，键为 `research` 和 `execution`。提交时若实际目标已改变，返回 409 `model_revision_conflict`，不建单、不外发。
 - `GET /api/tasks/{id}/model-selection` 返回 `selected`、`valid`、`revision`、`models`、`history` 和 `offline`。菜单显示每个模型的 `targets[role].destination` 与发送内容。用户主动选中才允许提交。离线任务不能通过改选开启外发。
 - `PUT /api/tasks/{id}/model-selection` 使用 `{"role":"research","model_id":"local-chat","expected_selection_revision":1,"command_id":"choose-01"}` 和 `X-ReproAgent-Consent` 头。头部取对应目标的 `scope`。连续改选排队期间应核对原目标的 `fingerprint`。选择版本冲突返回 409，授权范围失效返回 403。成功返回最新选择，同一命令重试不会重复写入。
 - 下一轮自动使用新模型。同轮重试与工具调用沿用原选择，凭据撤销和停用仍会拦截外发。改选不触发调用，不改变任务修订、已有审批或累计额度。账单的 `model_info` 记录角色、供应商、请求模型、可得的返回模型、选择版本与估算费率，旧记录可为空。

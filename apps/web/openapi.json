@@ -5014,6 +5014,27 @@
       },
       "TaskCreateRequest": {
         "properties": {
+          "expected_model_fingerprints": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "propertyNames": {
+                  "enum": [
+                    "research",
+                    "execution"
+                  ]
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Model Fingerprints"
+          },
           "model_selection": {
             "anyOf": [
               {
@@ -7028,6 +7049,16 @@
               }
             },
             "description": "Missing authorization or insufficient request allowance"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Reviewed revision or task state conflicts"
           },
           "422": {
             "content": {

@@ -1,26 +1,22 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "react-router-dom";
-import { api } from "./api/client";
+import { api, ApiRequestError } from "./api/client";
 import type { Schema } from "./api/contracts";
 import { sameVersion } from "./api/report";
 import { Button } from "./components";
-import { Dialog } from "./Dialog";
-import { useTaskConsentDialog } from "./OutboundConsent";
 
 type Action = "rerun" | "clone";
 
 export function RunActions({ task, run, pinRun }: {
   task: Schema["TaskDetail"]; run: Schema["RunSummary"]; pinRun?: () => void;
 }) {
-  const [action, setAction] = useState<Action>();
-  const [busy, setBusy] = useState(false);
+  const [pending, setPending] = useState<Action>();
+  const [retry, setRetry] = useState<{ action: Action; id: string; revision: number }>();
   const [error, setError] = useState("");
-  const intent = useRef({ id: "", revision: 0 });
   const active = useRef(false);
   const navigate = useNavigate();
   const client = useQueryClient();
-  const { ask, consentDialog } = useTaskConsentDialog(action === "clone");
   useLayoutEffect(() => {
     active.current = true;
     return () => { active.current = false; };
@@ -32,27 +28,24 @@ export function RunActions({ task, run, pinRun }: {
     ["FINISHED", "FAILED", "CANCELLED"].includes(run.status) &&
     sameVersion(task.package_version, pkg) && sameVersion(task.goal_version, goal);
 
-  function open(kind: Action) {
-    // A successful POST with a lost receipt can change latest_run_id before the user retries.
+  async function submit(action: Action) {
+    if (!pkg || !goal || pending) return;
+    // A lost receipt may change latest_run_id. Keep the original command and source for a retry.
     pinRun?.();
-    intent.current = { id: crypto.randomUUID(), revision: task.revision };
-    setAction(kind);
-    setError("");
-  }
-  async function confirm() {
-    if (!action || !pkg || !goal || busy) return;
-    const command = { command_id: intent.current.id, expected_revision: intent.current.revision, package_version: pkg };
-    setBusy(true);
+    const intent = retry?.action === action ? retry : { action, id: crypto.randomUUID(), revision: task.revision };
+    const command = { command_id: intent.id, expected_revision: intent.revision, package_version: pkg };
+    setPending(action);
     setError("");
     try {
       const receipt = action === "rerun"
         ? await api.rerun(task.id, run.run_id, command)
-        : await api.clone(task.id, { ...command, source_run_id: run.run_id, goal_version: goal }, ask);
+        : await api.clone(task.id, { ...command, source_run_id: run.run_id, goal_version: goal });
       if (active.current) {
-        setAction(undefined);
+        setRetry(undefined);
         navigate(`/tasks/${encodeURIComponent(receipt.task_id)}/${action === "clone" ? "chat" : "execution"}`);
       }
     } catch (e) {
+      setRetry(e instanceof ApiRequestError && e.status < 500 ? undefined : intent);
       setError(e instanceof Error ? e.message : "未收到回执，请核对状态后重试。");
     } finally {
       for (const key of ["task", "runs", "progress", "budget"]) {
@@ -60,30 +53,23 @@ export function RunActions({ task, run, pinRun }: {
       }
       void client.invalidateQueries({ queryKey: ["tasks"] });
       void client.invalidateQueries({ queryKey: ["dashboard"] });
-      setBusy(false);
+      setPending(undefined);
     }
   }
 
   return <div className="mt-3 flex flex-wrap items-center gap-2">
     {run.source_run_id && <Link className="mr-auto text-indigo-300 underline"
       to={`?run=${encodeURIComponent(run.source_run_id)}`}>来源运行 · {run.source_run_id}</Link>}
-    {canRerun && <Button size="sm" onClick={() => open("rerun")}>重跑此版本</Button>}
-    <Button size="sm" variant="ghost" onClick={() => open("clone")}>克隆任务</Button>
-    {action && <Dialog title={action === "rerun" ? "重跑已确认的资料包" : "创建独立任务草稿"}
-      onDismiss={() => { if (!busy) setAction(undefined); }}>
-      <p className="text-sm [overflow-wrap:anywhere]">目标 v{goal.version} · 资料包 v{pkg.version} · {run.run_id}</p>
-      {action === "rerun" ? <>
-        <p>按原判据和执行权限创建新运行，历史报告保留。重跑消耗原任务的剩余额度，可能产生费用。</p>
-        <p className="text-xs text-ink-secondary [overflow-wrap:anywhere]">已选方案 · {run.selected_candidate_ids.join("、")}</p>
-      </> : <p>复制目标和可用输入，使用当前默认预算。新任务需要重新确认，不继承原任务的授权和账单。</p>}
-      {error && <p role="alert" className="text-amber-200">{error}</p>}
-      <div className="flex flex-wrap justify-end gap-2">
-        <Button size="sm" variant="ghost" disabled={busy} onClick={() => setAction(undefined)}>返回</Button>
-        <Button size="sm" disabled={busy} onClick={() => void confirm()}>
-          {busy ? "正在提交…" : action === "rerun" ? "确认重跑" : "创建克隆"}
-        </Button>
-      </div>
-    </Dialog>}
-    {consentDialog}
+    {(canRerun || retry?.action === "rerun") && <>
+      <Button size="sm" disabled={!!pending} onClick={() => void submit("rerun")}>
+        {pending === "rerun" ? "正在重跑…" : retry?.action === "rerun" ? "重试本次重跑" : "重跑此版本"}
+      </Button>
+      <span className="text-xs text-ink-secondary">沿用原权限，消耗任务剩余额度，可能产生费用</span>
+    </>}
+    <Button size="sm" variant="ghost" disabled={!!pending} onClick={() => void submit("clone")}
+      title="复制目标和可用输入，使用当前默认模型和预算">
+      {pending === "clone" ? "正在克隆…" : retry?.action === "clone" ? "重试克隆" : "克隆任务"}
+    </Button>
+    {error && <p role="alert" className="w-full text-xs text-amber-200">{error}</p>}
   </div>;
 }

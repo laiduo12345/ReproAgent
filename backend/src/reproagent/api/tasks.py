@@ -115,21 +115,32 @@ def list_tasks(
     ]
 
 
-@router.post("/tasks", status_code=201, responses={403: OUTBOUND_DENIED})
+def check_submission_scope(policy: OutboundPolicy | None, consent: str | None, *, remote: bool) -> None:
+    # Old clients may still send an explicit scope. Never silently substitute a new destination.
+    if policy and policy.scope == "unavailable":
+        raise Unavailable()
+    if policy and remote and consent is None:
+        raise HTTPException(403, detail={
+            "code": "outbound_consent_required", "message": policy.notice, "scope": policy.scope,
+        })
+    if policy and consent is not None and consent != policy.scope:
+        raise _error(403, "outbound_denied", "模型配置已变更，请刷新后再提交。")
+
+
+@router.post("/tasks", status_code=201, responses={403: OUTBOUND_DENIED, 409: CONFIRMATION_CONFLICT})
 async def create_task(
-    body: TaskCreateRequest, services: Services,
+    body: TaskCreateRequest, services: Services, request: Request,
     consent: Annotated[str | None, Header(alias="X-ReproAgent-Consent")] = None,
 ) -> TaskDetail:
     policy = services.outbound
     if policy and body.model_selection:
         policy = OutboundPolicy.resolve(services.tasks.path, Directory.read(services.tasks.path),
                                         changes=body.model_selection)
-    if policy and policy.scope == "unavailable":
-        raise Unavailable()
-    if policy and consent != policy.scope:
-        raise HTTPException(status_code=403, detail={
-            "code": "outbound_consent_required", "message": policy.notice, "scope": policy.scope,
-        })
+    check_submission_scope(policy, consent, remote=request.app.state.remote)
+    if body.expected_model_fingerprints is not None:
+        actual = {role: binding.fingerprint for role, binding in (policy.bindings or {}).items()} if policy else {}
+        if body.expected_model_fingerprints != actual:
+            raise _error(409, "model_revision_conflict", "模型配置已变更，请重新选择模型后发送。")
     task_id = await services.commands.create(body.prompt, outbound=policy)
     return _detail(services.queries.overview(task_id))
 

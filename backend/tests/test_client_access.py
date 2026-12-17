@@ -117,6 +117,12 @@ class ClientAccessTests(TestCase):
             self.assertEqual(client.post("/api/tasks", headers=consent, json={}).status_code, 401)
             task = client.post("/api/tasks", headers={**AUTH, **consent}, json={}).json()
             path = "/api/tasks/" + task["id"]
+            clone = {"command_id": "new-copy", "expected_revision": task["revision"],
+                     "goal_version": {"object_id": "goal", "version": 1, "content_hash": "f" * 64}}
+            response = client.post(path + "/clone", headers=AUTH, json=clone)
+            self.assertEqual(response.status_code, 403)
+            self.assertEqual(response.json()["detail"], challenge.json()["detail"])
+            self.assertEqual(len(client.get("/api/tasks", headers=AUTH).json()), 1)
         with patch.dict(os.environ, {"REPROAGENT_MODEL": "changed"}), self.client(real=True) as client:
             self.assertEqual(client.get(path + "/consent", headers=AUTH).json()["state"], "mismatch")
             self.assertEqual(client.post(path + "/messages", headers=AUTH, json={"text": "hi"}).status_code, 403)

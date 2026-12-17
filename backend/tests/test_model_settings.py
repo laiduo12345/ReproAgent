@@ -17,7 +17,7 @@ from reproagent.infrastructure.agent.outbound import OutboundDenied, OutboundPol
 from reproagent.infrastructure.agent.settings import _vault, runtime_roles
 from reproagent.infrastructure.agent.windows_vault import BridgeUnavailable, WindowsVault
 
-from test_real_runtime import _CONFIG, consent
+from test_real_runtime import _CONFIG
 
 
 _RESEARCH = "/api/settings/models/research"
@@ -149,40 +149,35 @@ class ModelSettingsTests(TestCase):
             self.assertEqual(self.probe(self.body), "unreachable")
 
     def test_task_notice_distinguishes_models_and_private_paths_without_disclosing_them(self):
-        def challenge():
-            response = self.client.post("/api/tasks", json={})
-            self.assertEqual(response.status_code, 403)
-            return response.json()["detail"]
-
-        first = challenge()
-        for term in ("Research", "Execution", "工件摘录", "检查输出", "检索", "验收条件"):
-            self.assertIn(term, first["message"])
-        task = self.client.post("/api/tasks", json={}, headers={_HEADER: first["scope"]}).json()
+        task = self.client.post("/api/tasks", json={}).json()
         path = f"/api/tasks/{task['id']}/consent"
         grant = self.client.get(path).json()
-        previous = first
+        for term in ("Research", "Execution", "工件摘录", "检查输出", "检索", "验收条件"):
+            self.assertIn(term, grant["notice"])
+        previous = grant
         for revision, (route, model) in enumerate((("a", "one"), ("b", "one"), ("b", "two")), 1):
             draft = {**self.body, "endpoint": self.body["endpoint"] + "/private-" + route + "/v1",
                      "model": model, "expected_revision": revision}
             self.assertEqual(self.client.put(_EXECUTION, json=draft).status_code, 200)
-            current = challenge()
-            self.assertIn("模型 " + model, current["message"])
-            self.assertNotEqual(current["message"], previous["message"])
+            new_id = self.client.post("/api/tasks", json={}).json()["id"]
+            current = self.client.get(f"/api/tasks/{new_id}/consent").json()
+            self.assertIn("模型 " + model, current["notice"])
+            self.assertNotEqual(current["notice"], previous["notice"])
             self.assertNotEqual(current["scope"], previous["scope"])
-            self.assertNotIn("private-", current["message"])
+            self.assertNotIn("private-", current["notice"])
             self.assertEqual(self.probe({**draft, "expected_revision": revision + 1}, _EXECUTION), "connected")
-            self.assertNotIn(_SECRET, current["message"])
+            self.assertNotIn(_SECRET, current["notice"])
             stale = self.client.post("/api/tasks", json={}, headers={_HEADER: previous["scope"]})
             self.assertEqual(stale.status_code, 403)
             self.assertEqual(self.client.get(path).json(), {**grant, "state": "mismatch"})
             previous = current
-        self.assertEqual(len(self.client.get("/api/tasks").json()), 1)
+        self.assertEqual(len(self.client.get("/api/tasks").json()), 4)
         self.assertEqual([call[2]["model"] for call in self.calls], ["one", "one", "two"])
 
     def test_credential_rotation_blocks_stale_clients(self):
         self.assertEqual(self.client.put(_RESEARCH, json=self.body).status_code, 200)
         original = OutboundPolicy.configured(self.path)
-        task = self.client.post("/api/tasks", json={}, headers=consent(self.client)).json()
+        task = self.client.post("/api/tasks", json={}).json()
         rotated = {**self.body, "expected_revision": 2, "api_key": "rotated"}
         self.assertEqual(self.client.put(_RESEARCH, json=rotated).status_code, 200)
         self.assertEqual(OutboundPolicy.configured(self.path).scope, original.scope)
@@ -209,15 +204,14 @@ class ModelSettingsTests(TestCase):
             ):
                 self.assertEqual(self.probe(draft), expected)
 
-    def test_login_failure_preserves_input_and_metering_then_new_role_needs_consent(self):
+    def test_login_failure_preserves_input_and_metering_then_new_task_uses_current_model(self):
         draft = dict(provider="codex", model="", endpoint="", expected_revision=1, credential="clear")
         with (patch.dict(os.environ, {"REPROAGENT_CODEX_EXECUTABLE": sys.executable}),
               patch("reproagent.api.model_settings.CodexAppServerClient.run",
                     side_effect=LoginRequired(_SECRET, total_tokens=7))):
             self.assertEqual(self.client.put(_RESEARCH, json=draft).status_code, 200)
-            old_headers = consent(self.client)
             body = {"prompt": "synthetic input"}
-            task = self.client.post("/api/tasks", json=body, headers=old_headers).json()
+            task = self.client.post("/api/tasks", json=body).json()
             path = "/api/tasks/" + task["id"]
             grant = self.client.get(path + "/consent").json()
             self.assertEqual(grant["used"], 1)
@@ -225,10 +219,10 @@ class ModelSettingsTests(TestCase):
 
         saved = {**self.body, "model": "recovered", "expected_revision": 2}
         self.assertEqual(self.client.put(_RESEARCH, json=saved).status_code, 200)
-        self.assertEqual(self.client.post("/api/tasks", json=body, headers=old_headers).status_code, 403)
+        self.assertEqual(self.client.post("/api/tasks", json=body, headers={_HEADER: grant["scope"]}).status_code, 403)
         self.assertEqual(self.client.post(path + "/messages", json={"text": "retry"}).status_code, 403)
         self.assertEqual(self.calls, [])
-        new = self.client.post("/api/tasks", json=body, headers=consent(self.client)).json()
+        new = self.client.post("/api/tasks", json=body).json()
         self.assertNotEqual(new["id"], task["id"])
         self.assertEqual(len(self.calls), 1)
         self.assertEqual(self.client.get(path + "/consent").json(), {**grant, "state": "mismatch"})
@@ -240,7 +234,7 @@ class ModelSettingsTests(TestCase):
 
     def test_changed_scope_blocks_old_task_and_inflight_clients(self):
         policy = OutboundPolicy.configured(self.path)
-        task = self.client.post("/api/tasks", json={}, headers=consent(self.client)).json()
+        task = self.client.post("/api/tasks", json={}).json()
         path = "/api/tasks/" + task["id"]
         self.client.put(_RESEARCH, json=self.body)
         self.assertEqual(self.client.post(_RESEARCH + "/test", json=self.body).status_code, 409)

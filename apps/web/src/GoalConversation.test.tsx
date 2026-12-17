@@ -290,7 +290,9 @@ it("creates once from home via Enter key, seamlessly navigates to /tasks/:id/cha
   await user.type(textbox, "实际：转换异常；预期：Int64{Enter}");
   await ready();
   expect(screen.getByTestId("path").textContent).toBe("/tasks/t17/chat");
-  expect(creates).toEqual([{ prompt: "实际：转换异常；预期：Int64" }]);
+  expect(creates).toEqual([{ prompt: "实际：转换异常；预期：Int64", expected_model_fingerprints: {
+    research: expect.stringContaining("demo-research"), execution: expect.stringContaining("demo-execution"),
+  } }]);
   expect(posts).toHaveLength(0);
   expect(Stream.instances[0].url).toBe(
     "/api/tasks/t17/events/stream?after_seq=0",
@@ -318,7 +320,12 @@ it("selects a model in the composer without sending or losing the first draft", 
   expect(input.value).toBe("待发送的内容");
   await userEvent.keyboard("{Enter}");
   await ready();
-  expect(creates).toEqual([{ prompt: "待发送的内容", model_selection: { research: "demo-coder" } }]);
+  expect(creates).toEqual([{ prompt: "待发送的内容", model_selection: { research: "demo-coder" },
+    expected_model_fingerprints: {
+      research: expect.stringContaining("demo-coder"), execution: expect.stringContaining("demo-execution"),
+    },
+  }]);
+  expect(screen.queryByRole("dialog")).toBeNull();
 });
 
 it("waits for a task model change before immediate send and needs no second confirmation", async () => {
@@ -375,42 +382,29 @@ it("does not authorize a changed destination while a second choice is queued", a
   expect(input.value).toBe("保留草稿");
 });
 
-const consent = {
-  code: "outbound_consent_required",
-  message: "是否允许将本任务的描述和附件片段发送到配置的模型？",
-  scope: "scope-for-this-task",
-};
-
-function requireConsent() {
-  const scopes: (string | null)[] = [];
+function rejectCreation() {
   server.use(
     http.post("*/api/tasks", async ({ request }) => {
       creates.push(await request.json());
-      const scope = request.headers.get("X-ReproAgent-Consent");
-      scopes.push(scope);
-      return scope === consent.scope
-        ? HttpResponse.json(task, { status: 201 })
-        : HttpResponse.json({ detail: consent }, { status: 403 });
+      return HttpResponse.json({ detail: {
+        code: "model_revision_conflict", message: "模型配置已变更，请重新选择模型后发送。",
+      } }, { status: 409 });
     }),
   );
-  return scopes;
 }
 
-it("asks before retrying chat creation and sends the approved scope only once", async () => {
-  const scopes = requireConsent();
+it("keeps the draft on a changed destination without replaying the first send", async () => {
+  rejectCreation();
   mountApp(["/"]);
-  await userEvent.type(screen.getByLabelText("补充问题"), "修复类型{Enter}");
-  await screen.findByText(consent.message);
-  expect(scopes).toEqual([null]);
-  await userEvent.click(screen.getByRole("button", { name: "同意并创建任务" }));
-  await ready();
-  expect(scopes).toEqual([null, consent.scope]);
-  expect(creates).toEqual([{ prompt: "修复类型" }, { prompt: "修复类型" }]);
-  expect(screen.getByTestId("path").textContent).toBe("/tasks/t17/chat");
+  const input = screen.getByLabelText<HTMLTextAreaElement>("补充问题");
+  await userEvent.type(input, "修复类型{Enter}");
+  await screen.findByText("模型配置已变更，请重新选择模型后发送。");
+  expect(creates).toHaveLength(1);
+  expect(input.value).toBe("修复类型");
+  expect(screen.queryByRole("dialog")).toBeNull();
 });
 
-it("keeps the manual form and sends no second request when consent is declined", async () => {
-  const scopes = requireConsent();
+it("submits a manual task directly without opening another dialog", async () => {
   server.use(
     http.get("*/api/dashboard/summary", () => HttpResponse.json({
       waiting_confirmation: 1, executing: 0, queued: 0, sandbox_usage: { used: 0, capacity: 1 },
@@ -422,43 +416,27 @@ it("keeps the manual form and sends no second request when consent is declined",
   const title = screen.getByLabelText("任务标题") as HTMLInputElement;
   await user.type(title, "修复类型");
   await user.click(screen.getByRole("button", { name: "提交草稿" }));
-  await screen.findByText(consent.message);
-  await user.keyboard("{Escape}");
-  await screen.findByText("已取消外发授权，未创建任务。");
-  expect(scopes).toEqual([null]);
-  expect(title.value).toBe("修复类型");
-  expect(screen.getByTestId("path").textContent).toBe("/tasks");
+  await ready();
+  expect(creates).toHaveLength(1);
+  expect(creates[0]).toMatchObject({ prompt: expect.stringContaining("修复类型") });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.getByTestId("path").textContent).toBe("/tasks/t17/chat");
 });
 
-it("stops after a rejected retry and never reuses consent for a new task", async () => {
-  const scopes: (string | null)[] = [];
-  const confirm = vi.fn().mockResolvedValueOnce(true).mockResolvedValue(false);
-  server.use(
-    http.post("*/api/tasks", ({ request }) => {
-      scopes.push(request.headers.get("X-ReproAgent-Consent"));
-      return HttpResponse.json({ detail: consent }, { status: 403 });
-    }),
-  );
-  await expect(api.createTask({}, confirm)).rejects.toMatchObject({ status: 403 });
-  expect(confirm).toHaveBeenCalledOnce();
-  await expect(api.createTask({}, confirm)).rejects.toThrow(/已取消/);
-  expect(scopes).toEqual([null, consent.scope, null]);
+it("does not retry or pop up a consent challenge from an older API", async () => {
+  const send = vi.fn();
+  server.use(http.post("*/api/tasks", () => {
+    send();
+    return HttpResponse.json({ detail: {
+      code: "outbound_consent_required", message: "旧版 API", scope: "old",
+    } }, { status: 403 });
+  }));
+  await expect(api.createTask({})).rejects.toMatchObject({ status: 403 });
+  expect(send).toHaveBeenCalledOnce();
 });
 
-it.each([{ ...consent, scope: null }, { ...consent, scope: " " }, { ...consent, message: "" }, { ...consent, code: "outbound_denied" }])(
-  "does not ask for consent on a 403 without a valid challenge",
-  async (detail) => {
-    const confirm = vi.fn().mockResolvedValue(false);
-    server.use(
-      http.post("*/api/tasks", () => HttpResponse.json({ detail }, { status: 403 })),
-    );
-    await expect(api.createTask({}, confirm)).rejects.toMatchObject({ status: 403 });
-    expect(confirm).not.toHaveBeenCalled();
-  },
-);
-
-it.each(["url", "file"])("keeps %s staged when consent for empty creation is declined", async (kind) => {
-  const scopes = requireConsent();
+it.each(["url", "file"])("keeps %s staged when task creation fails", async (kind) => {
+  rejectCreation();
   const user = userEvent.setup();
   mountApp(["/"]);
   const url = "https://github.com/pandas-dev/pandas/issues/1";
@@ -470,22 +448,12 @@ it.each(["url", "file"])("keeps %s staged when consent for empty creation is dec
     await user.upload(screen.getByLabelText("上传附件"), new File(["id"], "sample.csv"));
     await user.click(screen.getByRole("button", { name: "发送" }));
   }
-  await user.click(await screen.findByRole("button", { name: "取消并返回" }));
-  await screen.findByText("已取消外发授权，未创建任务。");
-  expect(creates).toEqual([{}]);
-  expect(scopes).toEqual([null]);
+  await screen.findByText("模型配置已变更，请重新选择模型后发送。");
+  expect(creates).toHaveLength(1);
+  expect(creates[0]).not.toHaveProperty("prompt");
+  expect(screen.queryByRole("dialog")).toBeNull();
   expect([...imports, ...uploads]).toEqual([]);
   expect(kind === "url" ? screen.getByDisplayValue(url) : screen.getByText("sample.csv")).toBeTruthy();
-});
-
-it("discards pending consent when the originating conversation unmounts", async () => {
-  const scopes = requireConsent();
-  const { client, view } = mountApp(["/"]);
-  await userEvent.type(screen.getByLabelText("补充问题"), "取消{Enter}");
-  await screen.findByText(consent.message);
-  view.unmount();
-  await waitFor(() => expect(client.isMutating()).toBe(0));
-  expect(scopes).toEqual([null]);
 });
 
 it("reads the stored message and grant after denial without replaying the write", async () => {
@@ -527,7 +495,7 @@ it("reads and refreshes the task grant without replaying a write or showing stal
   mountApp(["/tasks/t17/chat"]);
   await ready();
   expect(reads).toBe(0);
-  await userEvent.click(screen.getByRole("button", { name: "外发授权" }));
+  await userEvent.click(screen.getByRole("button", { name: "外发记录" }));
   await screen.findByText("授权范围有效");
   expect(screen.getByText("1 / 2")).toBeTruthy();
   await userEvent.click(screen.getByText("刷新记录"));
