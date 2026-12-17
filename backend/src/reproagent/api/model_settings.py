@@ -122,7 +122,8 @@ class _SensitiveRoute(APIRoute):
 
 
 router = APIRouter(prefix="/api/settings/models", route_class=_SensitiveRoute,
-                   responses={422: {"model": ApiError}, 503: {"model": ApiError}})
+                   responses={422: {"model": ApiError, "description": "Unprocessable Entity"},
+                              503: {"model": ApiError}})
 _CONFLICT = {409: {"model": ApiError}}
 
 
