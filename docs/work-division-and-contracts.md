@@ -113,7 +113,8 @@ flowchart LR
 - API 启动时将单机并发上限写入 SQLite 的 `settings` 表（键名 `sandbox_capacity`，默认 1）。Worker 在领取作业的同一写事务内为 `execute` 保留名额，跨 Worker 和外发授权范围合计。无容器的预留随租约失效而释放，存活的孤儿容器继续占用名额和资源。创建容器前在同一写事务核对任务、运行、作业、当前租约持有者及剩余配额，再写入 `CREATING`。研究作业可独立领取。
 - 同批候选按确认顺序从冻结的基线快照克隆，分别记录 `attempt_id`、`sandbox_id`、补丁摘要及验证结果。`verify_attempt` 从本次分配的容器重新取工作区快照，销毁候选容器后再启动独立验证容器。每个容器使用私有的可写工作区和依赖目录，缓存只包含执行用户代码前的离线安装产物。
 - `VerificationRunner.run_baseline` 在无法进入修复阶段时返回终止裁决，此时可以没有 `SolutionAttempt`。`verify_attempt` 产出环境准备、基线复现、修复验证三个阶段的结果及适用边界。
-- 供 M1 验证器执行的方案包须在 `reproduction_steps` 中逐项提供命令。验证器按 POSIX 引号规则拆分参数并直接执行，在首个非零退出命令的标准输出或标准错误中逐字匹配 `observed_behavior`，再运行已确认的故障断言。
+- 方案包的 `observed_behavior` 保留用户描述。`reproduction_steps` 逐项提供命令，按 POSIX 引号规则拆分参数并直接执行。真实 Worker 在首个非零退出步骤停止。全部成功时使用最后一步，以支持退出码为零的错误结果。Execution 模型比较现象、预期与实际输出，判为同一故障后，验证器核对引用片段并运行已确认的独立故障断言。两者都通过才保存基线快照，冻结本次运行的步骤、退出码、输出流、片段和证据引用。
+- 每个候选在新容器中执行修复断言，再重跑截至故障步骤的命令。只有断言全部通过、命令成功且对应流中不再出现冻结片段时才验证通过。复现包在离线重演时核对原始命令日志摘要、冻结特征和独立断言。模型不参与重演或修改已批准的判据。
 - 冻结包仅含一个 Python 文件时，该文件即为 Oracle 入口。多文件包须在根目录提供 `verification.json`，例如 `{"schema_version":1,"script":"checks.py","inputs":["sample.csv"]}`。路径相对包根目录，`inputs` 中的冻结文件在复现前复制到基线工作区。验证器以只读方式挂载 Oracle，并在每次执行入口前后复核文件摘要。
 - Oracle 入口接收 `baseline` 或 `fix`，向标准输出写入形如 `{"assertions":[{"id":"id_dtype","passed":true}]}` 的 JSON 对象。基线阶段逐项报告 `failure_assertions`，通过表示原始故障存在。修复阶段逐项报告 `acceptance_assertions` 和 `regression_assertions`。每个批准的 ID 在对应阶段恰好出现一次，可附字符串 `expected` 和 `observed`。全部通过退出 0，有断言失败退出 1。报告与批准的断言或退出码不符时，裁决为 `INCONCLUSIVE`。
 - `ReportBuilder.build_report` 与 `ReproductionPackager.build_package` 分别返回已发布的结构化报告和复现压缩包引用。打包输入包含 `RunManifest` 及对应报告的工件引用。

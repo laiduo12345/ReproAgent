@@ -161,6 +161,18 @@ URL 导入接受公开的 GitHub Issue（含 `#issuecomment-...`）和 Stack Ove
 
 下载响应通过 `Content-Disposition` 提供文件名。使用 API 返回的资源编号下载。单工件必须属于请求中的任务，复现包必须属于请求中的任务及运行。Worker 发布报告后可通过 `report.ready` 中的运行编号读取报告，再发现工件与复现包。报告 JSON 的 `attempts[].patch`、`attempts[].artifacts` 和各候选的验证证据都能按引用下载，包括未成为主裁决的候选。报告未发布、工件不属于当前任务或工件已缺失时返回 404。
 
+### 故障判断
+
+目标卡的 `observed_behavior` 可以填写自然语言现象。真实 Worker 将触发命令、退出码、环境、问题现象、预期行为及 stdout、stderr 各自末尾至多 4096 个字符交给 Execution 模型。命令输出被沙箱截断时直接记为 `INCONCLUSIVE`。每个新 Run 独立判断，沿用任务请求额度和账单。
+
+报告 JSON 在 `replay.observed_behavior` 中保留原描述。`replay.failure_assessment` 记录 `decision`、`reason`、从 1 开始的 `step`、`exit_code`、`stream`、原文片段 `excerpt` 和日志引用 `evidence`。尚未取得判断时该字段为空，旧报告可能没有该字段。阶段说明见 `baseline_reproduction.detail`。
+
+| 判断 | 运行结果 |
+| --- | --- |
+| `same` | 片段可核对并且独立故障断言全部通过后开始修复。断言不通过则为 `NOT_REPRODUCED`。 |
+| `different` | 有证据表明实际结果与目标不同，返回 `NOT_REPRODUCED`，不尝试修复。 |
+| `uncertain` | 无法判断、模型回复无效或所引片段无法核对，返回 `INCONCLUSIVE`，保留证据，不冻结基线。 |
+
 ### 主动补研与版本回读
 
 研究页发送 `POST /api/tasks/{id}/research/messages`，提交 `command_id`、`expected_revision`、`goal_version`、`text` 及可选的 `citation`、`attachment_ids`、`url`。返回 202 和作业号。保存消息与撤销原研究租约在同一事务完成。Worker 判断追问、补研和目标修改，存在歧义时先答复，再由用户点选方向。目标版本与实验输入须经审阅后生效。原执行受阻回流保留专用流程。

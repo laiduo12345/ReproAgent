@@ -209,7 +209,11 @@ uv run --locked python -m reproagent.infrastructure.agent.connection_check resea
 - API 与 Worker 共用持久化的任务额度。模型每回合、URL 导入及文档读取各占一次，社区搜索同时访问 GitHub 和 Stack Overflow，占两次。调用前扣减，失败不退，重试另计。该额度不统计 CLI 内部 HTTP 请求、Token 或费用。
 - M1 真实冒烟前，核对 [#50](https://github.com/laiduo12345/ReproAgent/issues/50) 的外发记录和 [#47](https://github.com/laiduo12345/ReproAgent/issues/47) 的请求次数保护。用隔离数据库验证目标变化时首条消息不会发往新地址，正常发送时保存匹配的范围标识，额度耗尽时停止出站请求。完整资源设置和四维账本在 M2 验收。
 
-复现包记录基线的镜像摘要，依赖取自该作业冻结的 wheel 目录，宿主目录后续更新不改变打包内容。真实研究在开始处理作业时收集当前任务附件，按文件名使用最近一次上传。在方案的 Oracle 文件清单中检查文件编号和摘要，确认后基线按 `verification.json` 写入已审阅的字节。确认以来的后续上传不会替换运行输入。pandas 案例需提交实际使用的 `sample.csv` 和 `reproduce.py`，在目标中注明实际输出 `id.dtype = float64`、预期输出 `id.dtype = Int64` 及命令 `python -I -B reproduce.py`。核对首条非零退出命令中含有目标卡已确认的原始故障文本，Oracle 按 `baseline` 和 `fix` 返回相应断言 ID，退出码为 0 或 1。
+复现包记录基线的镜像摘要，依赖取自该作业冻结的 wheel 目录，宿主目录后续更新不改变打包内容。真实研究使用确认目标时冻结的实验输入。在方案的 Oracle 文件清单中检查文件编号和摘要，确认后基线按 `verification.json` 写入已审阅的字节。确认以来的后续上传不会替换运行输入。
+
+目标卡可以用自己的话描述现象，无需提供异常原文。例如上传 [GBK 案例](../tests/e2e_cases/case_encoding_or_config/)的 `cities.csv` 和 `reproduce.py`，说明「读取中文销售记录时解码失败，希望读到北京 12、上海 7，只修改读取逻辑」。使用本地镜像 `python:3.11-slim-bookworm`，命令为 `python -I -B reproduce.py`。pandas 案例上传 `sample.csv` 和 `reproduce.py`，说明「编号列有空值时被读成浮点数，希望保留缺失值和 Int64 类型」。
+
+每次真实运行取得完整的触发结果后，Execution 模型用一个计费回合判断现象，所有候选共享这次结果。核对报告中的基线说明、原始日志和 [故障判断](api.md#故障判断)。独立判据按 `baseline` 和 `fix` 返回相应断言 ID，退出码为 0 或 1。独立验证还会重跑原触发步骤，请使用可重复执行的命令。ZIP 重演无需访问模型。独立调用验证器的离线黄金案例使用预先给定的准确报错，不请求模型。
 
 pandas CSV 与可空整数问题优先读取 `read_csv` 和可空整数指南。确认的环境中有唯一明确的 pandas 版本时使用对应文档，否则使用当前文档。社区检索使用固定关键词 `pandas read_csv dtype nullable Int64`。每页文档消耗 1 次请求，两家社区来源合计 2 次。检索扣减时为起草保留至少 1 次请求空间，模型调用和重试各自按次扣减。
 
