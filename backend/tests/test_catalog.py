@@ -15,6 +15,7 @@ from uuid import uuid4
 from fastapi.testclient import TestClient
 
 from reproagent.api.main import create_app
+from reproagent.infrastructure.agent.adapters import AgentBackendError
 from reproagent.infrastructure.agent.outbound import OutboundDenied
 from reproagent.infrastructure.agent.runtime import model_backend
 from reproagent.infrastructure.agent.turns import bind_turn
@@ -63,11 +64,13 @@ class CatalogTests(TestCase):
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 name = body["model"]
                 calls.append((self.server.server_port, name, self.headers.get("Authorization")))
+                truncated = body["messages"][0]["content"] == "fixture incomplete response"
                 self.send_response(200)
                 self.end_headers()
                 self.wfile.write(json.dumps({
-                    "model": name + "-version", "usage": {"total_tokens": 11},
-                    "choices": [{"message": {"content": '{"questions":["Which version?"]}'}}],
+                    "model": name + "-version", "usage": {"total_tokens": 17 if truncated else 11},
+                    "choices": [{"message": {"content": '{"questions":["Which version?"]}'},
+                                 "finish_reason": "length" if truncated else "stop"}],
                 }).encode())
 
             def log_message(self, *_):
@@ -149,6 +152,41 @@ class CatalogTests(TestCase):
         self.assertEqual(len([e for e in events if e["type"] == "model.changed"]), 3)
         with TestClient(create_app(self.path, clarify=None), client=("127.0.0.1", 50000)) as restarted:
             self.assertEqual(restarted.get(a + "/model-selection").json()["selected"]["execution"], "b")
+
+    def test_switch_replay_and_retry_keep_distinct_actual_charges_without_known_price(self):
+        task = self.create()
+        task_id = task.split("/")[-1]
+        switched = self.change(task, "execution", "b", command="switch-fixture")
+        self.assertEqual(switched["selected"], {"research": "a", "execution": "b"})
+        self.assertEqual(self.calls, [])
+
+        turn = bind_turn(self.path, task_id, "execution", model_backend)
+        with self.assertRaises(AgentBackendError) as failure:
+            asyncio.run(turn.run("fixture incomplete response"))
+        self.assertEqual(failure.exception.total_tokens, 17)
+        asyncio.run(turn.run("fixture successful retry"))
+        self.assertEqual([(model, key) for _, model, key in self.calls], [
+            ("beta", "Bearer secondary-key"), ("beta", "Bearer secondary-key"),
+        ])
+
+        response = self.client.get(task + "/budget")
+        self.assertNotIn("secondary-key", response.text)
+        budget = response.json()
+        charges = budget["charges"]
+        self.assertEqual(budget["used"]["tokens"], 28)
+        self.assertEqual(budget["reserved"]["tokens"], 0)
+        self.assertIsNone(budget["used"]["cost_usd_micros"])
+        self.assertEqual(len({charge["operation_id"] for charge in charges}), 2)
+        self.assertEqual([charge["amounts"]["tokens"] for charge in charges], [17, 11])
+        for charge in charges:
+            self.assertEqual((charge["status"], charge["measurement"]), ("settled", "actual"))
+            self.assertEqual(charge["model_info"]["role"], "execution")
+            self.assertEqual(charge["model_info"]["selection_revision"], switched["revision"])
+            self.assertIsNone(charge["amounts"]["cost_usd_micros"])
+        self.assertEqual(self.client.get(task + "/consent").json()["used"], 2)
+        events = self.client.get(task + "/events")
+        self.assertNotIn("secondary-key", events.text)
+        self.assertEqual(sum(row["type"] == "model.changed" for row in events.json()["items"]), 1)
 
     def test_rotation_revokes_both_roles_and_repair_is_explicit(self):
         a = self.create()
