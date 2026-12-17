@@ -293,6 +293,7 @@ it("shows the opening message on the chat route before the receipt and carries t
   await user.type(screen.getByLabelText("补充问题"), "首次发送{Enter}");
   await waitFor(() => expect(screen.getByTestId("path").textContent).toMatch(/^\/tasks\/[a-f0-9]{32}\/chat$/));
   expect(screen.getAllByText("首次发送")).toHaveLength(1);
+  expect(screen.getAllByRole("button", { name: "取消提交" })).toHaveLength(1);
   expect(screen.queryByText("今天要排查什么故障？")).toBeNull();
   await user.type(screen.getByLabelText("补充问题"), "草稿");
   const saved = message("首次发送");

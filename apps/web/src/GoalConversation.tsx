@@ -863,11 +863,6 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
               </div>
             )}
 
-            {pendingTurn && (
-              <button type="button" className="text-xs text-slate-300 hover:text-white" onClick={() => controller.current?.abort()}>
-                取消提交
-              </button>
-            )}
             {turnId && card && <p className="text-xs text-indigo-200">目标卡片正在更新，完成后请重新审阅。</p>}
             {/* Frozen Handoff Bar or Active Composer */}
             {frozen && card && taskId ? (
