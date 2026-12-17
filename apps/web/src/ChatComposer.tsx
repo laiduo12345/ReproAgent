@@ -15,9 +15,10 @@ export function ChatComposer({
   onStop,
   onCancelSubmission,
   stopping,
-  stagedFile,
+  stagedFiles,
   onSelectFile,
   onRemoveFile,
+  onRetryFile,
   url,
   onUrlChange,
   showUrl,
@@ -37,9 +38,10 @@ export function ChatComposer({
   onStop?: () => void;
   onCancelSubmission?: () => void;
   stopping?: boolean;
-  stagedFile: File | null;
+  stagedFiles: import("./composerDraft").Upload[];
   onSelectFile: (files: FileList | null) => void;
-  onRemoveFile: () => void;
+  onRetryFile?: (index: number) => void;
+  onRemoveFile: (index: number) => void;
   url: string;
   onUrlChange: (value: string) => void;
   showUrl: boolean;
@@ -72,7 +74,7 @@ export function ChatComposer({
     }
   }, [showUrl]);
 
-  const canSubmit = !busy && !readOnly && (Boolean(text.trim()) || Boolean(stagedFile));
+  const canSubmit = !busy && !readOnly && (Boolean(text.trim()) || stagedFiles.length > 0);
 
   return (
     <div className="relative w-full">
@@ -142,9 +144,9 @@ export function ChatComposer({
         }`}
       >
         {/* Staged Attachment Chip */}
-        {stagedFile && (
+        {stagedFiles.length > 0 && (
           <div className="mb-2 flex flex-wrap items-center gap-2 px-1">
-            <span className="inline-flex max-w-full items-center gap-2 rounded-lg border border-indigo-400/30 bg-indigo-500/12 px-2.5 py-1 text-xs text-indigo-100">
+            {stagedFiles.map(({ file: stagedFile, error: uploadError, token }, index) => <span key={stagedFile.name} className="inline-flex max-w-full items-center gap-2 rounded-lg border border-indigo-400/30 bg-indigo-500/12 px-2.5 py-1 text-xs text-indigo-100">
               <FileText
                 className="h-3.5 w-3.5 shrink-0 text-indigo-300"
                 aria-hidden="true"
@@ -158,16 +160,25 @@ export function ChatComposer({
               <button
                 type="button"
                 aria-label="移除待发送附件"
-                onClick={onRemoveFile}
+                disabled={busy}
+                onClick={() => onRemoveFile(index)}
                 className="rounded p-0.5 text-indigo-200/80 transition-colors hover:bg-indigo-400/20 hover:text-white"
               >
                 <X className="h-3 w-3" />
               </button>
-            </span>
+              {token && <span className="text-emerald-300">已暂存</span>}
+              {uploadError && <button type="button" disabled={busy} className="text-amber-300" title={uploadError} onClick={() => onRetryFile ? onRetryFile(index) : onSend()}>重试</button>}
+            </span>)}
           </div>
         )}
 
         <textarea
+          onPaste={e => {
+            if (e.clipboardData.files.length && !readOnly && !busy) {
+              e.preventDefault();
+              onSelectFile(e.clipboardData.files);
+            }
+          }}
           ref={resolvedRef}
           aria-label="补充问题"
           rows={landing ? 2 : 1}
@@ -253,7 +264,7 @@ export function ChatComposer({
 
         <input
           ref={fileInputRef}
-          type="file"
+          type="file" multiple
           aria-label="上传附件"
           className="sr-only"
           disabled={busy || readOnly}

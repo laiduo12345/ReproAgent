@@ -86,6 +86,7 @@ flowchart LR
   - Web 预分配提交编号并乐观写入消息，回执按编号合并。任务流通过 `clarifications=true` 另收命名事件 `clarification`，按轮次快照和增量渲染，详见 [历史分页和 SSE](api.md#历史分页和-sse)。
 - 并行方式：Part 1 基于 MSW 模拟 REST 与 SSE，独立完成全部页面开发。
 
+- 浏览器用 IndexedDB 按任务和页面保存草稿、原始文件与暂存回执，发送成功后清除。用户可单独移除或重传失败项。确认目标时服务端按确认编号快照实验输入，Worker 只读取对应版本，旧任务按确认时间回溯。
 - 主动补研通过 `POST /api/tasks/{id}/research/feedback` 绑定任务修订、冻结目标与当前草稿或追问作业。Part 2 负责回执、作业、历史版本和任务总账，Part 3 消费旧稿、反馈与保留候选，Part 1 通过 `GET /api/tasks/{id}/research/versions` 回读正式选择。每次换版须重新审阅。
 
 ### 契约 B：编排器与智能体运行时（Part 2 ↔ Part 3）

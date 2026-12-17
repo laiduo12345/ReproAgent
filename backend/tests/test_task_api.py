@@ -71,6 +71,29 @@ class TaskApiTests(unittest.TestCase):
         path = f"/api/tasks/{task['id']}"
         return (settled(client, path) if prompt else task), path
 
+    def test_staging_is_scoped_and_creates_one_message(self):
+        client = self._app_client()
+        _, path = self._create(client)
+        _, other = self._create(client)
+        tokens = []
+        for name in ("a.log", "b.txt"):
+            reply = client.post(path + "/uploads", files={"file": (name, name.encode())})
+            self.assertEqual(reply.status_code, 201, reply.text)
+            tokens.append(reply.json()["upload_id"])
+        self.assertEqual(client.get(path + "/messages").json(), [])
+        payload = {"attachment_ids": tokens, "text": _PROMPT}
+        self.assertEqual(client.post(other + "/messages", json=payload).status_code, 400)
+        response = client.post(path + "/messages", json=payload)
+        self.assertEqual(response.status_code, 201, response.text)
+        settled(client, path)
+        files = response.json()["attachments"]
+        self.assertEqual(len(files), 2)
+        for item in files:
+            data = client.get(path + "/artifacts/" + item["artifact_id"])
+            self.assertEqual(data.content, item["filename"].encode())
+        self.assertEqual(client.post(path + "/messages", json=payload).status_code, 400)
+        self.assertEqual(len([m for m in client.get(path + "/messages").json() if m["role"] == "user"]), 1)
+
     def test_budget_defaults_are_fixed_at_creation_across_restarts_and_both_first_card_paths(self):
         endpoint = "/api/settings/defaults"
         with TestClient(create_app(self.database)) as api:

@@ -105,7 +105,7 @@ class TaskCommands:
             return _latest_input(db, task_id)
 
     def submit(self, task_id: str, message: TaskMessage, review: ReviewContext | None, *,
-               prior_input: str | None = None, check_order: bool = False):
+               prior_input: str | None = None, check_order: bool = False, staged=()):
         previous = self.stream.active.get(task_id)
         with self._transaction() as tx:
             task = self.tasks.get_task(task_id, connection=tx.db)
@@ -113,6 +113,9 @@ class TaskCommands:
                 raise ConfirmationConflict("该消息已保存，请重新读取。")
             if check_order and prior_input != _latest_input(tx.db, task_id):
                 raise ConfirmationConflict("已有更新的输入，请核对后重新发送。")
+            if staged:
+                from .uploads import consume
+                consume(tx.db, task_id, staged)
             explicit_confirmation = not message.attachments and not message.source and is_confirmation(message.text)
             if review is not None or explicit_confirmation:
                 require_idle(tx.db, task_id)

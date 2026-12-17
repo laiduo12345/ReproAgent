@@ -105,6 +105,8 @@ export const api = {
     request<Schema["ControlResult"]>(`${taskUrl(id)}/${action}`, post(body)),
   deleteTask: async (id: string) => {
     await fetchOk(taskUrl(id), { method: "DELETE" });
+    const { clearDraft, draftKey } = await import("../composerDraft");
+    await Promise.all([clearDraft(draftKey(id)), clearDraft(draftKey(id, "research"))]).catch(() => {});
   },
   messages: (id: string) => request<Schema["TaskMessage"][]>(`${taskUrl(id)}/messages`),
   addMessage: (id: string, body: Schema["MessageCreateRequest"], input?: Submission) =>
@@ -113,6 +115,11 @@ export const api = {
     submit<Schema["TaskDetail"]>(`${taskUrl(id)}/messages/${encodeURIComponent(replyId)}/retry`, post({})),
   stopClarification: (id: string, turn: string) =>
     submit<{ status: string }>(`${taskUrl(id)}/clarifications/${encodeURIComponent(turn)}/stop`, post({})),
+  stageFile: (id: string, file: File, input: Submission) => {
+    const body = new FormData();
+    body.append("file", file);
+    return submit<{ upload_id: string }>(`${taskUrl(id)}/uploads`, { method: "POST", body }, input);
+  },
   uploadAttachment: (id: string, file: File, text?: string, input?: Submission) => {
     const body = new FormData();
     body.append("file", file);
