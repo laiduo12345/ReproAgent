@@ -16,7 +16,7 @@ from urllib.error import HTTPError, URLError
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
-from api_client import AUTH, remote_config
+from api_client import AUTH, TAURI, remote_config
 from keyring.errors import KeyringLocked, NoKeyringError
 
 from reproagent.api.main import create_app
@@ -318,6 +318,45 @@ class CatalogTests(TestCase):
                 stale = self.client.post(url, json={"expected_revision": revision - 1, **fields})
                 self.assertEqual(stale.status_code, 409)
         self.assertFalse(self.calls)
+
+    def test_remote_task_resumes_only_after_confirming_the_rotated_target(self):
+        self.defaults("a", "c")  # Rotate the research credential only.
+        with (patch.dict(os.environ, remote_config(self.path.parent)),
+              TestClient(create_app(self.path, clarify=None), client=("192.0.2.3", 51000),
+                         base_url="https://api.example.org", headers={**AUTH, "Origin": TAURI}) as remote):
+            body = {"prompt": "first"}
+            challenge = remote.post("/api/tasks", json=body)
+            self.assertEqual(challenge.status_code, 403)
+            self.assertEqual(challenge.json()["detail"]["code"], "outbound_consent_required")
+            self.assertFalse(self.calls)
+            consent = {HEADER: challenge.json()["detail"]["scope"]}
+            created = remote.post("/api/tasks", json=body, headers=consent)
+            self.assertEqual(created.status_code, 201, created.text)
+            task = "/api/tasks/" + created.json()["id"]
+            selection = task + "/model-selection"
+            initial = remote.get(selection).json()
+            old_target = next(m for m in initial["models"] if m["id"] == "a")["targets"]["research"]["scope"]
+            self.save(self.provider, {"k": "replacement"})
+            self.assertEqual(remote.get(task + "/consent").json()["state"], "mismatch")
+            self.assertEqual(remote.post(task + "/messages", json={"text": "blocked"}).status_code, 403)
+
+            command = dict(role="research", model_id="a", command_id="reauthorize",
+                           expected_selection_revision=initial["revision"])
+            for headers in ({}, consent, {HEADER: old_target}):
+                response = remote.put(selection, json=command, headers=headers)
+                self.assertEqual(response.status_code, 403)
+            self.assertEqual(remote.get(task + "/consent").json()["used"], 1)
+            self.assertEqual(len(self.calls), 1)
+
+            current = remote.get(selection).json()
+            target = next(m for m in current["models"] if m["id"] == "a")["targets"]["research"]
+            confirmed = remote.put(selection, json=command, headers={HEADER: target["scope"]})
+            self.assertEqual(confirmed.status_code, 200, confirmed.text)
+            self.assertEqual(confirmed.json()["selected"], {"research": "a", "execution": "c"})
+            self.assertEqual(remote.post(task + "/messages", json={"text": "continue"}).status_code, 201)
+            grant = remote.get(task + "/consent").json()
+            self.assertEqual((grant["state"], grant["used"]), ("active", 2))
+            self.assertEqual([call[2] for call in self.calls], ["Bearer " + SECRET, "Bearer replacement"])
 
     def test_only_local_clients_manage_connections_and_remote_options_are_redacted(self):
         with (patch.dict(os.environ, remote_config(self.path.parent)),
