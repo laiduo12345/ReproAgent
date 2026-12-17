@@ -13,7 +13,7 @@ from threading import Thread
 from unittest.mock import patch
 from urllib.error import HTTPError
 
-from reproagent.infrastructure.agent.adapters import AgentBackendError, ModelAgentBackend
+from reproagent.infrastructure.agent.adapters import AgentBackendError, ModelAgentBackend, model_stream
 from reproagent.infrastructure.agent.codex import CodexAppServerClient, LoginRequired, _windows_codex_executable
 from reproagent.infrastructure.agent.connection_check import check_connection
 from reproagent.infrastructure.agent.openai_compatible import OpenAICompatibleModel
@@ -63,6 +63,25 @@ def fake_codex_server():
     ids = {"threadId": "thread-1", "turnId": "turn-1"}
     notify("item/started", **ids, item={"type": "agentMessage"})
     respond(request, turn={"id": "turn-1"})
+
+    if prompt in {"stream", "stream stop"}:
+        notify("item/started", **ids, item={"id": "c", "type": "agentMessage", "phase": "commentary"})
+        notify("item/agentMessage/delta", **ids, itemId="c", delta="checking")
+        notify("item/completed", **ids, item={"id": "c", "type": "agentMessage",
+                                               "phase": "commentary", "text": "checking"})
+        notify("item/reasoning/summaryTextDelta", **ids, itemId="s", delta="summary")
+        notify("item/reasoning/textDelta", **ids, itemId="s", delta="hidden")
+        notify("item/agentMessage/delta", **{**ids, "turnId": "other"}, itemId="a", delta="wrong")
+        notify("item/agentMessage/delta", **ids, itemId="a", delta="one")
+        if prompt == "stream stop":
+            stop = receive()
+            assert stop["method"] == "turn/interrupt" and stop["params"] == ids
+            return
+        notify("item/agentMessage/delta", **ids, itemId="a", delta=" two")
+        notify("item/completed", **ids, item={"id": "a", "type": "agentMessage",
+                                               "phase": "final_answer", "text": "one two"})
+        notify("turn/completed", threadId="thread-1", turn={"id": "turn-1", "status": "completed"})
+        return
 
     if proposals:
         file = prompt.startswith("file")
@@ -127,6 +146,58 @@ def fake_codex_server():
         time.sleep(30)
 
 
+class StreamingChatTests(unittest.IsolatedAsyncioTestCase):
+    async def test_compatible_deltas_usage_and_cancel_during_wait(self):
+        sent, events = [], []
+        waiting, disconnected = asyncio.Event(), asyncio.Event()
+
+        async def endpoint(reader, writer):
+            try:
+                head = await reader.readuntil(b"\r\n\r\n")
+                length = next(int(h.split(b":")[1]) for h in head.lower().splitlines()
+                              if h.startswith(b"content-length:"))
+                body = json.loads(await reader.readexactly(length))
+                sent.append(body)
+                writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n")
+                for field, value in (("reasoning_content", "概要"), ("reasoning", "补充"), ("content", "回"),
+                                     ("content", "答")):
+                    chunk = {"choices": [{"delta": {field: value}}]}
+                    data = ("data: " + json.dumps(chunk, ensure_ascii=False) + "\n\n").encode()
+                    split = data.index(value.encode()) + 1
+                    writer.write(data[:split])
+                    await writer.drain()
+                    writer.write(data[split:])
+                if len(sent) == 2:
+                    waiting.set()
+                    await reader.read()
+                    disconnected.set()
+                    return
+                writer.write(b'data: {"choices":[],"usage":{"total_tokens":42}}\n\ndata: [DONE]\n\n')
+                await writer.drain()
+            finally:
+                writer.close()
+
+        server = await asyncio.start_server(endpoint, "127.0.0.1", 0)
+        url = f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}"
+        model = OpenAICompatibleModel(base_url=url, model="fixture")
+        token = model_stream.set(lambda key, value: events.append((key, value)))
+        try:
+            async with server:
+                turn = await model.complete([])
+                self.assertTrue(sent[0]["stream"])
+                self.assertEqual((turn.text, turn.total_tokens), ("回答", 42))
+                self.assertEqual(events, [("reasoning", "概要"), ("reasoning", "补充"),
+                                          ("content", "回"), ("content", "答")])
+                pending = asyncio.create_task(model.complete([]))
+                await asyncio.wait_for(waiting.wait(), 5)
+                pending.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await pending
+                await asyncio.wait_for(disconnected.wait(), 5)
+        finally:
+            model_stream.reset(token)
+
+
 class WindowsCodexExecutableTests(unittest.TestCase):
     def test_resolves_npm_launcher_to_native_binary(self):
         layouts = (
@@ -172,6 +243,31 @@ class CodexAdapterTests(unittest.IsolatedAsyncioTestCase):
         patcher = patch("asyncio.create_subprocess_exec", side_effect=start_mock)
         patcher.start()
         self.addCleanup(patcher.stop)
+
+    async def test_public_delta_routing_deduplicates_completed_items_and_interrupts(self):
+        client = CodexAppServerClient(executable=sys.executable, model="test-model")
+        events = []
+        first = asyncio.Event()
+
+        def emit(kind, value):
+            events.append((kind, value))
+            if kind == "content":
+                first.set()
+
+        token = model_stream.set(emit)
+        try:
+            self.assertEqual((await client.run("stream")).text, "one two")
+            self.assertEqual(events, [("reasoning", "checking"), ("reasoning", "summary"),
+                                      ("content", "one"), ("content", " two")])
+            first.clear()
+            pending = asyncio.create_task(client.run("stream stop"))
+            await asyncio.wait_for(first.wait(), 5)
+            pending.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await pending
+            self.assertEqual(self.process.returncode, 0)
+        finally:
+            model_stream.reset(token)
 
     async def test_reports_one_turn_cumulative_usage_and_preserves_it_on_failure(self):
         client = CodexAppServerClient(executable=sys.executable, model="test-model")

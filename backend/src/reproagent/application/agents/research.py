@@ -10,6 +10,8 @@ from fastmcp import Client
 from fastmcp.exceptions import ToolError
 from pydantic import BaseModel, Field, ValidationError, model_validator
 
+from pydantic_core import from_json
+
 from reproagent.domain.enums import FactLevel
 from reproagent.domain.models import (
     CandidateSolution, EnvironmentSpec, ExecutionScope, GoalCardVersion, GoalFact,
@@ -22,7 +24,7 @@ from reproagent.domain.ports import (
 from reproagent.domain.models import IssuePackageVersion
 from reproagent.application.verification.oracle import MANIFEST
 from reproagent.application.verification.report import chunks
-from reproagent.infrastructure.agent.adapters import AgentBackendAdapter, AgentBackendError, begin_turn
+from reproagent.infrastructure.agent.adapters import AgentBackendAdapter, AgentBackendError, begin_turn, model_stream
 from reproagent.infrastructure.mcp.gateway import PolicyGuard, ToolGateway
 from reproagent.infrastructure.mcp.research import PublicResearch, create_research_server
 from reproagent.infrastructure.search.public import documentation_for, is_public_documentation_url
@@ -35,7 +37,51 @@ class _Fact(BaseModel):
     fact: GoalFact
 
 
+class _ReplyStream:
+    """Decode only the top-level reply string. Never expose JSON, partial escapes or retry output."""
+
+    def __init__(self, emit):
+        self.emit = emit
+        self.raw = ""
+        self.shown = ""
+        self.repairing = False
+        self.complete = False
+
+    def __call__(self, kind: str, value: str):
+        if kind == "reasoning":
+            self.emit(kind, value)
+            return
+        if self.repairing or self.complete:
+            return
+        self.raw += value
+        # Pydantic's partial parser handles split escapes and unfinished JSON strings.
+        try:
+            raw = re.sub(r"^\s*```(?:json)?\s*", "", self.raw, flags=re.I)
+            data = from_json(raw, allow_partial="trailing-strings")
+            # Once the closing quote arrives the parser without trailing strings sees
+            # the same field. Skip all later fact deltas, which may be much larger.
+            if '"' in value and isinstance(data, dict) and "reply" in data:
+                self.complete = "reply" in from_json(raw, allow_partial=True)
+        except ValueError:
+            return
+        reply = data.get("reply") if isinstance(data, dict) else None
+        if not isinstance(reply, str):
+            return
+        reply = reply[:50000]
+        if reply.startswith(self.shown) and len(reply) > len(self.shown):
+            if not self.shown:
+                self.emit("stage", "正在回复")
+            self.emit("text", reply[len(self.shown):])
+            self.shown = reply
+
+
+class _GoalRepair(BaseModel):
+    facts: list[_Fact] = Field(max_length=32)
+    confirms_goal: bool = False
+
+
 class _Clarification(BaseModel, str_strip_whitespace=True):
+    reply: str = Field(default="", max_length=50000)
     facts: list[_Fact] = Field(default_factory=list, max_length=32)
     questions: tuple[NonEmptyStr, ...] = ()
     confirms_goal: bool = False
@@ -145,6 +191,8 @@ class ResearchAgent:
             })
         proposal = await self._draft(
             _Clarification,
+            "First write reply, a concise message in the user's language with any questions. "
+            "Do not claim approval or successful persistence. Then extract structured fields. "
             "Extract goal, observed_behavior, expected_behavior, acceptance_criteria, environment, "
             "reproduction_steps and constraints as evidence-backed fact updates. Use environment.<name> "
             "for each environment fact. For a changed list return all its items in order, repeating "
@@ -155,6 +203,8 @@ class ResearchAgent:
             "conditions. For explicit acceptance of the displayed goal without changes, return "
             "confirms_goal=true and no facts. Any new condition requires a fresh review.",
             {"conversation": inputs, "displayed_goal": goal.model_dump(mode="json") if goal else None},
+            stream=_ReplyStream(context.on_delta) if context.on_delta else None,
+            allowed=context.tool_call_allowed,
         )
         facts = tuple(
             FactUpdate(field_path=item.field_path, fact=item.fact) for item in proposal.facts
@@ -166,7 +216,8 @@ class ResearchAgent:
         confirms = bool(
             goal and messages and messages[-1].role == "user" and proposal.confirms_goal and not proposal.facts
         )
-        return ClarificationDraft(fact_updates=facts, questions=proposal.questions, confirms_goal=confirms)
+        return ClarificationDraft(fact_updates=facts, questions=(proposal.reply,) if proposal.reply else proposal.questions,
+                                  confirms_goal=confirms)
 
     async def research(self, context: RunContext, goal: GoalCardVersion) -> ResearchResult:
         query = goal.goal.value or goal.expected_behavior.value or ""
@@ -571,26 +622,47 @@ class ResearchAgent:
 
     async def _draft[T: BaseModel](
         self, schema: type[T], instruction: str, data: dict, *, attempts: int = 2,
-        allowed: Callable[[], bool] | None = None,
+        allowed: Callable[[], bool] | None = None, stream: _ReplyStream | None = None,
     ) -> T:
         request = (
             f"{instruction}\nReturn a single JSON object with this schema. Do not execute tools.\n"
             f"{json.dumps(schema.model_json_schema(), ensure_ascii=False)}\n"
             f"Input data:\n{json.dumps(data, ensure_ascii=False, default=str)}"
         )
-        for _ in range(attempts):
+        for attempt in range(attempts):
             if allowed is not None and not allowed():
                 raise RunnerError("The research job no longer authorizes model calls.")
             try:
-                response = await self._backend.run(request)
-                return schema.model_validate_json(json_text(response))
+                token = model_stream.set(stream)
+                try:
+                    response = await self._backend.run(request)
+                finally:
+                    model_stream.reset(token)
+                raw = json_text(response)
+                if stream and stream.repairing:
+                    fields = _GoalRepair.model_validate_json(raw)
+                    return schema.model_validate({"reply": stream.shown, **fields.model_dump()})
+                if stream and not stream.raw:
+                    stream("content", raw)
+                return schema.model_validate_json(raw)
             except AgentBackendError:
                 raise RunnerError("Research model could not finish the draft") from None
             except ValidationError as exc:
+                if attempt + 1 == attempts:
+                    break
                 errors = [
                     {"field": list(error["loc"]), "kind": error["type"]}
                     for error in exc.errors(include_input=False, include_url=False, include_context=False)
                 ]
+                if stream:
+                    stream.repairing = True
+                    stream.emit("stage", "正在修复目标卡片")
+                    request = (
+                        "Repair only the structured goal fields. The displayed reply is fixed. "
+                        "Return JSON with facts and confirms_goal only. Do not repeat the reply.\n"
+                        + json.dumps({"schema": _GoalRepair.model_json_schema(), "input": data,
+                                      "displayed_reply": stream.shown}, ensure_ascii=False, default=str)
+                    )
                 request += "\nCorrect these validation failures: " + json.dumps(errors)
         raise RunnerError("Research did not return a valid structured draft")
 
