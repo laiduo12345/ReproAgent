@@ -23,10 +23,10 @@ def bind_turn(path, task_id, role, factory, job=None, sequence=None):
         binding = policy.bindings[role]
         info = directory.billing(role, binding, policy.selection_revision)
     try:
-        config = directory.settings(role, binding, secret=True).resolved()
+        config = directory.settings(role, binding).resolved()
         backend = factory(role, config=config)
     except RuntimeConfigurationError:
-        raise OutboundDenied("模型连接或宿主凭据不可用，请检查模型配置。") from None
+        raise OutboundDenied("无法启动模型客户端。请检查 Codex CLI 的安装路径和模型配置。") from None
     model = TaskModel(backend, replace(policy, pinned_role=role), task_id)
     return MeteredModel(model, job, sequence or count(1), info)
 

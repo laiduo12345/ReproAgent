@@ -6,6 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_vali
 
 from reproagent.application.task_control import Controls
 from reproagent.application.run_actions import CloneOrigin
+from reproagent.infrastructure.agent.settings import CredentialCode
 from reproagent.domain.enums import ExecutionStage, ResearchMode, RunStatus, TaskStatus, WaitingReason
 from reproagent.domain.research_outcome import ResearchStatus
 from reproagent.domain.models import (
@@ -178,7 +179,7 @@ class ReportResponse(BaseModel):
 
 class ApiErrorDetail(BaseModel):
     code: Literal[
-        "model_revision_conflict", "invalid_model_settings", "credential_unavailable",
+        "model_revision_conflict", "invalid_model_settings", CredentialCode,
         "idempotency_conflict", "stale_revision", "invalid_transition",
         "approval_resolved", "approval_expired",
         "outbound_consent_required", "outbound_denied", "sandbox_conflict",

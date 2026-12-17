@@ -25,7 +25,13 @@ class ConnectionCheck:
 
 
 _MESSAGES: dict[ConnectionFailure, str] = {
-    "auth_failed": "模型端点拒绝了鉴权，请检查凭据和权限。",
+    "auth_failed": "模型服务拒绝了鉴权，请检查 API Key。",
+    "access_denied": "模型服务拒绝访问，请核对账户和模型权限。",
+    "rate_limited": "模型服务限流或额度不足，请检查配额并稍后再试。",
+    "endpoint_not_found": "未找到服务接口，请检查 Base URL 和 API 路径。",
+    "timeout": "模型请求超时，请检查网络或稍后再试。",
+    "tls_failed": "无法验证模型服务证书，请核对域名与证书链。",
+    "invalid_response": "服务返回格式与 OpenAI 兼容协议不符。",
     "unreachable": "无法连接模型端点，请检查地址和网络。",
     "model_not_found": "模型服务报告所选模型不存在或不可用。",
     "provider_error": "模型服务没有返回可用结果。",
@@ -57,7 +63,7 @@ async def check_connection(
     except ModelConnectionError as exc:
         return ConnectionCheck(exc.reason, _MESSAGES[exc.reason])
     except AgentBackendError:
-        return ConnectionCheck("provider_error", _MESSAGES["provider_error"])
+        return ConnectionCheck("invalid_response", _MESSAGES["invalid_response"])
     return ConnectionCheck("connected", "模型端点已返回有效响应。")
 
 

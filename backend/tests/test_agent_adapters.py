@@ -399,7 +399,7 @@ class ModelConnectionTests(unittest.IsolatedAsyncioTestCase):
                     ]
                     self.assertEqual([result.result for result in results], ["outbound_denied"] * 3)
                     self.assertEqual(requests, [])
-                    for expected in ("connected", "auth_failed", "model_not_found", "provider_error", "provider_error"):
+                    for expected in ("connected", "auth_failed", "model_not_found", "endpoint_not_found", "invalid_response"):
                         with self.subTest(expected=expected):
                             result = await check_connection("research", config, consent=notice.scope)
                             self.assertEqual(result.result, expected)

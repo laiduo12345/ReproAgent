@@ -16,9 +16,9 @@ from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 
 from reproagent.infrastructure.agent.adapters import AgentBackendError
-from reproagent.infrastructure.agent.codex import CodexAppServerClient, LoginRequired
+from reproagent.infrastructure.agent.codex import CodexAppServerClient, CodexLaunchError, CodexTimeout, LoginRequired
 from reproagent.infrastructure.agent.connection_check import check_connection
-from reproagent.infrastructure.agent.openai_compatible import validate_base_url
+from reproagent.infrastructure.agent.openai_compatible import ConnectionFailure, validate_base_url
 from reproagent.infrastructure.agent.runtime import ModelConfiguration, ModelRole, RuntimeConfigurationError, model_backend
 from reproagent.infrastructure.agent.settings import RoleSettings, StaleSettings, codex_executable, read_role, save_role
 from reproagent.infrastructure.storage.database import connect
@@ -69,7 +69,7 @@ class ModelUpdate(ModelFields):
 
 
 class ModelDiagnostic(BaseModel):
-    result: Literal["connected", "auth_failed", "login_expired", "unreachable", "model_not_found", "provider_error"]
+    result: Literal["connected", "login_expired", "cli_unavailable", ConnectionFailure]
 
 
 class ProbeTokens:
@@ -93,8 +93,8 @@ class ProbeTokens:
         return expires > monotonic() and secrets.compare_digest(expected, digest)
 
 
-def _invalid():
-    return HTTPException(422, {"code": "invalid_model_settings", "message": "请检查角色、模型、端点和凭据操作。"})
+def _invalid(message="请检查角色、模型、端点和凭据操作。"):
+    return HTTPException(422, {"code": "invalid_model_settings", "message": message})
 
 
 def _conflict():
@@ -163,7 +163,7 @@ def put_model(role: ModelRole, body: ModelUpdate, services: Services) -> ModelSe
         try:
             model_backend(role, config=config)  # Check host CLI availability without launching it.
         except RuntimeConfigurationError:
-            raise _invalid() from None
+            raise _invalid("找不到 Codex CLI，请检查服务进程的 PATH 或 REPROAGENT_CODEX_EXECUTABLE。") from None
     try:
         return _public(save_role(services.tasks.path, role, current, config, body.credential))
     except StaleSettings:
@@ -203,6 +203,10 @@ async def diagnose(role: ModelRole, config: ModelConfiguration) -> ModelDiagnost
                 await cli.run("ping")
         except LoginRequired:
             return ModelDiagnostic(result="login_expired")
+        except CodexLaunchError:
+            return ModelDiagnostic(result="cli_unavailable")
+        except CodexTimeout:
+            return ModelDiagnostic(result="timeout")
         except AgentBackendError:
             return ModelDiagnostic(result="provider_error")
         return ModelDiagnostic(result="connected")

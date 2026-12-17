@@ -16,6 +16,7 @@ from reproagent.domain.state_machine import (
     ConfirmationConflict, ConfirmGoal, NotFound, StaleConfirmation, TaskChange, Transition,
 )
 from reproagent.infrastructure.agent.outbound import OutboundDenied, OutboundPolicy
+from reproagent.infrastructure.agent.settings import CredentialUnavailable
 from reproagent.infrastructure.storage.budget_defaults import freeze_task_defaults, initial_budget
 from reproagent.infrastructure.storage.database import connect
 from reproagent.infrastructure.storage.events import EventRepository
@@ -69,7 +70,7 @@ class TaskCommands:
                 with self._transaction() as tx:
                     tx.add_message(task_id, TaskMessage(
                         message_id=uuid4().hex, role="assistant", created_at=datetime.now(UTC),
-                        text=("任务和首条消息已保存。" + str(error) if isinstance(error, OutboundDenied)
+                        text=("任务和首条消息已保存。" + str(error) if isinstance(error, (OutboundDenied, CredentialUnavailable))
                               else "任务和首条消息已保存，澄清服务暂时不可用。请稍后在本对话中继续。"),
                     ))
         return task_id
