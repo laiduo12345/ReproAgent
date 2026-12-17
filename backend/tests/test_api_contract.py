@@ -19,6 +19,25 @@ EVENT = {
 VERSION = {"object_id": "plan-1", "version": 4, "content_hash": "a" * 64}
 
 
+def _response_type(schema):
+    if "anyOf" in schema:
+        return " 或 ".join(_response_type(item) for item in schema["anyOf"])
+    if schema.get("type") == "null":
+        return "JSON null"
+    if schema.get("type") == "array":
+        return _response_type(schema["items"]) + "[]"
+    return schema["$ref"].rsplit("/", 1)[-1]
+
+
+def _success_response(status, response):
+    content = response.get("content")
+    if not content:
+        return status
+    media, = content
+    label = _response_type(content[media]["schema"]) if media == "application/json" else media
+    return f"{status} {label}"
+
+
 class ApiContractTests(unittest.TestCase):
     def test_documented_operations_and_errors_match_openapi(self):
         doc = (Path(__file__).resolve().parents[2] / "docs/api.md").read_text(encoding="utf-8")
@@ -32,16 +51,36 @@ class ApiContractTests(unittest.TestCase):
         documented = set(re.findall(r"`([A-Z]+ /api/[^`\s]+)`", doc))
         self.assertSetEqual(set(operations), documented)
 
-        # Check the status column for routes documented in the lifecycle and sandbox tables.
-        for route, status in re.findall(r"^\| `([A-Z]+ /api/[^`]+)` \| `(2\d\d)\b", doc, re.M):
-            self.assertIn(status, operations[route]["responses"], route)
+        # Compare every row in the response tables, including missing or malformed status cells.
+        tables = [block for block in doc.split("\n\n") if block.startswith("| 方法与路径 | 成功响应 |")]
+        self.assertTrue(tables, "Missing API response tables")
+        for table in tables:
+            for row in table.splitlines()[2:]:
+                route, result, _ = (cell.strip().replace("`", "") for cell in row.strip("|").split("|", 2))
+                with self.subTest(route=route):
+                    expected = {
+                        _success_response(status, response)
+                        for status, response in operations[route]["responses"].items() if status.startswith("2")
+                    }
+                    self.assertIn(result, expected)
 
         components = schema["components"]
         codes = components["schemas"]["ApiErrorDetail"]["properties"]["code"]["enum"]
         missing = set(codes) - set(re.findall(r"[a-z][a-z0-9_]*", doc))
         self.assertFalse(missing, f"Undocumented API error codes: {sorted(missing)}")
-        for name in components.get("securitySchemes", {}):
+        schemes = components.get("securitySchemes", {})
+        for name in schemes:
             self.assertIn(f"`{name}`", doc)
+        if "`ServiceBearer`" in doc:
+            self.assertEqual(schemes["ServiceBearer"]["scheme"], "bearer")
+            self.assertIn({"ServiceBearer": {}}, schema["security"])
+            self.assertIn("Authorization: Bearer ", doc)
+            for status, code in (("401", "service_unauthorized"), ("403", "origin_denied")):
+                self.assertIn(f"| {status} `{code}`", doc)
+                for route, operation in operations.items():
+                    with self.subTest(route=route, status=status):
+                        error = operation["responses"][status]["content"]["application/json"]["schema"]
+                        self.assertEqual(error["$ref"], "#/components/schemas/ApiError")
 
     def test_history_and_stream_export_the_same_discriminated_event(self):
         schema = app.openapi()

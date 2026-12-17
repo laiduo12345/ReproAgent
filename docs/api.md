@@ -244,7 +244,7 @@ SSE 的 `id` 等于 `event_id`，客户端可通过标准 `message` 事件接收
 
 ## 本地沙箱
 
-| 请求 | 响应 | 行为 |
+| 方法与路径 | 成功响应 | 用途 |
 | --- | --- | --- |
 | `GET /api/sandboxes` | `200 SandboxDetail[]` | 按创建时间倒序读取本机沙箱，包含任务、Run、配额、采样、状态、时间、保留策略和清理结果。 |
 | `POST /api/sandboxes/{id}/stop` | `202 SandboxDetail` | 就绪或活动时提交。发送 `{}` 默认停止后销毁，或显式设置 `retention_policy`。 |

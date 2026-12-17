@@ -116,7 +116,7 @@ Mock 与真实 API 使用相同的 `TaskEvent` 数据结构。事件流按 `afte
 
 从仓库根目录进入 `backend/`，保持 `REPROAGENT_DOCKER_TESTS` 与 `REPROAGENT_CODEX_DOCKER_TESTS` 未设置，执行 `uv run --locked python -m unittest discover -s tests -v`。查看末尾统计及每个 `skipped` 的原因。要复核 [M2 原生 Windows 探针问题](m2-e2e/README.md)，追加 `-p test_sandbox_poc.py`。控制平面用例在探针模块内模拟 Linux 的四个身份函数，检查 root 和有效身份不符时在写文件前拒绝运行。真实容器继续检查实际 UID 和 GID。
 
-在 `apps/web/` 执行 `npm ci`、`npm run build`、`npm test`，按[契约生成](#契约生成)重新导出后执行 `git diff --exit-code -- openapi.json src/api/generated.ts`。后端契约测试核对 [API 文档](api.md)中用反引号标出的完整方法和路径、表格中标注的成功状态码、公开错误码与鉴权方案名称。请求示例、交互说明和客户端实际行为仍需人工复核。
+在 `apps/web/` 执行 `npm ci`、`npm run build`、`npm test`，按[契约生成](#契约生成)重新导出后执行 `git diff --exit-code -- openapi.json src/api/generated.ts`。后端契约测试核对 [API 文档](api.md)中用反引号标出的完整方法和路径、成功响应表中的状态码与类型、公开错误码和鉴权方案。声明服务令牌的接口还需核对 401、403 与错误响应结构。请求示例、交互说明和客户端实际行为仍需人工复核。
 
 ## 验证
 
