@@ -78,6 +78,12 @@ function statusDotColor(status: TaskStatus): string {
   }[tone];
 }
 
+function conversationTitle(task: Schema["TaskSummary"]) {
+  return task.status === "CREATED" && task.title === task.id
+    ? `新对话 · ${task.id.slice(0, 6)}`
+    : task.title;
+}
+
 function groupTasksByRecency(tasks: Schema["TaskSummary"][]) {
   const now = Date.now();
   const oneDay = 24 * 60 * 60 * 1000;
@@ -294,12 +300,12 @@ function SidebarContent({
                           <span
                             className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusDotColor(task.status)}`}
                           />
-                          <span className="truncate">{task.title}</span>
+                          <span className="truncate">{conversationTitle(task)}</span>
                         </Link>
                         {deletable && (
                           <button
                             type="button"
-                            aria-label={`删除草稿 ${task.title}`}
+                            aria-label={`删除草稿 ${conversationTitle(task)}`}
                             title="删除未确认草稿"
                             disabled={deleteDraft.isPending}
                             onClick={() => deleteDraft.mutate(task.id)}
@@ -628,7 +634,7 @@ function TaskLayout() {
     <div className="@container/task group/task flex min-h-0 flex-1 flex-col overflow-hidden">
       {/* Compact Unified Single-Bar Task Header with 4-Stage Segmented Control */}
       <header className="shrink-0 border-b border-[#1A202D] bg-[#0B0E15]/95 px-3 py-2 backdrop-blur sm:px-4">
-        <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div className={`flex flex-wrap items-center justify-between gap-2.5 ${isChatRoute ? "@min-[1040px]/task:flex-nowrap" : ""}`}>
           {/* Left: Sidebar Toggle + Task Title + Status */}
           <div className="flex min-w-0 items-center gap-2">
             {!sidebarOpen && (
@@ -646,7 +652,7 @@ function TaskLayout() {
               title={task.title}
               className="max-w-[180px] truncate text-[13.5px] font-semibold tracking-[-0.01em] text-[#F3F4F6] sm:max-w-[260px] lg:max-w-[320px]"
             >
-              {task.title}
+              {conversationTitle(task)}
             </h1>
             <StatusBadge status={task.status} />
           </div>
@@ -654,7 +660,7 @@ function TaskLayout() {
           {/* Center: Compact 4-Stage Segmented Switcher */}
           <nav
             aria-label="任务阶段"
-            className="order-3 flex w-full items-center justify-center overflow-x-auto sm:order-none sm:w-auto"
+            className="order-3 flex w-full items-center justify-center overflow-x-auto sm:order-none sm:w-auto @min-[1040px]/task:shrink-0"
           >
             <div className="inline-flex items-center rounded-lg border border-[#1E2535] bg-[#10141E] p-0.5">
               {stages.map(({ key, num, label, Icon }) => {

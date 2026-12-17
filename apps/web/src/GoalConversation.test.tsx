@@ -284,6 +284,14 @@ const ready = async () => {
   return button;
 };
 
+it("uses a compact conversation title before the first goal is ready", async () => {
+  task = { ...task, status: "CREATED", title: task.id, waiting_reason: null };
+  goal = null;
+  mountApp(["/tasks/t17/chat"]);
+  const title = await screen.findByRole("heading", { name: "新对话 · t17" });
+  expect(title.getAttribute("title")).toBe(task.id);
+});
+
 it("shows the opening message on the chat route before the receipt and carries the next draft", async () => {
   let finish!: (value: Schema["TaskDetail"]) => void;
   const receipt = new Promise<Schema["TaskDetail"]>(resolve => { finish = resolve; });
