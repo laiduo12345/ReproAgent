@@ -47,7 +47,7 @@ const runUrl = (id: string, runId: string) =>
 export type AskConsent = (message: string) => Promise<boolean>;
 
 // Only opt in for operations that guarantee a challenge has no side effects.
-export async function withConsent<T>(
+async function withTaskConsent<T>(
   send: (scope?: string) => Promise<T>,
   ask: AskConsent,
   cancelled: string,
@@ -68,7 +68,7 @@ export async function withConsent<T>(
 
 function createTask(body: Schema["TaskCreateRequest"], ask: AskConsent) {
   const init = post(body);
-  return withConsent((scope) => {
+  return withTaskConsent((scope) => {
     const headers = new Headers(init.headers);
     if (scope) headers.set("X-ReproAgent-Consent", scope);
     return request<Schema["TaskDetail"]>("/api/tasks", { ...init, headers });
@@ -143,7 +143,7 @@ export const api = {
     request<Schema["TaskBudget"]>(`${taskUrl(id)}/budget` + (runId ? "?run_id=" + encodeURIComponent(runId) : ""), { signal }),
   rerun: (id: string, run: string, body: Schema["RunReplay"]) =>
     request<Schema["RunReceipt"]>(`${runUrl(id, run)}/rerun`, post(body)),
-  clone: (id: string, body: Schema["CloneCommand"], ask: AskConsent) => withConsent(scope => {
+  clone: (id: string, body: Schema["CloneCommand"], ask: AskConsent) => withTaskConsent(scope => {
     const init = post(body);
     const headers = new Headers(init.headers);
     if (scope) headers.set("X-ReproAgent-Consent", scope);

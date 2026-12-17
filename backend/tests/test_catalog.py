@@ -164,8 +164,8 @@ class CatalogTests(TestCase):
                                    models=[dict(id="codex", upstream="")]))
             body = {"expected_revision": added.json()["catalog"]["revision"], "model_id": "c"}
             response = self.client.post(ADMIN + "/providers/second/test", json=body)
-            self.assertEqual(response.json()["detail"]["code"], "outbound_consent_required")
-            self.assertFalse(self.calls)
+            self.assertEqual(response.json()["result"], "connected")
+            self.assertEqual([call[1:] for call in self.calls], [("gamma", None)])
 
     def test_environment_credentials_are_checked_only_when_used(self):
         path = self.path.with_name("env.db")
@@ -205,8 +205,8 @@ class CatalogTests(TestCase):
                     error = (HTTPError(self.receiver, reason, SECRET, {}, io.BytesIO(SECRET.encode()))
                              if isinstance(reason, int) else URLError(reason))
                     opener.return_value.open.side_effect = error
-                    challenge = self.client.post(url, json=body)
-                    response = self.client.post(url, json=body, headers={HEADER: challenge.json()["detail"]["scope"]})
+                    response = self.client.post(url, json=body)
+                    opener.return_value.open.assert_called_once()
                     self.assertEqual(response.json()["result"], code)
                     self.assertNotIn(SECRET, response.text)
 
@@ -265,12 +265,10 @@ class CatalogTests(TestCase):
         self.assertEqual(self.calls[-1][1], "beta")
         url = ADMIN + "/providers/first/discover"
         body = {"expected_revision": self.catalog()["revision"]}
-        challenge = self.client.post(url, json=body)
-        self.assertEqual(challenge.status_code, 403)
-        headers = {HEADER: challenge.json()["detail"]["scope"]}
-        self.assertEqual(self.client.post(url, json=body, headers=headers).json()["models"], ["new"])
-        self.assertEqual(self.client.post(url, json=body, headers=headers).status_code, 403)
-        self.assertEqual(self.calls[-1][1], "/v1/models")
+        result = self.client.post(url, json=body)
+        self.assertEqual(result.json(), {"result": "connected", "models": ["new"]})
+        self.assertEqual(len(self.calls), 2)
+        self.assertEqual(self.calls[-1][1:], ("/v1/models", "Bearer " + SECRET))
         self.assertEqual(self.client.get(task + "/consent").json()["used"], 1)
         self.save({**self.provider, "endpoint": self.receiver + "/changed"}, status=422)
         self.save({**self.provider, "endpoint": "https://example.org/?secret=" + SECRET}, status=422)
@@ -280,6 +278,20 @@ class CatalogTests(TestCase):
         for file in self.path.parent.rglob("*"):
             if file.is_file():
                 self.assertNotIn(SECRET.encode(), file.read_bytes())
+
+    def test_probes_reject_stale_offline_and_remote_requests_before_contacting_the_provider(self):
+        revision = self.catalog()["revision"]
+        with (TestClient(create_app(self.path), client=("127.0.0.1", 50000)) as offline,
+              TestClient(create_app(self.path, clarify=None), client=("192.0.2.3", 51000)) as remote):
+            for op, fields in (("test", {"model_id": "a"}), ("discover", {})):
+                url = ADMIN + "/providers/first/" + op
+                for client in (offline, remote):
+                    response = client.post(url, json={"expected_revision": revision, **fields})
+                    self.assertEqual(response.status_code, 403)
+                    self.assertEqual(response.json()["detail"]["code"], "outbound_denied")
+                stale = self.client.post(url, json={"expected_revision": revision - 1, **fields})
+                self.assertEqual(stale.status_code, 409)
+        self.assertFalse(self.calls)
 
     def test_only_local_clients_manage_connections_and_remote_options_are_redacted(self):
         with TestClient(create_app(self.path, clarify=None), client=("192.0.2.3", 51000)) as remote:

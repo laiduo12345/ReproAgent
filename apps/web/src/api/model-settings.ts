@@ -1,4 +1,4 @@
-import { fetchOk, withConsent, type AskConsent } from "./client";
+import { fetchOk } from "./client";
 import type { Schema } from "./contracts";
 
 export type Role = "research" | "execution";
@@ -36,10 +36,10 @@ export function normalizeEndpoint(value: string) {
   }
 }
 
-function json(body: unknown, scope?: string): RequestInit {
+function json(body: unknown): RequestInit {
   return {
     method: "PUT",
-    headers: { "Content-Type": "application/json", ...(scope && { "X-ReproAgent-Consent": scope }) },
+    headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   };
 }
@@ -53,10 +53,8 @@ export const settings = {
     modelRequest<ModelSettings>(role, { signal }),
   saveModel: (role: Role, body: ModelUpdate) =>
     modelRequest<ModelSettings>(role, json(body)),
-  test: (role: Role, body: ModelUpdate, ask: AskConsent, signal: AbortSignal) =>
-    withConsent((scope) => modelRequest<Schema["ModelDiagnostic"]>(role + "/test", {
-      ...json(body, scope), method: "POST", signal,
-    }), ask, "已取消连接测试，未发送探测请求。"),
+  test: (role: Role, body: ModelUpdate, signal: AbortSignal) =>
+    modelRequest<Schema["ModelDiagnostic"]>(role + "/test", { ...json(body), method: "POST", signal }),
   defaults: async (signal?: AbortSignal): Promise<Defaults> =>
     (await fetchOk("/api/settings/defaults", { signal })).json(),
   saveDefaults: async (expected_revision: number, budget: Schema["BudgetLimits"]): Promise<Defaults> =>

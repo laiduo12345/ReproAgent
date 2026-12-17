@@ -7,7 +7,7 @@ import type { Schema } from "./api/contracts";
 import { Button, ErrorNotice, Skeleton } from "./components";
 import { Dialog } from "./Dialog";
 
-export function useOutboundConsent(kind: "任务" | "连接测试", enabled = true) {
+export function useTaskConsentDialog(enabled = true) {
   const [notice, setNotice] = useState("");
   // A late challenge belongs to the original form, even after closing and reopening it.
   const session = useMemo(() => ({
@@ -34,18 +34,18 @@ export function useOutboundConsent(kind: "任务" | "连接测试", enabled = tr
     setNotice("");
   }
   const consentDialog = notice && enabled ? (
-    <Dialog title={kind + "外发授权"} onDismiss={() => finish(false)}>
+    <Dialog title="任务外发授权" onDismiss={() => finish(false)}>
       <div className="rounded-xl border border-border-strong bg-canvas p-4 leading-6 whitespace-pre-wrap wrap-anywhere">
         {notice}
       </div>
       <p className="text-xs text-ink-secondary">
         {isMock && "MSW 演示，实际不会外发。"}
-        {kind === "任务" ? "请先移除敏感信息。授权仅适用于本任务的上述范围。" : "仅授权本次连接测试，不会创建任务或保存草稿。"}
+        请先移除敏感信息。授权仅适用于本任务的上述范围。
       </p>
       <footer className="flex flex-wrap justify-end gap-2">
         <Button size="sm" onClick={() => finish(false)}>取消并返回</Button>
         <Button size="sm" variant="primary" onClick={() => finish(true)}>
-          {kind === "任务" ? "同意并创建任务" : "同意并测试"}
+          同意并创建任务
         </Button>
       </footer>
     </Dialog>

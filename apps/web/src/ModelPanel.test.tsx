@@ -52,7 +52,7 @@ it("simulates rotation without forwarding the key, and preserves the other role'
   expect((await settings.model(role)).masked_key).toBeNull();
 });
 
-it("keeps a test separate from save, cancelling before the probe and binding approval to the draft", async () => {
+it("tests the current draft once without opening a dialog or saving changes", async () => {
   const user = userEvent.setup();
   const before = await settings.model(role);
   const probes: (string | null)[] = [];
@@ -61,14 +61,9 @@ it("keeps a test separate from save, cancelling before the probe and binding app
   const research = await form();
   change(research.getByLabelText("模型名称"), "probe-only");
   await user.click(research.getByText("测试连接"));
-  await screen.findByText(/probe-only.*ping/);
-  await user.keyboard("{Escape}");
-  await screen.findByText(/已取消连接测试/);
-  expect(probes).toEqual([null]);
-  await user.click(research.getByText("测试连接"));
-  await user.click(await screen.findByText("同意并测试"));
   await screen.findByText("模拟连接成功");
-  expect(probes).toEqual([null, null, expect.stringMatching(/^demo-test-/)]);
+  expect(probes).toEqual([null]);
+  expect(screen.queryByRole("dialog")).toBeNull();
   expect(await settings.model(role)).toEqual(before);
   change(research.getByLabelText("模型名称"), "another-model");
   expect(screen.queryByText("模拟连接成功")).toBeNull();
@@ -82,29 +77,24 @@ it.each([
   const update: ModelUpdate = {
     expected_revision: saved.revision, provider: "codex", endpoint: "", model, credential: "clear",
   };
-  const ask = vi.fn().mockResolvedValue(true);
-  const response = await settings.test(role, update, ask, new AbortController().signal);
-  expect(ask).toHaveBeenCalledTimes(1);
+  const response = await settings.test(role, update, new AbortController().signal);
   expect(response.result).toBe(result);
 });
 
-it("rejects test replay and a changed draft, without accepting a task's grant", async () => {
+it("keeps the task grant separate and refuses stale model drafts", async () => {
   const saved = await settings.model(role);
-  const draft = { expected_revision: saved.revision, provider: "codex", endpoint: "", model: "demo", credential: "clear" };
-  const post = (scope?: string, model = "demo") => fetch("/api/settings/models/research/test", {
-    method: "POST", headers: { "Content-Type": "application/json", ...(scope && { "X-ReproAgent-Consent": scope }) },
-    body: JSON.stringify({ ...draft, model }),
-  });
-  const { detail } = await (await post()).json();
+  const draft: ModelUpdate = {
+    expected_revision: saved.revision, provider: "codex", endpoint: "", model: "demo", credential: "clear",
+  };
+  const signal = new AbortController().signal;
+  expect((await settings.test(role, draft, signal)).result).toBe("connected");
   const taskChallenge = await fetch("/api/tasks", {
     method: "POST", body: "{}", headers: { "Content-Type": "application/json" },
   });
-  const task = await taskChallenge.json();
   expect(taskChallenge.status).toBe(403);
-  expect((await post(task.detail.scope)).status).toBe(403);
-  expect((await post(detail.scope, "other")).status).toBe(403);
-  expect((await post(detail.scope)).status).toBe(200);
-  expect((await post(detail.scope)).status).toBe(403);
+  expect((await taskChallenge.json()).detail.code).toBe("outbound_consent_required");
+  await settings.saveModel(role, draft);
+  await expect(settings.test(role, draft, signal)).rejects.toMatchObject({ status: 409 });
 });
 
 it("aborts late test results on edit and discards the previous draft's outcome", async () => {
@@ -118,7 +108,7 @@ it("aborts late test results on edit and discards the previous draft's outcome",
   await user.click(research.getByText("测试连接"));
   expect(spy).toHaveBeenCalledOnce();
   change(research.getByLabelText("模型名称"), "new-name");
-  expect(spy.mock.calls[0][3].aborted).toBe(true);
+  expect(spy.mock.calls[0][2].aborted).toBe(true);
   finish({ result: "connected" });
   await pending;
   expect(screen.queryByText("模拟连接成功")).toBeNull();

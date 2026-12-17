@@ -30,7 +30,7 @@ from .run_actions import router as run_actions_router
 from .budget import router as task_budget_router
 from .budget_defaults import router as budget_router
 from .sandboxes import router as sandbox_router
-from .model_settings import ProbeTokens, router as model_router
+from .model_settings import router as model_router
 from .controls import router as controls_router
 from .research import router as research_router
 from .services import ApiServices
@@ -108,7 +108,6 @@ def create_app(
         capacity = sandbox_capacity if sandbox_capacity is not None else int(getenv("REPROAGENT_SANDBOX_CAPACITY", "1"))
         configure_capacity(path, capacity)
         application.state.services = services
-        application.state.probes = ProbeTokens()
         yield
 
     application = FastAPI(title="ReproAgent", lifespan=lifespan)

@@ -6281,22 +6281,6 @@
               "title": "Role",
               "type": "string"
             }
-          },
-          {
-            "in": "header",
-            "name": "X-ReproAgent-Consent",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "X-Reproagent-Consent"
-            }
           }
         ],
         "requestBody": {
@@ -6506,22 +6490,6 @@
               ],
               "title": "Operation",
               "type": "string"
-            }
-          },
-          {
-            "in": "header",
-            "name": "X-ReproAgent-Consent",
-            "required": false,
-            "schema": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "title": "X-Reproagent-Consent"
             }
           }
         ],

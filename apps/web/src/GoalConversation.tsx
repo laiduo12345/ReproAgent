@@ -1,4 +1,4 @@
-import { consentStatus, useOutboundConsent, useTaskConsent } from "./OutboundConsent";
+import { consentStatus, useTaskConsentDialog, useTaskConsent } from "./OutboundConsent";
 import { ModelPicker, useModelSelection } from "./ModelPicker";
 import { ResearchActivity } from "./ResearchActivity";
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -220,7 +220,7 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
   const { sidebarOpen, toggleSidebar, goalPanelOpen, setGoalPanelOpen } =
     useWorkspace();
 
-  const { ask, consentDialog } = useOutboundConsent("任务");
+  const { ask, consentDialog } = useTaskConsentDialog();
   const selection = useModelSelection(taskId);
   const createdId = useRef(taskId);
   const active = useRef(false);
