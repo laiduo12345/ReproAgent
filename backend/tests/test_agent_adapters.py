@@ -13,7 +13,9 @@ from threading import Thread
 from unittest.mock import patch
 from urllib.error import HTTPError
 
-from reproagent.infrastructure.agent.adapters import AgentBackendError, ModelAgentBackend, model_stream
+import httpx
+
+from reproagent.infrastructure.agent.adapters import AgentBackendError, ModelAgentBackend, TransientModelError, model_stream
 from reproagent.infrastructure.agent.codex import CodexAppServerClient, LoginRequired, _windows_codex_executable
 from reproagent.infrastructure.agent.connection_check import check_connection
 from reproagent.infrastructure.agent.openai_compatible import OpenAICompatibleModel
@@ -109,6 +111,14 @@ def fake_codex_server():
         notify("turn/completed", threadId="thread-1", turn={"id": "turn-1", "status": "interrupted"})
         return
 
+    if prompt in ("overload", "forbidden"):
+        status = 503 if prompt == "overload" else 403
+        notify("turn/completed", threadId="thread-1", turn={
+            "id": "turn-1", "status": "failed",
+            "error": {"codexErrorInfo": {"responseStreamDisconnected": {"httpStatusCode": status}}},
+        })
+        return
+
     if prompt == "expired":
         notify("turn/completed", threadId="thread-1", turn={
             "id": "turn-1", "status": "failed",
@@ -147,6 +157,32 @@ def fake_codex_server():
 
 
 class StreamingChatTests(unittest.IsolatedAsyncioTestCase):
+    async def test_slow_healthy_stream_outlives_idle_timeout_and_only_transient_failures_can_retry(self):
+        class SlowStream(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                for chunk in ("a", "b", "c", "d"):
+                    await asyncio.sleep(0.08)
+                    yield b'data: ' + json.dumps({"choices": [{"delta": {"content": chunk}}]}).encode() + b'\n\n'
+                yield b'data: [DONE]\n\n'
+
+        model = OpenAICompatibleModel(base_url="http://127.0.0.1/v1", model="local", timeout=0.24)
+        token = model_stream.set(lambda *_: None)
+        self.addCleanup(model_stream.reset, token)
+        with patch("httpx.AsyncHTTPTransport.handle_async_request") as transport:
+            transport.return_value = httpx.Response(200, headers={"Content-Type": "text/event-stream"},
+                                                    stream=SlowStream())
+            self.assertEqual((await model.complete([])).text, "abcd")
+            for status in (401, 403, 400, 408, 429, 502, 503, 504):
+                transport.return_value = httpx.Response(status, headers={"Retry-After": "4"})
+                with self.assertRaises(AgentBackendError) as caught:
+                    await model.complete([])
+                self.assertEqual(isinstance(caught.exception, TransientModelError), status >= 408)
+                if status == 429:
+                    self.assertEqual(caught.exception.retry_after, 4)
+            transport.side_effect = httpx.ReadTimeout("stalled")
+            with self.assertRaises(TransientModelError):
+                await model.complete([])
+
     async def test_compatible_deltas_usage_and_cancel_during_wait(self):
         sent, events = [], []
         waiting, disconnected = asyncio.Event(), asyncio.Event()
@@ -289,6 +325,14 @@ class CodexAdapterTests(unittest.IsolatedAsyncioTestCase):
         for case in ("file escape", "file grant", "network", "mismatch", "missing"):
             with self.subTest(case=case), self.assertRaisesRegex(AgentBackendError, "Unsupported Codex"):
                 await client.run(case)
+
+    async def test_codex_retry_classification_uses_structured_failure_codes(self):
+        client = CodexAppServerClient(executable=sys.executable, model="test-model")
+        with self.assertRaises(TransientModelError):
+            await client.run("overload")
+        with self.assertRaises(AgentBackendError) as denied:
+            await client.run("forbidden")
+        self.assertNotIsInstance(denied.exception, TransientModelError)
 
     async def test_signed_in_account_can_still_fail_auth_during_turn(self):
         client = CodexAppServerClient(executable=sys.executable, model="test-model", check_login=True)

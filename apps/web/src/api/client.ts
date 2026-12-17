@@ -109,6 +109,8 @@ export const api = {
   messages: (id: string) => request<Schema["TaskMessage"][]>(`${taskUrl(id)}/messages`),
   addMessage: (id: string, body: Schema["MessageCreateRequest"], input?: Submission) =>
     submit<Schema["TaskMessage"]>(`${taskUrl(id)}/messages`, post(body), input),
+  retryClarification: (id: string, replyId: string) =>
+    submit<Schema["TaskDetail"]>(`${taskUrl(id)}/messages/${encodeURIComponent(replyId)}/retry`, post({})),
   stopClarification: (id: string, turn: string) =>
     submit<{ status: string }>(`${taskUrl(id)}/clarifications/${encodeURIComponent(turn)}/stop`, post({})),
   uploadAttachment: (id: string, file: File, text?: string, input?: Submission) => {

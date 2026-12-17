@@ -383,6 +383,50 @@ it("streams isolated chunks, blocks confirmation and stops the precise turn with
   expect((screen.getByLabelText("补充问题") as HTMLTextAreaElement).value).toBe("草稿");
 });
 
+it("retries a saved failed reply once without duplicating the input or clearing the draft", async () => {
+  const user = userEvent.setup();
+  const failed: Schema["TaskMessage"] = {
+    ...message("连接失败"), role: "assistant", generation_status: "failed",
+    generation_steps: ["正在整理输入", "正在等待模型响应", "正在重试（5/5）"],
+  };
+  messages.push(failed);
+  const retry = vi.spyOn(api, "retryClarification").mockImplementation(async () => {
+    messages = [...messages, { ...message("已成功重试"), role: "assistant", retry_of: failed.message_id }];
+    return task;
+  });
+  mountApp(["/tasks/t17/chat"]);
+  await ready();
+  expect((await screen.findByRole("region", { name: "处理进度内容" })).textContent).toContain("重试（5/5）");
+  const box = screen.getByLabelText("补充问题") as HTMLTextAreaElement;
+  await user.type(box, "尚未发送的草稿");
+  await user.click(screen.getByRole("button", { name: "重试" }));
+  await screen.findByText("已成功重试");
+  expect(retry).toHaveBeenCalledWith("t17", failed.message_id);
+  expect(retry).toHaveBeenCalledTimes(1);
+  expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
+  expect(box.value).toBe("尚未发送的草稿");
+  expect(posts).toHaveLength(0);
+});
+
+it("displays retry delay and accepts replacement snapshots without concatenating partial replies", async () => {
+  mountApp(["/tasks/t17/chat"]);
+  await ready();
+  await waitFor(() => expect(Stream.instances.length).toBeGreaterThan(0));
+  const stream = Stream.instances.at(-1)!;
+  const send = (part: object) => stream.dispatchEvent(new MessageEvent("clarification", {
+    data: JSON.stringify({ task_id: "t17", turn_id: "msg-0", reply_id: "answer", revision: 4, ...part }),
+  }));
+  send({ kind: "snapshot", seq: 0, stage: "正在回复", reasoning: "摘要", text: "中断前的文字" });
+  send({ kind: "stage", seq: 1, value: "连接中断，1 秒后重试（1/5）" });
+  await screen.findByText("连接中断，1 秒后重试（1/5）");
+  expect(screen.getByText("中断前的文字")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "停止生成" })).toBeTruthy();
+  send({ kind: "snapshot", seq: 2, stage: "正在回复", reasoning: "新的摘要", text: "完整的新回复" });
+  await screen.findByText("完整的新回复");
+  expect(screen.queryByText("中断前的文字")).toBeNull();
+  expect(screen.getByRole("region", { name: "思考摘要内容" }).textContent).toBe("新的摘要");
+});
+
 it("follows new summary lines until the reader scrolls back and preserves their position on completion", async () => {
   const user = userEvent.setup();
   mountApp(["/tasks/t17/chat"]);

@@ -1,6 +1,7 @@
 """User input and review commands, with event writes in the same SQLite transaction."""
 
 import asyncio
+import json
 import logging
 from collections import defaultdict, deque
 from collections.abc import Callable
@@ -13,7 +14,9 @@ from uuid import uuid4
 from reproagent.application.approvals import apply_reviewed_budget
 from reproagent.domain.enums import FactLevel, ResearchMode, TaskStatus, WaitingReason
 from reproagent.domain.models import EnvironmentFact, GoalCardVersion, GoalFact, Task, TaskMessage
-from reproagent.domain.ports import ClarificationResult, ConversationMessage, FactUpdate, RunContext, RunnerError
+from reproagent.domain.ports import (
+    ClarificationResult, ClarificationRetriesExhausted, ConversationMessage, FactUpdate, RunContext, RunnerError,
+)
 from reproagent.domain.state_machine import (
     ConfirmationConflict, ConfirmGoal, NotFound, StaleConfirmation, TaskChange, Transition,
 )
@@ -68,13 +71,13 @@ class TaskCommands:
     def recover(self):
         """An API restart cannot resume an upstream transport. Never charge for an automatic retry."""
         with self._transaction() as tx:
-            for task_id, reply_id in tx.db.execute(
-                "SELECT task_id,reply_id FROM clarification_turns WHERE status='generating'"
+            for task_id, reply_id, retry_of in tx.db.execute(
+                "SELECT task_id,reply_id,retry_of FROM clarification_turns WHERE status='generating'"
             ).fetchall():
                 tx.db.execute("UPDATE clarification_turns SET status='failed' WHERE reply_id=?", (reply_id,))
                 tx.add_message(task_id, TaskMessage(
                     message_id=reply_id, role="assistant", created_at=datetime.now(UTC),
-                    text="服务重启，本轮澄清已中断。请在本对话中继续。",
+                    text="服务重启，本轮澄清已中断。请在本对话中继续。", retry_of=retry_of,
                 ))
 
     def create(self, prompt: str | None, *, outbound: OutboundPolicy | None, task_id: str):
@@ -132,35 +135,65 @@ class TaskCommands:
             if previous:
                 stopped = self._finish(tx, previous, "stopped", previous.text)
             tx.add_message(task_id, message)
-            revision = task.revision + 1
-            tx.db.execute(
-                "UPDATE tasks SET revision = ?, updated_at = ? WHERE task_id = ?",
-                (revision, _at_to_millis(message.created_at), task_id),
-            )
-            task = task.model_copy(update={"revision": revision})
-            tx.status_event(task, message.created_at)
+            task = self._advance(tx, task, message.created_at)
             turn = self._register(tx, task, message)
         # No await between the commit and replacing the live turn on the application loop.
         if previous:
             self.stream.finish(previous, "stopped", stopped)
         self.stream.start(turn, self._clarify(turn, message, self.outbound))
 
-    def _register(self, tx, task, message):
-        turn = Turn(task.task_id, message.message_id, task.revision)
-        tx.db.execute("INSERT INTO clarification_turns VALUES (?,?,?,'generating')",
-                      (turn.turn_id, turn.task_id, turn.reply_id))
+    def _advance(self, tx, task, at):
+        revision = task.revision + 1
+        tx.db.execute(
+            "UPDATE tasks SET revision = ?, updated_at = ? WHERE task_id = ?",
+            (revision, _at_to_millis(at), task.task_id),
+        )
+        task = task.model_copy(update={"revision": revision})
+        tx.status_event(task, at)
+        return task
+
+    def _register(self, tx, task, message, *, retry_of=None):
+        turn_id = uuid4().hex if retry_of else message.message_id
+        turn = Turn(task.task_id, turn_id, task.revision, retry_of=retry_of)
+        tx.db.execute(
+            """INSERT INTO clarification_turns (turn_id,task_id,input_id,reply_id,retry_of,status)
+               VALUES (?,?,?,?,?,'generating')""",
+            (turn.turn_id, turn.task_id, message.message_id, turn.reply_id, retry_of),
+        )
         return turn
+
+    def retry(self, task_id: str, reply_id: str) -> str:
+        with self._transaction() as tx:
+            task = self.tasks.get_task(task_id, connection=tx.db)
+            require_idle(tx.db, task_id)
+            row = tx.db.execute(
+                """SELECT input_id, status FROM clarification_turns WHERE task_id=? AND reply_id=?""",
+                (task_id, reply_id),
+            ).fetchone()
+            if not row:
+                raise NotFound("未找到该任务的回复。")
+            if not can_edit_goal(task) or row[1] != "failed" or tx.db.execute(
+                "SELECT 1 FROM clarification_turns WHERE retry_of=? AND status <> 'stopped'", (reply_id,)
+            ).fetchone():
+                raise ConfirmationConflict("这条回复已重试或当前任务不允许重试，请刷新对话。")
+            source = next(m for m in self.tasks.list_messages(task_id, connection=tx.db)
+                          if m.message_id == row[0] and m.role == "user")
+            task = self._advance(tx, task, datetime.now(UTC))
+            turn = self._register(tx, task, source, retry_of=reply_id)
+        self.stream.start(turn, self._clarify(turn, source, self.outbound))
+        return turn.turn_id
 
     def _finish(self, tx, turn: Turn, status: str, text: str) -> TaskMessage | None:
         updated = tx.db.execute(
-            "UPDATE clarification_turns SET status=? WHERE turn_id=? AND status='generating'",
-            (status, turn.turn_id),
+            "UPDATE clarification_turns SET status=?,steps_json=? WHERE turn_id=? AND status='generating'",
+            (status, json.dumps(turn.steps, ensure_ascii=False), turn.turn_id),
         )
         if not updated.rowcount or not text.strip():
             return None
         reply = TaskMessage(
             message_id=turn.reply_id, role="assistant", created_at=datetime.now(UTC), text=text,
             generation_status=status if status in ("failed", "stopped") else None,
+            generation_steps=tuple(turn.steps), retry_of=turn.retry_of,
         )
         tx.add_message(turn.task_id, reply)
         return reply
@@ -246,8 +279,11 @@ class TaskCommands:
                              tool_call_allowed=current, on_delta=delta)
         try:
             goal = self.tasks.get_goal_draft(task_id)
+            # Replay the selected input exactly once, even when it includes an upload
+            # or an imported source. Never replay a failed assistant response.
             messages = tuple(_conversation_message(m) for m in self.tasks.list_messages(task_id)
-                             if not m.generation_status)
+                             if not m.generation_status and m.message_id != sent.message_id)
+            messages += (_conversation_message(sent),)
             delta("stage", "正在提取事实")
             if not sent.attachments and not sent.source and is_confirmation(sent.text):
                 # A plain confirmation without a reviewed version can never authorize research.
@@ -255,6 +291,7 @@ class TaskCommands:
             elif self.outbound is None:
                 result = await self.clarify(context, messages, goal=goal)
             else:
+                delta("stage", "正在等待模型响应")
                 result = await self.clarify(context, messages, goal=goal, policy=policy)
             if not current():
                 return
@@ -277,6 +314,8 @@ class TaskCommands:
                     text = turn.text or "\n".join(result.questions)
                     if not turn.text and result.confirms_goal and not result.fact_updates:
                         text = "请先审阅当前目标卡片，再附上当前版本和修订号确认。"
+                    if turn.retry_of and not text:
+                        text = "已重新整理输入，请审阅目标卡片。"
                     status = "completed"
                     reply = self._finish(tx, turn, status, text)
             self.stream.finish(turn, status, reply, goal_version=goal_version)
@@ -288,7 +327,7 @@ class TaskCommands:
                 return
             if not isinstance(error, RunnerError):
                 logging.getLogger(__name__).error("Clarification %s failed (%s)", turn.turn_id, type(error).__name__)
-            reason = (str(error) if isinstance(error, (OutboundDenied, CredentialUnavailable))
+            reason = (str(error) if isinstance(error, (OutboundDenied, CredentialUnavailable, ClarificationRetriesExhausted))
                       else "澄清服务暂时不可用，请稍后在本对话中继续。")
             text = turn.text or "任务和消息已保存。" + reason
             with self._transaction() as tx:

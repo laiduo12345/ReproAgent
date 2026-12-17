@@ -15,6 +15,7 @@ class Turn:
     turn_id: str
     revision: int
     reply_id: str = field(default_factory=lambda: uuid4().hex)
+    retry_of: str | None = None
     text: str = ""
     reasoning: str = ""
     stage: str = "正在整理输入"
@@ -24,7 +25,7 @@ class Turn:
 
     def frame(self, kind="snapshot", **data):
         frame = dict(task_id=self.task_id, turn_id=self.turn_id, reply_id=self.reply_id,
-                     revision=self.revision, seq=self.seq, kind=kind, **data)
+                     revision=self.revision, seq=self.seq, kind=kind, retry_of=self.retry_of, **data)
         if kind == "snapshot":
             frame.update(text=self.text, reasoning=self.reasoning, stage=self.stage, steps=list(self.steps))
         return frame
@@ -70,7 +71,17 @@ class ClarificationStream:
         turn.job.add_done_callback(self.jobs.discard)
 
     def emit(self, turn: Turn, kind: str, value: str):
-        if self.active.get(turn.task_id) is not turn or not value:
+        if self.active.get(turn.task_id) is not turn:
+            return
+        if kind in ("replace_text", "replace_reasoning"):
+            if kind == "replace_text":
+                turn.text = value
+            else:
+                turn.reasoning = value[:32000]
+            turn.seq += 1
+            self._publish(turn, turn.frame())
+            return
+        if not value:
             return
         if kind == "text":
             turn.text += value

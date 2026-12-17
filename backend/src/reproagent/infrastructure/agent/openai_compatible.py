@@ -10,7 +10,9 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 
 import httpx
 
-from .adapters import AgentBackendError, AgentTurn, JSON, model_stream, reported_token_count
+from .adapters import (
+    AgentBackendError, AgentTurn, JSON, TransientModelError, model_stream, reported_token_count, transient_http_status,
+)
 
 
 ConnectionFailure = Literal[
@@ -180,19 +182,31 @@ class OpenAICompatibleModel:
         usage, reported, finish = None, None, None
         done = False
         try:
-            async with asyncio.timeout(self._timeout), httpx.AsyncClient(
+            # A long reasoning stream is healthy while tokens are arriving. Comments
+            # and heartbeat-only chunks must not keep a stalled turn alive forever.
+            async with asyncio.timeout(self._timeout) as idle, httpx.AsyncClient(
                 timeout=self._timeout, trust_env=not local, follow_redirects=False,
             ) as client, client.stream("POST", self._endpoint, json=payload, headers=headers) as response:
                 response.raise_for_status()
                 if "text/event-stream" not in response.headers.get("content-type", "").lower():
                     # Some compatible servers ignore stream=true.
-                    return self._parse(json.loads(await response.aread()))
+                    body = json.loads(await response.aread())
+                    result = self._parse(body)
+                    message = body["choices"][0]["message"]
+                    reasoning = message.get("reasoning_content") or message.get("reasoning")
+                    if isinstance(reasoning, str) and reasoning:
+                        emit("reasoning", reasoning)
+                    return result
                 async for data in _events(response):
                     if data == "[DONE]":
                         done = True
                         break
                     body = json.loads(data)
                     if "error" in body:
+                        error = body["error"]
+                        code = error.get("code") if isinstance(error, dict) else None
+                        if transient_http_status(code) or code in ("rate_limit_exceeded", "server_error", "timeout"):
+                            raise TransientModelError("Model service temporarily unavailable")
                         raise ValueError()
                     reported = body.get("model") or reported
                     usage = body.get("usage") or usage
@@ -202,9 +216,11 @@ class OpenAICompatibleModel:
                     finish = choice.get("finish_reason") or finish
                     delta = choice.get("delta") or {}
                     reasoning = delta.get("reasoning_content") or delta.get("reasoning")
-                    if isinstance(reasoning, str):
-                        emit("reasoning", reasoning)
                     content = delta.get("content")
+                    if (isinstance(reasoning, str) and reasoning) or (isinstance(content, str) and content):
+                        idle.reschedule(asyncio.get_running_loop().time() + self._timeout)
+                    if isinstance(reasoning, str) and reasoning:
+                        emit("reasoning", reasoning)
                     if isinstance(content, str) and content:
                         parts.append(content)
                         emit("content", content)
@@ -212,10 +228,26 @@ class OpenAICompatibleModel:
             if isinstance(usage, dict):
                 exc.model_total_tokens = reported_token_count(usage.get("total_tokens"))
             raise
-        except (httpx.HTTPError, TimeoutError, ValueError, AttributeError, TypeError, KeyError, IndexError):
+        except httpx.HTTPStatusError as exc:
+            status = exc.response.status_code
+            if transient_http_status(status):
+                delay = exc.response.headers.get("Retry-After", "").strip()
+                raise TransientModelError(
+                    f"Model endpoint returned HTTP {status}",
+                    retry_after=int(delay) if delay.isascii() and delay.isdigit() and len(delay) <= 6 else 0,
+                ) from None
+            raise AgentBackendError(f"Model endpoint returned HTTP {status}") from None
+        except (httpx.NetworkError, httpx.TimeoutException, httpx.RemoteProtocolError, TimeoutError) as exc:
+            if isinstance(exc, httpx.ConnectError) and "CERTIFICATE_VERIFY_FAILED" in str(exc):
+                raise AgentBackendError("Model TLS verification failed") from None
+            count = reported_token_count(usage.get("total_tokens")) if isinstance(usage, dict) else None
+            raise TransientModelError("Model stream interrupted", total_tokens=count) from None
+        except (httpx.HTTPError, ValueError, AttributeError, TypeError, KeyError, IndexError):
             raise AgentBackendError("Model stream failed", partial_usage=True) from None
-        if not parts or (not done and not finish):
-            raise AgentBackendError("Incomplete model stream", partial_usage=True)
+        if not done and not finish:
+            raise TransientModelError("Incomplete model stream")
+        if not parts:
+            raise AgentBackendError("Missing model content", partial_usage=True)
         return self._parse({"usage": usage, "model": reported, "choices": [
             {"finish_reason": finish, "message": {"content": "".join(parts)}},
         ]})

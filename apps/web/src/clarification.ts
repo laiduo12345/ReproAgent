@@ -10,6 +10,7 @@ export interface LiveTurn {
   task_id: string;
   turn_id: string;
   reply_id: string;
+  retry_of?: string | null;
   revision: number;
   seq: number;
   text: string;

@@ -11,7 +11,9 @@ from platform import machine
 from tempfile import TemporaryDirectory
 from typing import Literal
 
-from .adapters import AgentBackendError, AgentTurn, JSON, model_stream, reported_token_count
+from .adapters import (
+    AgentBackendError, AgentTurn, JSON, TransientModelError, model_stream, reported_token_count, transient_http_status,
+)
 from .codex_approval import ProposalCapture
 
 ApprovalDecision = Literal["accept", "decline", "cancel"]
@@ -54,11 +56,25 @@ def _windows_codex_executable(executable: str) -> str:
     raise CodexLaunchError("Could not find a native Codex executable on Windows; pass the path to codex.exe")
 
 
+def _transient_error(info) -> bool:
+    if isinstance(info, str):
+        return info in {"serverOverloaded", "internalServerError", "responseStreamDisconnected",
+                        "responseStreamConnectionFailed", "responseTooManyFailedAttempts"}
+    if isinstance(info, dict):
+        for name in ("responseStreamDisconnected", "responseStreamConnectionFailed",
+                     "responseTooManyFailedAttempts", "httpConnectionFailed"):
+            details = info.get(name)
+            if isinstance(details, dict):
+                status = details.get("httpStatusCode")
+                return status is None or transient_http_status(status)
+    return False
+
+
 class CodexLaunchError(AgentBackendError):
     pass
 
 
-class CodexTimeout(AgentBackendError):
+class CodexTimeout(TransientModelError):
     pass
 
 
@@ -140,7 +156,7 @@ class CodexAppServerClient:
             raise CodexTimeout("Codex App Server turn timed out", total_tokens=connection.total_tokens,
                                partial_usage=True) from None
         except (BrokenPipeError, ConnectionResetError):
-            raise AgentBackendError("Codex App Server closed its input", total_tokens=connection.total_tokens,
+            raise TransientModelError("Codex App Server closed its input", total_tokens=connection.total_tokens,
                                     partial_usage=True) from None
         except (KeyError, TypeError, AttributeError):
             raise AgentBackendError("Malformed Codex App Server response", total_tokens=connection.total_tokens,
@@ -219,8 +235,11 @@ class CodexAppServerClient:
                 raise AgentBackendError("Unsupported Codex approval request", total_tokens=connection.total_tokens)
             if status != "completed":
                 error = params["turn"].get("error")
-                if isinstance(error, dict) and error.get("codexErrorInfo") == "unauthorized":
+                info = error.get("codexErrorInfo") if isinstance(error, dict) else None
+                if info == "unauthorized":
                     raise LoginRequired("Codex CLI login required", total_tokens=connection.total_tokens)
+                if status == "failed" and _transient_error(info):
+                    raise TransientModelError("Codex stream unavailable", total_tokens=connection.total_tokens)
                 raise AgentBackendError(f"Codex turn ended with status {status}", total_tokens=connection.total_tokens)
             return AgentTurn("\n".join(final_messages or messages), total_tokens=connection.total_tokens)
         if method.startswith("item/") and params.get("turnId") == connection.turn_id:
@@ -282,7 +301,7 @@ class _Connection:
             try:
                 line = await self._reader.readline()
                 if not line:
-                    raise AgentBackendError("Codex App Server exited before completing the turn")
+                    raise TransientModelError("Codex App Server exited before completing the turn")
                 message = json.loads(line)
             except ValueError:
                 raise AgentBackendError("Invalid Codex App Server JSONL message") from None
