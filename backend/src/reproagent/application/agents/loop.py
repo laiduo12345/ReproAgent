@@ -3,25 +3,27 @@
 import asyncio
 
 from collections.abc import Awaitable, Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
 from pydantic import BaseModel
 
-from reproagent.domain.models import ArtifactRef, canonical_json_sha256
+from reproagent.domain.models import ArtifactRef, ContextPolicy, canonical_json_sha256
 from reproagent.domain.ports import (
     ApprovalBridge, ApprovalRequest, ApprovalUnavailable, RunContext, RunnerError, RunnerEvent,
 )
 from reproagent.domain.research_events import TOOL_SUMMARIES
 from reproagent.infrastructure.agent.adapters import (
-    AgentTurn, JSON, ModelAdapter, ToolCall, TurnBackend, begin_turn, model_stream,
+    AgentBackendError, AgentTurn, JSON, ModelAdapter, ToolCall, TurnBackend, begin_turn, model_stream,
 )
 from reproagent.infrastructure.research_live import current as research_preview
 from reproagent.application.research_attempts import attempts
+from .compaction import ContextManager, normalize_history
+from .errors import ContextWindowExceededError, LeaseAbort
 from .tool_executor import ToolExecutor
-from .context import ContextBuilder
+from .context import ContextBuilder, TruncationPolicy, formatted_truncate_text
 from .terminals import TerminalTool
 
 
@@ -67,7 +69,7 @@ class LoopResult:
 
 def _active(context: RunContext) -> None:
     if context.tool_call_allowed is not None and not context.tool_call_allowed():
-        raise RunnerError("Task or job lease no longer authorizes agent steps.")
+        raise LeaseAbort("Task or job lease no longer authorizes agent steps.")
 
 
 def _definition(name: str, description: str, parameters: JSON) -> JSON:
@@ -79,9 +81,9 @@ class AgentLoop:
 
     def __init__(
         self, backend: ModelAdapter, builder: ContextBuilder, *, max_steps: int = 12,
-        max_context_bytes: int = 128 * 1024, bound: bool = False, reply_stream=None, answer=None,
+        bound: bool = False, reply_stream=None, answer=None,
     ) -> None:
-        if max_steps < 1 or max_context_bytes < 1:
+        if max_steps < 1:
             raise ValueError("Agent limits must be positive")
         self._bound = bound
         self._reply_stream = reply_stream
@@ -89,7 +91,6 @@ class AgentLoop:
         self._backend = backend
         self._builder = builder
         self._max_steps = max_steps
-        self._max_context_bytes = max_context_bytes
 
     async def run(
         self, context: RunContext, client: Client | ToolExecutor, messages: Sequence[JSON], *,
@@ -112,12 +113,20 @@ class AgentLoop:
         if not self._answer:
             tools.extend(_definition(t.name, t.description, t.schema.model_json_schema()) for t in terminals)
         history = list(messages)
-        prefix = len(history)
-        available = self._max_context_bytes - len(json.dumps(tools, ensure_ascii=False).encode())
+        normalize_history(history)
         artifacts: list[ArtifactRef] = []
         remaining = self._max_steps
         if not self._bound:
             begin_turn(self._backend)
+
+        async def summarize(messages):
+            return await self._complete(context, messages, [], silent=True)
+
+        manager = ContextManager(
+            self._builder, getattr(self._backend, "context_policy", None) or ContextPolicy(),
+            len(history), client.readable if local else [], summarize,
+            getattr(self._backend, "can_summarize", lambda: True),
+        )
         failures = 0
         denials = 0
         repeats = 0
@@ -136,15 +145,21 @@ class AgentLoop:
             if remaining == 1 and not self._answer:
                 tools = [t for t in tools if t["function"]["name"] in final]
                 exposed.clear()
-            archived = await self._builder.fit_history(history, prefix=prefix, max_bytes=available)
-            if archived:
-                artifacts.append(archived)
             if repair and decision > 1:
                 # Workflow charged the first decision just before cloning this candidate.
                 if context.charge_iteration:
                     await context.charge_iteration(repair.candidate_id, decision)
                 begin_turn(self._backend)
-            turn = await self._complete(context, history, tools)
+            policy = getattr(self._backend, "context_policy", None)
+            if isinstance(policy, ContextPolicy):
+                manager.policy = policy
+            await manager.prepare(history, tools)
+            try:
+                turn = await self._decision(context, history, tools, manager.policy)
+            except ContextWindowExceededError:
+                await manager.run_compact_task(history, tools, overflow=True)
+                turn = await self._decision(context, history, tools, manager.policy)
+            manager.observe(history, tools, turn)
             _active(context)
             calls = turn.tool_calls
             remaining -= 1
@@ -155,14 +170,14 @@ class AgentLoop:
                 if silence >= 2:
                     remaining = min(1, remaining)
                 history.extend([
-                    {"role": "assistant", "content": turn.text or ""},
-                    {"role": "user", "content": "Use an available tool. Finish with a single terminal call."},
+                    _assistant(turn, manager.policy),
+                    {"role": "user", "content": "<system_reminder>Use a tool or finish with one terminal call.</system_reminder>"},
                 ])
                 continue
             silence = 0
             if len({call.id for call in calls}) != len(calls):
                 raise RunnerError("Duplicate tool call ID in model response.")
-            history.append({"role": "assistant", "content": turn.text, "tool_calls": [dict(c) for c in calls]})
+            history.append({**_assistant(turn, manager.policy), "tool_calls": [dict(c) for c in calls]})
             mixed = len(calls) > 1 and any(call.name in final for call in calls)
             async def perform(call):
                 _active(context)
@@ -229,8 +244,27 @@ class AgentLoop:
             self._check_continuation()
         raise RunnerError("Agent step limit exhausted without a valid terminal call.")
 
-    async def _complete(self, context: RunContext, history: list[JSON], tools: list[JSON]) -> AgentTurn:
-        preview = context.on_delta or research_preview.get() or model_stream.get()
+    async def _decision(self, context, history, tools, policy):
+        # Continuations are separately metered requests in this same decision.
+        working, pieces = list(history), []
+        for attempt in range(3):
+            turn = await self._complete(context, working, tools)
+            if turn.finish_reason != "length":
+                if not attempt:
+                    return turn
+                return replace(turn, text="".join(pieces) + (turn.text or ""), prompt_tokens=None)
+            if turn.incomplete_tool_calls or turn.tool_calls or not turn.text:
+                reminder = "Output limit reached. No tool ran. Submit a complete smaller call."
+            else:
+                pieces.append(turn.text)
+                working.append(_assistant(turn, policy))
+                reminder = "Continue the truncated response exactly where it stopped, without repetition."
+            working.append({"role": "user", "content": f"<system_reminder>{reminder}</system_reminder>"})
+        raise AgentBackendError("Model response still truncated after two continuations")
+
+    async def _complete(self, context: RunContext, history: list[JSON], tools: list[JSON], *, silent=False) -> AgentTurn:
+        normalize_history(history)
+        preview = None if silent else context.on_delta or research_preview.get() or model_stream.get()
 
         def stream(kind: str, value: str) -> None:
             if kind == "reasoning":
@@ -300,18 +334,35 @@ class AgentLoop:
             output = command["stdout"]
             if command["stderr"]:
                 output += "\n--- stderr ---\n" + command["stderr"]
+            output = formatted_truncate_text(
+                output, TruncationPolicy(arguments.get("max_output_tokens", 3000 if call.name == "run_shell" else 2200), head_percent=35),
+                f"artifact_id={log_id}",
+            )
             text = (f'Exit code: {command["exit_code"]}\nWall time: {command["elapsed_ms"] / 1000:.2f}s\n'
                     f'Log: {log_id} (read_log_slice)\nOutput:\n{output}')
             return {"untrusted_tool_output": text, "artifact_id": log_id}
         raw = result.data if isinstance(result.data, str) else json.dumps(result.data, ensure_ascii=False)
         retained = await self._builder.retain(raw.encode())
-        output = {"untrusted_tool_output": retained.text}
+        if (isinstance(client, ToolExecutor) and retained.artifact is None
+                and TruncationPolicy().size(retained.text) > 3000):
+            retained = await self._builder.retain(raw.encode(), always_publish=True)
+        output = {"untrusted_tool_output": formatted_truncate_text(
+            retained.text, TruncationPolicy(), f"artifact_id={retained.artifact.artifact_id}"
+        ) if retained.artifact else retained.text}
         if retained.artifact:
             if isinstance(client, ToolExecutor):
                 client.readable.append(retained.artifact)
             artifacts.append(retained.artifact)
             output["artifact_id"] = retained.artifact.artifact_id
         return output
+
+
+def _assistant(turn, policy):
+    msg = {"role": "assistant", "content": turn.text}
+    if turn.reasoning and policy.retain_reasoning_content:
+        msg["reasoning_content"] = turn.reasoning
+    return msg
+
 
 def _batches(calls, client):
     """A write or terminal is a barrier. Never reorder calls across it."""

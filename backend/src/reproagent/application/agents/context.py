@@ -1,12 +1,13 @@
 from collections.abc import Sequence
 from dataclasses import dataclass
 from io import BytesIO
-import json
+import re
+from typing import Literal
 from typing import BinaryIO
 
 from reproagent.domain.models import ArtifactRef
 from reproagent.infrastructure.storage.runtime_records import Record
-from reproagent.domain.ports import ArtifactStore, RunnerError
+from reproagent.domain.ports import ArtifactStore
 
 
 @dataclass(frozen=True, slots=True)
@@ -29,29 +30,6 @@ class ContextBuilder:
     async def publish_log(self, chunks):
         # CommandLogs has already reserved and measured both streams.
         return await self._artifacts.publish(chunks, media_type="text/plain")
-
-    async def fit_history(
-        self, messages: list[dict], *, prefix: int, max_bytes: int,
-    ) -> ArtifactRef | None:
-        """Keep the prompt and the latest exchange. Evict earlier exchanges as complete units."""
-        sizes = [len(json.dumps(item, ensure_ascii=False).encode()) + 2 for item in messages]
-        size = sum(sizes)
-        if size <= max_bytes:
-            return None
-        start = prefix
-        for index in range(prefix + 1, len(messages)):
-            if messages[index]["role"] != "assistant":
-                continue
-            size -= sum(sizes[start:index])
-            start = index
-            if size <= max_bytes:
-                archived = await self.retain(
-                    json.dumps(messages[prefix:start], ensure_ascii=False).encode(),
-                    media_type="application/json", always_publish=True,
-                )
-                del messages[prefix:start]
-                return archived.artifact
-        raise RunnerError("The prompt and latest tool exchange exceed the context limit.")
 
     async def retain_prior_checks(self, prior: Sequence[str], *, latest: str) -> ContextOutput:
         history = "\n\n".join(prior)
@@ -94,12 +72,76 @@ class ContextBuilder:
 
     @staticmethod
     def preview(stream: BinaryIO, *, limit: int, marker: str) -> str:
-        if stream.seek(0, 2) <= limit:
-            stream.seek(0)
-            return stream.read().decode(errors="replace")
-        stream.seek(0)
-        size = limit // 2
-        head = stream.read(size).decode(errors="replace")
-        stream.seek(-size, 2)
-        tail = stream.read(size).decode(errors="replace")
-        return f"{head}\n[… {marker} …]\n{tail}"
+        return preview_stream(stream, TruncationPolicy(limit, "bytes"), marker)
+
+
+@dataclass(frozen=True, slots=True)
+class TruncationPolicy:
+    limit: int = 3000
+    unit: Literal["tokens", "bytes"] = "tokens"
+    head_percent: int = 50
+
+    def size(self, text: str) -> int:
+        return len(text.encode()) if self.unit == "bytes" else estimate_tokens(text)
+
+
+def estimate_tokens(text: str) -> int:
+    """Approximate four ASCII characters or 1.3 non-ASCII characters per token."""
+    non_ascii = 0 if text.isascii() else len(re.sub(r"[\x00-\x7f]+", "", text))
+    return ((len(text) - non_ascii) * 13 + non_ascii * 40 + 51) // 52
+
+
+def _edge(text, policy, limit, tail=False):
+    # Search by code point. Oversized single-line output still retains both ends.
+    low, high = 0, min(len(text), limit * 4)
+    while low < high:
+        mid = (low + high + 1) // 2
+        if policy.size(text[-mid:] if tail else text[:mid]) <= limit:
+            low = mid
+        else:
+            high = mid - 1
+    if not low:
+        return ""
+    edge = text[-low:] if tail else text[:low]
+    split = edge.find("\n") if tail else edge.rfind("\n")
+    if tail and 0 <= split < low // 3:
+        return edge[split + 1:]
+    if not tail and split > low * 2 // 3:
+        return edge[:split]
+    return edge
+
+
+def _truncate(head, tail, policy, marker, lines, size):
+    first = policy.limit * policy.head_percent // 100
+    head = _edge(head, policy, first)
+    tail = _edge(tail, policy, policy.limit - first, True)
+    removed = max(0, size - policy.size(head) - policy.size(tail))
+    return (f"{head}\n[… Total output lines: {lines}. ~{removed} {policy.unit} truncated. "
+            f"{marker} …]\n{tail}")
+
+
+def formatted_truncate_text(text: str, policy: TruncationPolicy, marker: str = "") -> str:
+    size = policy.size(text)
+    if size <= policy.limit:
+        return text
+    lines = text.count("\n") + int(not text.endswith("\n"))
+    return _truncate(text, text, policy, marker, lines, size)
+
+
+def preview_stream(stream, policy, marker):
+    """Bound resident memory even for a single line spanning the task's entire quota."""
+    length = stream.seek(0, 2)
+    stream.seek(0)
+    bound = policy.limit * (1 if policy.unit == "bytes" else 6)
+    if length <= bound:
+        return formatted_truncate_text(stream.read().decode(errors="replace"), policy, marker)
+    lines = 0
+    while data := stream.read(65536):
+        lines += data.count(b"\n")
+        terminated = data.endswith(b"\n")
+    stream.seek(0)
+    head = stream.read(bound).decode(errors="ignore")
+    stream.seek(-bound, 2)
+    tail = stream.read(bound).decode(errors="ignore")
+    size = length if policy.unit == "bytes" else round(policy.size(head + tail) * length / (bound * 2))
+    return _truncate(head, tail, policy, marker, lines + int(not terminated), size)

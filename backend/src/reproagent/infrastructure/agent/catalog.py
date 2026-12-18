@@ -11,7 +11,7 @@ import json
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
-from reproagent.domain.models import canonical_json_sha256
+from reproagent.domain.models import ContextPolicy, canonical_json_sha256
 from reproagent.infrastructure.storage.database import connect
 
 from . import settings
@@ -39,6 +39,7 @@ class Model(Entry):
     key_id: Id | None = None
     rate: int | None = Field(default=None, ge=0, le=10**9, strict=True)
     host_rate: bool = False
+    context: ContextPolicy | None = None
 
 
 class Provider(Entry):

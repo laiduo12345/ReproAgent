@@ -126,6 +126,19 @@ class CatalogTests(TestCase):
         self.assertEqual(self.client.put(url, json=payload, headers={HEADER: target["scope"]}).json(), resp.json())
         return resp.json()
 
+    def test_context_policy_per_model_round_trip_and_invalid_thresholds(self):
+        provider = next(p for p in self.catalog()["providers"] if p["id"] == "first")
+        model = provider["models"][0]
+        model["context"] = {"context_window_tokens": 64000, "retain_reasoning_content": True}
+        self.save(provider)
+        saved = next(p for p in self.catalog()["providers"] if p["id"] == "first")["models"]
+        self.assertEqual(saved[0]["context"]["context_window_tokens"], 64000)
+        self.assertEqual(saved[0]["context"]["effective_context_window_percent"], 95)
+        self.assertTrue(saved[0]["context"]["retain_reasoning_content"])
+        self.assertIsNone(saved[1].get("context"))
+        model["context"]["micro_compact_trigger_percent"] = 95
+        self.save(provider, status=422)
+
     def test_credential_errors_are_distinct_redacted_and_do_not_commit(self):
         revision = self.catalog()["revision"]
         url = ADMIN + "/providers/first/test"

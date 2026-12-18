@@ -2,6 +2,7 @@
 """Consume SQLite jobs using the confirmed task snapshots and a background heartbeat."""
 
 import asyncio
+import errno
 import json
 import logging
 import sqlite3
@@ -42,6 +43,7 @@ from reproagent.infrastructure.storage.budget_ledger import (
     BudgetOperationReplay, SQLiteBudgetLedger, has_job_charges, job_operation,
 )
 from reproagent.infrastructure.storage.events import EventRepository
+from reproagent.application.agents.errors import LeaseAbort
 from reproagent.infrastructure.storage.jobs import ClaimedJob, JobRepository, LeaseLost
 from reproagent.infrastructure.storage.task_repository import TaskRepository, record_research_outcome
 
@@ -137,6 +139,8 @@ class Worker:
             return
         except ApprovalUnavailable:
             self._finish(job, task, FinishTask.FAIL, error="ApprovalUnavailable")
+        except LeaseAbort as error:
+            raise LeaseLost(job.job_id) from error
         except LeaseLost:
             raise
         except asyncio.CancelledError:
@@ -148,6 +152,9 @@ class Worker:
             self._finish(job, task, FinishTask.FAIL, error=error.code)
         except Exception as error:
             logger.exception("Job %s (%s) failed", job.job_id, job.kind)
+            if isinstance(error, OSError) and error.errno == errno.ENOSPC:
+                self._finish(job, task, FinishTask.FAIL, error="HostDiskFull")
+                return
             followup = None
             if job.kind == "execute" and job.run_id and task.package_version and not isinstance(error, OutboundDenied):
                 followup = self._failure_followup(job, task, type(error).__name__)

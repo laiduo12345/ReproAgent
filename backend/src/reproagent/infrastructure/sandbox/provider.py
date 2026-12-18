@@ -116,6 +116,7 @@ class Sandbox:
     variables: dict[str, str] = field(default_factory=dict)
     protected: tuple[str, ...] | None = None
     exported: bytes | None = None
+    paused_for_snapshot: bool = False
     sealed: str | None = None
     status: SandboxStatus = SandboxStatus.CREATING
     provider_ref: str | None = None
@@ -405,7 +406,9 @@ class DockerSandboxProvider:
             raise SandboxError("No active experiment.")
         await asyncio.to_thread(self._check_setup_owner)
         state = await inventory(self._docker, box)
-        await self._docker.run("pause", box.name)
+        async with box.lifecycle:
+            await self._docker.run("pause", box.name)
+            box.paused_for_snapshot = True
         try:
             archive = await self._checked_archive(box)
             patch = await asyncio.to_thread(
@@ -422,7 +425,9 @@ class DockerSandboxProvider:
             box.exported = archive
             return patch, lock
         except BaseException:
-            await self._docker.run("unpause", box.name, check=False)
+            async with box.lifecycle:
+                await self._docker.run("unpause", box.name, check=False)
+                box.paused_for_snapshot = False
             raise
 
     async def _start_locked(self, box):
@@ -620,8 +625,10 @@ class DockerSandboxProvider:
             return SandboxStatus.DESTROYED
         async with sandbox.lifecycle:
             await self._expire(sandbox)
-            if sandbox.status is SandboxStatus.ACTIVE and await self._inspect_state(sandbox) != "running":
-                await self._transition(sandbox, SandboxStatus.STOPPED)
+            if sandbox.status is SandboxStatus.ACTIVE:
+                state = await self._inspect_state(sandbox)
+                if state != "running" and not (state == "paused" and sandbox.paused_for_snapshot):
+                    await self._transition(sandbox, SandboxStatus.STOPPED)
             return sandbox.status
 
     async def disable_network(self, sandbox_id: str) -> None:
@@ -961,7 +968,7 @@ class DockerSandboxProvider:
 
     async def sample_resources(self, sandbox_id: str) -> SandboxUsage:
         sandbox = self._sandbox(sandbox_id)
-        if await self.status(sandbox_id) is not SandboxStatus.ACTIVE:
+        if await self.status(sandbox_id) is not SandboxStatus.ACTIVE or sandbox.paused_for_snapshot:
             return SandboxUsage(cpu_millicores=0, memory_bytes=0)
         result = await self._helper(sandbox, "sample")
         cpu, memory = json.loads(result.stdout)

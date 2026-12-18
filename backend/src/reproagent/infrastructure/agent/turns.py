@@ -46,7 +46,7 @@ def bind_turn(path, task_id, role, factory, job=None, sequence=None, *, policy=N
     except RuntimeConfigurationError:
         raise OutboundDenied("无法启动模型客户端。请检查模型配置和凭据。") from None
     model = TaskModel(backend, replace(policy, pinned_role=role), task_id)
-    return MeteredModel(model, job, sequence or count(1), info)
+    return MeteredModel(model, job, sequence or count(1), info, directory.catalog.find(binding.model_id)[1].context)
 
 
 class JobTurns(TurnBackend):
@@ -72,6 +72,13 @@ class JobTurns(TurnBackend):
             return model.supports_tools
         with closing(connect(self.path)) as db:
             return configured_for_tools(db, self.job.task_id, self.role)
+
+    @property
+    def context_policy(self):
+        return self.current.get().context_policy
+
+    def can_summarize(self):
+        return self.current.get().can_summarize()
 
     def check_continuation(self) -> None:
         SQLiteBudgetLedger(self.path).require_model_budget(self.job)

@@ -553,6 +553,33 @@ Path("binary.dat").write_bytes(bytes([0, 255, 18]))
         self.assertIn(b"timed out", timed.stderr)
         resumed = await provider.exec_cmd(sid, ("python", "-V"), repair=True, timeout_ms=5000)
         self.assertEqual(resumed.exit_code, 0)
+        from contextlib import ExitStack
+        from reproagent.application.agents.command_logs import CommandLogs
+        from reproagent.application.agents.context import ContextBuilder
+        from reproagent.domain.ports import RunContext
+        from reproagent.infrastructure.storage.runtime_records import recording
+
+        ctx = RunContext(task_id="t1", run_id="run", emit_event=AsyncMock())
+        guard = PolicyGuard("execution", scope=scope, autonomous=True)
+        with recording(self.database, "t1"), ExitStack() as stack:
+            def client():
+                logs = CommandLogs(stack, ContextBuilder(self.artifacts), [], [])
+                return create_execution_server(
+                    provider, sandbox_id=sid, gateway=ToolGateway(ctx, guard), local=True, logs=logs,
+                    on_output=logs.capture, on_command=logs.publish,
+                )
+
+            tools = client()
+            code = ("import sys; row = b'x'*1023 + b'\\n'; "
+                    "sys.stdout.buffer.write(row*10240 + b'unique-proof\\n' + row*10240)")
+            logged = await tools.call_tool("exec_cmd", {"argv": ["python", "-c", code]})
+            self.assertNotIn("unique-proof", logged.data["stdout"])
+            ref = tools.readable[0]
+            self.assertGreater(ref.size_bytes, 20 * 1024**2)
+            lookup = dict(artifact_id=ref.artifact_id, offset=10240, limit=10, grep="unique-proof")
+            self.assertIn("unique-proof", (await tools.call_tool("read_log_slice", lookup)).data)
+            self.assertTrue((await client().call_tool("read_log_slice", lookup)).is_error)
+            self.assertEqual((await tools.call_tool("exec_cmd", {"argv": ["python", "-V"]})).data["exit_code"], 0)
         self.assertEqual(await provider.list_files(sid), ("sample.csv", "src/code.py"))
         with self.assertRaises(WorkspaceInputError):
             await provider.read_file(sid, "unknown.py", start=0, stop=100)

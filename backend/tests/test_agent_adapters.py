@@ -210,13 +210,24 @@ class ModelAdapterTests(unittest.IsolatedAsyncioTestCase):
                 )):
                     self.assertEqual((await ModelAgentBackend(model).run("hello")).total_tokens, expected)
 
+        detail = model._parse({"choices": [choice], "usage": {
+            "prompt_tokens": 40, "completion_tokens": 20, "prompt_tokens_details": {"cached_tokens": 30},
+            "completion_tokens_details": {"reasoning_tokens": 15},
+        }})
+        self.assertEqual((detail.prompt_tokens, detail.completion_tokens, detail.cached_prompt_tokens,
+                          detail.reasoning_tokens), (40, 20, 30, 15))
+        incomplete = model._parse({"choices": [{"finish_reason": "length", "message": {
+            "tool_calls": [{"id": "x", "function": {"arguments": "{"}}],
+        }}]})
+        self.assertTrue(incomplete.incomplete_tool_calls)
+        self.assertFalse(incomplete.tool_calls)
+
         choice["finish_reason"] = "length"
         with patch("httpx.AsyncHTTPTransport.handle_async_request", return_value=httpx.Response(200, content=
             json.dumps({"choices": [choice], "usage": {"total_tokens": 33}}).encode()
         )):
-            with self.assertRaises(AgentBackendError) as rejected:
-                await ModelAgentBackend(model).run("hello")
-            self.assertEqual(rejected.exception.total_tokens, 33)
+            turn = await ModelAgentBackend(model).run("hello")
+            self.assertEqual((turn.finish_reason, turn.total_tokens), ("length", 33))
 
     async def test_http_error_omits_provider_body(self):
         model = OpenAICompatibleModel(base_url="https://models.example/v1", model="custom")

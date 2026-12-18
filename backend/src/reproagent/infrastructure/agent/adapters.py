@@ -51,6 +51,12 @@ class AgentTurn:
     elapsed_ms: int | None = None
     reported_model: str | None = None
     reasoning: str | None = None
+    finish_reason: str | None = None
+    prompt_tokens: int | None = None
+    cached_prompt_tokens: int | None = None
+    completion_tokens: int | None = None
+    reasoning_tokens: int | None = None
+    incomplete_tool_calls: bool = False
 
 
 def reported_token_count(value: object) -> int | None:

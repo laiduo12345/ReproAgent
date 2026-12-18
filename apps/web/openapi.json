@@ -1266,6 +1266,58 @@
         "title": "ConfirmationResponse",
         "type": "object"
       },
+      "ContextPolicy": {
+        "additionalProperties": false,
+        "properties": {
+          "auto_compact_trigger_percent": {
+            "default": 88,
+            "maximum": 100.0,
+            "minimum": 11.0,
+            "title": "Auto Compact Trigger Percent",
+            "type": "integer"
+          },
+          "context_window_tokens": {
+            "default": 128000,
+            "maximum": 10000000.0,
+            "minimum": 1024.0,
+            "title": "Context Window Tokens",
+            "type": "integer"
+          },
+          "effective_context_window_percent": {
+            "default": 95,
+            "maximum": 100.0,
+            "minimum": 50.0,
+            "title": "Effective Context Window Percent",
+            "type": "integer"
+          },
+          "micro_compact_trigger_percent": {
+            "default": 72,
+            "maximum": 99.0,
+            "minimum": 10.0,
+            "title": "Micro Compact Trigger Percent",
+            "type": "integer"
+          },
+          "model_auto_compact_token_limit": {
+            "anyOf": [
+              {
+                "minimum": 256.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Auto Compact Token Limit"
+          },
+          "retain_reasoning_content": {
+            "default": false,
+            "title": "Retain Reasoning Content",
+            "type": "boolean"
+          }
+        },
+        "title": "ContextPolicy",
+        "type": "object"
+      },
       "ControlResult": {
         "properties": {
           "controls": {
@@ -2875,6 +2927,16 @@
             "title": "Alias",
             "type": "string"
           },
+          "context": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ContextPolicy"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "enabled": {
             "default": true,
             "title": "Enabled",
@@ -2998,6 +3060,28 @@
       },
       "ModelCharge": {
         "properties": {
+          "cached_prompt_tokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cached Prompt Tokens"
+          },
+          "completion_tokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Completion Tokens"
+          },
           "host_rate": {
             "title": "Host Rate",
             "type": "boolean"
@@ -3009,6 +3093,17 @@
           "model_id": {
             "title": "Model Id",
             "type": "string"
+          },
+          "prompt_tokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Prompt Tokens"
           },
           "provider": {
             "title": "Provider",
@@ -3024,6 +3119,17 @@
               }
             ],
             "title": "Rate"
+          },
+          "reasoning_tokens": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reasoning Tokens"
           },
           "reported_model": {
             "anyOf": [

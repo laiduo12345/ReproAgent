@@ -17,7 +17,8 @@ from reproagent.infrastructure.storage.jobs import ClaimedJob
 
 from .retry import run_with_retry
 from .adapters import AgentBackendError, AgentTurn, JSON, chat_payload
-from .outbound import OutboundDenied, RequestLimitExceeded, TaskModel, TaskSearch
+from reproagent.domain.models import ContextPolicy
+from .outbound import grant_record, OutboundDenied, RequestLimitExceeded, TaskModel, TaskSearch
 
 
 def _tokens(text: str) -> int:
@@ -30,6 +31,14 @@ class MeteredModel:
     job: ClaimedJob | None = None
     _sequence: count = field(default_factory=lambda: count(1), repr=False, compare=False)
     info: dict | None = None
+    context_policy: ContextPolicy | None = None
+
+    def can_summarize(self):
+        from contextlib import closing
+        from reproagent.infrastructure.storage.database import connect
+        with closing(connect(self.model.policy.database)) as db:
+            grant = grant_record(db, self.model.task_id)
+            return bool(grant and grant["used"] + 1 < grant["limit"])
 
     @property
     def supports_tools(self):
@@ -65,6 +74,7 @@ class MeteredModel:
         if self.info:
             price = self.info["rate"]
         reported = None
+        details = {}
 
         def usage(tokens):
             return BudgetUsage(tokens=tokens, cost_usd_micros=(tokens * (price or 0) + 999) // 1000)
@@ -88,10 +98,17 @@ class MeteredModel:
         try:
             turn = await invoke()
             reported = turn.reported_model
+            details = {name: value for name in (
+                "prompt_tokens", "cached_prompt_tokens", "completion_tokens", "reasoning_tokens"
+            ) if (value := getattr(turn, name)) is not None}
             tokens = turn.total_tokens
+            if tokens is None and turn.prompt_tokens is not None and turn.completion_tokens is not None:
+                tokens = turn.prompt_tokens + turn.completion_tokens
             if tokens is None:
-                fallback = input_tokens + _tokens(turn.text or "") + _tokens(turn.reasoning or "")
-                if turn.tool_calls:
+                fallback = turn.prompt_tokens if turn.prompt_tokens is not None else input_tokens
+                fallback += (turn.completion_tokens if turn.completion_tokens is not None
+                             else _tokens(turn.text or "") + _tokens(turn.reasoning or ""))
+                if turn.tool_calls and turn.completion_tokens is None:
                     fallback += _tokens(json.dumps([dict(call) for call in turn.tool_calls], ensure_ascii=False))
             return turn
         except AgentBackendError as error:
@@ -118,7 +135,7 @@ class MeteredModel:
             await ledger.settle(reservation, usage(fallback if tokens is None else tokens),
                                 elapsed_ms=(perf_counter_ns() - started) // 1_000_000,
                                 estimate_basis="；".join(basis) or None, cost_known=True if denied else None,
-                                reported_model=reported)
+                                reported_model=reported, token_details=details)
 
 
 @dataclass(frozen=True)

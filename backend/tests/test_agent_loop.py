@@ -10,6 +10,7 @@ from fastmcp import Client
 
 from fake_sandbox import FakeSandbox
 from reproagent.application.agents.context import ContextBuilder
+from reproagent.application.agents.errors import LeaseAbort
 from reproagent.application.agents.loop import AgentLoop, ToolReview
 from reproagent.application.agents.terminals import finish_repair, report_blocker, submit_plan
 from reproagent.domain.models import ExecutionScope
@@ -214,7 +215,7 @@ class AgentLoopTests(IsolatedAsyncioTestCase):
         self.bridge.request_approval.side_effect = approve
         self.model.complete.return_value = turn(call("write_file", {"path": "source.py", "content": "pass"}))
         async with self.execution() as client:
-            with self.assertRaisesRegex(RunnerError, "lease"):
+            with self.assertRaisesRegex(LeaseAbort, "lease"):
                 await self.loop.run(self.context, client, PROMPT, terminals=[report_blocker], review=self.review)
         self.bridge.claim_operation.assert_not_awaited()
         self.assertFalse((self.workspace / "source.py").exists())
@@ -255,9 +256,9 @@ class AgentLoopTests(IsolatedAsyncioTestCase):
 
         self.context = replace(self.context, emit_event=emit)
         async with self.execution() as client:
-            with self.assertRaisesRegex(RunnerError, "lease"):
+            with self.assertRaisesRegex(LeaseAbort, "lease"):
                 await self.loop.run(self.context, client, PROMPT, terminals=[report_blocker])
-            with self.assertRaisesRegex(RunnerError, "lease"):
+            with self.assertRaisesRegex(LeaseAbort, "lease"):
                 await self.loop.run(self.context, client, PROMPT, terminals=[report_blocker])
         self.model.complete.assert_awaited_once()
         self.assertEqual([event.type for event in self.events], ["tool_start", "tool_audit"])
@@ -286,10 +287,9 @@ class AgentLoopTests(IsolatedAsyncioTestCase):
         latest = [{"role": "assistant", "tool_calls": [{"id": "c"}]},
                   {"role": "tool", "tool_call_id": "c", "content": "safe"}]
         history = PROMPT + old + latest
-        archive = await self.builder.fit_history(history, prefix=1, max_bytes=320)
+        from reproagent.application.agents.compaction import remove_oldest_exchange
+        self.assertTrue(remove_oldest_exchange(history, prefix=1))
         self.assertEqual(history, PROMPT + latest)
-        raw = await self.store.read_slice(archive.artifact_id, start=0, stop=4096, unit="byte")
-        self.assertEqual(json.loads(raw), old)
-        with self.assertRaises(RunnerError):
-            await self.builder.fit_history(history, prefix=1, max_bytes=10)
-        self.assertEqual(history, PROMPT + latest)
+        self.assertTrue(remove_oldest_exchange(history, prefix=1))
+        self.assertFalse(remove_oldest_exchange(history, prefix=1))
+        self.assertEqual(history, PROMPT)

@@ -83,6 +83,21 @@ class _FrozenModel(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid", revalidate_instances="always")
 
 
+class ContextPolicy(_FrozenModel):
+    context_window_tokens: int = Field(default=128_000, ge=1024, le=10_000_000)
+    effective_context_window_percent: int = Field(default=95, ge=50, le=100)
+    micro_compact_trigger_percent: int = Field(default=72, ge=10, le=99)
+    auto_compact_trigger_percent: int = Field(default=88, ge=11, le=100)
+    model_auto_compact_token_limit: int | None = Field(default=None, ge=256)
+    retain_reasoning_content: bool = False
+
+    @model_validator(mode="after")
+    def check_thresholds(self) -> Self:
+        if self.micro_compact_trigger_percent >= self.auto_compact_trigger_percent:
+            raise ValueError("Micro-compaction must precede summary compaction")
+        return self
+
+
 _FREEZE = object()
 
 

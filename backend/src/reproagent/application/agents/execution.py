@@ -347,7 +347,6 @@ class ExecutionAgent:
             ]
             loop = AgentLoop(
                 self._backend, self._context, bound=True, max_steps=approved.max_iterations,
-                max_context_bytes=256 * 1024,
             )
             result = await loop.run(
                 context, client, messages, terminals=repair_terminals(finish),

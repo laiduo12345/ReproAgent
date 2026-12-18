@@ -26,10 +26,10 @@ class TerminalTool[T: BaseModel]:
             # Never echo the submitted object, provider diagnostics or exception messages.
             return {"code": "invalid_arguments", "issues": [
                 {"path": issue["loc"], "type": issue["type"], "msg": redact(issue["msg"])[:240]}
-                for issue in error.errors(include_input=False, include_context=False)[:8]
+                for issue in error.errors(include_input=False, include_context=False)
             ]}
         if self.check and (problem := await self.check(value)):
-            return problem if isinstance(problem, dict) else {"code": problem}
+            return problem if isinstance(problem, dict) else {"code": redact(problem)[:300]}
         return value
 
 

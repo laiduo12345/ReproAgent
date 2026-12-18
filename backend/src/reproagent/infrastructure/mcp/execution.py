@@ -171,7 +171,7 @@ def create_execution_server(
     @server.tool
     async def apply_patch(patch: Annotated[str, Field(min_length=1, max_length=524_288)]) -> None:
         """Apply *** Begin Patch with *** Add/Update/Delete File: path, optional *** Move to: path,
-        @@ anchor and context/+/– lines, ending *** End Patch. Git unified diff is supported too."""
+        @@ anchor and context/+/- lines, ending *** End Patch. Git unified diff is supported too."""
         await _query(provider.apply_patch(sandbox_id, patch.encode()))
 
     @server.tool

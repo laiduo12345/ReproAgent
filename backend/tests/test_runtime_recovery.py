@@ -62,7 +62,7 @@ class RuntimeTests(IsolatedAsyncioTestCase):
         path = Path(self.enterContext(TemporaryDirectory())) / "test.db"
         client = self.enterContext(TestClient(create_app(path)))
         settings = client.get("/api/settings/defaults").json()
-        limit = 20 * 1024**2 + 100
+        limit = 20 * 1024**2 + 1024
         settings["budget"]["max_record_bytes"] = limit
         response = client.put("/api/settings/defaults", json={
             "expected_revision": settings["revision"], "budget": settings["budget"],
@@ -83,8 +83,9 @@ class RuntimeTests(IsolatedAsyncioTestCase):
             self.assertIn(b"marker", data)
             await builder.retain(b"x" * 25, always_publish=True)
             await builder.retain(b"y" * 25, always_publish=True, media_type="application/json")
+            self.assertEqual(SQLiteBudgetLedger(path).read(task).used.record_bytes, refs[0].size_bytes + 50)
             with self.assertRaises(BudgetExceeded):
-                await logs.capture(CommandOutput(stream="stderr", data=b"z" * 51))
+                await logs.capture(CommandOutput(stream="stderr", data=b"z" * 1024))
             await logs.publish(("test",), ".", None)
             budget = SQLiteBudgetLedger(path).read(task)
             self.assertEqual((budget.used.record_bytes, budget.reserved.record_bytes), (limit, 0))
