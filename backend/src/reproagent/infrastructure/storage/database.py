@@ -11,7 +11,8 @@ _BUSY_TIMEOUT_MS = 5000
 _MIGRATIONS = ("0001_initial.sql", "0002_review_drafts.sql", "0003_message_sources.sql",
                "0004_research_outcomes.sql", "0005_sandbox_supervision.sql", "0006_cleanup_claims.sql",
                "0007_sandbox_metrics.sql", "0008_budget_operations.sql", "0009_plan_history.sql",
-               "0010_budget_settled_cost.sql")
+               "0010_budget_settled_cost.sql", "0011_clarifications.sql", "0012_clarification_retries.sql",
+               "0013_uploads.sql")
 
 
 def resolve_database_path(path: str | Path | None = None) -> Path:

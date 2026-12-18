@@ -142,6 +142,9 @@ class TaskMessage(_FrozenModel):
     created_at: UtcDatetime
     attachments: tuple[MessageAttachment, ...] = ()
     source: ImportedSource | None = None
+    generation_status: Literal["stopped", "failed"] | None = None
+    retry_of: str | None = None
+    generation_steps: tuple[str, ...] | None = None
 
     @field_validator("created_at")
     @classmethod
@@ -288,7 +291,8 @@ class OracleFile(_FrozenModel):
 
 class OracleSpec(_FrozenModel):
     files: tuple[OracleFile, ...] = Field(min_length=1)
-    failure_assertions: tuple[NonEmptyStr, ...] = Field(min_length=1)
+    # Empty means derive the fault predicate at runtime. Older packages keep their approved checks.
+    failure_assertions: tuple[NonEmptyStr, ...]
     acceptance_assertions: tuple[NonEmptyStr, ...] = Field(min_length=1)
     regression_assertions: tuple[NonEmptyStr, ...] = ()
 
@@ -398,6 +402,24 @@ class Confirmation(_FrozenModel):
             and self.target == snapshot.reference()
             and snapshot.has_valid_digest()
         )
+
+
+class FailureJudgment(_FrozenModel):
+    """Only the interpretation and a quotation come from the model."""
+
+    decision: Literal["same", "different", "uncertain"]
+    reason: str = Field(min_length=1, max_length=512)
+    stream: Literal["stdout", "stderr"] | None = None
+    excerpt: str | None = Field(default=None, min_length=1, max_length=512)
+
+
+class FailureAssessment(FailureJudgment):
+    """Bind the judgment to the actual command and immutable log."""
+
+    step: PositiveInt
+    exit_code: int
+    evidence: ArtifactRef
+    confirmation: ArtifactRef | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class BaselineExperiment(_FrozenModel):

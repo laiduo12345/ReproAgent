@@ -45,7 +45,6 @@ export function ConsentHistory({ taskId }: { taskId: string }) {
       </Button>
       {open && (
         <Dialog title="外发记录" onDismiss={() => setOpen(false)}>
-          <p className="font-mono text-xs text-ink-secondary wrap-anywhere">{taskId}</p>
           {query.isError ? <ErrorNotice message="未能读取授权记录。" retry={() => void query.refetch()} />
             : query.isFetching || !record ? <Skeleton />
             : record.state === "offline" ? <p>离线任务，无外发授权记录。</p> : (
@@ -57,7 +56,6 @@ export function ConsentHistory({ taskId }: { taskId: string }) {
                 <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-xs text-ink-secondary tabular-nums">
                   <dt>记录时间</dt><dd>{new Date(record.at).toLocaleString("zh-CN")}</dd>
                   <dt>请求次数</dt><dd>{record.used} / {record.limit}</dd>
-                  <dt>范围标识</dt><dd className="font-mono wrap-anywhere">{record.scope}</dd>
                 </dl>
                 {selection.data?.history.map((grant, index) => <details key={index}>
                   <summary className="cursor-pointer text-xs text-ink-secondary">

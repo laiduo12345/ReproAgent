@@ -1,8 +1,13 @@
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, Protocol
 
 JSON = dict[str, Any]
+
+# Scoped to a single model invocation, including through policy and metering decorators.
+# Non-chat callers keep the complete-response path (including tool calls).
+model_stream: ContextVar[Callable[[str, str], None] | None] = ContextVar("model_stream", default=None)
 
 
 @dataclass(frozen=True, slots=True)
@@ -70,3 +75,18 @@ class AgentBackendError(RuntimeError):
         self.total_tokens = total_tokens
         self.partial_usage = partial_usage
         self.elapsed_ms: int | None = None
+
+
+def transient_http_status(code: object) -> bool:
+    if isinstance(code, str) and len(code) == 3 and code.isdecimal():
+        code = int(code)
+    return isinstance(code, int) and (code in (408, 429) or 500 <= code < 600)
+
+
+class TransientModelError(AgentBackendError):
+    """A transport or capacity issue that a subsequent model request may resolve."""
+
+    def __init__(self, message: str, *, retry_after: int = 0, total_tokens: int | None = None,
+                 partial_usage: bool = True) -> None:
+        super().__init__(message, total_tokens=total_tokens, partial_usage=partial_usage)
+        self.retry_after = retry_after

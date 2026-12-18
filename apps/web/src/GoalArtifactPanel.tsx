@@ -10,7 +10,7 @@ import {
 } from "lucide-react";
 import { Link } from "react-router-dom";
 import type { Schema } from "./api/contracts";
-import { formatUnits } from "./BudgetFields";
+import { formatUnits } from "./display";
 import {
   Button,
   EmptyState,
@@ -42,11 +42,6 @@ function CoreFactRow({
       >
         {fact.value ?? "待澄清"}
       </p>
-      {fact.source_refs.length > 0 && (
-        <p className="break-all font-mono text-[11px] text-ink-secondary">
-          来源：{fact.source_refs.join("、")}
-        </p>
-      )}
     </div>
   );
 }
@@ -183,7 +178,7 @@ export function GoalArtifactPanel({
                   </span>
                   <span className="truncate font-mono text-[11px] text-[#7C859B] tabular-nums">
                     · {card.budget.max_tokens.toLocaleString()} Token ·{" "}
-                    {formatUnits(card.budget.max_execution_ms, 3)}s
+                    {formatUnits(card.budget.max_execution_ms, 3)} 秒
                   </span>
                 </span>
                 {budgetOpen ? (
@@ -211,7 +206,7 @@ export function GoalArtifactPanel({
                     <dd className="text-right font-mono text-[#D4DCEB]">
                       {formatUnits(card.budget.max_execution_ms, 3)} 秒
                     </dd>
-                    <dt className="text-[#7C859B]">沙箱 TTL</dt>
+                    <dt className="text-[#7C859B]">沙箱保留时长</dt>
                     <dd className="text-right font-mono text-[#D4DCEB]">
                       {formatUnits(card.budget.sandbox_ttl_ms, 3)} 秒
                     </dd>

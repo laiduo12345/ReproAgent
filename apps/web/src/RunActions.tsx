@@ -59,7 +59,7 @@ export function RunActions({ task, run, pinRun }: {
 
   return <div className="mt-3 flex flex-wrap items-center gap-2">
     {run.source_run_id && <Link className="mr-auto text-indigo-300 underline"
-      to={`?run=${encodeURIComponent(run.source_run_id)}`}>来源运行 · {run.source_run_id}</Link>}
+      to={`?run=${encodeURIComponent(run.source_run_id)}`}>查看来源运行</Link>}
     {(canRerun || retry?.action === "rerun") && <>
       <Button size="sm" disabled={!!pending} onClick={() => void submit("rerun")}>
         {pending === "rerun" ? "正在重跑…" : retry?.action === "rerun" ? "重试本次重跑" : "重跑此版本"}

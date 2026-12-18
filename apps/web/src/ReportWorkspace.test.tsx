@@ -103,10 +103,13 @@ it("opens a frozen report during a later run and returns to live execution witho
   const user = mount(context);
   const selector = await screen.findByRole("combobox", { name: "运行记录" });
   await user.selectOptions(selector, run);
-  await screen.findByText("冻结来源");
+  await screen.findByRole("heading", { name: "冻结来源（方案 1）" });
+  expect(screen.getByLabelText("方案与尝试").textContent).toContain("冻结来源（方案 2）");
   expect(api.plan).not.toHaveBeenCalled();
   expect(api.report).toHaveBeenCalledWith(id, run);
-  expect(hero().textContent).toContain(run);
+  expect(hero().textContent).not.toContain(run);
+  expect(hero().textContent).toContain("冻结来源");
+  expect(selector.textContent).not.toContain(run);
   expect(screen.getByText(/1 个工件暂不可用/)).toBeTruthy();
   await user.click(button("下载复现包"));
   expect(zip).toHaveBeenCalledWith(id, run);
@@ -146,7 +149,8 @@ it("keeps the primary verdict while switching independently ordered attempts and
   await screen.findByText("复制补丁");
   await user.selectOptions(selector, "run20-attempt-2");
   expect(hero().textContent).toContain("有条件验证通过");
-  expect(hero().textContent).toContain("read-int64");
+  expect(hero().textContent).toContain("读取 CSV 时指定 nullable Int64 · 第 1 次尝试");
+  expect(selector.textContent).not.toContain("run20-attempt");
   expect(screen.getByLabelText("当前尝试裁决").textContent).toBe("证据不足");
   expect(screen.getByText(/推导依据/)).toBeTruthy();
   expect(screen.getByText("未取得此方案的断言结果。")).toBeTruthy();
@@ -252,7 +256,11 @@ it("retains metadata and restores only the failed file or download on retry", as
   const zip = vi.spyOn(api, "downloadPackage").mockRejectedValueOnce(new Error("文件不可用")).mockResolvedValue();
   const user = mount();
   await screen.findByText(/报告明细暂不可用/);
-  expect(screen.getByText("SHA-256 " + summary.report.sha256, { exact: false })).toBeTruthy();
+  const checksum = screen.getByText("SHA-256 " + summary.report.sha256, { exact: false });
+  const details = checksum.closest("details")!;
+  expect(details.open).toBe(false);
+  await user.click(details.querySelector("summary")!);
+  expect(details.open).toBe(true);
   expect(screen.queryByText(/已过期/)).toBeNull();
   files.set("report.json", text);
   await user.click(button("重试"));

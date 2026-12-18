@@ -22,15 +22,21 @@ class BudgetDefaults(BaseModel, frozen=True):
     budget: BudgetLimits
 
 
-_ORIGINAL = BudgetDefaults(revision=1, budget=BudgetLimits(
+_DEFAULTS = BudgetDefaults(revision=1, budget=BudgetLimits(
+    max_search_rounds=20, max_iterations=20, max_execution_ms=3_600_000,
+    sandbox_ttl_ms=3_600_000, max_tokens=100_000_000,
+))
+
+# Tasks created before per-task budget snapshots retain their original allowance.
+_LEGACY_BUDGET = BudgetLimits(
     max_search_rounds=3, max_iterations=2, max_execution_ms=120_000,
     sandbox_ttl_ms=300_000, max_tokens=20_000,
-))
+)
 
 
 def read_defaults(db: Connection) -> BudgetDefaults:
     row = db.execute("SELECT value_json FROM settings WHERE key = 'budget_defaults'").fetchone()
-    return BudgetDefaults.model_validate_json(row[0]) if row else _ORIGINAL
+    return BudgetDefaults.model_validate_json(row[0]) if row else _DEFAULTS
 
 
 def save_defaults(database: Path, revision: int, budget: BudgetLimits) -> BudgetDefaults:
@@ -54,5 +60,4 @@ def freeze_task_defaults(db: Connection, task_id: str, created_at: int) -> None:
 
 def initial_budget(db: Connection, task_id: str) -> BudgetLimits:
     row = db.execute("SELECT value_json FROM settings WHERE key = ?", ("budget:" + task_id,)).fetchone()
-    # A pre-upgrade empty task was created before host defaults could be changed.
-    return BudgetDefaults.model_validate_json(row[0]).budget if row else _ORIGINAL.budget
+    return BudgetDefaults.model_validate_json(row[0]).budget if row else _LEGACY_BUDGET

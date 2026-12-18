@@ -1,0 +1,13 @@
+.reply-md{min-width:0;font-size:14px;line-height:1.8;color:#e2e7f2;overflow-wrap:anywhere}
+.reply-md > * + *{margin-top:.68em}
+.reply-md :is(h1,h2,h3,h4,h5,h6,strong){font-weight:600;color:#f5f7ff}
+.reply-md h1{font-size:1.32em}.reply-md h2{font-size:1.2em}.reply-md h3{font-size:1.1em}
+.reply-md ul{list-style:disc}.reply-md ol{list-style:decimal}.reply-md :is(ul,ol){padding-left:1.55em}
+.reply-md li::marker{color:#a6b2d6}.reply-md li+li{margin-top:.2em}.reply-md li.task-list-item{list-style:none}
+.reply-md a{color:#abb9ff;text-decoration:underline;text-underline-offset:3px}
+.reply-md blockquote{border-left:3px solid #434e72;padding-left:1em;color:#b2bed6}
+.reply-md :not(pre)>code{border-radius:5px;padding:2px 5px;background:#20283b;color:#c2caff;font-size:.9em}
+.reply-md pre{white-space:pre;overflow:auto;padding:14px;font-size:13px;line-height:1.65;tab-size:4}
+.reply-md table{min-width:100%;font-size:13px;border-collapse:collapse}
+.reply-md :is(th,td){padding:6px 10px;border:1px solid #303a52;min-width:6em}
+.reply-md th{background:#171e2e}.reply-md hr{border-color:#303a52}

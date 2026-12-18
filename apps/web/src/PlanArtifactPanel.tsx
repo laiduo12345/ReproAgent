@@ -1,3 +1,6 @@
+import { formatCPU, formatDuration, formatMemory, formatUSD } from "./display";
+import { FileDetails } from "./FileDetails";
+import { candidateLabel } from "./run-labels";
 import { useEffect, useRef, type ReactNode } from "react";
 import {
   ArrowRight,
@@ -71,13 +74,15 @@ function Verification({ draft }: { draft: ReviewContent }) {
                 ))}
               </ul>
             ) : (
-              <span className="text-ink-secondary">未提供</span>
+              <span className="text-ink-secondary">{label === "故障"
+                ? "执行时由 Agent 根据实际输出生成断言，在新沙箱中复现通过后冻结。"
+                : "未提供"}</span>
             )}
           </Detail>
         ))}
       </dl>
       <Disclosure
-        title="复现步骤与 Oracle 文件"
+        title="复现步骤与验证文件"
         icon={<FileCode2 className="size-4" aria-hidden="true" />}
       >
         <ol className="ml-4 list-decimal space-y-1.5 marker:text-ink-secondary">
@@ -89,16 +94,13 @@ function Verification({ draft }: { draft: ReviewContent }) {
         </ol>
         {oracle.files.map(({ path, artifact }) => (
           <div key={path} className="space-y-1 rounded-lg border border-border bg-canvas p-2.5">
-            <p>
-              <code className="text-indigo-200">{path}</code> ·{" "}
-              {artifact.size_bytes.toLocaleString()} 字节
-            </p>
-            <p className="break-all font-mono text-[11px] text-ink-secondary">
-              SHA-256 {artifact.sha256}
-            </p>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <code className="wrap-anywhere text-indigo-200">{path}</code>
+              <FileDetails name={path} file={artifact} />
+            </div>
           </div>
         ))}
-        {!oracle.files.length && <p className="text-ink-secondary">未提供 Oracle 文件</p>}
+        {!oracle.files.length && <p className="text-ink-secondary">未提供验证文件</p>}
       </Disclosure>
     </section>
   );
@@ -118,13 +120,13 @@ function ExecutionScope({ draft }: { draft: ReviewContent }) {
           <code>{scope.writable_paths.join("、") || "只读"}</code>
         </Detail>
         <Detail label="执行时限">
-          {budget.max_execution_ms / 1000} 秒，最多迭代 {budget.max_iterations} 次
+          {formatDuration(budget.max_execution_ms)}，最多迭代 {budget.max_iterations} 次
         </Detail>
         <Detail label="Token 上限">{budget.max_tokens.toLocaleString()}</Detail>
         <Detail label="费用上限">
           {budget.max_cost_usd_micros == null
             ? "未设置"
-            : `$${budget.max_cost_usd_micros / 1_000_000}`}
+            : formatUSD(budget.max_cost_usd_micros)}
         </Detail>
       </dl>
       <Disclosure
@@ -138,10 +140,10 @@ function ExecutionScope({ draft }: { draft: ReviewContent }) {
           <Detail label="Python">{env.python_version ?? "未指定"}</Detail>
           <Detail label="依赖">{env.dependencies.join("、") || "未声明"}</Detail>
           <Detail label="资源上限">
-            {env.cpu_millicores} 毫核 · {env.memory_bytes / 1024 / 1024} MiB
+            {formatCPU(env.cpu_millicores)} 核 · {formatMemory(env.memory_bytes)}
           </Detail>
           <Detail label="搜索轮次">{budget.max_search_rounds} 轮</Detail>
-          <Detail label="沙箱时限">{budget.sandbox_ttl_ms / 1000} 秒</Detail>
+          <Detail label="沙箱保留时长">{formatDuration(budget.sandbox_ttl_ms)}</Detail>
         </dl>
       </Disclosure>
     </section>
@@ -197,10 +199,10 @@ export function FrozenDetails({ record }: { record: Schema["FrozenPackage"] }) {
     className="space-y-2 pt-3 text-xs text-ink-secondary [overflow-wrap:anywhere]">
     <h3 className="font-medium text-indigo-200">目标 v{pkg.goal_version.version} · 已确认 {pkg.selected_candidate_ids.length} 项</h3>
     {pkg.selected_candidate_ids.map(id => <p key={id}>
-      已选 · {pkg.candidates.find(c => c.candidate_id === id)?.title ?? id}
+      已选 · {candidateLabel(id, pkg.candidates, pkg.selected_candidate_ids)}
     </p>)}
-    {run_ids.map(run => <Link className="block text-indigo-300 underline" key={run}
-      to={`/tasks/${encodeURIComponent(pkg.task_id)}/report?run=${encodeURIComponent(run)}`}>运行 {run}</Link>)}
+    {run_ids.map((run, index) => <Link className="block text-indigo-300 underline" key={run}
+      to={`/tasks/${encodeURIComponent(pkg.task_id)}/report?run=${encodeURIComponent(run)}`}>本版本第 {index + 1} 次运行 · 查看报告</Link>)}
     {!run_ids.length && <p>尚无关联运行</p>}
     <Verification draft={pkg} />
     <ExecutionScope draft={pkg} />

@@ -2,6 +2,7 @@ import {
   createContext, useContext, useEffect, useEffectEvent, useRef, useState, type ReactNode,
 } from "react";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { acceptFrame, MissingDeltaError } from "./clarification";
 import { api } from "./api/client";
 import type { Schema, TaskEvent } from "./api/contracts";
 import { checkEvent, isCurrentEnd, isTerminal, TaskEventBuffer } from "./task-events";
@@ -19,10 +20,14 @@ function refreshResources(client: QueryClient, task: Task, batch: TaskEvent[]) {
         keys.add("model-selection");
         keys.add("consent");
         break;
-      case "message.added":
-        keys.add("messages");
+      case "message.added": {
+        const rows = client.getQueryData<Schema["TaskMessage"][]>(["messages", task.id]);
+        if (!rows?.some(row => row.message_id === event.payload.message_id)) keys.add("messages");
         break;
+      }
       case "goal.updated":
+        if (client.getQueryData<Schema["GoalCardVersion"]>(["goal", task.id])?.content_hash ===
+            event.payload.version.content_hash) break;
         keys.add("goal");
         keys.add("task");
         keys.add("tasks");
@@ -66,6 +71,9 @@ function useTaskStream(task: Task) {
   );
   const [events, setEvents] = useState(() => buffer.flush());
   const cursor = useRef(events.at(-1)?.seq ?? 0);
+  const [live, setLive] = useState<{
+    revision: number; job_id: string; seq: number; stage: string; reasoning: string; text: string;
+  }>();
   const [ready, setReady] = useState(false);
   const [connection, setConnection] = useState<Connection>("读取历史");
   const [loading, setLoading] = useState(true);
@@ -94,6 +102,7 @@ function useTaskStream(task: Task) {
     async function loadHistory() {
       let pageCursor: string | undefined;
       let lastPaint = 0;
+      const messageEvents: Schema["MessageAdded"][] = [];
       let latestStatus: Schema["TaskStatusChanged"] | undefined;
       do {
         const page = await api.events(id, pageCursor, pageCursor ? 100 : 50, signal);
@@ -102,6 +111,7 @@ function useTaskStream(task: Task) {
         for (const row of items) {
           buffer.add(row);
           if (row.type === "task.status_changed") latestStatus = row;
+          if (row.type === "message.added") messageEvents.push(row);
         }
         if (!pageCursor) {
           // Use the task-wide first page even if none of its rows belong
@@ -118,8 +128,14 @@ function useTaskStream(task: Task) {
       } while (pageCursor);
 
       const current = currentTask();
+      if (messageEvents.length) {
+        const known = new Set(client.getQueryData<Schema["TaskMessage"][]>(["messages", id])?.map(m => m.message_id));
+        const gap = messageEvents.find(event => !known.has(event.payload.message_id));
+        if (gap) refreshResources(client, current, [gap]);
+      }
       if (latestStatus && latestStatus.payload.revision > current.revision) {
         refreshResources(client, current, [latestStatus]);
+        void client.invalidateQueries({ queryKey: ["goal", id] });
       }
       if (latestStatus && isCurrentEnd(latestStatus, current)) {
         setClosedAt(latestStatus.payload.revision);
@@ -170,11 +186,29 @@ function useTaskStream(task: Task) {
     source.onopen = () => {
       if (closed) return;
       setConnection("已连接");
-      // Reconcile REST reads that raced with the first history request.
-      for (const key of ["task", "messages", "goal", "progress", "plan", "research-outcome"]) {
-        void client.invalidateQueries({ queryKey: [key, id] });
-      }
     };
+    source.addEventListener?.("research_live", event => {
+      if (closed) return;
+      try {
+        const frame = JSON.parse((event as MessageEvent<string>).data);
+        if (!["text","reasoning","stage","job_id"].every(k => typeof frame[k] === "string")) return;
+        setLive(last => last?.job_id === frame.job_id && last!.seq >= frame.seq ? last : frame);
+      } catch { /* Next preview is a complete snapshot. */ }
+    });
+    source.addEventListener?.("clarification", (event) => {
+      if (closed) return;
+      try {
+        acceptFrame(client, id, (event as MessageEvent<string>).data);
+      } catch (reason) {
+        flush();
+        close();
+        if (reason instanceof MissingDeltaError) {
+          reconnect();
+          return;
+        }
+        setConnection("事件解析失败");
+      }
+    });
     source.onmessage = ({ data }) => {
       if (closed) return;
       let event: TaskEvent;
@@ -221,7 +255,7 @@ function useTaskStream(task: Task) {
     return () => window.removeEventListener("online", online);
   }, [error, stopped, connection]);
 
-  return { events, connection, stopped, loading, error, retryHistory, reconnect };
+  return { live: live?.revision === task.revision ? live : undefined, events, connection, stopped, loading, error, retryHistory, reconnect };
 }
 
 const EventContext = createContext<ReturnType<typeof useTaskStream> | null>(null);

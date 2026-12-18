@@ -26,7 +26,11 @@ def _response_type(schema):
         return "JSON null"
     if schema.get("type") == "array":
         return _response_type(schema["items"]) + "[]"
-    return schema["$ref"].rsplit("/", 1)[-1]
+    if schema.get("type") == "object" and isinstance(schema.get("additionalProperties"), dict):
+        return f"Record<string, {_response_type(schema['additionalProperties'])}>"
+    if "$ref" in schema:
+        return schema["$ref"].rsplit("/", 1)[-1]
+    return schema["type"]
 
 
 def _success_response(status, response):
@@ -50,6 +54,10 @@ class ApiContractTests(unittest.TestCase):
         }
         documented = set(re.findall(r"`([A-Z]+ /api/[^`\s]+)`", doc))
         self.assertSetEqual(set(operations), documented)
+        for route, operation in operations.items():
+            for parameter in operation.get("parameters", []):
+                if parameter.get("in") == "header":
+                    self.assertIn(f"`{parameter['name']}`", doc, route)
 
         # Compare every row in the response tables, including missing or malformed status cells.
         tables = [block for block in doc.split("\n\n") if block.startswith("| 方法与路径 | 成功响应 |")]
@@ -89,7 +97,7 @@ class ApiContractTests(unittest.TestCase):
         stream = schema["paths"]["/api/tasks/{id}/events/stream"]["get"]
         self.assertEqual(
             {(parameter["name"], parameter["in"]) for parameter in stream["parameters"]},
-            {("id", "path"), ("Last-Event-ID", "header"), ("after_seq", "query")},
+            {("id", "path"), ("Last-Event-ID", "header"), ("after_seq", "query"), ("clarifications", "query")},
         )
 
         self.assertEqual(

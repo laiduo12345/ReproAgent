@@ -85,6 +85,11 @@ jobs:
         working-directory: backend
         run: uv run --locked python -m unittest discover -s tests -v
 
+      - name: Check frozen fixtures and offline oracles
+        run: |
+          uv run --locked --project backend python -m unittest discover -s tests/e2e_cases -p test_golden.py -v
+          uv run --locked --project tests/e2e_cases/case_pandas_csv_dtype --python 3.11 python -m unittest discover -s tests/e2e_cases/case_pandas_csv_dtype -p test_fixture.py -v
+
   windows:
     name: Windows offline
     runs-on: windows-latest

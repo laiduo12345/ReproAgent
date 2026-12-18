@@ -1,5 +1,6 @@
 import { consentStatus, useTaskConsent } from "./OutboundConsent";
 import { ModelPicker, useModelSelection } from "./ModelPicker";
+import { ReasoningPreview } from "./ReasoningPreview";
 import { ResearchActivity } from "./ResearchActivity";
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -14,15 +15,20 @@ import {
   FlaskConical,
   Paperclip,
   PanelLeftOpen,
+  RotateCcw,
   Sparkles,
   Target,
-  Upload,
+  Upload as UploadIcon,
 } from "lucide-react";
-import { api, ApiRequestError } from "./api/client";
+import { acceptMessage, mergeMessages, type LiveTurn } from "./clarification";
+import { appendFiles, clearDraft, draftKey, prepareUploads, useDraft, type Upload } from "./composerDraft";
+import { api, artifactUrl, ApiRequestError, type Submission } from "./api/client";
 import { goalReference, type Schema } from "./api/contracts";
-import { ChatComposer, formatFileSize } from "./ChatComposer";
+import { formatFileSize, taskTitle } from "./display";
+import { ChatComposer } from "./ChatComposer";
 import { Dialog } from "./Dialog";
 import { GoalArtifactPanel } from "./GoalArtifactPanel";
+import { Transcript } from "./Transcript";
 import { MarkdownMessage } from "./MarkdownMessage";
 import { Button, ErrorNotice, Skeleton } from "./components";
 import { useWorkspace } from "./store";
@@ -45,13 +51,13 @@ const starterPrompts = [
     tag: "数据处理",
     label: "pandas CSV 含空值列转 Int64 报错",
     prompt:
-      "目标：修复 pandas 读取含空值 CSV 时 id 列类型转换异常\n实际：read_csv 将含空值的 id 列推断为 float64，astype(int) 报 ValueError: cannot convert float NaN to integer\n预期：保留缺失值为 <NA>，且 id 列类型为 pandas nullable Int64",
+      "目标：用 pandas 读取含空值的 CSV\n实际：表里有的编号空着，读完把 id 列转成整数时程序就崩了\n预期：id 列使用可空整数 Int64，保留缺失值和其他编号的原始顺序",
   },
   {
     tag: "依赖冲突",
     label: "NumPy 2.x 与旧版 OpenCV ABI 冲突",
     prompt:
-      "目标：定位并修复 NumPy 2.1 与 opencv-python 的二进制兼容冲突\n实际：升级 numpy 2.1 后 import cv2 报 _ARRAY_API not found\n预期：在 Python 3.11 隔离容器中给出最小可运行依赖约束并通过导入检查",
+      "目标：解决 NumPy 和 OpenCV 的兼容问题\n实际：升级到 NumPy 2.1 后，原来能跑的程序在 import cv2 时就失败了\n预期：保留现有 OpenCV 版本，在 Python 3.11 下正常导入并转换灰度图",
   },
   {
     tag: "配置排错",
@@ -63,12 +69,13 @@ const starterPrompts = [
     tag: "编码异常",
     label: "Windows/Linux 跨平台 CSV 编码解码失败",
     prompt:
-      "目标：复现并修复读取 UTF-8 BOM CSV 文件的字段名异常\n实际：读取带 BOM 的 CSV 后首列列名带有 \\ufeff 前缀导致 KeyError\n预期：统一使用 utf-8-sig 兼容读取，无 BOM 残留且回归测试通过",
+      "目标：在不同系统上读取导出的 CSV\n实际：第一列明明叫 id，程序却说找不到这一列，怀疑和文件开头的编码有关\n预期：带 BOM 和普通 UTF-8 文件都能读到 id，保留中文内容",
   },
 ];
 
 interface DraftCarryState {
   draftText?: string;
+  draftFiles?: Upload[];
   draftUrl?: string;
   draftShowUrl?: boolean;
   draftError?: string;
@@ -113,10 +120,15 @@ function CopyTextButton({ text }: { text: string }) {
   );
 }
 
-function MessageRow({ message }: { message: Schema["TaskMessage"] }) {
-  const isUser = message.role === "user";
-
-  if (isUser) {
+function MessageRow({ taskId, message, summary, onRetry, retryDisabled }: {
+  taskId?: string;
+  message: Schema["TaskMessage"] | LiveTurn;
+  summary?: string;
+  onRetry?: () => void;
+  retryDisabled?: boolean;
+}) {
+  const live = "reply_id" in message;
+  if (!live && message.role === "user") {
     return (
       <div
         id={`message-${message.message_id}`}
@@ -160,10 +172,9 @@ function MessageRow({ message }: { message: Schema["TaskMessage"] }) {
 
           {message.attachments.length > 0 && (
             <div className="flex flex-wrap gap-1.5 pt-0.5">
-              {message.attachments.map((attachment) => (
-                <div
+              {message.attachments.map((attachment, index) => (
+                <a href={taskId ? artifactUrl(taskId, attachment.artifact_id) : undefined} download={attachment.filename || true}
                   key={attachment.artifact_id}
-                  title={`SHA-256: ${attachment.sha256}`}
                   className="inline-flex max-w-full items-center gap-2 rounded-lg border border-indigo-400/25 bg-[#0F1422] px-2.5 py-1.5 text-xs text-[#D4DCEB]"
                 >
                   <Paperclip
@@ -171,12 +182,12 @@ function MessageRow({ message }: { message: Schema["TaskMessage"] }) {
                     aria-hidden="true"
                   />
                   <span className="truncate font-mono text-[11px]">
-                    {attachment.filename ?? attachment.artifact_id}
+                    {attachment.filename || "附件 " + (index + 1)}
                   </span>
                   <span className="shrink-0 text-[10px] text-[#8B94A8] tabular-nums">
                     {formatFileSize(attachment.size_bytes)}
                   </span>
-                </div>
+                </a>
               ))}
             </div>
           )}
@@ -187,26 +198,47 @@ function MessageRow({ message }: { message: Schema["TaskMessage"] }) {
 
   return (
     <article
-      id={`message-${message.message_id}`}
-      className="group flex items-start gap-3.5"
+      id={`message-${live ? message.reply_id : message.message_id}`}
+      aria-label={live ? "正在生成回复" : undefined}
+      className="group flex min-w-0 items-start gap-3.5"
     >
       <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-indigo-400/25 bg-indigo-500/12 text-indigo-300">
         <Bot className="h-4 w-4" aria-hidden="true" />
       </span>
       <div className="min-w-0 flex-1 space-y-1.5">
-        <div className="flex items-center gap-2 text-xs">
+        <div className="flex h-6 items-center gap-2 text-xs">
           <span className="font-medium text-[#E5E7EB]">Research Agent</span>
-          <time
-            dateTime={message.created_at}
-            className="font-mono text-[11px] text-[#6E778D] tabular-nums"
-          >
-            {formatMessageTime(message.created_at)}
-          </time>
-          <div className="ml-auto">
-            <CopyTextButton text={message.text} />
-          </div>
+          {message.retry_of && <span className="text-ink-muted">重新生成</span>}
+          {!live && (
+            <>
+              <time dateTime={message.created_at} className="font-mono text-[11px] text-[#6E778D] tabular-nums">
+                {formatMessageTime(message.created_at)}
+              </time>
+              <div className="ml-auto">
+                <CopyTextButton text={message.text} />
+              </div>
+            </>
+          )}
         </div>
-        <MarkdownMessage text={message.text} />
+        {(live || summary || !!message.generation_steps?.length) && (
+          <ReasoningPreview text={summary} turn={live ? message : undefined}
+            steps={live ? message.steps : message.generation_steps ?? []} />
+        )}
+        {message.text && <MarkdownMessage text={message.text} streaming={live} />}
+        {!live && message.generation_status && (
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 rounded-md border border-amber-300/15 bg-amber-400/5 px-2 py-1 text-[11px] text-amber-200">
+              {message.generation_status === "stopped" ? "已停止" : "本轮失败 · 目标卡片未更新"}
+            </span>
+            {message.generation_status === "failed" && onRetry && (
+              <button type="button" onClick={onRetry} disabled={retryDisabled}
+                title="使用当前模型重试这条消息，保留原附件和导入内容"
+                className="inline-flex items-center gap-1.5 rounded-md border border-indigo-300/25 bg-indigo-400/10 px-2.5 py-1 text-xs text-indigo-200 hover:bg-indigo-400/20 disabled:opacity-50">
+                <RotateCcw className="size-3" aria-hidden="true" />重试
+              </button>
+            )}
+          </div>
+        )}
       </div>
     </article>
   );
@@ -232,16 +264,25 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
 
   const [text, setText] = useState(carry?.draftText ?? "");
   const typedReview = useRef<Schema["ConfirmationRequest"] | undefined>(undefined);
-  const [stagedFile, setStagedFile] = useState<File | null>(null);
+  const [files, setFiles] = useState<Upload[]>(carry?.draftFiles ?? []);
+  const stagedFile = files[0]?.file ?? null;
+  const uploads = useRef(files);
+  uploads.current = files;
   const [url, setUrl] = useState(carry?.draftUrl ?? "");
   const [showUrl, setShowUrl] = useState(Boolean(carry?.draftShowUrl));
   const [inputError, setInputError] = useState(carry?.draftError ?? "");
+  useEffect(() => {
+    if (carry?.draftFiles || carry?.draftText || carry?.draftUrl) {
+      navigate(location.pathname, {replace:true, state:null});
+      void clearDraft(draftKey()).catch(() => {});
+    }
+  }, [carry, location.pathname, navigate]);
   const [editing, setEditing] = useState<{ card: Schema["GoalCardVersion"]; revision: number; locked: boolean }>();
   const [dragging, setDragging] = useState(false);
   const [pendingTurn, setPendingTurn] = useState<PendingTurn | null>(null);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const transcriptRef = useRef<HTMLDivElement>(null);
+  const [intent, setIntent] = useState<Schema["ConfirmationRequest"]>();
 
   const task = useQuery({
     queryKey: ["task", taskId],
@@ -250,9 +291,17 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
     retry: false,
   });
 
+  const originId = task.data?.origin?.task_id;
+  const originTask = useQuery({
+    queryKey: ["tasks"],
+    queryFn: () => api.tasks(),
+    enabled: !!originId, retry: false, staleTime: 30_000,
+    select: tasks => tasks.find(item => item.id === originId),
+  });
   const messages = useQuery({
     queryKey: ["messages", taskId],
-    queryFn: () => api.messages(taskId!),
+    queryFn: async () => mergeMessages(await api.messages(taskId!),
+      client.getQueryData<Schema["TaskMessage"][]>(["messages", taskId])),
     enabled: !!taskId,
     retry: false,
   });
@@ -273,12 +322,6 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
     },
   });
 
-  useEffect(() => {
-    if (transcriptRef.current) {
-      transcriptRef.current.scrollTop = transcriptRef.current.scrollHeight;
-    }
-  }, [messages.data?.length, pendingTurn]);
-
   async function refresh(id: string) {
     await Promise.all(
       ["task", "messages", "goal"].map((key) =>
@@ -289,129 +332,175 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
     await client.invalidateQueries({ queryKey: ["dashboard"] });
   }
 
-  async function ensureTask(prompt?: string) {
-    if (createdId.current) return { id: createdId.current, wasNew: false };
-    const created = await api.createTask({
-      ...(prompt && { prompt }),
-      ...(Object.keys(selection.picks).length > 0 && { model_selection: selection.picks }),
-      expected_model_fingerprints: selection.fingerprints(),
-    });
-    createdId.current = created.id;
-    client.setQueryData(["task", created.id], created);
-    return { id: created.id, wasNew: true };
-  }
+  const live = useQuery<LiveTurn | null>({
+    queryKey: ["clarification", taskId], enabled: false, queryFn: () => null,
+  }).data;
+  const turnId = live?.turn_id ?? task.data?.clarification_id;
+  const stop = useMutation({
+    mutationFn: (turn: string) => api.stopClarification(taskId!, turn),
+    onSuccess: async (_, turn) => {
+      // The SSE end frame usually arrives first. Reconcile a disconnected client too.
+      const current = client.getQueryData<LiveTurn>(["clarification", taskId]);
+      if (current?.turn_id === turn || !current) {
+        await refresh(taskId!);
+        if (client.getQueryData<LiveTurn>(["clarification", taskId])?.turn_id === turn) {
+          client.setQueryData(["clarification", taskId], null);
+        }
+      }
+    },
+  });
 
   type Action =
-    | {
-        kind: "send";
-        text: string;
-        file: File | null;
-        review?: Schema["ConfirmationRequest"];
-      }
+    | { kind: "send"; text: string; file: File | null; review?: Schema["ConfirmationRequest"] }
     | { kind: "url"; url: string }
+    | { kind: "retry"; replyId: string }
     | { kind: "confirm"; review: Schema["ConfirmationRequest"] };
 
+  const draft = useRef(text);
+  useLayoutEffect(() => { draft.current = text; }, [text]);
+  const sending = useRef<Submission | undefined>(undefined);
+  const controller = useRef<AbortController | undefined>(undefined);
   const action = useMutation({
     retry: false,
     mutationFn: async (value: Action) => {
       await selection.beforeSend();
-      if (value.kind === "send") {
-        setPendingTurn({
-          text: value.text || undefined,
-          filename: value.file?.name,
-          fileSize: value.file?.size,
+      if (value.kind === "retry") {
+        await api.retryClarification(taskId!, value.replyId);
+        return { id: taskId! };
+      }
+      if (value.kind === "confirm") {
+        await api.confirmGoal(taskId!, value.review);
+        return { id: taskId! };
+      }
+      const input = sending.current!;
+      const firstText = value.kind === "send" && !value.file ? value.text : undefined;
+      let id = createdId.current;
+      if (!id) {
+        const created = await api.createTask({
+          ...(firstText && { prompt: firstText }),
+          ...(Object.keys(selection.picks).length > 0 && { model_selection: selection.picks }),
+          expected_model_fingerprints: selection.fingerprints(),
+        }, input).catch(async error => {
+          if (error instanceof ApiRequestError && error.status !== 409 && error.status < 500) throw error;
+          // Our submission UUID is also the proposed task ID. A lost receipt is not a new task.
+          const recovered = await api.task(input.id).catch(() => undefined);
+          if (!recovered) throw error;
+          return recovered;
         });
-        if (value.file) {
-          const { id } = await ensureTask();
-          try {
-            await api.uploadAttachment(id, value.file, value.text || undefined);
-          } catch (error) {
-            if (!taskId && active.current) {
-              navigate(`/tasks/${encodeURIComponent(id)}/chat`, {
-                replace: true,
-                state: {
-                  draftText: value.text,
-                  draftError:
-                    error instanceof Error ? error.message : "上传失败",
-                } satisfies DraftCarryState,
-              });
-              return { kind: "redirected" as const, id };
-            }
-            throw error;
+        id = createdId.current = created.id;
+        client.setQueryData(["task", id], created);
+        if (firstText) {
+          const saved = created.initial_message ?? (await api.messages(id))[0];
+          if (input.signal.aborted && created.clarification_id) {
+            await api.stopClarification(id, created.clarification_id);
           }
-          return { kind: value.kind, id };
+          return { id, saved };
         }
-
-        const { id, wasNew } = await ensureTask(value.text);
-        if (!wasNew) {
-          await api.addMessage(id, {
-            text: value.text,
-            reviewed_goal: value.review,
-          });
-        }
-        return { kind: value.kind, id };
       }
-
-      if (value.kind === "url") {
-        setPendingTurn({ url: value.url });
-        const { id } = await ensureTask();
-        try {
-          await api.importUrl(id, value.url);
-        } catch (error) {
-          if (!taskId && active.current) {
-            navigate(`/tasks/${encodeURIComponent(id)}/chat`, {
-              replace: true,
-              state: {
-                draftText: text,
-                draftUrl: value.url,
-                draftShowUrl: true,
-                draftError:
-                  error instanceof Error ? error.message : "导入失败",
-              } satisfies DraftCarryState,
-            });
-            return { kind: "redirected" as const, id };
-          }
-          throw error;
-        }
-        return { kind: value.kind, id };
-      }
-
-      const { id } = await ensureTask();
-      await api.confirmGoal(id, value.review);
-      return { kind: value.kind, id };
+      const batch = value.kind === "send" && value.file && (files.length > 1 || files[0]?.token || files[0]?.error);
+      const ids = batch ? await prepareUploads(id, files, next => {
+        uploads.current = next;
+        setFiles(next);
+      }, input) : [];
+      const request = value.kind === "url"
+        ? api.importUrl(id, value.url, input)
+        : ids.length ? api.addMessage(id, {text: value.text || files.map(u => u.file.name).join("、"), attachment_ids: ids}, input)
+        : value.file ? api.uploadAttachment(id, value.file, value.text || undefined, input)
+          : api.addMessage(id, { text: value.text, reviewed_goal: value.review }, input);
+      const saved = await request.catch(async error => {
+        if (error instanceof ApiRequestError && error.status !== 409 && error.status < 500) throw error;
+        const rows = await api.messages(id).catch(() => []);
+        const found = rows.find(m => m.message_id === input.id);
+        if (!found) throw error;
+        if (input.signal.aborted) await api.stopClarification(id, input.id);
+        return found;
+      });
+      return { id, saved };
     },
-    onSuccess: ({ kind, id }) => {
-      setPendingTurn(null);
-      if (kind === "redirected") return;
-      if (kind === "send") {
-        setText("");
-        setStagedFile(null);
+    onSuccess: ({ id, saved }, value) => {
+      if (saved) acceptMessage(client, id, saved, sending.current?.id);
+      if (value.kind === "send") {
+        setFiles([]);
+        if (value.file && draft.current.trim() === value.text) { draft.current = ""; setText(""); }
       }
-      if (kind === "url") {
+      if (!taskId) void clearDraft(draftKey()).catch(() => {});
+      if (value.kind === "url") {
         setUrl("");
         setShowUrl(false);
       }
       setInputError("");
       if (!taskId && active.current) {
         navigate(`/tasks/${encodeURIComponent(id)}/chat`, {
-          replace: true,
-          state:
-            kind === "url" && text
-              ? ({ draftText: text } satisfies DraftCarryState)
-              : undefined,
+          replace: true, state: { draftText: draft.current } satisfies DraftCarryState,
         });
       }
+      if (value.kind === "retry") {
+        // SSE can finish before the HTTP receipt. Read the current turn rather
+        // than reviving a completed one from the original acknowledgement.
+        return refresh(id);
+      }
+      if (value.kind === "confirm" || (value.kind === "send" && value.review)) {
+        void refresh(id);
+      } else {
+        void client.invalidateQueries({ queryKey: ["tasks"] });
+        void client.invalidateQueries({ queryKey: ["dashboard"] });
+      }
     },
-    onError: (error) => {
+    onError: (error, value) => {
       if (error instanceof ApiRequestError && error.detail?.code === "model_revision_conflict") {
         void selection.query.refetch();
       }
-      setPendingTurn(null);
+      if (value.kind === "send") {
+        const temp = sending.current?.id;
+        if (taskId) client.setQueryData<Schema["TaskMessage"][]>(["messages", taskId],
+          rows => rows?.filter(m => m.message_id !== temp));
+        setText(previous => previous || value.text);
+      }
+      if (!taskId && createdId.current && active.current) {
+        navigate(`/tasks/${encodeURIComponent(createdId.current)}/chat`, {
+          replace: true, state: {
+            draftText: draft.current || (value.kind === "send" ? value.text : ""),
+            draftFiles: uploads.current,
+            draftUrl: value.kind === "url" ? value.url : undefined,
+            draftShowUrl: value.kind === "url", draftError: error.message,
+          } satisfies DraftCarryState,
+        });
+      } else if (taskId) void refresh(taskId);
+      else if (active.current) navigate("/", { replace: true });
     },
-    onSettled: async () => {
-      if (createdId.current) await refresh(createdId.current);
+    onSettled: () => {
+      sending.current = undefined;
+      controller.current = undefined;
+      if (taskId || !createdId.current) setPendingTurn(null);
     },
   });
+
+  const storageError = useDraft(draftKey(taskId), { text, files, url }, saved => {
+    setText(saved.text);
+    setFiles(saved.files);
+    setUrl(saved.url ?? "");
+    setShowUrl(!!saved.url);
+  }, action.isPending);
+
+  function send(value: Exclude<Action, { kind: "confirm" | "retry" }>) {
+    if (sending.current) return;
+    controller.current = new AbortController();
+    const id = crypto.randomUUID().replaceAll("-", "");
+    const previous = messages.data?.filter(m => m.role === "user").at(-1)?.message_id;
+    sending.current = { id, signal: controller.current.signal,
+      previous: taskId && (value.kind === "url" || value.file) ? previous ?? "" : undefined };
+    if (value.kind === "send") {
+      if (!value.file) { draft.current = ""; setText(""); }
+      if (taskId && !value.file) {
+        acceptMessage(client, taskId, { message_id: id, role: "user", text: value.text,
+          attachments: [], created_at: new Date().toISOString() });
+      } else setPendingTurn({ text: value.text, filename: value.file?.name, fileSize: value.file?.size });
+    } else setPendingTurn({ url: value.url });
+    action.mutate(value);
+    if (!taskId) navigate(`/tasks/${id}/chat`, {
+      replace: true, state: { startingChat: performance.timeOrigin },
+    });
+  }
 
   const card = goal.data;
   const frozen =
@@ -424,8 +513,15 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
   const currentDraft = !!card && !!task.data && card.task_id === taskId &&
     (!task.data.goal_version || card.version > task.data.goal_version.version);
   const refreshing = goal.isFetching || task.isFetching || goal.isError || task.isError;
-  const canConfirm = currentDraft && !refreshing && !editing && task.data.waiting_reason === "confirm_goal";
-  const busy = action.isPending || !!editing;
+  const canConfirm = currentDraft && !turnId && !action.isPending && !refreshing && !editing && task.data.waiting_reason === "confirm_goal";
+  const retryFile = useMutation({
+    mutationFn: (index: number) => prepareUploads(taskId!, [files[index]], ([item]) =>
+      setFiles(old => old.map((u, i) => i === index ? item : u)),
+      { id: crypto.randomUUID().replaceAll("-", ""), signal: new AbortController().signal }),
+    onSuccess: () => { setInputError(""); action.reset(); },
+    onError: err => setInputError(err.message),
+  });
+  const busy = action.isPending || !!editing || retryFile.isPending;
   const modelPicker = <ModelPicker selection={selection} input={textareaRef} disabled={!taskId && busy}
     activeRole={task.data?.status === "EXECUTING" || (task.data?.latest_run_id && task.data.status !== "RESEARCHING")
       ? "execution" : "research"} />;
@@ -436,17 +532,12 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
 
   function stageFiles(files: FileList | null) {
     if (!files?.length || busy || readOnly) return;
-    if (files.length > 1) {
-      setInputError("请每次上传一个附件。");
-      return;
+    try {
+      setFiles(appendFiles(uploads.current, files));
+      setInputError("");
+    } catch (error) {
+      setInputError((error as Error).message);
     }
-    const file = files[0];
-    if (file.size > 16 * 1024 * 1024) {
-      setInputError("附件不能超过 16 MiB。");
-      return;
-    }
-    setInputError("");
-    setStagedFile(file);
     textareaRef.current?.focus();
   }
 
@@ -463,21 +554,28 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
 
     const isConfirmation =
       !stagedFile &&
-      confirmationPhrases.has(value.replace(/[.。!！]+$/, "").toLowerCase());
+      (confirmationPhrases.has(value.replace(/[.。!！]+$/, "").toLowerCase()) ||
+       /^(?:好的?[，, ]*|没问题[，, ]*)?(?:就这样(?:查|做|研究|开始)|可以开始(?:研究|排查)了?|开始研究|确认并继续|按这个目标(?:继续|研究))([！!。.]*)$/.test(value));
     const review = isConfirmation ? reviewed() : undefined;
     if (isConfirmation && (!review || review.expected_revision !== typedReview.current?.expected_revision ||
         review.reviewed.content_hash !== typedReview.current.reviewed.content_hash)) {
       setInputError("请先补全并审阅当前目标卡片，再重新输入确认内容。");
       return;
     }
-    action.mutate({ kind: "send", text: value, file: stagedFile, review });
+    if (review) {
+      setIntent(review);
+      setText("");
+      return;
+    }
+    setIntent(undefined);
+    send({ kind: "send", text: value, file: stagedFile });
   }
 
   function handleImportUrl() {
     const value = url.trim();
     if (!value || busy || readOnly) return;
     setInputError("");
-    action.mutate({ kind: "url", url: value });
+    send({ kind: "url", url: value });
   }
 
   async function handleEditGoal(update: Schema["GoalUpdateRequest"]) {
@@ -496,8 +594,8 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
     ? consentStatus[state] + " 请先核对已保存的消息。"
     : "";
   const combinedError =
-    inputError || denial ||
-    (action.isError
+    inputError || storageError || stop.error?.message || denial ||
+    (action.isError && (taskId || !createdId.current)
       ? action.error instanceof ApiRequestError && action.error.status === 409 && action.error.detail?.code !== "invalid_model_settings" &&
           action.error.detail?.code !== "model_revision_conflict"
         ? `目标或任务状态已变化，已重新读取。请核对最新版本后再次确认。${action.error.message}`
@@ -528,7 +626,7 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
   // =========================================================================
   // LANDING STATE: ChatGPT / Claude-style Centered Empty Conversation
   // =========================================================================
-  if (!taskId) {
+  if (!taskId && !pendingTurn) {
     return (
       <div
         {...dropHandlers}
@@ -568,9 +666,9 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
             text={text}
             onTextChange={setText}
             onSend={handleSend}
-            stagedFile={stagedFile}
+            stagedFiles={files} onRetryFile={taskId ? i => retryFile.mutate(i) : undefined}
             onSelectFile={stageFiles}
-            onRemoveFile={() => setStagedFile(null)}
+            onRemoveFile={i => setFiles(old => old.filter((_, n) => n !== i))}
             url={url}
             onUrlChange={setUrl}
             showUrl={showUrl}
@@ -578,7 +676,7 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
             onImportUrl={handleImportUrl}
             busy={busy}
             readOnly={false}
-            placeholder="描述遇到的问题、粘贴报错堆栈，或拖入样本文件…"
+            placeholder="用自己的话描述现象和预期结果，也可以拖入样本文件…"
             error={combinedError}
           />
 
@@ -616,7 +714,7 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
         {/* Drag Overlay */}
         {dragging && (
           <div className="pointer-events-none absolute inset-3 z-30 flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-indigo-400/70 bg-[#0D111C]/85 backdrop-blur-xs">
-            <Upload className="mb-2 h-7 w-7 text-indigo-300" aria-hidden="true" />
+            <UploadIcon className="mb-2 h-7 w-7 text-indigo-300" aria-hidden="true" />
             <p className="text-sm font-medium text-[#F3F4F6]">
               释放文件以附加到对话
             </p>
@@ -630,7 +728,7 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
   // =========================================================================
   // ACTIVE CONVERSATION STATE: Chat Stream + Collapsible Goal Artifact Drawer
   // =========================================================================
-  if (task.isPending) {
+  if (taskId && task.isPending) {
     return (
       <div className="mx-auto w-full max-w-3xl p-6">
         <Skeleton />
@@ -648,6 +746,14 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
     );
   }
 
+  // Keep the same keyed row when SSE hands off to the persisted reply. This
+  // preserves the reader's scroll position and their choice to collapse it.
+  const saved = messages.data ?? [];
+  const retried = new Set(saved.filter(m => m.retry_of && m.generation_status !== "stopped").map(m => m.retry_of));
+  const transcript = live && !saved.some(row => row.message_id === live.reply_id)
+    ? [...saved, live]
+    : saved;
+
   return (
     <div
       {...dropHandlers}
@@ -656,8 +762,7 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
       {/* Left/Center: Scrollable Conversation Feed + Docked Bottom Composer */}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         {/* Scrollable Transcript */}
-        <div
-          ref={transcriptRef}
+        <Transcript
           className="flex-1 overflow-y-auto px-4 py-6 sm:px-6"
         >
           <div className="mx-auto w-full max-w-3xl space-y-6">
@@ -665,16 +770,16 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
               <p>克隆自 <Link className="text-indigo-300 underline"
                 to={`/tasks/${encodeURIComponent(task.data.origin.task_id)}/` + (task.data.origin.source_run_id
                   ? "report?run=" + encodeURIComponent(task.data.origin.source_run_id) : "research")}>
-                {task.data.origin.task_id} · 目标 v{task.data.origin.goal_version.version}
+                {originTask.data && originTask.data.title !== originId ? taskTitle(originTask.data) : "查看原任务"} · 目标 v{task.data.origin.goal_version.version}
                 {task.data.origin.package_version && " · 资料包 v" + task.data.origin.package_version.version}
-                {task.data.origin.source_run_id && " · 运行 " + task.data.origin.source_run_id}
+                {task.data.origin.source_run_id && " · 查看原始运行"}
               </Link> · 已复制 {task.data.origin.copied_inputs.length} 个附件</p>
               {task.data.origin.copied_inputs.length > 0 && <p>已复制 · {task.data.origin.copied_inputs.join("、")}</p>}
               {task.data.origin.skipped_inputs.length > 0 && <p className="text-amber-200">
                 以下附件已过期或无法校验，请重新上传 · {task.data.origin.skipped_inputs.join("、")}
               </p>}
             </div>}
-            {messages.isPending && <Skeleton />}
+            {taskId && messages.isPending && !pendingTurn && <Skeleton />}
             {messages.isError && (
               <ErrorNotice
                 message={messages.error.message}
@@ -693,14 +798,22 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
               </div>
             )}
 
-            {messages.data?.map((message) => (
-              <MessageRow key={message.message_id} message={message} />
-            ))}
+            {transcript.map((message) => {
+              const id = "reply_id" in message ? message.reply_id : message.message_id;
+              return (
+                <MessageRow key={id} taskId={taskId} message={message}
+                  onRetry={!readOnly && taskId && !retried.has(id)
+                    ? () => action.mutate({ kind: "retry", replyId: id }) : undefined}
+                  retryDisabled={busy || !!turnId || stop.isPending}
+                  summary={live?.reply_id === id ? live.reasoning
+                    : client.getQueryData<string>(["replyProgress", taskId, id])} />
+              );
+            })}
 
-            <ResearchActivity chat expanded />
+            {taskId && <ResearchActivity chat expanded />}
 
             {/* Optimistic Pending Turn & Agent Thinking Feedback */}
-            {pendingTurn && (
+            {pendingTurn && !messages.data?.some(m => m.message_id === sending.current?.id) && (
               <div className="space-y-5">
                 <div className="flex justify-end">
                   <div className="max-w-[85%] space-y-1.5 rounded-2xl rounded-br-sm border border-indigo-400/20 bg-[#182034]/75 px-4 py-3 text-[14px] text-[#E5E7EB]/90">
@@ -738,19 +851,29 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
                       className="h-3.5 w-3.5 animate-pulse text-indigo-400"
                       aria-hidden="true"
                     />
-                    Research Agent 正在整理事实与目标…
+                    {pendingTurn.filename ? "正在上传附件…" : pendingTurn.url ? "正在获取公开讨论…" : "正在保存消息…"}
                   </span>
                 </div>
               </div>
             )}
           </div>
-        </div>
+        </Transcript>
 
         {/* Contextual Action Strip + Docked Composer */}
         <div className="shrink-0 bg-gradient-to-t from-[#090B10] via-[#090B10] to-transparent px-4 pb-4 pt-2 sm:px-6">
           <div className="mx-auto w-full max-w-3xl space-y-2.5">
             {/* Inline Confirmation Prompt when Goal Card is ready */}
-            {canConfirm && card && (
+            {intent && card && !frozen && <section className="rounded-xl border border-indigo-400/30 bg-[#161d30] p-4 text-sm">
+              <strong>确认研究目标 · v{card.version}</strong>
+              <p className="mt-2 text-ink-secondary">{card.goal.value}</p>
+              <p className="my-2 text-ink-secondary">预期行为 · {card.expected_behavior.value}</p>
+              {intent.expected_revision !== task.data?.revision || intent.reviewed.content_hash !== card.content_hash
+                ? <p>目标已更新，请重新审阅。</p>
+                : <Button size="sm" variant="primary" disabled={!canConfirm}
+                    onClick={() => action.mutate({ kind: "confirm", review: intent })}>确认并启动研究</Button>}
+              <button className="ml-3 text-xs text-ink-secondary" onClick={() => setIntent(undefined)}>继续补充</button>
+            </section>}
+            {!intent && canConfirm && card && (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-400/30 bg-indigo-500/10 px-3.5 py-2.5 text-xs">
                 <div className="flex items-center gap-2 text-indigo-100">
                   <Target
@@ -787,8 +910,9 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
               </div>
             )}
 
+            {turnId && card && <p className="text-xs text-indigo-200">目标卡片正在更新，完成后请重新审阅。</p>}
             {/* Frozen Handoff Bar or Active Composer */}
-            {frozen && card ? (
+            {frozen && card && taskId ? (
               <div
                 role="status"
                 className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-500/30 bg-emerald-500/10 px-4 py-3 text-sm text-emerald-100"
@@ -812,6 +936,10 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
               </div>
             ) : (
               <ChatComposer modelPicker={modelPicker}
+                onStop={turnId && taskId ? () => stop.mutate(turnId) : undefined}
+                onCancelSubmission={action.isPending && controller.current
+                  ? () => controller.current?.abort() : undefined}
+                stopping={stop.isPending}
                 textareaRef={textareaRef}
                 text={text}
                 onTextChange={value => {
@@ -819,9 +947,9 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
                   setText(value);
                 }}
                 onSend={handleSend}
-                stagedFile={stagedFile}
+                stagedFiles={files} onRetryFile={taskId ? i => retryFile.mutate(i) : undefined}
                 onSelectFile={stageFiles}
-                onRemoveFile={() => setStagedFile(null)}
+                onRemoveFile={i => setFiles(old => old.filter((_, n) => n !== i))}
                 url={url}
                 onUrlChange={setUrl}
                 showUrl={showUrl}
@@ -837,7 +965,7 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
         </div>
       </div>
 
-      {editing && card && (
+      {editing && card && task.data && (
         <Suspense fallback={<Dialog title="编辑目标草稿" onDismiss={() => setEditing(undefined)}><Skeleton /></Dialog>}>
           <GoalEditor base={editing} card={card} task={task.data} refreshing={refreshing}
             onSave={handleEditGoal} onClose={() => setEditing(undefined)} />
@@ -845,7 +973,7 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
       )}
 
       {/* Right Collapsible Artifact Drawer (Desktop Side-by-Side / Mobile Slide-Over) */}
-      {goalPanelOpen && (
+      {taskId && task.data && goalPanelOpen && (
         <>
           <div
             aria-hidden="true"
@@ -868,7 +996,7 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
                 const review = reviewed();
                 if (review) action.mutate({ kind: "confirm", review });
               }}
-              onEditGoal={currentDraft && !readOnly && !refreshing ? () =>
+              onEditGoal={currentDraft && !turnId && !readOnly && !refreshing ? () =>
                 setEditing({ card, revision: task.data.revision, locked: !!task.data.goal_version }) : undefined}
               onClose={() => setGoalPanelOpen(false)}
             />
@@ -879,7 +1007,7 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
       {/* Drag Overlay */}
       {dragging && (
         <div className="pointer-events-none absolute inset-3 z-30 flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-indigo-400/70 bg-[#0D111C]/85 backdrop-blur-xs">
-          <Upload className="mb-2 h-7 w-7 text-indigo-300" aria-hidden="true" />
+          <UploadIcon className="mb-2 h-7 w-7 text-indigo-300" aria-hidden="true" />
           <p className="text-sm font-medium text-[#F3F4F6]">
             释放文件以附加到当前对话
           </p>

@@ -50,6 +50,11 @@ class Responses(BaseHTTPRequestHandler):
         }
         item = {"type": "function_call", "id": "fc1", "call_id": "call1",
                 "name": "exec_command", "arguments": json.dumps(args)}
+        if action == "assess":
+            judgment = {"decision": "same", "reason": "The demo file is missing.",
+                        "stream": "stderr", "excerpt": "FileNotFoundError"}
+            item = {"type": "message", "id": "msg1", "role": "assistant", "status": "completed",
+                    "content": [{"type": "output_text", "text": json.dumps(judgment), "annotations": []}]}
         base = {"id": "resp1", "model": "gpt-5.3-codex", "object": "response"}
         events = [
             {"type": "response.created", "response": {**base, "status": "in_progress", "output": []}},
@@ -88,7 +93,8 @@ class FrozenResearch:
         candidate = CandidateSolution(candidate_id="a", title="Add demo", steps=("Create file",), derivation="Fixture")
         draft = make_plan(
             goal, task_id=context.task_id, budget=goal.budget, environment_spec=ENVIRONMENT,
-            observed_behavior="No such file or directory", reproduction_steps=("python demo.txt",),
+            observed_behavior="The demo file is missing",
+            reproduction_steps=("python -I -B -c \"print(open('demo.txt').read())\"",),
             execution_scope=ExecutionScope(writable_paths=("demo.txt",)), candidates=(candidate,), source_evidence=(),
             verification_oracle=OracleSpec(
                 files=(OracleFile(path="check.py", artifact=ref),),
@@ -151,7 +157,7 @@ stream_max_retries = 0
             policy.grant(db, "t1")
 
     async def exercise(self, steps):
-        self.server.steps = [kind for kind, _ in steps]
+        self.server.steps = ["assess", *(kind for kind, _ in steps)]
         worker = real_worker(self.database)
         running = asyncio.create_task(worker.run_once())
         url = "/api/tasks/t1"
@@ -186,7 +192,8 @@ stream_max_retries = 0
             allowed = steps[-1][1] == "allow"
             self.assertEqual(task["status"], "COMPLETED" if allowed else "FAILED")
             bill = api.get(url + "/budget").json()
-            self.assertEqual(bill["used"]["tokens"], 17 * len(steps))
+            self.assertEqual(self.server.steps, [])
+            self.assertEqual(bill["used"]["tokens"], 17 * (1 + len(steps)))
             self.assertTrue(all(c["status"] == "settled" for c in bill["charges"]))
             self.assertEqual(len({c["operation_id"] for c in bill["charges"]}), len(bill["charges"]))
             self.assertEqual(len({c["reservation_id"] for c in bill["charges"]}), len(bill["charges"]))

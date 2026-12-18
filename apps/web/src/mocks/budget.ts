@@ -12,7 +12,7 @@ export function demoBudget(limits: Schema["BudgetLimits"], finished: string[], r
     charges.push({
       category, run_id: run, reservation_id: id, operation_id: id, status: "settled",
       measurement: category === "model" ? "estimated" : "actual",
-      estimate_basis: category === "model" ? "宿主费率 100 微美元/千 Token" : null,
+      estimate_basis: category === "model" ? "宿主费率 0.1 美元/百万 Token" : null,
       amounts: { ...empty, ...usage }, reserved_at, settled_at: reserved_at + elapsed_ms,
       elapsed_ms, download_ms: null, scheduling_ms: null, ...timing,
     });

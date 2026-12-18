@@ -179,13 +179,13 @@ function mount(page = "execution") {
 async function connected() {
   await waitFor(() => expect(Stream.instances).toHaveLength(1));
   act(() => Stream.instances[0].onopen?.());
-  await screen.findByText("事件流：已连接");
+  expect(screen.queryByText("事件流：已连接")).toBeNull();
   return Stream.instances[0];
 }
 it("starts SSE automatically from the initial history cursor and merges overlap in sequence order", async () => {
   const view = mount();
   const stream = await connected();
-  expect(stream.url).toBe("/api/tasks/task-19/events/stream?after_seq=3");
+  expect(stream.url).toBe("/api/tasks/task-19/events/stream?after_seq=3&clarifications=true");
   expect(requests).toContain("/api/tasks/task-19/events?limit=50");
   expect(screen.queryByText("old run message")).toBeNull();
   act(() => {
@@ -197,6 +197,8 @@ it("starts SSE automatically from the initial history cursor and merges overlap 
   await screen.findByText("fifth line");
   expect(screen.getAllByText("fourth line")).toHaveLength(1);
   const text = screen.getByText("current line").closest('[aria-label="终端日志"]')?.textContent;
+  const numbers = [...screen.getByLabelText("终端日志").querySelectorAll("[data-index]")].map(row => row.firstElementChild?.textContent);
+  expect(numbers).toEqual(["1", "2", "3", "4"]);
   expect(text).toMatch(/current line.*fourth line.*fifth line.*sixth line/s);
   expect(Stream.instances).toHaveLength(1);
   view.unmount();
@@ -210,14 +212,14 @@ it("keeps native reconnect behavior and reopens manually after the last accepted
     stream.readyState = 0;
     stream.onerror?.();
   });
-  await screen.findByText("事件流：连接中断，等待自动重连");
+  await screen.findByText("连接已中断，正在重新连接");
   expect(stream.close).not.toHaveBeenCalled();
   act(() => stream.onmessage?.({ data: "{" }));
   await screen.findByText("收到无法解析的事件，日志流已停止。请重连继续读取。");
   expect(stream.close).toHaveBeenCalled();
-  await userEvent.click(screen.getByRole("button", { name: "重新连接日志流" }));
+  await userEvent.click(screen.getByRole("button", { name: "重新连接" }));
   await waitFor(() => expect(Stream.instances).toHaveLength(2));
-  expect(Stream.instances[1].url).toBe("/api/tasks/task-19/events/stream?after_seq=4");
+  expect(Stream.instances[1].url).toBe("/api/tasks/task-19/events/stream?after_seq=4&clarifications=true");
 });
 it("updates progress from stage events and closes on terminal status without inventing metrics", async () => {
   mount();
@@ -233,7 +235,7 @@ it("updates progress from stage events and closes on terminal status without inv
       payload: { stage: "baseline_reproduction", status: "FAILED" } satisfies Schema["ExecutionStagePayload"],
     }),
   );
-  await screen.findByText("运行结束 · 正在补齐日志");
+  await screen.findByText("正在补齐日志");
   expect(stream.close).not.toHaveBeenCalled();
   act(() => {
     stream.emit(log(7, "final log after state response"));
@@ -248,9 +250,9 @@ it("updates progress from stage events and closes on terminal status without inv
     });
   });
   await screen.findByText("final log after state response");
-  await screen.findByText("运行已结束 · 历史日志");
   await waitFor(() => expect(stream.close).toHaveBeenCalled());
-  expect(screen.getByText(/Worker 心跳和租约到期时间暂未接入/)).toBeTruthy();
+  expect(screen.queryByText(/Worker 心跳|资源与租约|运行编号|运行已结束 · 历史日志/)).toBeNull();
+  expect(screen.getByText("最近更新")).toBeTruthy();
   expect(screen.queryByRole("progressbar")).toBeNull();
   expect(screen.queryByText("完成演示实验")).toBeNull();
 });
@@ -321,7 +323,8 @@ it("switches between multiple attempt patches without keeping the previous artif
     screen.getByRole("combobox", { name: "选择方案执行的补丁" }),
     "attempt-2",
   );
-  await screen.findByText("方案 candidate-2 · 执行 attempt-2");
+  await screen.findByText("方案 2 · 第 1 次尝试", { selector: "span" });
+  expect(screen.queryByText(/candidate-2|attempt-2|SHA-256 校验通过/)).toBeNull();
   await waitFor(() => expect(requests).toContain("artifact:patch2"));
   expect(screen.getByRole("link", { name: "下载原始补丁" }).getAttribute("href")).toBe(
     "/api/tasks/task-19/artifacts/patch2",
@@ -336,7 +339,7 @@ it("can start replay from zero when the history endpoint fails", async () => {
   );
   mount();
   const stream = await connected();
-  expect(stream.url).toBe("/api/tasks/task-19/events/stream?after_seq=0");
+  expect(stream.url).toBe("/api/tasks/task-19/events/stream?after_seq=0&clarifications=true");
   await screen.findByText("历史读取暂时失败");
   act(() => stream.emit(log(2, "replayed current line")));
   await screen.findByText("replayed current line");
@@ -535,7 +538,7 @@ it("paginates the latest 100 rows and copies just the filtered records", async (
   await screen.findByText("current line");
   await user.type(screen.getByLabelText("筛选日志"), "row 110");
   await user.click(screen.getByRole("button", { name: "复制" }));
-  expect(await navigator.clipboard.readText()).toBe("[110] " + time + " output row 110");
+  expect(await navigator.clipboard.readText()).toBe("[1] " + time + " output row 110");
 });
 
 it("keeps header-like patch content inside a hunk and resets both line numbers", async () => {
@@ -570,7 +573,7 @@ it("bounds the mounted rows after expanding over 10,000 logs and searches unmoun
   await user.type(screen.getByLabelText("筛选日志"), "id=6791");
   await screen.findByText("batch output id=6791");
   await user.click(screen.getByRole("button", { name: "复制" }));
-  expect(await navigator.clipboard.readText()).toBe("[6791] " + time + " batch output id=6791");
+  expect(await navigator.clipboard.readText()).toBe("[1] " + time + " batch output id=6791");
 });
 it("recovers a failed history request and a closed stream on network restoration", async () => {
   let offline = true;
@@ -586,7 +589,7 @@ it("recovers a failed history request and a closed stream on network restoration
     source.readyState = Stream.CLOSED;
     source.onerror?.();
   });
-  await screen.findByText("事件流：连接已关闭");
+  await screen.findByText("连接已关闭");
   offline = false;
   act(() => { window.dispatchEvent(new Event("online")); });
   await waitFor(() => expect(Stream.instances).toHaveLength(2));
@@ -601,5 +604,5 @@ it("recovers a failed history request and a closed stream on network restoration
   expect([...rows].map((row) => row.lastElementChild?.textContent)).toEqual([
     "earlier", "at disconnect", "back online", "next live",
   ]);
-  expect(screen.queryByText("历史未完整载入，重试")).toBeNull();
+  expect(screen.queryByText("历史记录加载不完整，点击重试")).toBeNull();
 });

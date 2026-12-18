@@ -10,6 +10,8 @@ from unittest.mock import AsyncMock, Mock, patch
 
 from fastapi.testclient import TestClient
 
+from wait_clarification import settled
+
 from reproagent.api.main import create_app
 from reproagent.application.agents.execution import ExecutionAgent
 from reproagent.application.approvals import SQLiteApprovalBridge
@@ -35,6 +37,7 @@ class ApprovalTests(TestCase):
         task = self.client.post("/api/tasks", json={"prompt": "目标：保留整数\n实际：浮点\n预期：整数"}).json()
         self.task = task["id"]
         self.url = "/api/tasks/" + self.task
+        task = settled(self.client, self.url)
         self.api = self.url + "/approvals"
         goal = self.client.get(self.url + "/goal").json()
         self.budget = goal["budget"]
@@ -428,6 +431,7 @@ class BudgetApprovalDrill(TestCase):
             "prompt": "目标：保留整数\n实际：浮点\n预期：整数",
         }), 201)
         url = "/api/tasks/" + created["id"]
+        created = settled(api, url)
         initial = self.read_json(api.get(url + "/goal"))
         edited = self.read_json(api.patch(url + "/goal", json={
             "expected_revision": created["revision"], "budget": {**initial["budget"], "max_" + dimension: limit},

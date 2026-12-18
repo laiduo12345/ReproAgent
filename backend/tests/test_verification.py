@@ -9,17 +9,20 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import AsyncMock
 from zipfile import ZipFile
 
+from reproagent.application.agents.failure import FailureMatcher
 from reproagent.application.verification import IndependentVerifier, ReportBuilder, ReproductionPackager
-from reproagent.application.verification.replay import oracle_argv
+from reproagent.application.verification.replay import check_observation, oracle_argv
 from reproagent.application.verification.report import chunks
 from reproagent.domain.enums import RunStatus, VerificationStageStatus, VerificationVerdict
 from reproagent.domain.models import (
     BudgetLimits, CandidateSolution, EnvironmentSpec, ExecutionScope, IssuePackageVersion,
     OracleFile, RunManifest, SolutionAttempt, VerificationOracle, VersionRef,
 )
-from reproagent.domain.ports import ArtifactIntegrityError, CommandResult, RunContext, SandboxError, SandboxTimeout
+from reproagent.domain.ports import ArtifactIntegrityError, BudgetExceeded, CommandResult, RunContext, SandboxError, SandboxTimeout
+from reproagent.infrastructure.agent.adapters import AgentBackendError, AgentTurn
 from reproagent.infrastructure.storage.artifacts import LocalArtifactStore
 from reproagent.infrastructure.storage.database import migrate
 
@@ -167,6 +170,221 @@ class VerificationTests(unittest.IsolatedAsyncioTestCase):
                 run_id="run", sandbox_id="candidate", status=RunStatus.FINISHED, snapshot_id="untrusted-snapshot-id",
             ),
         )
+
+    def use_matcher(self, decision="same", stream="stderr", excerpt="actual failure"):
+        backend = AsyncMock()
+        backend.run.return_value = AgentTurn(json.dumps({
+            "decision": decision, "reason": "Evidence from the trigger", "stream": stream, "excerpt": excerpt,
+        }))
+        self.verifier = IndependentVerifier(self.sandbox, self.artifacts, matcher=FailureMatcher(backend))
+        return backend
+
+    def derive_failure_at_runtime(self):
+        fields = self.package.model_dump(exclude={"content_hash"})
+        spec = fields["verification_oracle"]
+        del spec["bundle_hash"]
+        spec["failure_assertions"] = ()
+        fields["verification_oracle"] = VerificationOracle.freeze(**spec)
+        self.package = IssuePackageVersion.freeze(**fields)
+
+    async def test_opencv_repeats_on_pristine_inputs_then_freezes_positive_failure_before_fix(self):
+        self.derive_failure_at_runtime()
+        signature = "ImportError: numpy.core.multiarray failed to import"
+        model = self.use_matcher(excerpt=signature)
+        digest = self.package.content_hash
+        self.sandbox.trigger = result(code=1, stderr=("NumPy 2.1.0\n" + signature).encode())
+        # The research script would return false if invoked before the repair.
+        self.sandbox.baseline = assertion_report(("baseline_cv2_import_succeeds", False), code=1)
+        self.sandbox.create = AsyncMock(side_effect=("discovery", "confirmation"))
+        outcome = await self.verifier.run_baseline(self.context, self.package)
+        self.assertTrue(outcome.experiment.reproduced)
+        self.assertEqual(self.package.content_hash, digest)
+        self.assertEqual(self.sandbox.create.await_args.args[0].base_image, "sha256:" + "d" * 64)
+        self.assertEqual(self.sandbox.create.await_args.args[1].setup_network_hosts, ())
+        self.assertEqual([call for call in self.sandbox.calls if call[0] == "snapshot"],
+                         [("snapshot", "confirmation")])
+        self.assertEqual([call[1] for call in self.sandbox.calls if call[0] == "write"],
+                         ["discovery", "confirmation"])
+        self.assertFalse(any(call[-1] == "baseline" for call in self.sandbox.calls if call[0] == "exec"))
+        first, second = outcome.experiment.artifacts
+        self.assertEqual((outcome.assessment.evidence, outcome.assessment.confirmation), (first, second))
+        check, = outcome.baseline_reproduction.assertions
+        self.assertTrue(check.passed)
+        self.assertIn(signature, check.expected)
+        self.assertEqual(check.evidence, second)
+        self.assertEqual((await self.verify(outcome)).verdict, VerificationVerdict.REPRODUCED_UNRESOLVED)
+        self.sandbox.trigger = result(b"[[0, 29], [150, 76]]")
+        self.assertEqual((await self.verify(outcome)).verdict, VerificationVerdict.VERIFIED_CONDITIONAL)
+        model.run.assert_awaited_once()
+
+    async def test_unstable_or_truncated_confirmation_cannot_freeze_a_fault(self):
+        self.derive_failure_at_runtime()
+        self.use_matcher()
+        for repeat in (result(b"healthy"), result(code=1, stderr=b"unrelated failure"),
+                       result(code=2, stderr=b"actual failure"), result(b"actual failure", code=1),
+                       result(code=1, stderr=b"actual failure", truncated=True)):
+            with self.subTest(repeat=repeat):
+                original = self.sandbox.exec_cmd
+                results = iter((result(code=1, stderr=b"actual failure"), repeat))
+
+                async def run(sid, argv, **kwargs):
+                    if argv == ("python", "reproduce.py"):
+                        return next(results)
+                    return await original(sid, argv, **kwargs)
+
+                self.sandbox.exec_cmd = run
+                outcome = await self.verifier.run_baseline(self.context, self.package)
+                self.sandbox.exec_cmd = original
+                self.assertEqual(outcome.terminal_result.verdict, VerificationVerdict.INCONCLUSIVE)
+                self.assertIsNone(outcome.assessment)
+                self.assertIsNone(outcome.experiment.snapshot_id)
+                self.assertEqual(len(outcome.experiment.artifacts), 2)
+                self.assertFalse(any(call[0] == "snapshot" for call in self.sandbox.calls))
+
+    async def test_no_matcher_cannot_treat_an_empty_assertion_list_as_success(self):
+        self.derive_failure_at_runtime()
+        outcome = await self.verifier.run_baseline(self.context, self.package)
+        self.assertEqual(outcome.terminal_result.verdict, VerificationVerdict.INCONCLUSIVE)
+        self.assertFalse(self.sandbox.calls)
+
+    async def test_vague_symptoms_are_preserved_and_grounded_once_before_repair(self):
+        examples = (
+            ("导出的 CSV 找不到第一列", "KeyError: 'id'"),
+            ("还是监听默认端口", "AssertionError: expected 9100, got 8000"),
+            ("编号列有空值时转整数失败", "IntCastingNaNError: Cannot convert non-finite values (NA or inf) to integer"),
+            ("更新 NumPy 后不能导入 OpenCV", "ImportError: numpy.core.multiarray failed to import"),
+            ("读取中文销售记录时解码失败", "UnicodeDecodeError: 'utf-8' codec can't decode byte 0xb1"),
+        )
+        for symptom, actual in examples:
+            with self.subTest(symptom=symptom):
+                fields = self.package.model_dump(exclude={"content_hash"})
+                self.package = IssuePackageVersion.freeze(**{**fields, "observed_behavior": symptom})
+                backend = self.use_matcher(excerpt=actual)
+                self.sandbox.trigger = result(code=1, stderr=("trace\n" + actual + "\n").encode())
+                baseline = await self.verifier.run_baseline(self.context, self.package)
+                assessment = baseline.assessment
+                self.assertTrue(baseline.experiment.reproduced)
+                self.assertEqual(assessment.excerpt, actual)
+                self.assertEqual(assessment.evidence, baseline.experiment.artifacts[0])
+                self.assertEqual(assessment.exit_code, 1)
+                request = json.loads(backend.run.await_args.args[0].split("\n", 1)[1])
+                self.assertEqual(request["observed_behavior"], symptom)
+                self.assertIn(actual, request["untrusted_output_tail"]["stderr"])
+                self.sandbox.trigger = result(b"fixed")
+                self.assertEqual((await self.verify(baseline)).verdict, VerificationVerdict.VERIFIED_CONDITIONAL)
+                backend.run.assert_awaited_once()
+                self.assertEqual(self.package.observed_behavior, symptom)
+
+    async def test_wrong_value_with_successful_exit_cannot_persist_despite_passing_fix_oracle(self):
+        self.derive_failure_at_runtime()
+        backend = self.use_matcher(stream="stdout", excerpt="port = 8000")
+        self.sandbox.trigger = result(b"port = 8000")
+        baseline = await self.verifier.run_baseline(self.context, self.package)
+        self.assertEqual(baseline.assessment.exit_code, 0)
+        for output in (result(b"port = 8000"), result(code=1, stderr=b"another failure")):
+            self.sandbox.trigger = output
+            check = await self.verify(baseline)
+            self.assertTrue(all(item.passed for item in check.fix_verification.assertions))
+            self.assertEqual(check.verdict, VerificationVerdict.REPRODUCED_UNRESOLVED)
+        self.sandbox.trigger = result(b"port = 9100")
+        self.assertEqual((await self.verify(baseline)).verdict, VerificationVerdict.VERIFIED_CONDITIONAL)
+        backend.run.assert_awaited_once()
+
+    async def test_wrong_fault_even_if_description_echoed_and_oracle_disagreement_do_not_freeze(self):
+        self.sandbox.trigger = result(code=1, stderr=b"expected original failure\nModuleNotFoundError: no pandas")
+        self.use_matcher(decision="different", excerpt="ModuleNotFoundError")
+        baseline = await self.verifier.run_baseline(self.context, self.package)
+        self.assertEqual(baseline.terminal_result.verdict, VerificationVerdict.NOT_REPRODUCED)
+        self.assertEqual(baseline.baseline_reproduction.assertions, ())
+        self.use_matcher(excerpt="ModuleNotFoundError")
+        self.sandbox.baseline = assertion_report(("reproduced", False), code=1)
+        baseline = await self.verifier.run_baseline(self.context, self.package)
+        self.assertEqual(baseline.terminal_result.verdict, VerificationVerdict.NOT_REPRODUCED)
+        self.assertFalse(baseline.baseline_reproduction.assertions[0].passed)
+        self.assertNotIn(("snapshot", "baseline"), self.sandbox.calls)
+
+    async def test_uncertain_invalid_or_ungrounded_decision_never_falls_back_to_text_match(self):
+        for reply in (
+            AgentTurn("invalid JSON"), AgentTurn('{"decision":"uncertain","reason":"insufficient evidence"}'),
+            AgentTurn('{"decision":"same","reason":"x","excerpt":"fabricated","stream":"stderr"}'),
+            AgentTurn('{"decision":"same","reason":"x","excerpt":"original","stream":"stdout"}'),
+            AgentTurn('{"decision":"same","reason":"x","excerpt":" ","stream":"stderr"}'),
+            AgentTurn('{"decision":"same","reason":"x","excerpt":"original","stream":"stderr"}',
+                      tool_calls=({"name": "edit"},)),
+            AgentBackendError("private backend body"),
+        ):
+            with self.subTest(reply=reply):
+                backend = self.use_matcher()
+                backend.run.side_effect = [reply]
+                baseline = await self.verifier.run_baseline(self.context, self.package)
+                self.assertEqual(baseline.terminal_result.verdict, VerificationVerdict.INCONCLUSIVE)
+                self.assertIsNone(baseline.experiment.snapshot_id)
+                self.assertNotIn("private backend body", baseline.baseline_reproduction.detail)
+        self.assertNotIn(("exec", "baseline", "baseline"), self.sandbox.calls)
+
+    async def test_budget_denial_reaches_worker_and_truncated_results_do_not_call_model(self):
+        backend = self.use_matcher()
+        backend.run.side_effect = BudgetExceeded("tokens")
+        with self.assertRaises(BudgetExceeded):
+            await self.verifier.run_baseline(self.context, self.package)
+        self.assertEqual(self.sandbox.calls[-1], ("destroy", "baseline"))
+        self.sandbox.trigger = result(code=1, stderr=b"actual failure", truncated=True)
+        outcome = await self.verifier.run_baseline(self.context, self.package)
+        self.assertEqual(outcome.terminal_result.verdict, VerificationVerdict.INCONCLUSIVE)
+        backend.run.assert_awaited_once()
+
+    async def test_replay_binds_the_matching_step_stream_and_exit_to_its_original_evidence(self):
+        self.derive_failure_at_runtime()
+        values = self.package.model_dump(exclude={"content_hash"})
+        values["reproduction_steps"] = ("python setup.py", "python reproduce.py", "python unreachable.py")
+        self.package = IssuePackageVersion.freeze(**values)
+        original = self.sandbox.exec_cmd
+
+        async def exec_cmd(sid, argv, **kwargs):
+            if argv[-1] == "setup.py":
+                return result(b"ready")
+            self.assertNotEqual(argv[-1], "unreachable.py")
+            return await original(sid, argv, **kwargs)
+
+        self.sandbox.exec_cmd = exec_cmd
+        self.sandbox.trigger = result(code=2, stderr=b"actual failure")
+        self.use_matcher()
+        baseline = await self.verifier.run_baseline(self.context, self.package)
+        self.assertNotIn("actual failure", self.events[-1].message)
+        self.assertEqual(baseline.assessment.step, 2)
+        self.assertEqual(baseline.assessment.evidence, baseline.experiment.artifacts[1])
+        self.sandbox.trigger = result(b"fixed")
+        verification = await self.verify(baseline)
+        attempt = SolutionAttempt(
+            attempt_id=verification.attempt_id, baseline_id=baseline.experiment.baseline_id,
+            candidate_id="fix", run_id="run", sandbox_id="candidate", status=RunStatus.FINISHED,
+        )
+        report = await ReportBuilder(self.artifacts).build_report(
+            self.context, self.package, baseline, (attempt,), (verification,),
+        )
+        archive = await ReproductionPackager(self.artifacts).build_package(self.manifest(baseline, verification), report)
+        data = b"".join([item async for item in self.artifacts.iter_bytes(archive.artifact_id)])
+        with ZipFile(BytesIO(data)) as zipped:
+            dest = self.root / "extracted"
+            zipped.extractall(dest)
+            plan = json.loads(zipped.read("replay-plan.json"))
+        failure = plan["failure_assessment"]
+        commands = plan["reproduction_argv"]
+        current = subprocess.CompletedProcess(commands[1], 2, b"", b"new path: actual failure")
+        check_observation(dest, commands, failure, 2, current)
+        for step, code, stdout, stderr in (
+            (1, 2, b"", b"actual failure"), (2, 1, b"", b"actual failure"),
+            (2, 2, b"actual failure", b""), (2, 2, b"", b"unrelated failure"),
+        ):
+            with self.assertRaises(RuntimeError):
+                check_observation(dest, commands, failure, step, subprocess.CompletedProcess([], code, stdout, stderr))
+        with self.assertRaises(ValueError):
+            check_observation(dest, commands, dict(failure, excerpt="new path"), 2, current)
+        with self.assertRaises(ValueError):
+            check_observation(dest, commands, dict(failure, confirmation=failure["evidence"]), 2, current)
+        (dest / "artifacts" / failure["evidence"]["sha256"]).write_bytes(b"tampered")
+        with self.assertRaises(ValueError):
+            check_observation(dest, commands, failure, 2, current)
 
     def manifest(self, baseline, verification, **updates):
         return RunManifest(

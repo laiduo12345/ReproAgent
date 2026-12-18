@@ -60,7 +60,7 @@ function BudgetForm({ saved, written, onSave }: {
       <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3">
         <p className="text-ink-secondary">费用留空表示未设上限，填 0 表示无费用额度。</p>
         <div className="flex items-center gap-3">
-          {!dirty && saved.revision === written && <span role="status" className="text-emerald-300">已保存 · v{saved.revision}</span>}
+          {!dirty && saved.revision === written && <span role="status" className="text-emerald-300">已保存</span>}
           <Button variant="primary" type="submit" size="sm" disabled={save.isPending || conflict || !dirty}>
             {save.isPending ? "保存中…" : "保存默认配额"}
           </Button>

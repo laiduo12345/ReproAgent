@@ -104,7 +104,7 @@ export function CandidateSolution({
           </ol>
         )}
         <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-indigo-300">
-          {item.evidence_ids.map((id) => (
+          {item.evidence_ids.map((id, index) => (
             <button
               type="button"
               key={id}
@@ -115,7 +115,7 @@ export function CandidateSolution({
               className="flex min-w-0 items-center gap-1.5 py-1 text-left hover:text-indigo-100 aria-pressed:underline"
             >
               <Link2 className="size-3.5 shrink-0" aria-hidden="true" />
-              <span>{sources.get(id)?.locator ?? id}</span>
+              <span>{sources.get(id)?.locator || "研究来源 " + (index + 1)}</span>
               {!wide && (
                 <ChevronDown
                   className={`size-3.5 shrink-0 ${active === id ? "rotate-180" : ""}`}

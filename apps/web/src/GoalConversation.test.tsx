@@ -41,13 +41,14 @@ let goalPatches: Schema["GoalUpdateRequest"][];
 let uploads: { name: string; text: string | null }[];
 let imports: unknown[];
 
-class Stream {
+class Stream extends EventTarget {
   static instances: Stream[] = [];
   onopen: (() => void) | null = null;
   onmessage: ((event: MessageEvent) => void) | null = null;
   onerror: (() => void) | null = null;
   close = vi.fn();
   constructor(public url: string) {
+    super();
     Stream.instances.push(this);
   }
   emit(type: Schema["TaskEvent"]["type"], seq: number) {
@@ -283,6 +284,203 @@ const ready = async () => {
   return button;
 };
 
+it("uses a compact conversation title before the first goal is ready", async () => {
+  task = { ...task, status: "CREATED", title: task.id, waiting_reason: null };
+  goal = null;
+  mountApp(["/tasks/t17/chat"]);
+  const title = await screen.findByRole("heading", { name: "新对话" });
+  expect(title.getAttribute("title")).toBe("新对话");
+});
+
+it("names a cloned task by its source and keeps the exact report link", async () => {
+  const source = { ...task, id: "source-id", title: "原始实验" };
+  task = { ...task, origin: {
+    task_id: source.id, source_run_id: "private-run", copied_inputs: ["input.csv"], skipped_inputs: [],
+    goal_version: { object_id: "goal", content_hash: "b".repeat(64), version: 2 }, package_version: null,
+  } };
+  server.use(http.get("*/api/tasks", () => HttpResponse.json([task, source])));
+  mountApp(["/tasks/t17/chat"]);
+  const link = await screen.findByRole("link", { name: /原始实验.*目标 v2.*查看原始运行/ });
+  expect(link.getAttribute("href")).toBe("/tasks/source-id/report?run=private-run");
+  expect(screen.queryByText(/private-run|source-id|本地 API 已连接/)).toBeNull();
+});
+
+it("shows the opening message on the chat route before the receipt and carries the next draft", async () => {
+  let finish!: (value: Schema["TaskDetail"]) => void;
+  const receipt = new Promise<Schema["TaskDetail"]>(resolve => { finish = resolve; });
+  vi.spyOn(api, "createTask").mockReturnValueOnce(receipt);
+  const user = userEvent.setup();
+  mountApp(["/"]);
+  await user.type(screen.getByLabelText("补充问题"), "首次发送{Enter}");
+  await waitFor(() => expect(screen.getByTestId("path").textContent).toMatch(/^\/tasks\/[a-f0-9]{32}\/chat$/));
+  expect(screen.getAllByText("首次发送")).toHaveLength(1);
+  expect(screen.getAllByRole("button", { name: "取消提交" })).toHaveLength(1);
+  expect(screen.queryByText("今天要排查什么故障？")).toBeNull();
+  await user.type(screen.getByLabelText("补充问题"), "草稿");
+  const saved = message("首次发送");
+  messages = [saved];
+  finish({ ...task, initial_message: saved });
+  await ready();
+  expect(screen.getAllByText("首次发送")).toHaveLength(1);
+  expect((screen.getByLabelText("补充问题") as HTMLTextAreaElement).value).toBe("草稿");
+});
+
+it("aborts an unsaved submission and restores the text without leaving a phantom message", async () => {
+  const user = userEvent.setup();
+  const { client } = mountApp(["/tasks/t17/chat"]);
+  await ready();
+  const request = vi.spyOn(api, "addMessage").mockImplementationOnce((_id, _body, submission) =>
+    new Promise((_, reject) => {
+      submission!.signal.addEventListener("abort", () => reject(new Error("已取消提交")));
+    }));
+  await user.type(screen.getByLabelText("补充问题"), "未保存{Enter}");
+  await user.click(await screen.findByRole("button", { name: "取消提交" }));
+  expect(request.mock.calls[0][2]?.signal.aborted).toBe(true);
+  await waitFor(() => expect((screen.getByLabelText("补充问题") as HTMLTextAreaElement).value).toBe("未保存"));
+  expect(client.getQueryData<Schema["TaskMessage"][]>(["messages", "t17"])?.some(
+    row => row.text === "未保存")).toBe(false);
+});
+
+it("keeps a single optimistic message through an old GET and replaces its temporary id on acknowledgement", async () => {
+  let finish!: (value: Schema["TaskMessage"]) => void;
+  const response = new Promise<Schema["TaskMessage"]>(resolve => { finish = resolve; });
+  vi.spyOn(api, "addMessage").mockReturnValueOnce(response);
+  const { client } = mountApp(["/tasks/t17/chat"]);
+  await ready();
+  const user = userEvent.setup();
+  await user.type(screen.getByLabelText("补充问题"), "新的信息{Enter}");
+  expect(screen.getAllByText("新的信息")).toHaveLength(1);
+  await client.refetchQueries({ queryKey: ["messages", "t17"] });
+  expect(screen.getAllByText("新的信息")).toHaveLength(1);
+  const saved = message("新的信息");
+  messages.push(saved);
+  finish(saved);
+  await waitFor(() => expect(document.getElementById("message-" + saved.message_id)).toBeTruthy());
+  expect(screen.getAllByText("新的信息")).toHaveLength(1);
+});
+
+it("streams isolated chunks, blocks confirmation and stops the precise turn without losing a draft", async () => {
+  const user = userEvent.setup();
+  const { client } = mountApp(["/tasks/t17/chat"]);
+  await ready();
+  await waitFor(() => expect(Stream.instances.length).toBeGreaterThan(0));
+  const stream = Stream.instances.at(-1)!;
+  const invalidate = vi.spyOn(client, "invalidateQueries");
+  stream.onopen?.();
+  expect(invalidate).not.toHaveBeenCalled();
+  const send = (kind: string, seq: number, value = "", turn_id = "start") =>
+    stream.dispatchEvent(new MessageEvent("clarification", { data: JSON.stringify({
+      kind, seq, value, task_id: "t17", turn_id, revision: 4, reply_id: "answer",
+      stage: "正在提取事实", reasoning: "", text: "",
+    }) }));
+  send("snapshot", 0);
+  send("reasoning", 1, "核对版本");
+  send("text", 2, "正在");
+  send("text", 2, "重复");
+  send("text", 3, "排查");
+  send("text", 4, "旧轮", "old");
+  await screen.findByText("正在排查");
+  const summary = screen.getByRole("region", { name: "思考摘要内容" });
+  expect(summary.textContent).toBe("核对版本");
+  const toggle = screen.getByRole("button", { name: "思考摘要", expanded: true });
+  await user.click(toggle);
+  expect(screen.queryByRole("region", { name: "思考摘要内容" })).toBeNull();
+  send("reasoning", 4, "和环境");
+  await user.click(toggle);
+  expect(summary.textContent).toBe("核对版本和环境");
+  expect((screen.getByRole("button", { name: "确认目标并开始研究" }) as HTMLButtonElement).disabled).toBe(true);
+  const stop = vi.spyOn(api, "stopClarification").mockResolvedValue({status: "stopped"});
+  await user.type(screen.getByLabelText("补充问题"), "草稿");
+  await user.click(screen.getByRole("button", { name: "停止生成" }));
+  await waitFor(() => expect(stop).toHaveBeenCalledWith("t17", "start"));
+  expect((screen.getByLabelText("补充问题") as HTMLTextAreaElement).value).toBe("草稿");
+});
+
+it("retries a saved failed reply once without duplicating the input or clearing the draft", async () => {
+  const user = userEvent.setup();
+  const failed: Schema["TaskMessage"] = {
+    ...message("连接失败"), role: "assistant", generation_status: "failed",
+    generation_steps: ["正在整理输入", "正在等待模型响应", "正在重试（5/5）"],
+  };
+  messages.push(failed);
+  const retry = vi.spyOn(api, "retryClarification").mockImplementation(async () => {
+    messages = [...messages, { ...message("已成功重试"), role: "assistant", retry_of: failed.message_id }];
+    return task;
+  });
+  mountApp(["/tasks/t17/chat"]);
+  await ready();
+  expect((await screen.findByRole("region", { name: "处理进度内容" })).textContent).toContain("重试（5/5）");
+  const box = screen.getByLabelText("补充问题") as HTMLTextAreaElement;
+  await user.type(box, "尚未发送的草稿");
+  await user.click(screen.getByRole("button", { name: "重试" }));
+  await screen.findByText("已成功重试");
+  expect(retry).toHaveBeenCalledWith("t17", failed.message_id);
+  expect(retry).toHaveBeenCalledTimes(1);
+  expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
+  expect(box.value).toBe("尚未发送的草稿");
+  expect(posts).toHaveLength(0);
+});
+
+it("displays retry delay and accepts replacement snapshots without concatenating partial replies", async () => {
+  mountApp(["/tasks/t17/chat"]);
+  await ready();
+  await waitFor(() => expect(Stream.instances.length).toBeGreaterThan(0));
+  const stream = Stream.instances.at(-1)!;
+  const send = (part: object) => stream.dispatchEvent(new MessageEvent("clarification", {
+    data: JSON.stringify({ task_id: "t17", turn_id: "msg-0", reply_id: "answer", revision: 4, ...part }),
+  }));
+  send({ kind: "snapshot", seq: 0, stage: "正在回复", reasoning: "摘要", text: "中断前的文字" });
+  send({ kind: "stage", seq: 1, value: "连接中断，1 秒后重试（1/5）" });
+  await screen.findByText("连接中断，1 秒后重试（1/5）");
+  expect(screen.getByText("中断前的文字")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "停止生成" })).toBeTruthy();
+  send({ kind: "snapshot", seq: 2, stage: "正在回复", reasoning: "新的摘要", text: "完整的新回复" });
+  await screen.findByText("完整的新回复");
+  expect(screen.queryByText("中断前的文字")).toBeNull();
+  expect(screen.getByRole("region", { name: "思考摘要内容" }).textContent).toBe("新的摘要");
+});
+
+it("follows new summary lines until the reader scrolls back and preserves their position on completion", async () => {
+  const user = userEvent.setup();
+  mountApp(["/tasks/t17/chat"]);
+  await ready();
+  await waitFor(() => expect(Stream.instances.length).toBeGreaterThan(0));
+  const stream = Stream.instances.at(-1)!;
+  const send = (part: object) => stream.dispatchEvent(new MessageEvent("clarification", {
+    data: JSON.stringify({ task_id: "t17", turn_id: "msg-0", reply_id: "answer", revision: 4, ...part }),
+  }));
+  send({ kind: "snapshot", seq: 0, stage: "正在整理输入", reasoning: "", text: "" });
+  expect(await screen.findByText("正在整理输入")).toBeTruthy();
+  expect(screen.queryByRole("region", { name: "思考摘要内容" })).toBeNull();
+
+  send({ kind: "reasoning", seq: 1, value: "核对" });
+  const viewport = await screen.findByRole("region", { name: "思考摘要内容" });
+  // jsdom has no layout. Emulate a three-line viewport and a clamped scroll offset.
+  let top = 0;
+  let height = 120;
+  Object.defineProperties(viewport, {
+    clientHeight: { value: 60 },
+    scrollHeight: { get: () => height },
+    scrollTop: { get: () => top, set: (v: number) => { top = Math.min(v, height - 60); } },
+  });
+  send({ kind: "reasoning", seq: 2, value: "版本" });
+  await waitFor(() => expect(top).toBe(60));
+  fireEvent.scroll(viewport, { target: { scrollTop: 10 } });
+  height = 180;
+  send({ kind: "reasoning", seq: 3, value: "完成" });
+  await screen.findByText("核对版本完成");
+  expect(top).toBe(10);
+  await user.click(screen.getByRole("button", { name: "回到最新" }));
+  expect(top).toBe(120);
+  fireEvent.scroll(viewport, { target: { scrollTop: 30 } });
+  send({ kind: "end", seq: 4, status: "completed",
+    reply: { ...message("完整回复"), message_id: "answer", role: "assistant" } });
+  await screen.findByText("完整回复");
+  expect(screen.getByRole("region", { name: "思考摘要内容" })).toBe(viewport);
+  expect(top).toBe(30);
+  expect(screen.getByRole("button", { name: "回到底部" })).toBeTruthy();
+});
+
 it("creates once from home via Enter key, seamlessly navigates to /tasks/:id/chat, and restores on reload", async () => {
   const user = userEvent.setup();
   const { view } = mountApp(["/"]);
@@ -295,7 +493,7 @@ it("creates once from home via Enter key, seamlessly navigates to /tasks/:id/cha
   } }]);
   expect(posts).toHaveLength(0);
   expect(Stream.instances[0].url).toBe(
-    "/api/tasks/t17/events/stream?after_seq=0",
+    "/api/tasks/t17/events/stream?after_seq=0&clarifications=true",
   );
   view.unmount();
   expect(Stream.instances[0].close).toHaveBeenCalledOnce();
@@ -540,7 +738,7 @@ it("edits all goal fields, restores evidence on reload and confirms only the new
   change("搜索轮次", "5");
   change("迭代次数", "3");
   change("执行时限（秒）", "7.009");
-  change("沙箱 TTL（秒）", "25.003");
+  change("沙箱保留时长（秒）", "25.003");
   change("Token 上限", "0");
   change("费用上限（美元）", "0");
   await user.click(screen.getByLabelText("验证指定方案"));
@@ -563,7 +761,7 @@ it("edits all goal fields, restores evidence on reload and confirms only the new
   await ready();
   expect(screen.getByText("独立验收条件")).toBeTruthy();
   expect(screen.getAllByText("未知")).toHaveLength(2);
-  expect(screen.getAllByText(/来源：demo-2/).length).toBeGreaterThan(1);
+  expect(screen.queryByText(/^来源：/)).toBeNull();
   expect(screen.getByText(/指定核心方法 · 指定 dtype/)).toBeTruthy();
   await user.click(screen.getByRole("button", { name: "编辑" }));
   await user.click(screen.getByLabelText("自动研究"));
@@ -626,23 +824,20 @@ it("refreshes a conflicting edit and omits the frozen budget and linked acceptan
   expect(confirmations).toHaveLength(0);
 });
 
-it("confirms the displayed version through explicit conversation phrase", async () => {
+it("requires an inline review before confirming a natural language request", async () => {
   mountApp(["/tasks/t17/chat"]);
   await ready();
   const user = userEvent.setup();
   await user.type(
     screen.getByRole("textbox", { name: "补充问题" }),
-    "确认目标",
+    "没问题，就这样查",
   );
   await user.click(screen.getByRole("button", { name: "发送" }));
-  await screen.findByText(/目标 v1 已冻结/);
-  expect(posts).toEqual([
-    {
-      text: "确认目标",
-      reviewed_goal: { reviewed: goalReference(goal!), expected_revision: 4 },
-    },
-  ]);
+  expect(posts).toHaveLength(0);
   expect(confirmations).toHaveLength(0);
+  await user.click(await screen.findByRole("button", { name: "确认并启动研究" }));
+  await screen.findByText(/目标 v1 已冻结/);
+  expect(confirmations).toEqual([{ reviewed: goalReference(goal!), expected_revision: 4 }]);
   expect(
     screen.getByRole("link", { name: "查看研究阶段" }).getAttribute("href"),
   ).toBe("/tasks/t17/research");
@@ -702,7 +897,7 @@ it("retains task, composer draft and URL popover after failed first import, then
   );
   await user.click(screen.getByRole("button", { name: "导入" }));
   await screen.findByText("外部站点暂不可用");
-  expect(screen.getByTestId("path").textContent).toBe("/tasks/t17/chat");
+  await waitFor(() => expect(screen.getByTestId("path").textContent).toBe("/tasks/t17/chat"));
   expect(
     (screen.getByRole("textbox", { name: "补充问题" }) as HTMLTextAreaElement)
       .value,
@@ -724,7 +919,8 @@ it("stages file in composer, uploads actual multipart file with text, and reject
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     if (typeof input === "string" && input.endsWith("/attachments")) {
       expect(init?.body).toBeInstanceOf(FormData);
-      expect(init?.headers).toBeUndefined();
+      expect(new Headers(init?.headers).has("content-type")).toBe(false);
+      expect(new Headers(init?.headers).get("X-Submission-ID")).toMatch(/^[0-9a-f]{32}$/);
       const form = init!.body as FormData;
       const file = form.get("file") as File;
       const caption = form.get("text");
@@ -903,7 +1099,7 @@ it("batches replay, filters unrelated events and resumes by task sequence", asyn
   await user.click(screen.getByText("前进"));
   await ready();
   expect(Stream.instances.at(-1)?.url).toBe(
-    "/api/tasks/t17/events/stream?after_seq=57",
+    "/api/tasks/t17/events/stream?after_seq=57&clarifications=true",
   );
 });
 
@@ -940,7 +1136,7 @@ it("shares upload validation for dropped files and keeps frozen tasks read-only"
       dataTransfer: { files },
     });
   drop(file, file);
-  expect(screen.getByText("请每次上传一个附件。")).toBeTruthy();
+  expect(screen.getByText("附件重名，请修改文件名后添加。")).toBeTruthy();
   drop(large);
   expect(screen.getByText("附件不能超过 16 MiB。")).toBeTruthy();
   expect(upload).not.toHaveBeenCalled();
@@ -949,7 +1145,7 @@ it("shares upload validation for dropped files and keeps frozen tasks read-only"
   expect(screen.getByText("sample.csv")).toBeTruthy();
   await userEvent.click(screen.getByRole("button", { name: "发送" }));
   await waitFor(() =>
-    expect(upload).toHaveBeenCalledWith("t17", file, undefined),
+    expect(upload).toHaveBeenCalledWith("t17", file, undefined, expect.objectContaining({ id: expect.any(String) })),
   );
   await ready();
   await userEvent.click(confirm);

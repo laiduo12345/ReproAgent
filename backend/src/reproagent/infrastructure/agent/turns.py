@@ -14,10 +14,13 @@ from .outbound import OutboundDenied, OutboundPolicy, TaskModel
 from .runtime import RuntimeConfigurationError
 
 
-def bind_turn(path, task_id, role, factory, job=None, sequence=None):
+def bind_turn(path, task_id, role, factory, job=None, sequence=None, *, policy=None):
     with closing(connect(path)) as db:
         db.execute("BEGIN")
-        policy = OutboundPolicy.lookup(path, task_id, db=db)
+        if policy is None:
+            policy = OutboundPolicy.lookup(path, task_id, db=db)
+        else:
+            policy = replace(policy, pinned_role=role)
         policy.check_current(db, task_id)
         directory = Directory.load(db)
         binding = policy.bindings[role]

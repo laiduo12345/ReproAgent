@@ -5,9 +5,11 @@ from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 from fastapi.testclient import TestClient
+
+from wait_clarification import settled
 
 from reproagent.api.main import create_app
 from reproagent.application.approvals import SQLiteApprovalBridge
@@ -29,8 +31,37 @@ class ResearchReviewTests(TestCase):
         task = self.client.post("/api/tasks", json={"prompt": "目标：整数转换\n实际：浮点\n预期：整数"}).json()
         self.task = task["id"]
         self.url = "/api/tasks/" + self.task
+        settled(self.client, self.url)
         self.feedback = self.url + "/research/feedback"
         self.goal = self.confirm_goal()
+
+    def chat(self, text, **kwargs):
+        body = dict(command_id="ask-" + str(self.get()["revision"]), expected_revision=self.get()["revision"],
+                    goal_version=self.goal, text=text, **kwargs)
+        url = self.url + "/research/messages"
+        result = self.client.post(url, json=body)
+        self.assertEqual(result.status_code, 202, result.text)
+        self.assertEqual(self.client.post(url, json=body).json(), result.json())
+        return result.json()
+
+    def test_live_intervention_and_answer(self):
+        worker = stub_worker(self.db)
+        old = worker.jobs.claim("old", lease_ms=30000)
+        result = self.chat("将环境从 Python 3.10 改为 3.12")
+        self.assertEqual(self.get("/research/versions")["active_job_id"], result["job_id"])
+        with self.assertRaises(LeaseLost):
+            worker.jobs.finish(old, "SUCCEEDED")
+        asyncio.run(worker.run_once())
+        self.assertEqual(self.get()["waiting_reason"], "confirm_goal")
+        self.assertEqual(self.get("/goal")["environment"][-1]["value"], "3.12")
+        self.goal = self.confirm_goal()
+        asyncio.run(worker.run_once())
+        plan = self.get("/plan")
+        self.chat("为什么？", citation={"version": plan["reference"], "candidate_id": plan["candidates"][0]["candidate_id"]})
+        asyncio.run(worker.run_once())
+        self.assertEqual(self.get("/plan"), plan)
+        self.assertEqual(self.get("/messages")[-1]["role"], "assistant")
+        self.assertEqual(self.get()["waiting_reason"], "confirm_package")
 
     def get(self, path=""):
         response = self.client.get(self.url + path)
@@ -60,6 +91,87 @@ class ResearchReviewTests(TestCase):
             "expected_revision": intent["expected_revision"], "reviewed": intent["draft_version"],
             "selected_candidate_ids": intent["keep_candidate_ids"],
         })
+
+    def test_research_attachments_do_not_implicitly_change_the_workspace(self):
+        from reproagent.worker.runtime import confirmed_inputs
+
+        self.work()
+        def upload(name):
+            response = self.client.post(self.url + "/uploads", files={"file":(name,b"example")})
+            self.assertEqual(response.status_code, 201, response.text)
+            return response.json()["upload_id"]
+        self.chat("为什么？只作参考", attachment_ids=[upload("trace.log")])
+        self.work()
+        self.chat("替换实验输入", attachment_ids=[upload("main.py")])
+        self.work()
+        self.assertEqual(self.get()["waiting_reason"], "confirm_goal")
+        worker = stub_worker(self.db)
+        self.assertFalse(confirmed_inputs(self.db, worker.tasks, self.task))
+        self.confirm_goal()
+        inputs = confirmed_inputs(self.db, worker.tasks, self.task)
+        self.assertEqual([f.path for f in inputs], ["main.py"])
+
+    def test_retry_resumes_after_saved_lookup(self):
+        from reproagent.application.agents.research import ResearchAgent
+        from reproagent.infrastructure.agent.adapters import AgentTurn, TransientModelError
+        from reproagent.infrastructure.agent.metering import MeteredSearch
+        from reproagent.infrastructure.storage.artifacts import LocalArtifactStore
+        from types import SimpleNamespace
+        import json
+
+        first = self.plan_command()
+        self.assertEqual(self.client.post(self.feedback, json=first).status_code, 200)
+        worker = stub_worker(self.db)
+        model = SimpleNamespace(run=AsyncMock(side_effect=TransientModelError("temporary")))
+        source = SimpleNamespace(search=AsyncMock(return_value=[]), policy=SimpleNamespace(database=self.db))
+        with patch("reproagent.application.research_attempts.sleep", new_callable=AsyncMock) as wait:
+            with closing(connect(self.db)) as db:
+                old = db.execute("SELECT job_id FROM jobs WHERE status='QUEUED'").fetchone()[0]
+            from contextlib import asynccontextmanager
+            fixture = worker.workflow
+
+            @asynccontextmanager
+            async def adapt(job):
+                fixture.research = ResearchAgent(model, MeteredSearch(source, job), LocalArtifactStore(self.db))
+                yield fixture
+
+            worker.workflow = adapt
+            self.work(worker)
+            self.assertEqual(model.run.await_count, 6)
+            self.assertEqual([c.args[0] for c in wait.await_args_list], [1, 2, 4, 8, 16])
+            self.assertEqual(self.get()["status"], "FAILED")
+            self.assertEqual(self.get("/research/versions")["failed_job_id"], old)
+            url = self.url + "/research/jobs/" + old + "/retry"
+            body = {"command_id":"manual", "goal_version":self.goal, "expected_revision":self.get()["revision"]}
+            ack = self.client.post(url, json=body)
+            self.assertEqual(ack.status_code, 202, ack.text)
+            self.assertEqual(self.client.post(url, json=body).json(), ack.json())
+            model.run.side_effect = None
+            model.run.return_value = AgentTurn(json.dumps({"sufficient":True, "candidates":[]}))
+            self.work(worker)
+            self.assertEqual(source.search.await_count, 1)
+            self.assertEqual(model.run.await_count, 7)
+            self.assertEqual(self.get()["waiting_reason"], "confirm_package")
+            with closing(connect(self.db)) as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM budget_ledger WHERE category='search'").fetchone()[0], 1)
+
+    def test_failed_feedback_revalidates_old_plan_without_execution(self):
+        first = self.plan_command()
+        result = self.client.post(self.feedback, json=first).json()
+        worker = stub_worker(self.db)
+        worker.workflow.research.research = AsyncMock(side_effect=RuntimeError("fixture"))
+        self.work(worker)
+        self.assertTrue(self.get("/research/versions")["recoverable"])
+        body = dict(expected_revision=self.get()["revision"], command_id="recheck", goal_version=self.goal,
+                    failed_job_id=result["job_id"], draft_version=first["draft_version"])
+        path = self.url + "/research/versions/1/revalidate"
+        response = self.client.post(path, json=body)
+        self.assertEqual(response.status_code, 202, response.text)
+        self.assertEqual(self.confirm(first).status_code, 409)
+        self.work()
+        self.assertEqual(self.get()["waiting_reason"], "confirm_package")
+        self.assertGreater(self.get("/plan")["reference"]["version"], first["draft_version"]["version"])
+        self.assertEqual(self.get("/runs"), [])
 
     def test_archive_retry_and_frozen_run(self):
         body = self.plan_command()

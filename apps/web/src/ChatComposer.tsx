@@ -1,20 +1,19 @@
 import { useEffect, useRef, type RefObject } from "react";
-import { ArrowUp, FileText, Link2, Loader2, Paperclip, X } from "lucide-react";
+import { ArrowUp, FileText, Link2, Loader2, Paperclip, Square, X } from "lucide-react";
 import { Button, ErrorNotice } from "./components";
-
-export function formatFileSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
+import { formatFileSize } from "./display";
 
 export function ChatComposer({
   text,
   onTextChange,
   onSend,
-  stagedFile,
+  onStop,
+  onCancelSubmission,
+  stopping,
+  stagedFiles,
   onSelectFile,
   onRemoveFile,
+  onRetryFile,
   url,
   onUrlChange,
   showUrl,
@@ -31,9 +30,13 @@ export function ChatComposer({
   text: string;
   onTextChange: (value: string) => void;
   onSend: () => void;
-  stagedFile: File | null;
+  onStop?: () => void;
+  onCancelSubmission?: () => void;
+  stopping?: boolean;
+  stagedFiles: import("./composerDraft").Upload[];
   onSelectFile: (files: FileList | null) => void;
-  onRemoveFile: () => void;
+  onRetryFile?: (index: number) => void;
+  onRemoveFile: (index: number) => void;
   url: string;
   onUrlChange: (value: string) => void;
   showUrl: boolean;
@@ -66,7 +69,7 @@ export function ChatComposer({
     }
   }, [showUrl]);
 
-  const canSubmit = !busy && !readOnly && (Boolean(text.trim()) || Boolean(stagedFile));
+  const canSubmit = !busy && !readOnly && (Boolean(text.trim()) || stagedFiles.length > 0);
 
   return (
     <div className="relative w-full">
@@ -136,9 +139,9 @@ export function ChatComposer({
         }`}
       >
         {/* Staged Attachment Chip */}
-        {stagedFile && (
+        {stagedFiles.length > 0 && (
           <div className="mb-2 flex flex-wrap items-center gap-2 px-1">
-            <span className="inline-flex max-w-full items-center gap-2 rounded-lg border border-indigo-400/30 bg-indigo-500/12 px-2.5 py-1 text-xs text-indigo-100">
+            {stagedFiles.map(({ file: stagedFile, error: uploadError, token }, index) => <span key={stagedFile.name} className="inline-flex max-w-full items-center gap-2 rounded-lg border border-indigo-400/30 bg-indigo-500/12 px-2.5 py-1 text-xs text-indigo-100">
               <FileText
                 className="h-3.5 w-3.5 shrink-0 text-indigo-300"
                 aria-hidden="true"
@@ -152,22 +155,31 @@ export function ChatComposer({
               <button
                 type="button"
                 aria-label="移除待发送附件"
-                onClick={onRemoveFile}
+                disabled={busy}
+                onClick={() => onRemoveFile(index)}
                 className="rounded p-0.5 text-indigo-200/80 transition-colors hover:bg-indigo-400/20 hover:text-white"
               >
                 <X className="h-3 w-3" />
               </button>
-            </span>
+              {token && <span className="text-emerald-300">已暂存</span>}
+              {uploadError && <button type="button" disabled={busy} className="text-amber-300" title={uploadError} onClick={() => onRetryFile ? onRetryFile(index) : onSend()}>重试</button>}
+            </span>)}
           </div>
         )}
 
         <textarea
+          onPaste={e => {
+            if (e.clipboardData.files.length && !readOnly && !busy) {
+              e.preventDefault();
+              onSelectFile(e.clipboardData.files);
+            }
+          }}
           ref={resolvedRef}
           aria-label="补充问题"
           rows={landing ? 2 : 1}
           maxLength={50000}
           value={text}
-          disabled={busy || readOnly}
+          disabled={readOnly}
           onChange={(event) => onTextChange(event.target.value)}
           onKeyDown={(event) => {
             if (
@@ -216,6 +228,20 @@ export function ChatComposer({
             <span className="hidden text-[11px] text-[#667085] @min-[622px]/composer:inline">
               Enter 发送 · Shift+Enter 换行
             </span>
+            {onCancelSubmission && (
+              <button type="button" onClick={onCancelSubmission}
+                className="h-8 rounded-lg px-2 text-xs text-slate-300 hover:bg-slate-800 hover:text-white">
+                取消提交
+              </button>
+            )}
+            {onStop && (
+              <button type="button" onClick={onStop} disabled={stopping}
+                aria-label="停止生成" title="停止生成"
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-600 bg-slate-800 px-2.5 text-xs text-slate-100 hover:bg-slate-700 disabled:opacity-50">
+                <Square className="size-3 fill-current" aria-hidden="true" />
+                <span className="hidden @min-[455px]/composer:inline">{stopping ? "正在停止" : "停止生成"}</span>
+              </button>
+            )}
             <button
               type="submit"
               aria-label="发送"
@@ -233,7 +259,7 @@ export function ChatComposer({
 
         <input
           ref={fileInputRef}
-          type="file"
+          type="file" multiple
           aria-label="上传附件"
           className="sr-only"
           disabled={busy || readOnly}

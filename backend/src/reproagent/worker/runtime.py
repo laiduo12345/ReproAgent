@@ -1,15 +1,19 @@
 """Build the configured worker. Scope Docker ownership and snapshots to one job."""
 
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing
 from os import getenv
 from pathlib import Path
 import shutil
 import sys
 
 from reproagent.application.agents.execution import ExecutionAgent
+from reproagent.application.agents.failure import FailureMatcher
 from reproagent.application.agents.research import ResearchAgent
 from reproagent.application.approvals import SQLiteApprovalBridge
 from reproagent.application.workspace_inputs import workspace_inputs
+from reproagent.application.commands import setting
+from reproagent.infrastructure.storage.database import connect
+from reproagent.domain.models import OracleFile
 from reproagent.application.verification.packager import ReproductionPackager
 from reproagent.application.verification.report import ReportBuilder
 from reproagent.application.verification.runner import IndependentVerifier
@@ -26,6 +30,23 @@ from reproagent.infrastructure.storage.task_repository import TaskRepository
 
 from .service import Worker
 from .workflow import Workflow
+
+
+def confirmed_inputs(database, tasks, task_id):
+    with closing(connect(database)) as db:
+        goal = tasks.get_task(task_id, connection=db).goal_version
+        if not goal:
+            return ()
+        row = db.execute("""SELECT confirmation_id,confirmed_at FROM confirmations
+            WHERE task_id=? AND goal_id=? AND target_version=? AND target_content_hash=?""",
+            (task_id, goal.object_id, goal.version, goal.content_hash)).fetchone()
+        if not row:
+            raise RuntimeConfigurationError("无法找到已确认的实验输入。")
+        frozen = setting(db, "goal-inputs:" + row[0])
+        if frozen is not None:
+            return tuple(OracleFile.model_validate(item) for item in frozen["files"])
+        return workspace_inputs(m for m in tasks.list_messages(task_id, connection=db)
+                                if m.role == "user" and int(m.created_at.timestamp() * 1000) <= row[1])
 
 
 def real_worker(database: Path) -> Worker:
@@ -53,7 +74,7 @@ def real_worker(database: Path) -> Worker:
     async def workflow_for_job(job):
         research = JobTurns(database, job, "research", model_backend)
         execution = JobTurns(database, job, "execution", model_backend)
-        inputs = workspace_inputs(tasks.list_messages(job.task_id)) if job.kind == "research" else ()
+        inputs = confirmed_inputs(database, tasks, job.task_id) if job.kind == "research" else ()
         search = MeteredSearch(TaskSearch(CommunityResearch(), research, job.task_id), job)
         owner = SandboxOwner(
             database=database, task_id=job.task_id, run_id=job.run_id, job_id=job.job_id, worker_id=job.worker_id,
@@ -63,13 +84,13 @@ def real_worker(database: Path) -> Worker:
         ) as sandbox:
             yield Workflow(
                 research=ResearchAgent(
-                    research, search, artifacts, inputs=inputs,
+                    research, search, artifacts, inputs=inputs, planner=sandbox.environment_planner(),
                 ),
                 execution=ExecutionAgent(
                     execution, sandbox, artifacts,
                     approvals=SQLiteApprovalBridge(database, job=job, policy=execution), check_python_inputs=True,
                 ),
-                sandbox=sandbox, verification=IndependentVerifier(sandbox, artifacts),
+                sandbox=sandbox, verification=IndependentVerifier(sandbox, artifacts, matcher=FailureMatcher(execution)),
                 reports=ReportBuilder(artifacts),
                 packager=ReproductionPackager(artifacts, wheelhouse=sandbox.frozen_wheelhouse),
             )
