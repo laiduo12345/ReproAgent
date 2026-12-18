@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { attemptLabels, candidateLabel, runLabel, runNumber } from "./run-labels";
 import { RunActions } from "./RunActions";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { ArrowLeft, Archive, FlaskConical } from "lucide-react";
@@ -52,7 +53,7 @@ export function ReportWorkspace() {
     retry: false,
   });
   const runs = (history.data ?? []).filter(item => item.task_id === task.id);
-  const runLabel = (item: Schema["RunSummary"]) =>
+  const runStatus = (item: Schema["RunSummary"]) =>
     task.status === "CANCELLING" && item.run_id === task.latest_run_id ? "等待停止" : runLabels[item.status];
   const active = runs.find((item) => item.run_id === runId);
   const archived = useArchivedRun(task.id, history.isPending ? null : selection || (active?.report ? runId : null), active);
@@ -86,7 +87,7 @@ export function ReportWorkspace() {
   });
   function content() {
     if (selection && archived.isError) {
-      return <ErrorNotice message="无法读取所选运行，请核对任务与运行编号。" retry={() => void archived.refetch()} />;
+      return <ErrorNotice message="无法读取所选运行，请核对任务和运行记录。" retry={() => void archived.refetch()} />;
     }
     if ((history.isPending && !executing) || archived.isLoading) return <Skeleton />;
     if (!runId) return <EmptyState title="任务尚无运行记录">完成实验后可在此查看报告。</EmptyState>;
@@ -96,7 +97,7 @@ export function ReportWorkspace() {
         return <ErrorNotice message="无法核对这两次运行，请重新选择。" retry={other ? () => void comparison.refetch() : undefined} />;
       }
       return <RunComparison key={JSON.stringify([runId, compareId])} task={task}
-        left={selected} right={comparison.data} versions={versions.data} />;
+        left={selected} right={comparison.data} runs={runs} versions={versions.data} />;
     }
     if (executing && !summary.data) {
       return <EmptyState title="实验进行中">报告发布后将自动显示，可返回执行记录查看实时日志。</EmptyState>;
@@ -127,17 +128,17 @@ export function ReportWorkspace() {
             <span className="shrink-0 text-ink-secondary">运行记录</span>
             <select className="min-w-0 flex-1 rounded-lg border border-border-strong bg-canvas p-2"
               value={selection ?? ""} onChange={event => selectRun(event.target.value, null)}>
-              <option value="">跟随最新运行 · {task.latest_run_id}</option>
-              {selection && !active && <option value={selection}>{selection}</option>}
+              <option value="">跟随最新运行{task.latest_run_id && runs.length > 0 && " · " + runNumber(task.latest_run_id, runs)}</option>
+              {selection && !active && <option value={selection}>所选运行</option>}
               {runs.map((item) =>
                 <option key={item.run_id} value={item.run_id}>
-                  {new Date(item.created_at).toLocaleString()} · {item.package_version ? "资料包 v" + item.package_version.version + " · " : ""}
-                  {item.verdict ? verdictLabels[item.verdict] : runLabel(item)} · {item.run_id}
+                  {runLabel(item, runs)} · {item.verdict ? verdictLabels[item.verdict] : runStatus(item)}
                 </option>)}
             </select>
           </label>
           {selected && <p className="mt-2 text-ink-secondary">
-            {runLabel(selected)} · 已选方案 {selected.selected_candidate_ids.join("、") || "未记录"}
+            {runStatus(selected)} · 已选方案 {selected.selected_candidate_ids.map(id =>
+              candidateLabel(id, selected.candidates, selected.selected_candidate_ids)).join("、") || "未记录"}
           </p>}
           {((active?.verdict && others.length > 0) || compareId) && (
             <label className="mt-2 flex items-center gap-3">
@@ -147,8 +148,7 @@ export function ReportWorkspace() {
                 <option value="">仅看所选运行</option>
                 {compareId && !other && <option value={compareId}>对比运行不可用</option>}
                 {others.map(item => <option key={item.run_id} value={item.run_id}>
-                  {new Date(item.created_at).toLocaleString()} · {item.package_version && "资料包 v" + item.package_version.version + " · "}
-                  {verdictLabels[item.verdict!]} · {item.run_id}
+                  {runLabel(item, runs)} · {verdictLabels[item.verdict!]}
                 </option>)}
               </select>
             </label>
@@ -195,6 +195,7 @@ function RunReport({ task, report, archive, versions }: {
   const main = rows.find((a) => a.attemptId === primary.attempt_id);
   const current = rows.find((a) => a.attemptId === selection) ?? main;
   const result = current?.result ?? primary;
+  const labels = attemptLabels(rows, plan?.candidates ?? []);
   const candidate = plan?.candidates.find((c) => c.candidate_id === current?.candidateId);
   const runFiles = report.artifacts.filter((f) =>
     f.artifact_id !== report.report.artifact_id &&
@@ -220,13 +221,11 @@ function RunReport({ task, report, archive, versions }: {
           {data?.stub ? "本次离线运行未执行真实验证，无法确认修复效果。" : verdictDescriptions[primary.verdict]}
         </p>
         <p className="text-xs text-ink-secondary">
-          运行 <span className="font-mono">{report.run_id}</span>
-          {main && " · 主裁决来自 " + main.candidateId}
-          {primary.attempt_id && " · 尝试 " + primary.attempt_id}
+          {archive && <time dateTime={archive.created_at}>{new Date(archive.created_at).toLocaleString()} · </time>}
+          {main ? "主裁决来自 " + labels.get(main.attemptId) : primary.attempt_id ? "方案信息暂不可用" : "仅基线"}
         </p>
         {archive && <FrozenCriteria run={archive} versions={versions} />}
       </section>
-      {archive && <RunBill task={task} runId={report.run_id} />}
       {removed ? <p className="text-xs text-amber-200">原始报告不可用，以下展示归档摘要与保留的验证记录。</p>
         : details.isPending && <p className="text-xs text-ink-secondary">正在读取报告明细…</p>}
       {!removed && details.isError && (
@@ -238,13 +237,13 @@ function RunReport({ task, report, archive, versions }: {
       )}
       {rows.length > 1 && (
         <div className="flex flex-wrap items-center gap-3">
-          <label className="flex min-w-0 flex-1 items-center gap-3 text-xs">
+          <label className="flex min-w-0 basis-full flex-col items-stretch gap-2 text-xs sm:flex-1 sm:flex-row sm:items-center">
             <span className="shrink-0 text-ink-secondary">方案与尝试</span>
-            <select className="min-w-0 max-w-xl flex-1 rounded-lg border border-border-strong bg-surface p-2.5"
+            <select className="min-w-0 max-w-xl sm:flex-1 rounded-lg border border-border-strong bg-surface p-2.5"
               value={current?.attemptId} onChange={(e) => setSelection(e.target.value)}>
               {rows.map((a) => (
                 <option value={a.attemptId} key={a.attemptId}>
-                  {a === main ? "主裁决 · " : ""}{a.candidateId} · {verdictLabels[a.result.verdict]} · {a.attemptId}
+                  {a === main ? "主裁决 · " : ""}{labels.get(a.attemptId)} · {verdictLabels[a.result.verdict]}
                 </option>
               ))}
             </select>
@@ -256,8 +255,8 @@ function RunReport({ task, report, archive, versions }: {
         <div key={current?.attemptId} className="min-w-0 space-y-4">
           {current && (
             <Panel title="方案来源" icon={<FlaskConical className="size-4" />}>
-              <h3 className="text-sm font-medium">{candidate?.title ?? current.candidateId}</h3>
-              {rows.length > 1 && <p className="mt-1 text-xs text-ink-muted">尝试 {current.attemptId}</p>}
+              <h3 className="text-sm font-medium">{candidateLabel(current.candidateId, plan?.candidates ?? [],
+                [...new Set(rows.map(row => row.candidateId))])}</h3>
               <div className="mt-3 space-y-2 text-xs leading-relaxed text-ink-secondary">
                 {!archive && draft.isPending ? "正在核对来源…" : !candidate ? (
                   <p>无法确认本次运行的方案来源。</p>
@@ -267,7 +266,7 @@ function RunReport({ task, report, archive, versions }: {
                     {candidate.evidence_ids.map((key) => {
                       const source = plan?.source_evidence.find((s) => s.evidence_id === key);
                       return source ? <EvidenceExcerpt key={key} source={source} />
-                        : <p key={key}>无法确认引用 {key}</p>;
+                        : <p key={key}>无法确认该引用</p>;
                     })}
                     {!candidate.derivation && !candidate.evidence_ids.length && "未提供来源说明。"}
                   </>
@@ -308,6 +307,7 @@ function RunReport({ task, report, archive, versions }: {
           </Panel>
         </div>
       </div>
+      {archive && <RunBill task={task} runId={report.run_id} />}
     </>
   );
 }

@@ -57,6 +57,41 @@ it("runs each explicit provider operation exactly once and saves referenced prov
   }
 });
 
+it("round-trips exact per-million dollar rates and rejects unsupported precision", async () => {
+  const user = userEvent.setup();
+  const model = { id: "m", upstream: "mini", enabled: true, rate: 100, host_rate: false };
+  let provider = { id: "local", name: "本地", kind: "codex", endpoint: "", enabled: true, models: [model], keys: [] };
+  let revision = 1;
+  const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (_, init) => {
+    if (init?.method === "PUT") {
+      provider = JSON.parse(String(init.body)).provider;
+      revision++;
+    }
+    return Response.json({ catalog: { defaults: {}, providers: [provider], revision }, references: {}, offline: true });
+  });
+  const view = mountResource(<ModelCatalog />);
+  try {
+    const expand = () => screen.findByRole("button", { name: "mini" }).then(button => user.click(button));
+    const input = () => screen.getByLabelText<HTMLInputElement>(/估算费率/);
+    await expand();
+    expect(input().value).toBe("0.1");
+    fireEvent.change(input(), { target: { value: "0.0001" } });
+    await user.click(screen.getByText("保存供应商"));
+    expect(await screen.findByText(/最多三位小数/)).toBeTruthy();
+    expect(revision).toBe(1);
+    for (const [draft, saved] of [["1.001", 1001], ["0", 0], ["", null]] as const) {
+      fireEvent.change(input(), { target: { value: draft } });
+      await user.click(screen.getByText("保存供应商"));
+      await expand();
+      expect(provider.models[0]).toMatchObject({ rate: saved, host_rate: false });
+      expect(input().value).toBe(draft);
+    }
+  } finally {
+    view.unmount();
+    fetch.mockRestore();
+  }
+});
+
 it("warns before key entry without blocking Codex on a machine with no credential store", async () => {
   const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({
     catalog: { defaults: {}, providers: [], revision: 1 }, references: {}, credential_store: null,

@@ -299,6 +299,9 @@ class TaskApiTests(unittest.TestCase):
         self.assertEqual(edited["reproduction_steps"][1], original["reproduction_steps"][0])
         message = client.get(path + "/messages").json()[-1]
         self.assertIn("保留空值", message["text"])
+        self.assertIn("沙箱保留时长", message["text"])
+        self.assertIn("费用上限 0 美元", message["text"])
+        self.assertNotRegex(message["text"], "微美元|TTL| ms")
         for fact in [edited["reproduction_steps"][2], edited["constraints"][1], *edited["acceptance_criteria"]]:
             self.assertEqual(fact["source_refs"], [message["message_id"]])
             self.assertEqual(fact["level"], "confirmed")

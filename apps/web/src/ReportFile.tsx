@@ -5,6 +5,8 @@ import { api } from "./api/client";
 import type { Schema } from "./api/contracts";
 import { readArtifactText } from "./api/artifacts";
 import { CodeDiffViewer } from "./CodeDiffViewer";
+import { candidateLabel } from "./run-labels";
+import { FileDetails } from "./FileDetails";
 import { Button, ErrorNotice } from "./components";
 
 type Artifact = Schema["ArtifactRef"];
@@ -25,13 +27,13 @@ export function ArchiveNotice({ run, oracle }: { run: Schema["RunDetail"]; oracl
     const input = oracle?.files.find(file => file.artifact.artifact_id === id);
     if (input) return input.path;
     const patch = run.attempts.find(item => item.attempt.patch?.artifact_id === id);
-    return patch ? patch.attempt.candidate_id + " 的补丁" : "运行工件";
+    return patch ? candidateLabel(patch.attempt.candidate_id, run.candidates, run.selected_candidate_ids) + " 的补丁" : "运行工件";
   }
   return <details className="mt-2 text-amber-200">
     <summary className="cursor-pointer">{missing.length} 个工件暂不可用，已保留归档摘要</summary>
     {missing.map(file => <div key={file.artifact_id} className="mt-2">
-      <p>{label(file.artifact_id)} · {unavailableReasons[file.unavailable_reason ?? "unreadable"]} · {file.size_bytes} B</p>
-      <p className="font-mono text-ink-secondary">{file.artifact_id} · SHA-256 {file.sha256}</p>
+      <p>{label(file.artifact_id)} · {unavailableReasons[file.unavailable_reason ?? "unreadable"]}</p>
+      <FileDetails name={label(file.artifact_id)} file={file} />
     </div>)}
   </details>;
 }
@@ -65,6 +67,7 @@ export function ReportFile({ taskId, file, name, packageRun, patch }: {
         <span className="flex min-w-0 flex-1 items-center gap-1.5 font-medium text-ink">
           <FileText className="size-3.5 shrink-0 text-ink-muted" />{name}
         </span>
+        <FileDetails name={name} file={file} />
         {unavailable ? <span className="text-amber-200">
           {unavailableReasons[archived.unavailable_reason ?? "mismatch"]} · 仅保留元数据
         </span> : <>
@@ -81,12 +84,6 @@ export function ReportFile({ taskId, file, name, packageRun, patch }: {
           </Button>
         </>}
       </div>
-      <details className="text-[11px] text-ink-secondary">
-        <summary className="cursor-pointer hover:text-ink">
-          {file.size_bytes.toLocaleString()} B · SHA-256 {file.sha256.slice(0, 10)}…
-        </summary>
-        <div className="mt-1 break-all font-mono">ID {file.artifact_id}<br />SHA-256 {file.sha256}</div>
-      </details>
       {!unavailable && download.isError && (
         <ErrorNotice message={name + "下载失败。" + download.error.message}
           retry={() => download.mutate()} />

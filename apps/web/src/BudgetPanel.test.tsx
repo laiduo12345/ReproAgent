@@ -24,7 +24,7 @@ it("freezes the task defaults at creation and distinguishes zero from no cost ce
   mountResource(<BudgetPanel />);
   await screen.findByText("保存默认配额");
   expect((screen.getByLabelText("执行时限（秒）") as HTMLInputElement).value).toBe("3600");
-  expect((screen.getByLabelText("沙箱 TTL（秒）") as HTMLInputElement).value).toBe("3600");
+  expect((screen.getByLabelText("沙箱保留时长（秒）") as HTMLInputElement).value).toBe("3600");
   expect((screen.getByLabelText("费用上限（美元）") as HTMLInputElement).value).toBe("");
   change("执行时限（秒）", "1.009");
   change("费用上限（美元）", "0");
@@ -49,7 +49,7 @@ it("freezes the task defaults at creation and distinguishes zero from no cost ce
 
 it.each([
   ["迭代次数", "-1"], ["Token 上限", "1.5"], ["执行时限（秒）", "0"],
-  ["沙箱 TTL（秒）", "0.0001"], ["费用上限（美元）", "0.0000001"],
+  ["沙箱保留时长（秒）", "0.0001"], ["费用上限（美元）", "0.0000001"],
 ])("rejects invalid %s without saving", async (field, value) => {
   const save = vi.spyOn(settings, "saveDefaults");
   mountResource(<BudgetPanel />);

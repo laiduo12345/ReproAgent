@@ -1,3 +1,4 @@
+import { taskTitle } from "./display";
 import { ResearchChat } from "./ResearchChat";
 import { ResearchReviewActions, ReviewHistory } from "./ResearchReviewActions";
 import { ResearchActivity } from "./ResearchActivity";
@@ -109,7 +110,7 @@ function ResearchDetails({task}: {task: Schema["TaskDetail"]}) {
           )}
         </div>
         <h2 id="research-title" tabIndex={-1} className="text-lg font-semibold [overflow-wrap:anywhere]">
-          {goal.data?.goal.value ?? task.title}
+          {goal.data?.goal.value ?? taskTitle(task)}
         </h2>
         {goal.data?.specified_solution && (
           <p className="break-words text-sm text-ink-secondary">
@@ -157,7 +158,7 @@ function ResearchDetails({task}: {task: Schema["TaskDetail"]}) {
     const budget = task.waiting_reason === "budget_exhausted";
     const title = budget ? "研究等待预算授权"
       : task.waiting_reason === "plan_change" ? "方案变更等待人工审批"
-      : result?.status === "not_found" ? "Not found · 未找到可用方案"
+      : result?.status === "not_found" ? "未找到可用方案"
       : result?.status === "needs_input" ? "研究等待补充条件"
       : result?.status === "budget_exhausted" ? "研究等待预算授权"
       : result?.status === "failed" ? "研究因技术故障中止"

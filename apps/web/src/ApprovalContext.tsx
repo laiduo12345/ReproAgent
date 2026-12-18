@@ -1,7 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
 import { api } from "./api/client";
 import type { Schema } from "./api/contracts";
-import { budgetFields, formatUnits } from "./BudgetFields";
+import { formatUnits } from "./display";
+import { budgetFields } from "./BudgetFields";
 import { ReportFile } from "./ReportFile";
 
 type Item = Schema["Approval"];
@@ -84,7 +85,6 @@ export function ApprovalContext({ item, pending }: { item: Item; pending: boolea
     <div className="space-y-1 text-ink-secondary">
       <p>{new Date(item.created_at).toLocaleString()}
         {item.expires_at != null && " · 截止 " + new Date(item.expires_at).toLocaleString()}</p>
-      {item.run_id && <p>运行或作业 · {item.run_id}</p>}
       {([["目标", item.goal_version], ["资料包", item.package_version]] as const).map(([name, ref]) =>
         ref && <details key={name}>
           <summary className="cursor-pointer">{name} v{ref.version} · 已冻结</summary>
@@ -94,8 +94,8 @@ export function ApprovalContext({ item, pending }: { item: Item; pending: boolea
     {item.requested_scope && <ScopeChange item={item} />}
     {(item.requested_budget || item.approved_limits || item.source === "budget_exhausted") &&
       <BudgetChange item={item} pending={pending} />}
-    {item.artifacts.map(file =>
-      <ReportFile key={file.artifact_id} taskId={item.task_id} file={file} name={"现场证据 · " + file.artifact_id} />)}
+    {item.artifacts.map((file, index) =>
+      <ReportFile key={file.artifact_id} taskId={item.task_id} file={file} name={"现场证据 " + (index + 1)} />)}
     {pending && item.source === "codex" && <p>仅允许本次请求，不改变已授权的范围或预算。</p>}
     {pending && item.source === "plan_change" && <p>换版只生成新草稿。请重新审阅并确认实际权限与预算。</p>}
     {pending && item.source === "recovery_uncertain" && <p>重试将从已确认版本重新开始本阶段并消耗预算。放弃将终止任务。</p>}

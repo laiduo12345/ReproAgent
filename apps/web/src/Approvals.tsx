@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useIsMutating, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "react-router-dom";
 import { ListChecks } from "lucide-react";
 import { api, ApiRequestError } from "./api/client";
 import type { Schema } from "./api/contracts";
@@ -50,12 +51,12 @@ export function Approvals({ task }: { task: Schema["TaskDetail"] }) {
     {open && <Dialog title="人工审批" onDismiss={() => setOpen(false)}>
       {query.isError ? <ErrorNotice message="未能读取审批记录。" retry={() => void query.refetch()} />
         : !query.data ? <Skeleton /> : !items.length ? <p>暂无审批请求</p>
-        : items.map(item => <Decision key={item.request_id} item={item} revision={task.revision} />)}
+        : items.map(item => <Decision key={item.request_id} item={item} revision={task.revision} close={() => setOpen(false)} />)}
     </Dialog>}
   </>;
 }
 
-function Decision({ item, revision }: { item: Item; revision: number }) {
+function Decision({ item, revision, close }: { item: Item; revision: number; close: () => void }) {
   const client = useQueryClient();
   const [reason, setReason] = useState("");
   const [message, setMessage] = useState("");
@@ -108,7 +109,10 @@ function Decision({ item, revision }: { item: Item; revision: number }) {
     <p className="whitespace-pre-wrap rounded-lg bg-hover p-3">{item.reason}</p>
     <ApprovalContext item={item} pending={state === "pending"} />
     {state === "resolved" && item.decision && <p>{actions[item.decision]} · {item.decision_reason}
-      {item.resumed_run_id && " · 新运行 " + item.resumed_run_id}</p>}
+      {item.resumed_run_id && <> · 已创建新的运行 · <Link className="text-indigo-300 underline" onClick={close}
+        to={`/tasks/${encodeURIComponent(item.task_id)}/report?run=${encodeURIComponent(item.resumed_run_id)}`}>
+        查看新运行
+      </Link></>}</p>}
     {state === "pending" && <form className="space-y-3" ref={form} onSubmit={e => e.preventDefault()}>
       {item.allowed_actions.includes("extend") && (item.current_budget ?
         <fieldset className="grid grid-cols-2 gap-3" disabled={busy}>

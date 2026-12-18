@@ -2,6 +2,7 @@
 
 import asyncio
 from dataclasses import dataclass, field
+from decimal import Decimal
 from itertools import count
 from os import getenv
 from time import perf_counter_ns
@@ -81,7 +82,7 @@ class MeteredModel:
                 basis.append("回合中断，仅包含中断前最后一次上报的累计 Token")
             if price is not None and not denied:
                 source = "模型估算费率" if self.info and not self.info["host_rate"] else "宿主费率"
-                basis.append(f"{source} {price} 微美元/千 Token")
+                basis.append(f"{source} {Decimal(price) / 1000} 美元/百万 Token")
             await ledger.settle(reservation, usage(fallback if tokens is None else tokens),
                                 elapsed_ms=(perf_counter_ns() - started) // 1_000_000,
                                 estimate_basis="；".join(basis) or None, cost_known=True if denied else None,
