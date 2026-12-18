@@ -2,7 +2,7 @@
 
 import asyncio
 from collections.abc import Awaitable, Callable
-from contextlib import closing
+from contextlib import asynccontextmanager, closing
 import csv
 from dataclasses import dataclass, field
 import hashlib
@@ -63,6 +63,38 @@ class SandboxOwner:
     worker_id: str | None = None
 
 
+class WorkspaceLock:
+    """Queue writers at the gate. Readers that entered together share the workspace."""
+    def __init__(self):
+        self.gate = asyncio.Lock()
+        self.empty = asyncio.Event()
+        self.empty.set()
+        self.readers = 0
+
+    @asynccontextmanager
+    async def read(self):
+        async with self.gate:
+            self.readers += 1
+            self.empty.clear()
+        try:
+            yield
+        finally:
+            self.readers -= 1
+            if not self.readers:
+                self.empty.set()
+
+    async def __aenter__(self):
+        await self.gate.acquire()
+        try:
+            await self.empty.wait()
+        except BaseException:
+            self.gate.release()
+            raise
+
+    async def __aexit__(self, *_):
+        self.gate.release()
+
+
 @dataclass
 class Sandbox:
     id: str
@@ -90,7 +122,7 @@ class Sandbox:
     expiration: asyncio.Task | None = None
     sampling: asyncio.Task | None = None
     lifecycle: asyncio.Lock = field(default_factory=asyncio.Lock)
-    operations: asyncio.Lock = field(default_factory=asyncio.Lock)
+    operations: WorkspaceLock = field(default_factory=WorkspaceLock)
 
     @property
     def name(self) -> str:
@@ -779,7 +811,7 @@ class DockerSandboxProvider:
         if not 0 <= start <= stop <= start + WORKSPACE_LIMIT:
             raise SandboxError("Invalid byte range.")
         sandbox = self._sandbox(sandbox_id)
-        async with sandbox.operations:
+        async with sandbox.operations.read():
             await self._activate(sandbox)
             self._readable(sandbox, path)
             return await self._query(sandbox, "read", path, str(start), str(stop), limit=WORKSPACE_LIMIT)
@@ -796,7 +828,7 @@ class DockerSandboxProvider:
     async def list_files(self, sandbox_id: str, path: str = ".") -> tuple[str, ...]:
         path = workspace_path(path, allow_root=True)
         sandbox = self._sandbox(sandbox_id)
-        async with sandbox.operations:
+        async with sandbox.operations.read():
             await self._activate(sandbox)
             self._readable(sandbox, path)
             result = await self._query(sandbox, "list", path, limit=ARCHIVE_LIMIT)
@@ -805,16 +837,16 @@ class DockerSandboxProvider:
             ))
 
     async def grep_files(
-        self, sandbox_id: str, pattern: str, path: str, *, protected: tuple[str, ...],
+        self, sandbox_id: str, pattern: str, path: str, *, protected: tuple[str, ...], **options,
     ) -> list[dict]:
         sandbox = self._sandbox(sandbox_id)
         path = workspace_path(path, allow_root=True)
-        async with sandbox.operations:
+        async with sandbox.operations.read():
             await self._activate(sandbox)
             self._readable(sandbox, path)
             hidden = (*protected, *(sandbox.protected or ()))
             result = await self._helper(
-                sandbox, "grep", path, pattern, data=json.dumps(hidden).encode(), timeout=4, limit=512 * 1024,
+                sandbox, "grep", path, pattern, data=json.dumps(dict(protected=hidden, **options)).encode(), timeout=4, limit=512 * 1024,
             )
             matches = json.loads(result.stdout)
             if matches is None:

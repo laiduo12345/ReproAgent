@@ -1,4 +1,6 @@
-"""Bounded multi-turn runtime for job-scoped FastMCP clients."""
+"""Task-scoped agent decisions with ordered, cancellable read batches."""
+
+import asyncio
 
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
@@ -23,7 +25,7 @@ from .context import ContextBuilder
 from .terminals import TerminalTool
 
 
-_REVIEWED = frozenset({"write_file", "edit_file", "apply_patch", "exec_cmd"})
+_REVIEWED = frozenset({"write_file", "edit_file", "apply_patch", "delete_file", "exec_cmd", "run_shell"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,12 +79,13 @@ class AgentLoop:
 
     def __init__(
         self, backend: ModelAdapter, builder: ContextBuilder, *, max_steps: int = 12,
-        max_context_bytes: int = 128 * 1024, bound: bool = False, reply_stream=None,
+        max_context_bytes: int = 128 * 1024, bound: bool = False, reply_stream=None, answer=None,
     ) -> None:
         if max_steps < 1 or max_context_bytes < 1:
             raise ValueError("Agent limits must be positive")
         self._bound = bound
         self._reply_stream = reply_stream
+        self._answer = answer
         self._backend = backend
         self._builder = builder
         self._max_steps = max_steps
@@ -95,6 +98,9 @@ class AgentLoop:
     ) -> LoopResult:
         """Use the open client of the role's gateway-bound server. Only the host supplies terminal tools."""
         _active(context)
+        local = isinstance(client, ToolExecutor)
+        if local and not self._answer:
+            client.enable_plan()
         catalog = await client.list_tools()
         final = {tool.name: tool for tool in terminals}
         if not final or len(final) != len(terminals) or any(tool.name in final for tool in catalog):
@@ -103,7 +109,8 @@ class AgentLoop:
             raise ValueError("Use only one sandbox approval policy")
         exposed = {t.name for t in catalog if repair or review or t.name not in _REVIEWED}
         tools = [_definition(t.name, t.description or "", t.inputSchema) for t in catalog if t.name in exposed]
-        tools.extend(_definition(t.name, t.description, t.schema.model_json_schema()) for t in terminals)
+        if not self._answer:
+            tools.extend(_definition(t.name, t.description, t.schema.model_json_schema()) for t in terminals)
         history = list(messages)
         prefix = len(history)
         available = self._max_context_bytes - len(json.dumps(tools, ensure_ascii=False).encode())
@@ -115,12 +122,23 @@ class AgentLoop:
         denials = 0
         repeats = 0
         previous = None
+        silence = decision = 0
         while remaining:
             _active(context)
+            decision += 1
+            if repair and context.remaining_iterations:
+                remaining = min(remaining, context.remaining_iterations() + int(decision == 1))
+                if not remaining:
+                    self._check_continuation()
+                    break
+            if remaining == 2 and not self._answer:
+                history.append({"role": "user", "content": "<system_reminder>Two turns left. Prepare to submit or report a blocker.</system_reminder>"})
+            if remaining == 1 and not self._answer:
+                tools = [t for t in tools if t["function"]["name"] in final]
+                exposed.clear()
             archived = await self._builder.fit_history(history, prefix=prefix, max_bytes=available)
             if archived:
                 artifacts.append(archived)
-            decision = self._max_steps - remaining + 1
             if repair and decision > 1:
                 # Workflow charged the first decision just before cloning this candidate.
                 if context.charge_iteration:
@@ -129,27 +147,28 @@ class AgentLoop:
             turn = await self._complete(context, history, tools)
             _active(context)
             calls = turn.tool_calls
-            cost = 1 if repair else max(1, len(calls))
-            # A nonterminal result must have a following model step to consume it.
-            if cost > remaining or (cost == remaining and not (len(calls) == 1 and calls[0].name in final)):
-                break
-            remaining -= cost
+            remaining -= 1
             if not calls:
+                if self._answer and turn.text and turn.text.strip():
+                    return LoopResult("reply", self._answer(turn.text.strip()), tuple(artifacts))
+                silence += 1
+                if silence >= 2:
+                    remaining = min(1, remaining)
                 history.extend([
                     {"role": "assistant", "content": turn.text or ""},
                     {"role": "user", "content": "Use an available tool. Finish with a single terminal call."},
                 ])
                 continue
+            silence = 0
             if len({call.id for call in calls}) != len(calls):
                 raise RunnerError("Duplicate tool call ID in model response.")
             history.append({"role": "assistant", "content": turn.text, "tool_calls": [dict(c) for c in calls]})
             mixed = len(calls) > 1 and any(call.name in final for call in calls)
-            for call in calls:
+            async def perform(call):
                 _active(context)
                 if repair and len(calls) > 8:
                     data = {"error": {"code": "at_most_eight_tools_per_decision"}}
-                elif mixed:
-                    # Never partly execute a batch that also claims to be finished.
+                elif mixed and call.name in final:
                     data = {"error": {"code": "terminal_must_be_called_alone"}}
                 elif call.name not in final and call.name not in exposed:
                     data = {"error": {"code": "unavailable_tool"}}
@@ -168,26 +187,43 @@ class AgentLoop:
                         data = {"error": value}
                     else:
                         data = await self._dispatch(context, client, call, review, artifacts, repair, decision)
-                error = data.get("error")
-                if error:
-                    data["is_error"] = True
-                    key = (error["code"], call.name, canonical_json_sha256(call.arguments_json))
-                    failures = failures + 1 if previous and key[0] == previous[0] else 1
-                    repeats = repeats + 1 if key == previous else 1
-                    denials = denials + 1 if key[0] == "policy_denied" else 0
-                    previous = key
-                    if failures >= 3:
-                        data["reminder"] = "<system_reminder>Change strategy or report a blocker.</system_reminder>"
-                    if repeats >= 4 or denials >= 6:
-                        remaining = min(remaining, 1)
-                        tools = [t for t in tools if t["function"]["name"] in final]
-                        exposed.clear()
+                return data
+
+            for group in _batches(calls, client):
+                if len(group) == 1:
+                    results = [await perform(group[0])]
                 else:
-                    failures = denials = repeats = 0
-                    previous = None
-                history.append({
-                    "role": "tool", "tool_call_id": call.id, "content": json.dumps(data, ensure_ascii=False),
-                })
+                    tasks = [asyncio.create_task(perform(call)) for call in group]
+                    try:
+                        results = await asyncio.gather(*tasks)
+                    finally:
+                        for task in tasks:
+                            if not task.done():
+                                task.cancel()
+                        await asyncio.gather(*tasks, return_exceptions=True)
+                for call, data in zip(group, results, strict=True):
+                    if isinstance(data, LoopResult):
+                        return data
+                    error = data.get("error")
+                    if error:
+                        data["is_error"] = True
+                        key = (error["code"], call.name, canonical_json_sha256(call.arguments_json))
+                        failures = failures + 1 if previous and key[0] == previous[0] else 1
+                        repeats = repeats + 1 if key == previous else 1
+                        denials = denials + 1 if key[0] == "policy_denied" else 0
+                        previous = key
+                        if failures >= 3:
+                            data["reminder"] = "<system_reminder>Change strategy or report a blocker.</system_reminder>"
+                        if repeats >= 4 or denials >= 6:
+                            remaining = min(remaining, 1)
+                            tools = [t for t in tools if t["function"]["name"] in final]
+                            exposed.clear()
+                    else:
+                        failures = denials = repeats = 0
+                        previous = None
+                    history.append({
+                        "role": "tool", "tool_call_id": call.id, "content": _render(call.name, data, local),
+                    })
         if repair:
             # The ledger parks the job at the exact shared limit, even for an invalid terminal call.
             self._check_continuation()
@@ -199,16 +235,14 @@ class AgentLoop:
         def stream(kind: str, value: str) -> None:
             if kind == "reasoning":
                 preview(kind, value)
-            elif kind == "clarification" and self._reply_stream:
-                self._reply_stream("content", value)
+            elif self._reply_stream:
+                self._reply_stream(kind, value)
 
         token = model_stream.set(stream if preview else None)
         try:
             async def request():
                 _active(context)
-                if self._reply_stream and self._reply_stream.raw:
-                    self._reply_stream.restart()
-                return await self._backend.complete(tuple(history), tools=tools, tool_choice="required")
+                return await self._backend.complete(tuple(history), tools=tools, tool_choice="auto" if tools else None)
 
             session = attempts.get()
             return await session.run(request) if session else await request()
@@ -260,10 +294,49 @@ class AgentLoop:
         if request and review:
             await review.bridge.record_result(context, request.request_id, canonical_json_sha256(result.data))
         _active(context)
+        if isinstance(client, ToolExecutor) and call.name in {"exec_cmd", "run_shell"} and result.data.get("log_artifact_id"):
+            command = result.data
+            log_id = command["log_artifact_id"]
+            output = command["stdout"]
+            if command["stderr"]:
+                output += "\n--- stderr ---\n" + command["stderr"]
+            text = (f'Exit code: {command["exit_code"]}\nWall time: {command["elapsed_ms"] / 1000:.2f}s\n'
+                    f'Log: {log_id} (read_log_slice)\nOutput:\n{output}')
+            return {"untrusted_tool_output": text, "artifact_id": log_id}
         raw = result.data if isinstance(result.data, str) else json.dumps(result.data, ensure_ascii=False)
         retained = await self._builder.retain(raw.encode())
         output = {"untrusted_tool_output": retained.text}
         if retained.artifact:
+            if isinstance(client, ToolExecutor):
+                client.readable.append(retained.artifact)
             artifacts.append(retained.artifact)
             output["artifact_id"] = retained.artifact.artifact_id
         return output
+
+def _batches(calls, client):
+    """A write or terminal is a barrier. Never reorder calls across it."""
+    reads = []
+    for call in calls:
+        spec = client.tools.get(call.name) if isinstance(client, ToolExecutor) else None
+        if spec and spec.concurrency_safe:
+            reads.append(call)
+            if len(reads) == 4:
+                yield reads
+                reads = []
+        else:
+            if reads:
+                yield reads
+                reads = []
+            yield [call]
+    if reads:
+        yield reads
+
+
+def _render(name, data, local):
+    if not local or "error" in data:
+        return json.dumps(data, ensure_ascii=False)
+    text = data["untrusted_tool_output"]
+    ident = data.get("artifact_id")
+    attr = f' artifact_id="{ident}"' if ident else ""
+    text = text.replace("</untrusted_tool_output", "&lt;/untrusted_tool_output")
+    return f'<untrusted_tool_output tool="{name}"{attr}>\n{text}\n</untrusted_tool_output>'

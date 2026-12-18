@@ -60,10 +60,8 @@ class AutonomousTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_clarification_stream_displays_only_reply_fragments(self):
         frames = []
-        for i, fragment in enumerate(['{"reply":"Test', ' reply","facts":[]}']):
-            delta = {"tool_calls": [{"index": 0, "id": "terminal" if not i else "",
-                                     "function": {"name": "submit_clarification" if not i else "",
-                                                  "arguments": fragment}}]}
+        for fragment in ("Test", " reply"):
+            delta = {"content": fragment}
             frames.append("data: " + json.dumps({"choices":[{"delta":delta}]}))
         body = ("\n\n".join([*frames, "data: [DONE]", ""])+ "\n").encode()
         response = httpx.Response(200, headers={"content-type":"text/event-stream"}, stream=httpx.ByteStream(body))
@@ -95,7 +93,7 @@ class AutonomousTests(unittest.IsolatedAsyncioTestCase):
         ))
         self.assertEqual(result.questions, ("Which version?",))
         self.assertIn(("replace_text", "Which version?"), deltas)
-        self.assertEqual(model.tools[0], {"list_task_inputs", "read_artifact_slice", "submit_clarification"})
+        self.assertEqual(model.tools[0], {"list_task_inputs", "read_artifact_slice", "update_goal_facts"})
         self.assertNotIn("overflow", str(model.history[0]))
         self.assertIn("ValueError: overflow", str(model.history[-1]))
         self.assertNotIn("private", str(model.history))
@@ -111,7 +109,7 @@ class AutonomousTests(unittest.IsolatedAsyncioTestCase):
         bad_env = dict(plan()["environment_spec"], base_image="missing")
         def cite(messages):
             tool = next(m for m in messages if m["role"] == "tool")
-            row = json.loads(json.loads(tool["content"])["untrusted_tool_output"])
+            row = json.loads(tool["content"].split("\n", 1)[1].rsplit("\n", 1)[0])
             return dict(plan(), candidates=[dict(plan()["candidates"][0], evidence_ids=[row["evidence_id"]])])
         model = Model(
             ("fetch_public", dict(url="https://example.org/api", offset=14, search_term="int")),
@@ -229,7 +227,7 @@ class AutonomousTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(calls), 5)
         self.assertEqual(len(registry.records), 4)
         self.assertEqual(policy.reserve.call_count, 5)
-        self.assertEqual([bool(options) for _, options in calls], [False, True, True, False, False])
+        self.assertEqual([bool(options) for _, options in calls], [False, True, True, True, True])
         self.assertNotIn("fixture-only", str(registry.records))
 
     async def test_public_page_import_and_invalid_targets(self):

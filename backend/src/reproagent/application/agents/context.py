@@ -22,6 +22,10 @@ class ContextBuilder:
         self._artifacts = artifacts
         self._threshold = threshold
 
+    @property
+    def store(self):
+        return self._artifacts
+
     async def publish_log(self, chunks):
         # CommandLogs has already reserved and measured both streams.
         return await self._artifacts.publish(chunks, media_type="text/plain")

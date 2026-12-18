@@ -8,15 +8,17 @@ from fastmcp.server.middleware import Middleware
 from pydantic import TypeAdapter, ValidationError
 
 from reproagent.domain.models import ExecutionScope, WorkspacePath
-from reproagent.domain.ports import RunContext, RunnerEvent
+from reproagent.domain.ports import RunContext, RunnerEvent, WorkspaceInputError
+from reproagent.infrastructure.sandbox.patch_v4a import parse
 from reproagent.infrastructure.search.public import is_public_documentation_url, is_public_query
 
 Role = Literal["research", "execution"]
 _ROLE_TOOLS = {
     "research": frozenset({"search_public", "fetch_public", "read_artifact_slice", "inspect_environment",
-                           "list_task_inputs", "validate_plan_environment"}),
+                           "list_task_inputs", "validate_plan_environment", "update_plan", "update_goal_facts", "set_direction"}),
     "execution": frozenset({"exec_cmd", "read_file", "write_file", "edit_file", "apply_patch",
-                            "list_files", "grep_files", "export_diff", "set_variable", "reset_environment"}),
+                            "list_files", "list_dir", "delete_file", "read_log_slice", "run_shell", "update_plan",
+                            "grep_files", "export_diff", "set_variable", "reset_environment"}),
 }
 _PATH = TypeAdapter(WorkspacePath)
 _PROTECTED_ROOTS = (".git", "tests", "oracle")
@@ -63,7 +65,7 @@ class PolicyGuard:
         elif tool == "fetch_public":
             if not is_public_documentation_url(arguments.get("url")):
                 raise ToolError("Expected a public HTTPS URL without credentials")
-        elif tool in {"read_file", "list_files", "grep_files"}:
+        elif tool in {"read_file", "list_files", "list_dir", "grep_files"}:
             self._path(arguments.get("path", None if tool == "read_file" else "."))
         elif tool == "reset_environment":
             if not self.autonomous or not self.scope.experiment:
@@ -71,6 +73,10 @@ class PolicyGuard:
         elif tool == "set_variable":
             if not self.autonomous or not self.scope.experiment or arguments.get("name") not in self.scope.experiment.variables:
                 raise ToolError("Variable outside approved experiment policy")
+        elif tool == "run_shell":
+            self._path(arguments.get("cwd", "."))
+            if not self.autonomous or not self.scope.experiment or "\0" in arguments["command"]:
+                raise ToolError("Shell requires an authorized experiment and a valid command")
         elif tool == "exec_cmd":
             cwd = self._path(arguments.get("cwd", "."))
             argv = arguments.get("argv")
@@ -85,9 +91,9 @@ class PolicyGuard:
             executable = PurePosixPath(argv[0].replace("\\", "/")).name
             program = executable.casefold().removesuffix(".exe")
             if self.autonomous:
-                if program in _DENIED_PROGRAMS or any(
+                if not self.scope.experiment and (program in _DENIED_PROGRAMS or any(
                     "/proc/" in arg and "/environ" in arg for arg in argv[1:]
-                ):
+                )):
                     raise ToolError("Command form is forbidden for execution tools")
             elif program in _PRIVILEGED_OR_SHELL or (
                 program.startswith(("python", "pypy"))
@@ -100,10 +106,12 @@ class PolicyGuard:
     def missing_paths(self, tool: str, arguments: dict) -> tuple[str, ...]:
         if tool == "apply_patch":
             return self.missing_patch_paths(arguments.get("patch"))
-        if tool in {"write_file", "edit_file"}:
+        if tool in {"write_file", "edit_file", "delete_file"}:
             path = self._path(arguments.get("path"))
+            if tool == "delete_file":
+                return () if self._in_scope(path) else (path,)
             fields = ("content",) if tool == "write_file" else ("old_text", "new_text")
-            if any(not isinstance(arguments.get(key), str) or len(arguments[key]) > 65_536 for key in fields):
+            if any(not isinstance(arguments.get(key), str) or len(arguments[key].encode()) > 256 * 1024 for key in fields):
                 raise ToolError("Expected bounded text for each file argument")
             if tool == "edit_file" and (not arguments["old_text"] or type(arguments.get("replace_all", False)) is not bool):
                 raise ToolError("Expected nonempty old_text and boolean replace_all")
@@ -131,23 +139,27 @@ class PolicyGuard:
 
     def missing_patch_paths(self, patch: object) -> tuple[str, ...]:
         """Only ordinary, otherwise permitted file targets can be proposed for review."""
-        if not isinstance(patch, str) or len(patch) > 131_072 or not patch.startswith("diff --git ") or "\0" in patch:
+        if isinstance(patch, str) and patch.startswith("*** Begin Patch"):
+            try:
+                edits = parse(patch)
+            except WorkspaceInputError as error:
+                raise ToolError(str(error)) from None
+            return tuple(path for edit in edits for path in (edit.path, edit.target)
+                         if path is not None and not self._in_scope(self._path(path)))
+        if not isinstance(patch, str) or len(patch) > 524_288 or not patch.startswith("diff --git ") or "\0" in patch:
             raise ToolError("Expected a Git unified text patch")
         missing = {}
         target = ""
         stage = "hunk"
         old = new = 0
+        inconsistent = False
         for line in patch.removesuffix("\n").split("\n"):
-            if stage == "hunk" and line == "\\ No newline at end of file":
+            if stage == "hunk" and (line.startswith((" ", "+", "-")) or line == "\\ No newline at end of file"):
+                if line[0] != "\\":
+                    old -= int(line[0] != "+")
+                    new -= int(line[0] != "-")
                 continue
-            if old or new:
-                if not line.startswith((" ", "+", "-")):
-                    raise ToolError("Incomplete patch hunk")
-                old -= int(line[0] != "+")
-                new -= int(line[0] != "-")
-                if min(old, new) < 0:
-                    raise ToolError("Invalid patch hunk counts")
-                continue
+            inconsistent |= bool(old or new)
             if line.startswith("diff --git "):
                 header = _PATCH_HEADER.fullmatch(line)
                 if stage != "hunk" or header is None or header[1] != header[2]:
@@ -173,8 +185,12 @@ class PolicyGuard:
                 stage = "hunk"
             else:
                 raise ToolError("Unsupported patch operation")
-        if stage != "hunk" or old or new:
+        if stage != "hunk" or not target:
             raise ToolError("Incomplete text patch")
+        # git --recount can fix counts within the existing scope. Never ask for
+        # more permissions on the basis of a malformed patch.
+        if missing and (inconsistent or old or new):
+            raise ToolError("Invalid patch hunk counts")
         return tuple(missing)
 
 

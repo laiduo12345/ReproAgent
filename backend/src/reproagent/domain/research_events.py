@@ -11,6 +11,13 @@ TOOL_SUMMARIES = {
     "submit_clarification": "正在整理目标卡片。",
     "assess_failure": "正在分析执行失败原因。",
     "inspect_environment": "正在检查实验环境。",
+    "update_goal_facts": "正在整理目标卡片。",
+    "set_direction": "正在核对讨论方向。",
+    "update_plan": "正在更新计划。",
+    "list_dir": "正在浏览目录。",
+    "read_log_slice": "正在回读日志。",
+    "run_shell": "正在执行实验命令。",
+    "delete_file": "正在删除文件。",
     "list_files": "正在列出沙箱文件。",
     "read_file": "正在读取沙箱文件。",
     "grep_files": "正在搜索沙箱文件。",
@@ -25,7 +32,7 @@ TOOL_SUMMARIES = {
     "report_blocker": "正在核对阻塞原因。",
 }
 
-_AUDIT = re.compile(r"research (search_public|fetch_public|inspect_environment|read_artifact_slice|list_task_inputs|validate_plan_environment|unknown) (completed|denied|failed)")
+_AUDIT = re.compile(r"research (search_public|fetch_public|inspect_environment|read_artifact_slice|list_task_inputs|validate_plan_environment|update_goal_facts|set_direction|update_plan|unknown) (completed|denied|failed)")
 _NOTICES = {
     "research_intent": ("round", "核对用户要求、引用方案和实验输入。"),
     "research_collect": ("round", "正在检索与目标相关的公开资料。"),
@@ -54,7 +61,9 @@ _COUNTED_NOTICES = {
 
 def research_progress(kind: str, message: str, job_id: str | None) -> dict | None:
     payload = {"job_id": job_id, "stage": "research"}
-    if kind == "tool_start" and message in TOOL_SUMMARIES.values():
+    if kind == "tool_start" and (
+        message in TOOL_SUMMARIES.values() or re.fullmatch(r"计划进度：已完成 [0-9]{1,2}/[0-9]{1,2} 步。", message)
+    ):
         return {**payload, "kind": "round", "summary": message}
     if kind == "tool_audit":
         match = _AUDIT.fullmatch(message)

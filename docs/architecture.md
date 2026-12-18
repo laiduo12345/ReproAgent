@@ -50,7 +50,9 @@ Web 使用 React Router、TanStack Query、Zustand 和 Tailwind CSS v4，提供�
 
 [AgentLoop](../backend/src/reproagent/application/agents/loop.py) 通过 OpenAI 兼容的 Chat Completions API 完成澄清、研究、反馈补研、失败分析与候选修复。所有模型调用均经 API 发出，模型返回的工具请求由本地网关执行。
 
-调用方提供已绑定任务和角色的 FastMCP 客户端、初始消息及[终结工具](../backend/src/reproagent/application/agents/terminals.py)。循环读取工具定义，逐项调用网关，将结果作为不可信数据回填。过大的输出归档为工件，累计消息超限时按完整回合移出旧记录。循环保留初始消息和最近一组调用及结果，仍超限就停止。
+本地循环通过 [ToolExecutor](../backend/src/reproagent/application/agents/tool_executor.py) 调用已绑定角色的工具。对外 MCP 客户端沿用 FastMCP。连续只读工具每组最多并发四个，写入和[终结工具](../backend/src/reproagent/application/agents/terminals.py)按顺序执行，结果按原序回填。工具输出作为不可信数据，命令预览附退出码、耗时和可回读的日志编号。研究和修复在倒数第二轮提示收尾，最后一轮只暴露终结工具。
+
+授权实验的修复阶段可运行 Shell，基线和独立验证继续使用参数数组。V4A 补丁支持新增、更新、移动和删除，逐级放宽空白和标点匹配，有歧义时报告候选位置。宿主机检查所有源和目标路径。工作区可按行和缩进读取，支持目录分页及带上下文搜索。公开网页最多跟随五次重定向，每跳重新核验 HTTPS 目标并固定公网地址。
 
 工具开始事件只包含固定摘要，网关单独记录完成、拒绝或失败。模型预览使用临时通道。研究方案需通过引用、Oracle 和适用的环境检查。执行模型每次决策计一次迭代，批量调用工具共用一次迭代。首轮在克隆候选前预扣，后续每次决策重新绑定模型并扣减。所有候选共享任务预算。
 

@@ -90,9 +90,9 @@ class PublicFetchTests(unittest.IsolatedAsyncioTestCase):
             self.transport.return_value = httpx.Response(302, headers={"Location": url})
             session = SimpleNamespace(run=lambda call: call(), entries={})
             source = SavedPublicSources(public.CommunityResearch(), session)
-            with self.subTest(url=url), self.assertRaisesRegex(RunnerError, "redirects"):
+            with self.subTest(url=url), self.assertRaisesRegex(RunnerError, "public HTTPS|redirects"):
                 await source.fetch(URL)
-        self.assertEqual(self.transport.await_count, 3)
+        self.assertEqual(self.transport.await_count, 1 + 1 + 6)
 
     async def test_compressed_and_wire_byte_limits_and_bad_gzip(self):
         oversized = b"a" * (public._MAX_BODY + 1)

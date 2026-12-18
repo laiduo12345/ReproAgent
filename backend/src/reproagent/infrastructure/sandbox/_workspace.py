@@ -2,6 +2,7 @@
 
 import base64
 import io
+import fnmatch
 import json
 import os
 from pathlib import Path
@@ -160,7 +161,7 @@ def restrict_workspace():
             path.chmod(mode | (0o110 if path.stat().st_mode & 0o111 else 0))
 
 
-def grep_files(path, pattern, protected):
+def grep_files(path, pattern, protected, *, include=None, case_insensitive=False, context_lines=0, limit=64):
     # This helper runs in a short-lived, isolated Python process. Bound regex time
     # independently from the outer Docker deadline, including catastrophic backtracking.
     def expired(*_):
@@ -170,26 +171,51 @@ def grep_files(path, pattern, protected):
     signal.setitimer(signal.ITIMER_REAL, 1)
     matches = []
     try:
-        regex = re.compile(pattern)
+        regex = re.compile(pattern, re.IGNORECASE if case_insensitive else 0)
         directory = within_workspace(path)
         entries = workspace_files(directory) if directory.is_dir() else (directory,)
+        # rg is only an accelerator. Give it the exact already-filtered paths, never a directory.
+        entries = [item for item in entries if item.is_file() and not below(item.relative_to(ROOT).as_posix(), protected)]
+        if entries and Path("/usr/bin/rg").is_file():
+            try:
+                command = ["/usr/bin/rg", "--no-config", "-l", "-0"]
+                if case_insensitive:
+                    command.append("-i")
+                result = subprocess.run([*command, "-e", pattern, "--", *map(str, entries)],
+                                        capture_output=True, timeout=0.5, check=False)
+                if result.returncode in (0, 1):
+                    found = set(result.stdout.split(b"\0"))
+                    entries = [p for p in entries if os.fsencode(p) in found]
+            except (OSError, subprocess.TimeoutExpired):
+                pass
         for entry in entries:
             name = entry.relative_to(ROOT).as_posix()
             if below(name, protected) or not entry.is_file():
+                continue
+            if include and not (fnmatch.fnmatchcase(name, include) or fnmatch.fnmatchcase(entry.name, include)):
                 continue
             with entry.open("rb") as source:
                 if b"\0" in source.read(4096):
                     continue
                 source.seek(0)
-                for number, line in enumerate(source, 1):
-                    text = line[:16384].decode(errors="replace").rstrip("\r\n")
+                lines = [line[:16384].decode(errors="replace").rstrip("\r\n") for line in source]
+                for index, text in enumerate(lines):
                     if match := regex.search(text):
                         start = max(0, match.start() - 100)
-                        matches.append({"path": name, "line": number, "text": text[start:start + 400]})
-                        if len(matches) == 64:
+                        row = {"path": name, "line": index + 1, "text": text[start:start + 400]}
+                        if context_lines:
+                            row["before"] = [x[:160] for x in lines[max(0, index-context_lines):index]]
+                            row["after"] = [x[:160] for x in lines[index+1:index+1+context_lines]]
+                        matches.append(row)
+                        if len(matches) == limit:
                             return matches
         return matches
-    except (re.error, OverflowError, RecursionError, TimeoutError):
+    except TimeoutError:
+        if matches:
+            matches[-1]["partial"] = True
+            return matches
+        return None
+    except (re.error, OverflowError, RecursionError):
         return None
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
@@ -202,7 +228,7 @@ def main():
     elif operation == "restrict":
         restrict_workspace()
     elif operation == "grep":
-        print(json.dumps(grep_files(*args, json.load(sys.stdin))))
+        print(json.dumps(grep_files(*args, **json.load(sys.stdin))))
     elif operation == "reap":
         reap_debuggers()
     elif operation in {"debug", "experiment"}:

@@ -105,6 +105,7 @@ class RunContext:
     previous_plan: PlanDraft | None = None
     keep_candidate_ids: tuple[str, ...] = ()
     remaining_searches: int | None = None
+    remaining_iterations: Callable[[], int] | None = None
     charge_iteration: Callable[[str, int], Awaitable[None]] | None = None
     baseline_failure: FailureAssessment | None = None
 

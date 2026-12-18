@@ -65,7 +65,7 @@ flowchart LR
   - 统一通过 OpenAI 兼容 API 调用模型，支持双 Agent 独立配置（FR-26），凭据严格留存宿主机；
   - 实现 `ResearchAgent`（澄清对话 → 目标卡片 → 多轮检索/去重 → 方案包与 Oracle 草案，以及执行阻塞后的有界补充研究 FR-23）与 `ExecutionAgent`（批准范围内受控修补，越界挂起人工确认）；
   - 实现 `ContextBuilder` 分层记忆与长日志工件下沉（模型仅持摘要与 `artifact_id`，按需切片查阅）；
-  - 基于 FastMCP 拆分只读 `research-mcp` 与受控 `execution-mcp`，经 `ToolGateway + PolicyGuard` 逐次鉴权并隔离外部不可信文本。
+  - 本地 `ToolExecutor` 与对外 FastMCP 接口共用角色工具实现和 `PolicyGuard`，逐次鉴权并隔离外部不可信文本。
 - **Part 4（沙箱运行时、独立验证、资源守护与评测）**：
   - 定义统一 `SandboxProvider` 抽象（FR-15）并实现`DockerSandboxProvider`（主机资源体检、最小安装能力、实验期受控包源与断网独立验证、快照克隆与 Diff 提取、CPU/RAM 采样、依赖缓存）；
   - 实现 `BaselineRunner`、`OracleFreezer`、`IndependentVerifier`（全新只读容器评测 + 防篡改哈希复核 + 5 态裁决）与 `ReportBuilder` / `ReproductionPackager`（输出脱敏 `RunManifest` 与一键复现包 `.zip`）；
@@ -100,7 +100,7 @@ flowchart LR
 - 真实模式提交即建单，按选定模型记录外发范围与每任务请求上限。API 和 Worker 在每次模型回合、导入或资料请求前共用 SQLite 原子扣减。真实 Worker 仅领取已授权且范围匹配的作业。外发额度不足时，任务页通过 `budget_exhausted` 审批中的 `request_budget` 展示已用次数、原上限和最低新上限。确认追加时只提交新的 `request_limit`，不改变检索、迭代、时间、Token 或费用预算。任务预算账本与请求次数分开核算，Run 之前的预留使用空 run_id。按任务、运行及 operation_id 去重，未结算预留占用额度。
 - `BudgetLedger.reserve` 按操作 ID 预留预算，`settle` 按预留 ID 结算，预算耗尽时抛出 `BudgetExceeded`。时间统一用毫秒，金额用美元百万分之一整数。
 - 单轮分类保留 `run(prompt)`。多轮调用使用 `complete(messages, tools=..., tool_choice=...)`，每次请求分别通过 `JobTurns`、`MeteredModel` 和 `TaskModel` 校验并计量。流式与非流式响应都返回 `AgentTurn`，其中每个 `ToolCall` 用 ID 匹配工具结果。
-- [多轮运行时](architecture.md#多轮工具调用)在模型请求和每次工具调用前检查任务与租约。研究循环按模型请求和同批额外工具调用计步。自主修复按模型决策计迭代，每批最多 8 个工具。终结工具必须单独提交，校验失败时返回结构化错误。自主修复仅在完成 `prepare_repair` 后绑定 `RepairPolicy`，范围内无需逐条审批。其他循环须绑定 `ToolReview` 才能调用写入和命令工具。
+- [多轮运行时](architecture.md#多轮工具调用)在模型请求和每次工具调用前检查任务与租约。研究和自主修复均按模型决策计步。自主修复中，每批最多 8 个工具。终结工具必须单独提交，校验失败时返回结构化错误。自主修复仅在完成 `prepare_repair` 后绑定 `RepairPolicy`，范围内无需逐条审批。其他循环须绑定 `ToolReview` 才能调用写入和命令工具。
 - `ArtifactStore.publish` 接收字节流并返回带 SHA-256 与大小的 `ArtifactRef`。`read_slice` 采用从零开始、终点不含的区间，单位为字节或行。完整文件可通过 `iter_bytes` 流式读取，也可用 `verify_integrity` 核对工件摘要。
 - `ApprovalBridge.request_approval` 通过稳定的请求 ID 获取人工决定。SQLiteApprovalBridge 将审批与任务、作业上下文及版本绑定，按命令 ID 保存重试结果。预算与不确定恢复决议使用同一审批入口。超出已确认方案的预算或执行边界时，编排器撤销原作业并保存 `WAITING_USER(plan_change)` 审批。桥接端口抛出 `ApprovalRevisionRequired`，调用方应结束当前回合。用户要求换版后，重新确认目标或资料包才会提交新作业。
 - 需要单次审批的沙箱操作经用户允许后，由 `claim_operation` 核对租约、任务版本、授权和请求内容并原子领取，实际动作只通过候选沙箱的工具网关提交。`record_result` 保存结果摘要。已领取但没有完整发布断点时按不确定恢复处理。模型计时在人工等待前结束，任务执行总时限继续生效。
@@ -108,7 +108,7 @@ flowchart LR
 ### 契约 C：工具网关与沙箱运行时（Part 3 ↔ Part 4）
 
 - `execution-mcp` 通过 `ToolGateway` 和 `PolicyGuard` 检查权限。`list_files` 返回 `path` 和 `writable`，`read_file` 按字节切片，`grep_files` 在容器内限时搜索文本。`edit_file` 默认要求唯一精确匹配，`replace_all` 可替换全部。`write_file`、`edit_file` 和 `apply_patch` 共用保护路径拒绝和越界换版流程。
-- `exec_cmd` 按 argv 执行。仅在未挂载 Oracle 的隔离实验中允许自主命令。实验策略启用时，`set_variable` 只接受审阅过的变量，`reset_environment` 回收当前候选并从基线重建，保留原有下载和时间限制。每条命令的标准输出和错误流写入同一工件，工具返回日志编号、退出码、输出预览及截断标记。超时停止容器，单条命令的合计输出上限为 8 MiB。
+- `exec_cmd` 按 argv 执行。仅在未挂载 Oracle 的隔离实验中允许自主命令。实验策略启用时，`set_variable` 只接受审阅过的变量，`reset_environment` 回收当前候选并从基线重建，保留原有下载和时间限制。每条命令的标准输出和错误流写入同一工件，工具返回日志编号、退出码、输出预览及截断标记。授权实验可用 `run_shell` 运行管道，命令超时终止进程组并返回 124。完整日志受任务记录总预算限制，本次尝试可用 `read_log_slice` 回读。
 - Worker、Verifier 和 Supervisor 使用同一端口的生命周期能力，包括创建、断网、快照与克隆、只读挂载、资源采样、停止与销毁。Agent 和 MCP 工具通过前述原语接入。
 
 ### 契约 D：执行调度、验证与带外守护（Part 2 ↔ Part 4）
@@ -146,7 +146,7 @@ Supervisor 和 Provider 在写事务中领取清理，记录 `cleanup_reason`、
 - [enums.py](../backend/src/reproagent/domain/enums.py) 是序列化值的来源。`WAITING_USER` 必须提供原因。Run 状态、Sandbox 状态和 Verification 裁决独立记录。
 - [models.py](../backend/src/reproagent/domain/models.py) 的版本化模型通过 `freeze()` 生成摘要，通过 `model_validate` 或 `model_validate_json` 读取并复核已保存的摘要。v1 规范化使用键排序、紧凑 UTF-8 JSON 和 SHA-256，保留业务数组顺序，拒绝非有限数。进入模型的时间统一为 UTC。目标和方案的 `content_hash` 排除自身和顶层创建时间，绑定版本标识与授权内容。Oracle 的 `bundle_hash` 绑定按相对路径排列的测试文件及其工件摘要和断言，Verifier 负责复核实际文件。
 - [TaskOrchestrator](../backend/src/reproagent/application/orchestrator.py) 的按钮和对话确认共用版本校验。消息端点仅在澄清空闲、明确确认原目标且 `reviewed_goal` 绑定当前 `reviewed` 与 `expected_revision` 时冻结目标。模型的 `confirms_goal` 不能单独触发确认。版本、摘要或修订号变化返回 `stale_confirmation`，阶段或候选选择冲突返回 `confirmation_conflict`，缺少资源返回 `not_found`。
-- 澄清通过 `RunContext.on_delta` 推送阶段、可展示摘要及正文。OpenAI 兼容研究模型通过 `submit_clarification` 提交目标更新，界面仅逐段展示 `reply` 正文。模型适配器标记可重试的传输错误，澄清调用统一控制五次网络重试上限，每次请求经过计量与额度检查。控制平面负责停止、保存正文与步骤、发布终态和按失败回复编号重新提交。Web 在本轮结束后重新读取目标供用户审阅。
+- 澄清通过 `RunContext.on_delta` 推送阶段、可展示摘要及正文。工具模式用 `update_goal_facts` 更新目标，用 `set_direction` 标记讨论方向，直接流式返回自然语言正文。模型适配器标记可重试的传输错误，澄清调用统一控制五次网络重试上限，每次请求经过计量与额度检查。控制平面负责停止、保存正文与步骤、发布终态和按失败回复编号重新提交。Web 在本轮结束后重新读取目标供用户审阅。
 - 方案确认一次提交已审阅草稿的版本号、摘要及选择。后端按已确认的目标校验草稿，冻结已审阅的 Oracle 引用及正式方案包。`Confirmation` 绑定正式版本的任务、类型、对象 ID、版本号与摘要。
 - [TaskRepository.commit_transition](../backend/src/reproagent/infrastructure/storage/task_repository.py) 在同一 SQLite 事务写入已确认版本、`Confirmation`、递增的任务修订号和首条 `QUEUED` 作业。Worker 按 `jobs.kind` 分派。`research` 从载荷 `goal_version` 读取准确的 `VersionRef`。`execute` 从载荷 `package_version` 读取准确的 `VersionRef`，并使用同事务创建的 `run_id`。两类作业的 `operation_id` 均为作业类型、冒号与正式版本摘要的拼接。发布审阅草稿也递增修订号，确认只读取当前持久化的草稿。
 - Worker 持有有效租约时才能写入作业结果。方案草稿或任务终态、运行结果与对应的 `plan.updated`、`report.ready`、`task.status_changed` 事件和作业终态在同一 SQLite 事务提交，实验工件通过 ArtifactStore 提前发布。研究作业没有 `run_id`，调用 `ResearchRunner` 时以 `job_id` 作为上下文关联标识。

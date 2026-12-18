@@ -287,10 +287,6 @@ class OpenAICompatibleModel:
                     reasoning = delta.get("reasoning_content") or delta.get("reasoning")
                     content = delta.get("content")
                     progress = _merge_calls(calls, delta.get("tool_calls") or [])
-                    if len(calls) == 1 and 0 in calls and calls[0]["function"]["name"] == "submit_clarification":
-                        for part in delta.get("tool_calls") or []:
-                            if fragment := part.get("function", {}).get("arguments"):
-                                emit("clarification", fragment)
                     if progress or (isinstance(reasoning, str) and reasoning) or (isinstance(content, str) and content):
                         idle.reschedule(asyncio.get_running_loop().time() + self._timeout)
                     if isinstance(reasoning, str) and reasoning:

@@ -1,3 +1,4 @@
+import asyncio
 from reproagent.application.agents.tool_executor import ToolExecutor
 from dataclasses import asdict
 from datetime import UTC, datetime
@@ -64,7 +65,7 @@ def create_research_server(
     server = ToolExecutor(gateway) if local else FastMCP("research-mcp", middleware=[gateway], mask_error_details=True)
 
     cache = {}
-    primary_checked = False
+    locks = {}
     context = gateway.context
 
     async def search_public(
@@ -74,32 +75,29 @@ def create_research_server(
         insufficient: bool = False,
     ) -> list[dict[str, str]]:
         """Default GitHub Issues + Stack Overflow. Use pypi for a package name alone.
-        Only request brave separately after primary searches prove insufficient, setting insufficient=true."""
-        nonlocal primary_checked
+        Prefer primary sources. Use brave if additional context is needed."""
         if registry is None:
             return await source.search(query, limit=limit)
-        if sources and "brave" in sources and not (primary_checked and insufficient and sources == ["brave"]):
-            return [{"warning": "use_primary_sources_first"}]
         selected = tuple(sorted(providers(query, sources)))
         if not selected:
             return [{"warning": "source_unavailable_or_invalid_package"}]
         key = (query, selected, limit)
-        if key not in cache:
-            if context.remaining_searches is not None and registry.rounds >= context.remaining_searches:
-                return [{"warning": "search_round_limit"}]
-            try:
-                rows = await source.search(query, limit=limit, sources=selected)
-            except RunnerError as exc:
-                if type(exc) is not RunnerError:
-                    raise
-                rows = [{"warning": "source_unavailable"}]
-            registry.rounds += 1
-            primary_checked |= "brave" not in selected
-            cache[key] = [await registry.register(context, row) if "url" in row else row for row in rows]
-            if any("warning" in row for row in cache[key]):
-                registry.warnings.append("部分公开来源不可用，已保留其他证据。")
-                await context.emit_event(RunnerEvent(type="research_degraded", message=""))
-        return cache[key]
+        async with locks.setdefault(key, asyncio.Lock()):
+            if key not in cache:
+                if context.remaining_searches is not None and registry.rounds >= context.remaining_searches:
+                    return [{"warning": "search_round_limit"}]
+                registry.rounds += 1
+                try:
+                    rows = await source.search(query, limit=limit, sources=selected)
+                except RunnerError as exc:
+                    if type(exc) is not RunnerError:
+                        raise
+                    rows = [{"warning": "source_unavailable"}]
+                cache[key] = [await registry.register(context, row) if "url" in row else row for row in rows]
+                if any("warning" in row for row in cache[key]):
+                    registry.warnings.append("部分公开来源不可用，已保留其他证据。")
+                    await context.emit_event(RunnerEvent(type="research_degraded", message=""))
+            return cache[key]
 
     async def fetch_public(
         url: str, offset: Annotated[int, Field(ge=0, le=512_000)] = 0,
@@ -108,15 +106,16 @@ def create_research_server(
     ) -> dict[str, str]:
         """Read text from a character offset or the next literal match at or after that offset."""
         key = (url, offset, length, search_term)
-        if key not in cache:
-            try:
-                row = await source.fetch(url, offset=offset, length=length, search_term=search_term)
-            except RunnerError as exc:
-                if registry is None or type(exc) is not RunnerError:
-                    raise
-                return {"warning": "page_unavailable"}
-            cache[key] = await registry.register(context, row) if registry else row
-        return cache[key]
+        async with locks.setdefault(key, asyncio.Lock()):
+            if key not in cache:
+                try:
+                    row = await source.fetch(url, offset=offset, length=length, search_term=search_term)
+                except RunnerError as exc:
+                    if registry is None or type(exc) is not RunnerError:
+                        raise
+                    return {"warning": "page_unavailable"}
+                cache[key] = await registry.register(context, row) if registry else row
+            return cache[key]
 
     if not attachments_only:
         for method in (search_public, fetch_public):

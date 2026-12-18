@@ -62,18 +62,18 @@ def decisions(key):
     execute = iter([
         ("read_file", {"path": case.data}),
         ("read_file", {"path": case.source}),
-        ("exec_cmd", {"argv": shlex.split(COMMAND)}),
+        ("run_shell", {"command": COMMAND}),
         ("edit_file", dict(path=case.source, old_text=old, new_text=new)),
         *([("exec_cmd", {"argv": ["pip", "install", "-r", case.data], "timeout_ms": 120000})] if key == "opencv" else []),
-        ("exec_cmd", {"argv": shlex.split(COMMAND)}),
+        ("run_shell", {"command": COMMAND}),
         ("export_diff", {}),
         ("finish_attempt", {"summary": "Updated the approved source and reran the entrypoint."}),
     ])
 
     async def complete(self, messages, *, tools=(), tool_choice=None):
         names = {tool["function"]["name"] for tool in tools}
-        if "submit_clarification" in names:
-            name, args = "submit_clarification", {"reply": "请确认环境和目标。", "facts": []}
+        if "update_goal_facts" in names:
+            return AgentTurn("请确认环境和目标。", total_tokens=100)
         elif "submit_plan" in names:
             name, args = next(research)
         elif "finish_environment" in names:

@@ -18,6 +18,7 @@ class CommandLogs:
         self.builder = builder
         self.record = Record()
         self.artifacts = artifacts
+        self.readable = []
         self.diagnostics = diagnostics
         self.streams = {
             name: stack.enter_context(SpooledTemporaryFile(max_size=65_536)) for name in ("stdout", "stderr")
@@ -62,5 +63,6 @@ class CommandLogs:
                 stream.truncate()
             await record.finish(ref is not None)
         self.artifacts.append(ref)
+        self.readable.append(ref)
         self.diagnostics.append(dict(operation="exec_cmd", artifact_id=ref.artifact_id, **status))
         return {"log_artifact_id": ref.artifact_id, **preview}

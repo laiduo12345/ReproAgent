@@ -282,6 +282,7 @@ class Worker:
             approved_budget=BudgetLimits.model_validate(payload["approved_budget"]) if "approved_budget" in payload else None,
             task_id=job.task_id, run_id=job.run_id or job.job_id, job_id=job.job_id, revision=task.revision,
             emit_event=emit, tool_call_allowed=tool_call_allowed,
+            remaining_iterations=(lambda: ledger.read(job.task_id).remaining.iterations) if job.kind == "execute" else None,
             charge_iteration=charge_iteration if job.kind == "execute" else None,
         )
         blocker_research = BlockerResearch.model_validate(payload["blocker_research"]) if "blocker_research" in payload else None
