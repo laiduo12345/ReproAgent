@@ -934,7 +934,7 @@ export interface components {
              * Source
              * @enum {string}
              */
-            source: "codex" | "budget_exhausted" | "recovery_uncertain" | "plan_change";
+            source: "sandbox_operation" | "budget_exhausted" | "recovery_uncertain" | "plan_change";
             /**
              * Status
              * @enum {string}
@@ -1757,7 +1757,7 @@ export interface components {
              * Result
              * @enum {string}
              */
-            result: "connected" | "login_expired" | "cli_unavailable" | "auth_failed" | "access_denied" | "rate_limited" | "timeout" | "tls_failed" | "unreachable" | "model_not_found" | "endpoint_not_found" | "invalid_response" | "provider_error";
+            result: "connected" | "auth_failed" | "access_denied" | "rate_limited" | "timeout" | "tls_failed" | "unreachable" | "model_not_found" | "endpoint_not_found" | "invalid_response" | "provider_error";
         };
         /** ModelSettings */
         ModelSettings: {
@@ -1769,9 +1769,9 @@ export interface components {
             model: string;
             /**
              * Provider
-             * @enum {string}
+             * @constant
              */
-            provider: "openai-compatible" | "codex";
+            provider: "openai-compatible";
             /** Revision */
             revision: number;
         };
@@ -1792,9 +1792,9 @@ export interface components {
             model: string;
             /**
              * Provider
-             * @enum {string}
+             * @constant
              */
-            provider: "openai-compatible" | "codex";
+            provider: "openai-compatible";
         };
         /** OfflineConsent */
         OfflineConsent: {
@@ -1943,7 +1943,7 @@ export interface components {
              * Result
              * @enum {string}
              */
-            result: "connected" | "login_expired" | "cli_unavailable" | "auth_failed" | "access_denied" | "rate_limited" | "timeout" | "tls_failed" | "unreachable" | "model_not_found" | "endpoint_not_found" | "invalid_response" | "provider_error";
+            result: "connected" | "auth_failed" | "access_denied" | "rate_limited" | "timeout" | "tls_failed" | "unreachable" | "model_not_found" | "endpoint_not_found" | "invalid_response" | "provider_error";
         };
         /** Provider */
         Provider: {
@@ -1962,9 +1962,9 @@ export interface components {
             keys?: components["schemas"]["Credential"][];
             /**
              * Kind
-             * @enum {string}
+             * @constant
              */
-            kind: "openai-compatible" | "codex";
+            kind: "openai-compatible";
             /** Models */
             models?: components["schemas"]["Model"][];
             /** Name */

@@ -44,7 +44,7 @@ Web 使用 React Router、TanStack Query、Zustand 和 Tailwind CSS v4，提供�
 
 ## 多轮工具调用
 
-[AgentLoop](../backend/src/reproagent/application/agents/loop.py) 已接入 OpenAI 兼容 API 的澄清、研究、反馈补研、失败分析与候选修复。Codex CLI 继续使用原有补丁和审批流程。
+[AgentLoop](../backend/src/reproagent/application/agents/loop.py) 通过 OpenAI 兼容的 Chat Completions API 完成澄清、研究、反馈补研、失败分析与候选修复。所有模型调用均经 API 发出，模型返回的工具请求由本地网关执行。
 
 调用方提供已绑定任务和角色的 FastMCP 客户端、初始消息及[终结工具](../backend/src/reproagent/application/agents/terminals.py)。循环读取工具定义，逐项调用网关，将结果作为不可信数据回填。过大的输出归档为工件，累计消息超限时按完整回合移出旧记录。循环保留初始消息和最近一组调用及结果，仍超限就停止。
 
@@ -69,7 +69,7 @@ Web 使用 React Router、TanStack Query、Zustand 和 Tailwind CSS v4，提供�
 | `backend/src/reproagent/api/` | 提供任务 REST 接口和 SSE 进度事件 |
 | `backend/src/reproagent/domain/` | 定义任务状态、实验模型和验收标准 |
 | `backend/src/reproagent/application/` | 编排研究、实验、验证和报告 |
-| `backend/src/reproagent/infrastructure/` | 适配 SQLite、本地工件、Docker、Codex App Server 和 MCP |
+| `backend/src/reproagent/infrastructure/` | 适配 SQLite、本地工件、Docker、OpenAI 兼容 API 和 MCP |
 | `backend/src/reproagent/supervisor/` | 作为独立进程监控资源并回收超时实验 |
 
 四部分详细职责边界与跨模块接口契约见[架构分工与模块契约](work-division-and-contracts.md)；完整设计依据见[Assignment 2 系统设计](reference/assignment2/assignment2.md)与[ReproAgent SRS](reference/srs/ReproAgent_SRS.pdf)。

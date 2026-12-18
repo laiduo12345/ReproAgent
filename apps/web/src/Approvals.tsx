@@ -13,7 +13,7 @@ type Item = Schema["Approval"];
 type Action = Schema["DecisionInput"]["action"];
 const actions = { allow: "允许本次", deny: "拒绝", extend: "追加并重新开始", retry: "重试", abandon: "放弃",
   request_revision: "要求换版" };
-const names = { codex: "Codex 请求", budget_exhausted: "追加预算", plan_change: "方案变更", recovery_uncertain: "恢复决策" };
+const names = { sandbox_operation: "沙箱操作", budget_exhausted: "追加预算", plan_change: "方案变更", recovery_uncertain: "恢复决策" };
 const states = { pending: "待处理", resolved: "已处理", expired: "已过期", superseded: "已失效" };
 
 function status(item: Item, revision: number) {

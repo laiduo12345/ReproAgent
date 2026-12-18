@@ -35,7 +35,6 @@ function ModelForm({ role, saved, written, onSave }: {
   role: Role; saved: ModelSettings; written: number | null; onSave: (revision: number) => void;
 }) {
   const client = useQueryClient();
-  const [provider, setProvider] = useState(saved.provider);
   const [endpoint, setEndpoint] = useState(saved.endpoint);
   const [model, setModel] = useState(saved.model);
   const [clear, setClear] = useState(false);
@@ -45,9 +44,8 @@ function ModelForm({ role, saved, written, onSave }: {
   const [conflict, setConflict] = useState(false);
   const key = useRef<HTMLInputElement>(null);
   const controller = useRef<AbortController | null>(null);
-  const compatible = provider === "openai-compatible";
-  const address = compatible ? normalizeEndpoint(endpoint) : "";
-  const same = compatible && saved.provider === provider && address === saved.endpoint;
+  const address = normalizeEndpoint(endpoint);
+  const same = address === saved.endpoint;
   const reusable = same && !!saved.masked_key;
   const queryKey = ["model", role];
 
@@ -68,17 +66,17 @@ function ModelForm({ role, saved, written, onSave }: {
   async function submit(action: "save" | "test") {
     if (pending || conflict) return;
     const fail = (text: string) => setFeedback({ ok: false, text });
-    if (compatible && !address) return fail("请填写不含凭据、查询参数和片段的 HTTPS 端点。本机地址可用 HTTP。");
-    if (compatible && !model.trim()) return fail("请填写模型名称。");
+    if (!address) return fail("请填写不含凭据、查询参数和片段的 HTTPS 端点。本机地址可用 HTTP。");
+    if (!model.trim()) return fail("请填写模型名称。");
     const replace = !!key.current?.value.trim();
-    if (compatible && hasInput && !replace) return fail("密钥不能只包含空格。");
-    if (compatible && !reusable && !replace && !clear) return fail("请为此端点输入新密钥或选择不使用凭据。");
+    if (hasInput && !replace) return fail("密钥不能只包含空格。");
+    if (!reusable && !replace && !clear) return fail("请为此端点输入新密钥或选择不使用凭据。");
 
     // Never forward a secret to an MSW endpoint. Only simulate the intended operation.
     const draft: ModelUpdate = {
-      expected_revision: saved.revision, provider, model: model.trim(), endpoint: address ?? "",
-      ...(!isMock && compatible && replace ? { api_key: key.current!.value.trim() } : {}),
-      credential: !compatible || clear ? "clear" : replace ? "replace" : "keep",
+      expected_revision: saved.revision, provider: "openai-compatible", model: model.trim(), endpoint: address,
+      ...(!isMock && replace ? { api_key: key.current!.value.trim() } : {}),
+      credential: clear ? "clear" : replace ? "replace" : "keep",
     };
     const current = new AbortController();
     controller.current = current;
@@ -115,55 +113,39 @@ function ModelForm({ role, saved, written, onSave }: {
     <div className="space-y-3 text-xs" role="group" aria-label={role === "research" ? "研究模型" : "执行模型"}>
       <fieldset className="space-y-3" disabled={pending === "save" || conflict} onChange={edit}>
         <div className="grid gap-3 sm:grid-cols-2">
-          <label>提供方
-            <select className="settings-input" value={provider}
-              onChange={(event) => { discardKey(); setProvider(event.target.value as ModelSettings["provider"]); }}>
-              <option value="openai-compatible">OpenAI 兼容接口</option>
-              <option value="codex">Codex CLI</option>
-            </select>
-          </label>
           <label>模型名称
-            <input className="settings-input" value={model} placeholder={compatible ? "填写模型 ID" : "留空使用默认模型"}
+            <input className="settings-input" value={model} placeholder="填写模型 ID"
               onChange={(event) => setModel(event.target.value)} autoComplete="off" />
           </label>
+          <label>服务端点
+            <input className="settings-input" type="url" value={endpoint} autoComplete="off"
+              onChange={(event) => { discardKey(); setEndpoint(event.target.value); }} />
+          </label>
         </div>
-        {compatible ? (
-          <>
-            <label className="block">服务端点
-              <input className="settings-input" type="url" value={endpoint} autoComplete="off"
-                onChange={(event) => { discardKey(); setEndpoint(event.target.value); }} />
-            </label>
-            <label className="block">
-              <span className="inline-flex items-center gap-1.5"><KeyRound className="size-3.5 text-ink-muted" />API Key</span>
-              <input ref={key} type="password" autoComplete="off" disabled={clear}
-                onChange={(event) => setHasInput(Boolean(event.target.value))}
-                placeholder={reusable ? saved.masked_key + "  留空保留，输入以更换" :
-                  isMock ? "仅填演示值，请勿输入真实密钥" : "输入新密钥，或选择不使用凭据"}
-                className="settings-input" />
-            </label>
-            {!isMock && <p className="text-ink-secondary">
-              本机服务在保存时将密钥写入系统凭据库。测试连接会向所选端点发送凭据和一次 ping，可能产生费用。
-            </p>}
-            <label className="flex items-center gap-2 text-ink-secondary">
-              <input type="checkbox" checked={clear} onChange={(event) => {
-                discardKey();
-                setClear(event.target.checked);
-              }} />
-              {reusable ? "清除已保存的密钥" : "此端点不使用凭据"}
-            </label>
-          </>
-        ) : (
-          <p className="rounded-lg border border-border bg-canvas p-4 leading-6 text-ink-secondary">
-            使用宿主机的 Codex CLI 登录。登录失效时请在宿主机重新登录。
-            {saved.masked_key && "保存后将移除此角色的兼容接口凭据。"}
-          </p>
-        )}
+        <label className="block">
+          <span className="inline-flex items-center gap-1.5"><KeyRound className="size-3.5 text-ink-muted" />API Key</span>
+          <input ref={key} type="password" autoComplete="off" disabled={clear}
+            onChange={(event) => setHasInput(Boolean(event.target.value))}
+            placeholder={reusable ? saved.masked_key + "  留空保留，输入以更换" :
+              isMock ? "仅填演示值，请勿输入真实密钥" : "输入新密钥，或选择不使用凭据"}
+            className="settings-input" />
+        </label>
+        {!isMock && <p className="text-ink-secondary">
+          本机服务在保存时将密钥写入系统凭据库。测试连接会向所选端点发送凭据和一次 ping，可能产生费用。
+        </p>}
+        <label className="flex items-center gap-2 text-ink-secondary">
+          <input type="checkbox" checked={clear} onChange={(event) => {
+            discardKey();
+            setClear(event.target.checked);
+          }} />
+          {reusable ? "清除已保存的密钥" : "此端点不使用凭据"}
+        </label>
       </fieldset>
       {conflict && <ErrorNotice message="配置已变化，请重新读取后核对。" retry={() => void client.invalidateQueries({ queryKey })} />}
       {feedback && <p role={feedback.ok ? "status" : "alert"} className={feedback.ok ? "text-emerald-300" : "text-amber-200"}>
         {feedback.text}</p>}
       <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border pt-3">
-        {!feedback && !pending && !conflict && saved.revision === written && provider === saved.provider &&
+        {!feedback && !pending && !conflict && saved.revision === written &&
           model === saved.model && endpoint === saved.endpoint && !hasInput && !clear &&
           <span role="status" className="mr-auto text-emerald-300">配置已保存</span>}
         <Button size="sm" disabled={!!pending || conflict} onClick={() => void submit("test")}>

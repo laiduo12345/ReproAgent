@@ -5,8 +5,7 @@ import type { CatalogView, Provider, Selection } from "../api/catalog";
 const mockModel = (id: string): Schema["Model"] => ({ id, upstream: id, alias: "", enabled: true, host_rate: false });
 let providers: Provider[] = [
   { id: "local", name: "本地网关", enabled: true, kind: "openai-compatible", endpoint: "http://127.0.0.1:9000/v1",
-    keys: [], models: [mockModel("demo-research"), mockModel("demo-coder")] },
-  { id: "cli", name: "Codex CLI", enabled: true, kind: "codex", endpoint: "", keys: [], models: [mockModel("demo-execution")] },
+    keys: [], models: [mockModel("demo-research"), mockModel("demo-coder"), mockModel("demo-execution")] },
 ];
 let revision = 1;
 let defaults = { research: "demo-research", execution: "demo-execution" };
@@ -21,8 +20,8 @@ function options(id?: string): Selection {
   };
   return { ...current, models: providers.filter(p => p.enabled).flatMap(p => p.models.filter(m => m.enabled).map(m => {
     const target = (role: string) => ({ scope: id ? [id, current.revision, role, m.id].join("-") : null,
-      fingerprint: [p.id, m.id, role, revision].join("-"), destination: p.endpoint || "宿主机登录" });
-    return { id: m.id, name: m.alias || m.upstream || "宿主默认", upstream: m.upstream, provider: p.name,
+      fingerprint: [p.id, m.id, role, revision].join("-"), destination: p.endpoint });
+    return { id: m.id, name: m.alias || m.upstream, upstream: m.upstream, provider: p.name,
       targets: { research: target("research"), execution: target("execution") } };
   })) };
 }

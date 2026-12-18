@@ -44,7 +44,7 @@ class FailureMatcher:
         begin_turn(self._backend)
         try:
             response = await self._backend.run(prompt)
-            if response.proposal or response.tool_calls:
+            if response.tool_calls:
                 raise AgentBackendError("A failure assessment cannot invoke tools.")
             judgment = FailureJudgment.model_validate_json(json_text(response))
             if judgment.decision == "uncertain":

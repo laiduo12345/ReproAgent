@@ -1,7 +1,6 @@
 """Manage one model role and run explicit connection tests, independently of task grants."""
 
 from contextlib import closing
-from tempfile import TemporaryDirectory
 from typing import Literal
 from urllib.parse import urlsplit
 
@@ -10,12 +9,10 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 
-from reproagent.infrastructure.agent.adapters import AgentBackendError
-from reproagent.infrastructure.agent.codex import CodexAppServerClient, CodexLaunchError, CodexTimeout, LoginRequired
 from reproagent.infrastructure.agent.connection_check import probe_connection
 from reproagent.infrastructure.agent.openai_compatible import ConnectionFailure, validate_base_url
-from reproagent.infrastructure.agent.runtime import ModelConfiguration, ModelRole, RuntimeConfigurationError, model_backend
-from reproagent.infrastructure.agent.settings import RoleSettings, StaleSettings, codex_executable, read_role, save_role
+from reproagent.infrastructure.agent.runtime import ModelConfiguration, ModelRole
+from reproagent.infrastructure.agent.settings import RoleSettings, StaleSettings, read_role, save_role
 from reproagent.infrastructure.storage.database import connect
 
 from .schemas import ApiError
@@ -24,7 +21,7 @@ from .tasks import Services
 
 class ModelFields(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    provider: Literal["openai-compatible", "codex"]
+    provider: Literal["openai-compatible"]
     endpoint: str = Field(max_length=2048)
     model: str = Field(max_length=256)
 
@@ -50,21 +47,17 @@ class ModelUpdate(ModelFields):
         self.model = self.model.strip()
         if not self.model.isprintable():
             raise ValueError()
-        if self.provider == "codex":
-            if self.endpoint or self.credential != "clear":
-                raise ValueError()
-        else:
-            self.endpoint = self.endpoint.strip().rstrip("/")
-            validate_base_url(self.endpoint)
-            parsed = urlsplit(self.endpoint)
-            if (not self.model or not self.endpoint.isascii() or not self.endpoint.isprintable()
-                    or any(c in self.endpoint for c in " ?#\\") or parsed.port == 0):
-                raise ValueError()
+        self.endpoint = self.endpoint.strip().rstrip("/")
+        validate_base_url(self.endpoint)
+        parsed = urlsplit(self.endpoint)
+        if (not self.model or not self.endpoint.isascii() or not self.endpoint.isprintable()
+                or any(c in self.endpoint for c in " ?#\\") or parsed.port == 0):
+            raise ValueError()
         return self
 
 
 class ModelDiagnostic(BaseModel):
-    result: Literal["connected", "login_expired", "cli_unavailable", ConnectionFailure]
+    result: Literal["connected", ConnectionFailure]
 
 
 def _invalid(message="请检查角色、模型、端点和凭据操作。"):
@@ -112,7 +105,7 @@ def _public(settings: RoleSettings) -> ModelSettings:
                          revision=settings.revision, masked_key="••••••••" if settings.reference else None)
 
 
-def _prepare(role: ModelRole, current: RoleSettings, body: ModelUpdate) -> ModelConfiguration:
+def _prepare(current: RoleSettings, body: ModelUpdate) -> ModelConfiguration:
     if current.revision != body.expected_revision:
         raise _conflict()
     key = body.api_key.get_secret_value() if body.api_key else None
@@ -120,8 +113,7 @@ def _prepare(role: ModelRole, current: RoleSettings, body: ModelUpdate) -> Model
         if (current.config.kind, current.config.base_url) != (body.provider, body.endpoint):
             raise _invalid()
         key = current.resolved().api_key
-    executable = codex_executable(role) if body.provider == "codex" else None
-    return ModelConfiguration(body.provider, body.endpoint, body.model, executable, key)
+    return ModelConfiguration(body.provider, body.endpoint, body.model, key)
 
 
 @router.get("/{role}")
@@ -132,12 +124,7 @@ def get_model(role: ModelRole, services: Services) -> ModelSettings:
 @router.put("/{role}", responses=_CONFLICT)
 def put_model(role: ModelRole, body: ModelUpdate, services: Services) -> ModelSettings:
     current = _current(services, role)
-    config = _prepare(role, current, body)
-    if config.kind == "codex":
-        try:
-            model_backend(role, config=config)  # Check host CLI availability without launching it.
-        except RuntimeConfigurationError:
-            raise _invalid("找不到 Codex CLI，请检查服务进程的 PATH 或 REPROAGENT_CODEX_EXECUTABLE。") from None
+    config = _prepare(current, body)
     try:
         return _public(save_role(services.tasks.path, role, current, config, body.credential))
     except StaleSettings:
@@ -148,27 +135,11 @@ def put_model(role: ModelRole, body: ModelUpdate, services: Services) -> ModelSe
 async def probe_model(role: ModelRole, body: ModelUpdate, services: Services) -> ModelDiagnostic:
     if services.outbound is None:
         raise HTTPException(403, {"code": "outbound_denied", "message": "离线模式无法测试连接，请使用真实模式启动 API。"})
-    config = _prepare(role, _current(services, role), body)
+    config = _prepare(_current(services, role), body)
     return await diagnose(config)
 
 
 async def diagnose(config: ModelConfiguration) -> ModelDiagnostic:
-    if config.kind == "codex":
-        try:
-            with TemporaryDirectory() as cwd:
-                cli = CodexAppServerClient(executable=config.executable or "codex", model=config.model or None,
-                                           cwd=cwd, timeout=15, check_login=True)
-                await cli.run("ping")
-        except LoginRequired:
-            return ModelDiagnostic(result="login_expired")
-        except CodexLaunchError:
-            return ModelDiagnostic(result="cli_unavailable")
-        except CodexTimeout:
-            return ModelDiagnostic(result="timeout")
-        except AgentBackendError:
-            return ModelDiagnostic(result="provider_error")
-        return ModelDiagnostic(result="connected")
-
     answer = await probe_connection(config)
     if answer.result == "invalid_configuration":
         raise _invalid()

@@ -13,7 +13,7 @@ useMockServer();
 
 const active = taskFor("demo-4")!.detail;
 const request: Schema["Approval"] = {
-  task_id: active.id, request_id: "req-1", source: "codex", revision: active.revision,
+  task_id: active.id, request_id: "req-1", source: "sandbox_operation", revision: active.revision,
   goal_version: active.goal_version, package_version: active.package_version, run_id: active.latest_run_id,
   status: "pending", reason: "核对本次读取", allowed_actions: ["allow", "deny"], artifacts: [], created_at: Date.now(),
 };
@@ -106,7 +106,7 @@ it("links a resolved decision to the precise resumed run without displaying its 
 it("expires a live prompt while open without relying on the next poll", async () => {
   const post = vi.spyOn(api, "decide");
   await openDecision({ ...request, expires_at: Date.now() + 350 });
-  await screen.findByText(/Codex 请求 · 已过期/);
+  await screen.findByText(/沙箱操作 · 已过期/);
   expect(screen.queryByLabelText("决策理由")).toBeNull();
   expect(screen.queryByText("允许本次")).toBeNull();
   expect(post).not.toHaveBeenCalled();

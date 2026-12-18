@@ -1,8 +1,8 @@
 # Part 3 TODO｜Agent 运行时、上下文工程与 MCP 工具网关
 
 - **独占目录**：`backend/src/reproagent/application/agents/`、`infrastructure/agent/`、`infrastructure/mcp/`、`infrastructure/search/`
-- **提交 Scope**：`agent`、`codex`、`mcp`、`gateway`、`search`（遵守[代码协作规范](../contributing.md)）
-- **参考实现**：OpenAI Codex (`openai/codex`) App Server（JSON-RPC 2.0 `Thread/Turn/Item` + 双向 Approval）、Claude Code / SWE-agent ACI 分层记忆、FastMCP + OWASP LLM01 防护
+- **提交 Scope**：`agent`、`mcp`、`gateway`、`search`（遵守[代码协作规范](../contributing.md)）
+- **参考实现**：OpenAI 兼容 Chat Completions API 与工具调用、Claude Code / SWE-agent ACI 分层记忆、FastMCP + OWASP LLM01 防护
 - **基线依据**：[架构分工与模块契约](../work-division-and-contracts.md) · [Assignment 2（第 2.4–2.5 节、CHG-05/08/09/10）](../reference/assignment2/assignment2.md) · [ReproAgent SRS](../reference/srs/ReproAgent_SRS.pdf)
 
 ---
@@ -11,24 +11,22 @@
 
 以下 Phase 对应[多轮工具调用](../architecture.md#多轮工具调用)的重构顺序，与下方 M0–M3 课程里程碑分开跟踪。
 
-- [x] **Phase 1 · OpenAI 兼容 API 优先**。通用 `AgentLoop`、流式工具调用、逐轮计量与双角色集成测试已完成。Codex CLI 保留现有流程。
+- [x] **Phase 1 · 统一使用 OpenAI 兼容 API**。通用 `AgentLoop`、流式工具调用、逐轮计量与双角色集成测试已完成。
 - [x] **Phase 2 · 优先使用免 Key 来源**。研究流程接入 `AgentLoop`，保留 GitHub Issues 和 Stack Exchange（Stack Overflow），新增 PyPI JSON API 查询包版本与依赖。
 - [x] **Phase 2 · 接入 Brave Search**。通过宿主环境变量 `REPROAGENT_BRAVE_API_KEY` 配置，优先来源证据不足时才补充搜索。验证证据充足时不发出额外请求，未配置或服务失败时仍能使用前三种来源和公开 HTTPS 链接抓取。各来源共用隐私检查和请求预算。
 - [x] **Phase 2 · 自主研究和方案重审**。澄清、初研、反馈补研和失败分析共用只读研究工具。按运行汇总脱敏诊断，由模型判断是否补研。完整修订以新草稿提交，展示差异并重新确认。
-- [ ] **Phase 3 · 放宽修复沙箱的 `exec_cmd`**。执行流程接入 `AgentLoop`，在断网、无凭据、无 Oracle 的修复容器内默认放行非黑名单命令，包括 `python -c`。同步调整网关与逐条审批逻辑，保留越界扩权审批。
-- [ ] **Phase 3 · 验证隔离边界**。拒绝提权、联网、环境探测和容器控制命令。验证解释器与子进程同样受只读根文件系统、`writable_paths`、测试目录保护、资源限额和硬超时约束。
-- [ ] **后续独立任务 · Codex 原生 MCP 桥接**。复用任务内线程，替换单文件新增限制，保持宿主隔离和沙箱审批。API 路径可独立验收。
+- [x] **Phase 3 · 放宽修复沙箱的 `exec_cmd`**。执行流程接入 `AgentLoop`，在断网、无凭据、无 Oracle 的修复容器内默认放行非黑名单命令，包括 `python -c`。同步调整网关与逐条审批逻辑，保留越界扩权审批。
+- [x] **Phase 3 · 验证隔离边界**。拒绝提权、联网、环境探测和容器控制命令。验证解释器与子进程同样受只读根文件系统、`writable_paths`、测试目录保护、资源限额和硬超时约束。
 
 ---
 
-## M0｜Codex / LLM 接入 PoC 与 MCP 骨架
+## M0｜模型 API 接入 PoC 与 MCP 骨架
 
 ### 阶段目标
-验证 OpenAI Codex App Server 联通性与双引擎抽象，搭建 FastMCP 双服务骨架，锁定 Agent 与编排器/沙箱的接口契约。
+验证 OpenAI 兼容 API 连通性和工具调用，搭建 FastMCP 双服务骨架，锁定 Agent 与编排器/沙箱的接口契约。
 
 ### 实施清单
-- [ ] **Codex App Server PoC（`codex`）**：实现 `CodexAppServerClient` 最小原型，验证 `stdio` JSON-RPC 2.0 建连、`thread/start`、`turn/start`、`item/*` 事件监听与 `requestApproval` 回调挂接。
-- [ ] **双引擎模型适配抽象（`agent`）**。在 `infrastructure/agent/` 设计 `AgentBackendAdapter` 与 `ModelAdapter`，优先使用 OpenAI 兼容 API 的 Function Calling，保留 Codex App Server 适配层，支持双 Agent 独立配置（FR-26）。凭据严格留存宿主机控制平面（FR-33）。
+- [x] **模型 API 适配（`agent`）**。通过 Chat Completions API 发送文本和工具调用请求，支持双 Agent 独立配置（FR-26）。凭据留在宿主机控制平面（FR-33）。
 - [ ] **FastMCP 双工具服务骨架（`mcp`）**：拆分搭建物理隔离的两个 MCP 服务定义——`research-mcp`（仅只读网络与工件读取）与 `execution-mcp`（仅受控沙箱读写与命令执行）。
 - [ ] **契约评审与本地测试夹具（`agent`）**：评审 Part 2 的 `domain/ports.py`（`ResearchRunner`、`ExecutionRunner`、`BudgetLedger`、`ArtifactStore`、`ApprovalBridge`）与 Part 4 的 `SandboxProvider` 原语；搭建本地目录 `FakeSandbox` 供无 Docker 单测。
 
@@ -38,7 +36,7 @@
 - **解耦方式**：M0/M1 前半段使用本地 `FakeSandbox` 与固定网页 Fixture 独立迭代 Prompt 和工具链路。
 
 ### 阶段验收
-- Codex App Server 或 OpenAI-compatible 兼容路径可稳定完成一次带 MCP 工具调用的最小回合；
+- OpenAI 兼容 API 可稳定完成一次带 MCP 工具调用的最小回合；
 - FastMCP `research-mcp` 与 `execution-mcp` 工具清单和 Schema 单元测试通过。
 
 ---
@@ -77,7 +75,7 @@
 - [ ] **OWASP LLM01 间接提示词注入防护（`agent` / `search`）**：所有外部网页、Issue 评论与第三方 README 强制包裹不可信数据边界标记，禁止网页文本直接驱动工具授权。
 - [ ] **多源检索、语义去重与双研究模式（`agent` / `search`）**：完善 GitHub / Stack Exchange / 官方文档检索与失败降级提示（FR-06）；实现近义方案合并去重并保留差异与出处（FR-08）；完整支持 `specified`（锁定核心方案，改动须先确认）与 `auto_discover` 双模式（FR-10），并显式区分外部引用方案与 Agent 衍生方案及推导依据（SRS 7.4）。
 - [ ] **执行阻塞有界补充研究（`agent`）**：消费 Part 2 回流的结构化阻塞证据，在剩余迭代与预算上限内开展补充检索或发起向用户追问（FR-23）。
-- [ ] **上下文自动压缩与预算/审批联动（`agent` / `codex`）**：实现多轮长任务自动 Context Compaction；在每次 LLM 与检索调用前对接 Part 2 `BudgetLedger.reserve`，结束后回报真实 Token/耗时 `settle`（FR-27/28）；将 Codex `requestApproval` 与 `ExecutionAgent` 越界变更完整桥接至 Part 2 `ApprovalBridge`。
+- [ ] **上下文自动压缩与预算/审批联动（`agent`）**：实现多轮长任务自动 Context Compaction；在每次 LLM 与检索调用前对接 Part 2 `BudgetLedger.reserve`，结束后回报真实 Token/耗时 `settle`（FR-27/28）；将 `ExecutionAgent` 越界变更提交至 Part 2 `ApprovalBridge`。
 - [ ] **双 Agent 独立模型配置与连通性测试（`agent`）**：支持从 Part 2 Settings 读取 Research 与 Execution 两套独立模型/Endpoint/API Key（FR-26），提供 UI-06 连通性测试方法，并校验外发数据前已获用户确认（FR-33）。
 
 ### 跨部分配合

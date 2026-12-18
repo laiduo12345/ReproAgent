@@ -60,7 +60,7 @@ it("runs each explicit provider operation exactly once and saves referenced prov
 it("round-trips exact per-million dollar rates and rejects unsupported precision", async () => {
   const user = userEvent.setup();
   const model = { id: "m", upstream: "mini", enabled: true, rate: 100, host_rate: false };
-  let provider = { id: "local", name: "本地", kind: "codex", endpoint: "", enabled: true, models: [model], keys: [] };
+  let provider = { id: "local", name: "本地", kind: "openai-compatible", endpoint: "https://example.test/v1", enabled: true, models: [model], keys: [] };
   let revision = 1;
   const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (_, init) => {
     if (init?.method === "PUT") {
@@ -92,7 +92,7 @@ it("round-trips exact per-million dollar rates and rejects unsupported precision
   }
 });
 
-it("warns before key entry without blocking Codex on a machine with no credential store", async () => {
+it("warns before key entry without blocking anonymous API connections on a machine with no credential store", async () => {
   const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({
     catalog: { defaults: {}, providers: [], revision: 1 }, references: {}, credential_store: null,
     credential_issue: "请启用 Secret Service。", offline: true,
@@ -103,11 +103,12 @@ it("warns before key entry without blocking Codex on a machine with no credentia
     expect(screen.getByRole("alert").textContent).toContain("Secret Service");
     expect(screen.getByText(/离线模式/)).toBeTruthy();
     expect(screen.getByText<HTMLButtonElement>("添加密钥").disabled).toBe(true);
-    await userEvent.selectOptions(screen.getByLabelText("连接方式"), "codex");
-    fireEvent.change(screen.getByLabelText("供应商名称"), { target: { value: "CLI" } });
-    expect(screen.queryByText("添加密钥")).toBeNull();
+    expect(screen.queryByLabelText("连接方式")).toBeNull();
+    fireEvent.change(screen.getByLabelText("供应商名称"), { target: { value: "匿名网关" } });
+    expect(screen.getByText<HTMLButtonElement>("保存供应商").disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText("Base URL"), { target: { value: "http://127.0.0.1:9000/v1" } });
     expect(screen.getByText<HTMLButtonElement>("保存供应商").disabled).toBe(false);
-    expect(screen.getByText<HTMLButtonElement>("测试连接").disabled).toBe(true);
+    expect(screen.getByText<HTMLButtonElement>("获取列表").disabled).toBe(true);
   } finally {
     view.unmount();
     fetch.mockRestore();

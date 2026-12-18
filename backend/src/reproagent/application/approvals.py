@@ -29,9 +29,9 @@ from .task_control import fail_active_jobs, park_uncertain
 
 
 Action = Literal["allow", "deny", "extend", "retry", "abandon", "request_revision"]
-Source = Literal["codex", "budget_exhausted", "recovery_uncertain", "plan_change"]
+Source = Literal["sandbox_operation", "budget_exhausted", "recovery_uncertain", "plan_change"]
 _ACTIONS = {
-    "codex": ["allow", "deny"], "budget_exhausted": ["extend", "deny"],
+    "sandbox_operation": ["allow", "deny"], "budget_exhausted": ["extend", "deny"],
     "recovery_uncertain": ["retry", "abandon"], "plan_change": ["request_revision", "deny"],
 }
 
@@ -84,6 +84,16 @@ class Approval(BaseModel):
     approved_limits: BudgetLimits | None = None
     resumed_run_id: str | None = None
 
+    @model_validator(mode="before")
+    @classmethod
+    def historical_operation(cls, data):
+        # Keep old audit records readable without reactivating a retired provider's pending requests.
+        if isinstance(data, dict) and data.get("source") == "codex":
+            data = {**data, "source": "sandbox_operation"}
+            if data.get("status") == "pending":
+                data.update(status="superseded", allowed_actions=[])
+        return data
+
 
 def _key(task_id, request_id):
     return "approval:" + canonical_json_sha256([task_id, request_id])
@@ -125,7 +135,7 @@ def _current(item, task, now, db):
     if item.expires_at is not None and now >= item.expires_at:
         item.status = "expired"
     elif (item.revision != task.revision
-          or (item.source == "codex" and _pausing(db, task.task_id))
+          or (item.source == "sandbox_operation" and _pausing(db, task.task_id))
           or (not _parked_for_review(task, item) and not _live(db, task.task_id, item.run_id, now))):
         item.status = "superseded"
     if item.status != "pending":
@@ -413,7 +423,7 @@ class SQLiteApprovalBridge:
                 _restart(self.path, db, task, item, command, now)
             elif command.action == "request_revision":
                 _revise(self.path, db, task, item, now)
-            elif item.source == "codex" and command.action == "deny":
+            elif item.source == "sandbox_operation" and command.action == "deny":
                 # The worker can die before its next poll. Commit the stop with the decision.
                 run_id = _approval_run_id(db, task_id, item.run_id)
                 fail_active_jobs(db, task_id, now)
@@ -460,7 +470,7 @@ class SQLiteApprovalBridge:
                 return _current(item, task, now, db)
             if task.status not in ("RESEARCHING", "EXECUTING") or not _live(db, task.task_id, context.run_id, now):
                 raise ApprovalUnavailable("An active job is required.")
-            source = "plan_change" if request.requested_scope or request.requested_budget else "codex"
+            source = "plan_change" if request.requested_scope or request.requested_budget else "sandbox_operation"
             revision, expires_at = task.revision, now + self.lifetime_ms
             if source == "plan_change":
                 _retire_for_review(db, task.task_id, now)
@@ -512,7 +522,8 @@ class SQLiteApprovalBridge:
             if (
                 task.status != "EXECUTING" or task.revision != item.revision or job.run_id != item.run_id
                 or task.package_version != item.package_version or task.goal_version != item.goal_version
-                or item.decision != "allow" or item.source != "codex" or item.status != "resolved"
+                # Historic approvals can be displayed, but only current operations can be dispatched.
+                or item.decision != "allow" or saved["source"] != "sandbox_operation" or item.status != "resolved"
                 or item.expires_at is None or now >= item.expires_at
                 or item.reason != request.description or item.artifacts != list(request.artifacts)
                 or request.requested_scope or request.requested_budget or setting(db, "budget_stop:" + job.task_id)

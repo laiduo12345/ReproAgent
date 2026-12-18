@@ -2,6 +2,7 @@ import json
 import os
 import subprocess
 import sys
+from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -14,10 +15,11 @@ from fastapi.testclient import TestClient
 from wait_clarification import settled
 
 from reproagent.api.main import create_app
-from reproagent.infrastructure.agent.codex import CodexLaunchError, CodexTimeout, LoginRequired
+from reproagent.infrastructure.agent.adapters import AgentBackendError
 from reproagent.infrastructure.agent.outbound import OutboundDenied, OutboundPolicy
 from reproagent.infrastructure.agent.settings import _vault, runtime_roles
 from reproagent.infrastructure.agent.windows_vault import BridgeUnavailable, WindowsVault
+from reproagent.infrastructure.storage.database import connect
 
 from test_real_runtime import _CONFIG
 
@@ -191,29 +193,32 @@ class ModelSettingsTests(TestCase):
         self.assertEqual(self.client.get(f"/api/tasks/{task['id']}/consent").json()["used"], 0)
         self.assertEqual(self.calls, [])
 
-    def test_codex_and_stub(self):
-        draft = dict(provider="codex", model="", endpoint="", expected_revision=1, credential="clear")
-        with patch("reproagent.api.model_settings.CodexAppServerClient.run", side_effect=LoginRequired(_SECRET)) as run:
-            with TestClient(create_app(self.path), client=("127.0.0.1", 50000)) as stub:
-                self.assertEqual(stub.post(_RESEARCH + "/test", json=draft).status_code, 403)
-                run.assert_not_called()
-            self.assertEqual(self.probe(draft), "login_expired")
-            run.assert_awaited_once_with("ping")
+    def test_retired_role_requires_a_new_api_selection_even_with_environment_defaults(self):
+        with closing(connect(self.path)) as db:
+            data = dict(provider="codex", endpoint="", model="", reference=None, revision=4)
+            db.execute("INSERT INTO settings VALUES ('model:research',?,0)", (json.dumps(data),))
+            db.commit()
+        role = self.client.get(_RESEARCH).json()
+        self.assertEqual((role["provider"], role["endpoint"], role["model"], role["revision"]),
+                         ("openai-compatible", "", "", 4))
+        self.assertFalse(self.client.get("/api/model-options").json()["valid"]["research"])
+        self.assertEqual(self.client.post("/api/tasks", json={}).status_code, 409)
+        self.assertEqual(self.client.post(_RESEARCH + "/test", json={**self.body, "provider": "codex",
+                                                                    "expected_revision": 4}).status_code, 422)
+        updated = self.client.put(_RESEARCH, json={**self.body, "expected_revision": 4})
+        self.assertEqual(updated.status_code, 200)
+        self.assertTrue(self.client.get("/api/model-options").json()["valid"]["research"])
+        self.assertFalse(self.calls)
 
-    def test_codex_launch_timeout_and_login_have_separate_diagnostics(self):
-        draft = dict(provider="codex", model="", endpoint="", expected_revision=1, credential="clear")
-        for error, expected in ((CodexLaunchError, "cli_unavailable"), (CodexTimeout, "timeout"),
-                                (LoginRequired, "login_expired")):
-            with self.subTest(expected=expected), patch(
-                "reproagent.api.model_settings.CodexAppServerClient.run", side_effect=error(_SECRET)
-            ):
-                self.assertEqual(self.probe(draft), expected)
+    def test_offline_mode_does_not_send_probes(self):
+        with TestClient(create_app(self.path), client=("127.0.0.1", 50000)) as stub:
+            self.assertEqual(stub.post(_RESEARCH + "/test", json=self.body).status_code, 403)
+        self.assertEqual(self.calls, [])
 
-    def test_login_failure_preserves_input_and_metering_then_new_task_uses_current_model(self):
-        draft = dict(provider="codex", model="", endpoint="", expected_revision=1, credential="clear")
-        with (patch.dict(os.environ, {"REPROAGENT_CODEX_EXECUTABLE": sys.executable}),
-              patch("reproagent.api.model_settings.CodexAppServerClient.run",
-                    side_effect=LoginRequired(_SECRET, total_tokens=7))):
+    def test_api_failure_preserves_input_and_metering_then_new_task_uses_current_model(self):
+        draft = {**self.body, "model": "failing"}
+        with patch("reproagent.infrastructure.agent.openai_compatible.OpenAICompatibleModel.complete",
+                   side_effect=AgentBackendError(_SECRET, total_tokens=7)):
             self.assertEqual(self.client.put(_RESEARCH, json=draft).status_code, 200)
             body = {"prompt": "synthetic input"}
             task = self.client.post("/api/tasks", json=body).json()

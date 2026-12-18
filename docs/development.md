@@ -4,7 +4,7 @@
 
 后端需要 Python 3.12 及以上和 uv，前端需要 Node.js 22.12 及以上和 npm。使用仓库中的锁文件安装依赖。
 
-[M2 联合验收记录](m2-e2e/README.md)汇总五项演练、真实 Codex 与外部检索、三类案例、补研换版、重跑和复现包核对结果。
+[M2 联合验收记录](m2-e2e/README.md)汇总五项演练、历史模型联调与外部检索、三类案例、补研换版、重跑和复现包核对结果。
 
 ## 本地启动
 
@@ -46,7 +46,7 @@ TanStack Query 管理请求和缓存，Zustand 保存任务列表的搜索和筛
 
 在目标卡片中将 Token 上限改为 0，确认后运行一次离线 Worker。打开顶栏“人工审批”，核对已用额度和耗尽项。按 Esc 关闭，刷新后请求应仍待处理。提高 Token 总上限、填写理由并提交，再运行一次 Worker 核对是否进入资料包确认。用两个标签页提交相反决议，只有首次决议生效。沙箱保留时长和费用限额的设置方式不能通过追加预算改变。
 
-方案变更会按请求中的资料包编号、版本和摘要比对可写路径、安装阶段联网主机。换版后须重新确认。恢复请求可重试或放弃，Codex 请求只能在原授权内允许本次或拒绝。过期或失效请求不可提交。浏览器只读取请求和提交决议。在 `apps/web/` 运行 `npm test -- GoalConversation Approvals TaskControls ExecutionWorkspace ResearchWorkspace`。后端复跑见[预算与审批联合验收记录](m2-e2e/part2-budget-approval.md)。
+方案变更会按请求中的资料包编号、版本和摘要比对可写路径、安装阶段联网主机。换版后须重新确认。恢复请求可重试或放弃，沙箱操作只能在原授权内允许本次或拒绝。过期或失效请求不可提交。浏览器只读取请求和提交决议。在 `apps/web/` 运行 `npm test -- GoalConversation Approvals TaskControls ExecutionWorkspace ResearchWorkspace`。后端复跑见[预算与审批联合验收记录](m2-e2e/part2-budget-approval.md)。
 
 ### 查询任务外发记录
 
@@ -72,7 +72,7 @@ TanStack Query 管理请求和缓存，Zustand 保存任务列表的搜索和筛
 
 ### 模型设置联调
 
-网页以 API 所在系统的凭据库保存 Key。Linux 支持 Secret Service 和 KWallet。安全凭据库不可用时，页面提示原因并禁用新密钥输入。匿名端点、环境变量和 Codex CLI 仍可使用。单独登录 Codex 不会配置系统凭据库。
+网页以 API 所在系统的凭据库保存 Key。Linux 支持 Secret Service 和 KWallet。安全凭据库不可用时，页面提示原因并禁用新密钥输入。仍可使用匿名端点或通过环境变量提供密钥。
 
 WSL 可以显式使用同一 Windows 账户的凭据管理器。先在 Windows PowerShell 的仓库根目录准备专用环境，避免覆盖 WSL 的 `backend/.venv`。
 
@@ -86,7 +86,7 @@ wsl.exe -d Ubuntu --exec wslpath -u (Join-Path $env:UV_PROJECT_ENVIRONMENT 'Scri
 
 在模型配置页核对凭据库名称。该名称只说明检测到的后端，不能证明读写权限。可在测试数据库用合成密钥保存一个回环供应商，刷新后测试连接，核对另一进程也能读取，再删除测试供应商。
 
-从“资源与模型”进入“模型配置”。添加两个 OpenAI 兼容回环服务，先保存连接，获取列表或手动添加模型，再保存两个默认值。核对[接口契约](api.md#模型配置和单次探测)。保存不联网。点击“获取列表”直接读取一次 `/models`，点击“测试连接”直接发送一次 `ping`，后者可能产生费用。两项操作都不弹出授权框，也不使用任务额度。更改地址或路径需重新配置密钥。Codex 使用宿主机登录，可按角色测试。离线 API 可预填配置，禁用外发探测。
+从“资源与模型”进入“模型配置”。添加两个 OpenAI 兼容回环服务，先保存连接，获取列表或手动添加模型，再保存两个默认值。核对[接口契约](api.md#模型配置和单次探测)。保存不联网。点击“获取列表”直接读取一次 `/models`，点击“测试连接”直接发送一次 `ping`，后者可能产生费用。两项操作都不弹出授权框，也不使用任务额度。更改地址或路径需重新配置密钥。离线 API 可预填配置，禁用外发探测。
 
 在首页输入框底栏选一个模型并建单，生成期间再改选一次。当前回复及其重试应保持原模型，下一轮开始使用新模型。展开同一菜单可以单独更换另一角色。检查刷新、授权历史、请求总数和账单明细，确认其他任务不变。后端在 `backend/` 运行 `uv run --locked python -m unittest discover -s tests -p test_catalog.py` 和 `uv run --locked python -m unittest discover -s tests -p test_real_runtime.py`。
 
@@ -137,7 +137,7 @@ Diff 在报告发布后读取报告 JSON 的 `attempts[].patch` 引用，再从�
 
 首页 `/` 和目标对话页 `/tasks/:id/chat`（UI-02）使用真实 API 完成问题澄清、附件暂存与带文上传（同名取最新版本，合计最多 16 MiB）、真实模式下的公开 GitHub / Stack Overflow URL 导入、目标草稿编辑及目标确认。首页创建任务后无缝跳转至 `/tasks/:id/chat`，保留该地址可在刷新后恢复消息和右侧可折叠目标卡片，并可通过顶部紧凑四阶段切换条查看研究、执行与报告阶段。确认按钮与明确的“确认目标”消息均携带当前审阅版本和任务修订号；遇到 409 冲突重新读取数据，需再次审阅后确认。SSE 更新消息、目标与状态，断线自动重连。
 
-验证流式对话时，在 `backend/` 分别运行 `uv run --locked python -m unittest discover -s tests -p test_task_api.py -v` 和 `uv run --locked python -m unittest discover -s tests -p test_agent_adapters.py -v`。测试使用可暂停的澄清器、本机 HTTP 流和 Codex JSONL 替身，无需付费密钥。
+验证流式对话时，在 `backend/` 分别运行 `uv run --locked python -m unittest discover -s tests -p test_task_api.py -v` 和 `uv run --locked python -m unittest discover -s tests -p test_agent_adapters.py -v`。测试使用可暂停的澄清器和本机 HTTP 流，无需付费密钥。
 
 浏览器联调时使用可延迟输出的模型。延迟建单回执，检查首条气泡立即出现在对话页且回执到达时不消失。在回复中途刷新，核对快照续接，输入下一条消息并发送，检查旧回复标记为已停止。保存回执到达前可使用「取消提交」，若输入已经保存，客户端会按编号核对并尝试停止对应轮次。再分别验证停止时保留草稿、上传失败不打断、结构化重试期间正文不重复且不能确认目标。离线 stub 可能在首帧渲染前完成。
 
@@ -190,12 +190,12 @@ Worker 启动时会应用 SQLite 迁移，默认与控制平面使用仓库的 `
 
 ## Agent 接入原型
 
-API 和 Worker 的真实运行时默认启用，两个进程应使用相同的模型配置、宿主登录环境和 `REPROAGENT_DB_PATH`。新任务默认有 300 次外发请求额度。需要覆盖默认值时，在两个进程中设置相同的 `REPROAGENT_REQUEST_LIMIT`，取值为 1 至 2147483647。显式留空或超出范围会阻止真实模式启动。在 Linux 或 WSL 2 中运行 Worker，先确认 Docker CLI 可连接 `/var/run/docker.sock`。若要用本地 wheel 安装额外依赖，请设置 `REPROAGENT_WHEELHOUSE` 指向单独的离线 wheel 目录。使用获批的 PyPI 准备模式时可以不配置该目录。
+API 和 Worker 的真实运行时默认启用，两个进程应使用相同的模型配置、宿主凭据库和 `REPROAGENT_DB_PATH`。新任务默认有 300 次外发请求额度。需要覆盖默认值时，在两个进程中设置相同的 `REPROAGENT_REQUEST_LIMIT`，取值为 1 至 2147483647。显式留空或超出范围会阻止真实模式启动。在 Linux 或 WSL 2 中运行 Worker，先确认 Docker CLI 可连接 `/var/run/docker.sock`。若要用本地 wheel 安装额外依赖，请设置 `REPROAGENT_WHEELHOUSE` 指向单独的离线 wheel 目录。使用获批的 PyPI 准备模式时可以不配置该目录。
 
-- Codex CLI 模式设置 `REPROAGENT_MODEL_BACKEND=codex`。进程使用宿主机登录，找不到可执行文件时可用 `REPROAGENT_CODEX_EXECUTABLE` 指定。
-- 兼容服务模式设置 `REPROAGENT_MODEL_BACKEND=openai-compatible`、`REPROAGENT_MODEL_BASE_URL`、`REPROAGENT_MODEL` 和服务需要的 `REPROAGENT_MODEL_API_KEY`。凭据只配置在宿主进程。
-- 如需给澄清与研究、执行修复分别选用模型，使用 `REPROAGENT_RESEARCH_` 或 `REPROAGENT_EXECUTION_` 前缀加上 `MODEL_BACKEND`、`MODEL_BASE_URL`、`MODEL`、`MODEL_API_KEY` 或 `CODEX_EXECUTABLE`。未设置的字段沿用共享配置。共享 API Key 仅用于共享 API 地址，切换地址时为目标角色单独配置密钥。Codex CLI 沿用宿主机登录。
-- 目录首次保存前按角色读取旧配置和环境变量，保存后以目录为准。API 和 Worker 共用 SQLite 和同一宿主凭据库。环境变量和 CLI 登录仍由宿主管理，变更后需重启并核对账户。任务按轮次解析所选模型，重跑沿用任务选择，克隆读取当前默认值。
+- 所有模型调用使用 OpenAI 兼容的 Chat Completions API。通过环境变量配置时，设置 `REPROAGENT_MODEL_BASE_URL`、`REPROAGENT_MODEL` 和服务需要的 `REPROAGENT_MODEL_API_KEY`。`REPROAGENT_MODEL_BACKEND` 可省略，显式设置时只接受 `openai-compatible`。
+- 澄清与研究、执行修复可分别使用 `REPROAGENT_RESEARCH_` 或 `REPROAGENT_EXECUTION_` 前缀加上 `MODEL_BASE_URL`、`MODEL`、`MODEL_API_KEY`。未设置的字段沿用共享配置。共享 API Key 仅用于共享 API 地址，切换地址时为目标角色单独配置密钥。
+- 升级后请核对两个角色的默认模型。已失效的连接会从目录中隐藏，系统不会为旧任务自动选择替代模型。
+- 目录首次保存前按角色读取旧配置和环境变量，保存后以目录为准。API 和 Worker 共用 SQLite 和同一宿主凭据库。环境变量由宿主管理，变更后需重启并核对账户。任务按轮次解析所选模型，重跑沿用任务选择，克隆读取当前默认值。
 
 在 `backend/` 下可测试宿主机配置的 OpenAI-compatible 模型。先运行第一条命令查看外发说明和对应的 `scope`，再确认是否用第二条命令发送一次测试请求。将 `research` 改为 `execution` 可检查执行模型。测试只发送模型名、固定消息和配置的鉴权信息，使用本地回环服务可离线验证。
 
@@ -206,8 +206,8 @@ uv run --locked python -m reproagent.infrastructure.agent.connection_check resea
 
 输出的 `result` 可区分[模型服务错误](api.md#模型错误)。仅在模型服务明确返回 `model_not_found` 时报告模型不存在。此命令只读取宿主环境变量。目录内模型的诊断在设置页执行。
 - API 使用 `REPROAGENT_API_MODE=real`，运行 `uv run --locked uvicorn reproagent.api.main:app --port 8010`。Worker 运行 `uv run --locked python -m reproagent.worker --mode real`。允许启动后再配置模型。创建真实任务前需选齐两个角色。Worker 缺少 Docker CLI、套接字或显式指定的 wheel 目录时直接报错。仍可显式选用离线模式。
-- 选择模型并发送消息即可创建真实任务。任务顶栏可查看外发范围、请求上限和已用次数。API 调用方见[任务输入](api.md#任务输入)。离线与真实 Worker 只领取与各自配置匹配的作业。仅当配置与告知范围都能恢复时，旧任务才可继续。升级改变告知范围时，旧记录保留，可新建任务或从报告克隆。Codex CLI 使用宿主当前登录，进程不会验证登录账号。
-- API 与 Worker 共用持久化的任务额度。模型每回合、URL 导入及文档读取各占一次，社区搜索同时访问 GitHub 和 Stack Overflow，占两次。调用前扣减，失败不退，重试另计。该额度不统计 CLI 内部 HTTP 请求、Token 或费用。搜索轮次和执行迭代仍受各自预算限制。
+- 选择模型并发送消息即可创建真实任务。任务顶栏可查看外发范围、请求上限和已用次数。API 调用方见[任务输入](api.md#任务输入)。离线与真实 Worker 只领取与各自配置匹配的作业。仅当配置与告知范围都能恢复时，旧任务才可继续。升级改变告知范围时，旧记录保留，可新建任务或从报告克隆。
+- API 与 Worker 共用持久化的任务额度。模型每回合、URL 导入及文档读取各占一次，社区搜索同时访问 GitHub 和 Stack Overflow，占两次。调用前扣减，失败不退，重试另计。Token 和费用另行统计。搜索轮次和执行迭代仍受各自预算限制。
 - 当额度无法覆盖下一次调用时，任务页会询问是否提高总上限。关闭窗口后可在「人工审批」继续处理。批准后保留已有消耗，研究或执行从已确认版本重新开始，可能产生额外费用。澄清和链接导入需要手动重试。
 - M1 真实冒烟前，核对 [#50](https://github.com/laiduo12345/ReproAgent/issues/50) 的外发记录和 [#47](https://github.com/laiduo12345/ReproAgent/issues/47) 的请求次数保护。用隔离数据库验证目标变化时首条消息不会发往新地址，正常发送时保存匹配的范围标识，额度耗尽时停止出站请求。完整资源设置和四维账本在 M2 验收。
 
@@ -260,25 +260,13 @@ uv run --locked python -m unittest discover -s tests -p test_research_outcomes.p
 uv run --locked python -m unittest discover -s tests -p test_agent_adapters.py -v
 ```
 
-用已在宿主机完成登录的 Codex CLI 验证真实回合。从 `backend/` 执行以下命令，预期输出包含 `REPROAGENT_OK`。每次调用创建一个临时只读会话，默认拒绝审批请求。集成方可通过 `on_item` 监听工具与文本事件，或通过异步 `on_approval` 处理当前回合的审批请求。
-
-```sh
-uv run --locked python -c "import asyncio; from reproagent.infrastructure.agent.codex import CodexAppServerClient; print(asyncio.run(CodexAppServerClient().run('Reply only with REPROAGENT_OK. Do not use tools.')).text)"
-```
-
-Windows 下会从 PATH 查找原生 Codex，或从 npm 启动器定位同一安装中的原生程序。自定义安装可通过 `CodexAppServerClient(executable=...)` 传入 `codex.exe` 的完整路径。
-
-选择 Codex CLI 后，真实执行 Worker 在独立空目录启动只读 Codex 会话。常规修复使用 JSON 统一补丁。遇到原生审批时，客户端取消宿主动作，仅将与本次允许的检查命令逐参数匹配的请求或单文件新增转交当前候选沙箱审批。命令以参数数组执行，不传递宿主 shell。文件新增要求目标原先不存在。修改现有文件请使用 JSON 补丁。无法确认条目归属、提权、网络和扩大目录授权的原生请求不会放行。研究、澄清与连接探测不启用沙箱审批。
-
-在 Codex 路径中，补丁涉及本轮上下文中的可写 Python 输入时，Worker 在沙箱用 `python -I -B -m ast` 做语法检查。失败输出可进入后续修复轮次，历史与最近输出合计超过 8,192 字节时将历史归档。测试或 Oracle 写入直接拒绝，合法但超出可写范围的补丁转交换版。最终裁决仍由独立验证器给出。
-
-使用支持 Chat Completions 工具调用的兼容服务时，执行代理可在修复容器内自主读写和自测。在宿主机配置 `REPROAGENT_MODEL_BASE_URL`（包含供应商要求的路径前缀，例如 `/v1`）、`REPROAGENT_MODEL` 和可选的 `REPROAGENT_MODEL_API_KEY`。远程服务使用 HTTPS。
+执行代理需要支持 Chat Completions 工具调用的 API，才能在修复容器内自主读写和自测。以下命令会发送一次真实模型请求，可能产生费用。在宿主机配置 `REPROAGENT_MODEL_BASE_URL`（包含供应商要求的路径前缀，例如 `/v1`）、`REPROAGENT_MODEL` 和可选的 `REPROAGENT_MODEL_API_KEY`。远程服务使用 HTTPS。
 
 ```sh
 uv run --locked python -c "import asyncio, os; from reproagent.infrastructure.agent.adapters import ModelAgentBackend; from reproagent.infrastructure.agent.openai_compatible import OpenAICompatibleModel; model = OpenAICompatibleModel(base_url=os.environ['REPROAGENT_MODEL_BASE_URL'], model=os.environ['REPROAGENT_MODEL'], api_key=os.getenv('REPROAGENT_MODEL_API_KEY')); print(asyncio.run(ModelAgentBackend(model).run('Reply only with REPROAGENT_OK.')).text)"
 ```
 
-两个后端共用 `run(prompt)` 接口。兼容服务可以通过 `complete(messages, tools=...)` 返回待处理的函数调用，由调用方决定是否执行。凭据由宿主机控制平面持有，调用方不得将凭据写入提示词、工件或 Docker 容器配置。
+文本请求通过 `run(prompt)` 发送。模型可以通过 `complete(messages, tools=...)` 返回待处理的函数调用，由调用方决定是否执行。凭据由宿主机控制平面持有，调用方不得将凭据写入提示词、工件或 Docker 容器配置。
 
 ### 自主修复验收
 

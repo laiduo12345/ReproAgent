@@ -2,7 +2,7 @@ import { formatUnits, parseUnits } from "./display";
 import { useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, Bot, Cable, ChevronRight, Download, KeyRound, Network, Plus, Server, Terminal, Trash2 } from "lucide-react";
+import { ArrowLeft, Bot, Cable, ChevronRight, Download, KeyRound, Network, Plus, Server, Trash2 } from "lucide-react";
 import { models, type CatalogView, type Provider } from "./api/catalog";
 import { isMock } from "./api/client";
 import { probeFailures, type Role } from "./api/model-settings";
@@ -69,7 +69,7 @@ export function ModelCatalog() {
       <Button variant="primary" disabled={!data || !!creating} onClick={() => change()}><Plus className="size-4" />添加供应商</Button>
     </header>
     {data?.credential_issue && <p role="alert" className="text-xs leading-5 text-amber-200">
-      {data.credential_issue} Codex CLI 登录和环境变量凭据仍可使用。
+      {data.credential_issue} 仍可使用环境变量中的密钥或无需鉴权的端点。
     </p>}
     {notice && !dirty && <p role="status" className="text-xs text-emerald-300">{notice}</p>}
     {query.isError ? <ErrorNotice message={message(query.error)} retry={() => void query.refetch()} /> : !data ? <Skeleton /> :
@@ -81,16 +81,15 @@ export function ModelCatalog() {
             <div className="space-y-1 p-2">
               {[...providers, ...(creating ? [creating] : [])].map(p => {
                 const selected = p.id === active?.id;
-                const Icon = p.kind === "codex" ? Terminal : Server;
                 const recent = lastTest[p.id];
                 const verified = recent && recent.config === JSON.stringify(p) && !(selected && dirty);
                 return <button key={p.id} type="button" aria-pressed={selected} disabled={selected} onClick={() => change(p.id)}
                   className="flex w-full items-center gap-3 rounded-lg p-3 text-left text-ink-secondary hover:bg-hover aria-pressed:bg-indigo-500/10 aria-pressed:text-indigo-200">
-                  <Icon className="size-4 shrink-0" />
+                  <Server className="size-4 shrink-0" />
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-[13px] font-medium" title={p.name}>{p.name || "新供应商"}</span>
                     <span className="mt-1 block text-[11px] text-ink-secondary">
-                      {p.kind === "codex" ? "Codex CLI" : "OpenAI 兼容"} · {p.enabled ?
+                      OpenAI 兼容 · {p.enabled ?
                         (p.models ?? []).filter(m => m.enabled).length + " 个可用模型" : "已停用"}
                     </span>
                     <span className="mt-1 block truncate text-[11px] text-ink-muted" title={verified ? recent.result : undefined}>
@@ -109,7 +108,7 @@ export function ModelCatalog() {
             onTest={result => setLastTest(prev => ({ ...prev, [active.id]: { config: JSON.stringify(active), result } }))}
             cancel={() => { setCreating(undefined); setDirty(false); }} /> :
             <Panel title="添加第一个连接" icon={<Cable className="size-4" />}>
-              <p className="mb-4 text-sm text-ink-secondary">可接入 OpenAI 兼容服务、CLIProxyAPI 网关，或使用宿主机的 Codex CLI 登录。</p>
+              <p className="mb-4 text-sm text-ink-secondary">填写兼容 OpenAI Chat Completions 的 API 地址，再选择研究和执行模型。</p>
               <Button onClick={() => change()}><Plus className="size-4" />新建连接</Button>
             </Panel>}
         </div>
@@ -124,7 +123,7 @@ function Defaults({ data, apply, disabled }: { data: CatalogView; apply: (view: 
   const [error, setError] = useState("");
   const available = (providers ?? []).filter(p => p.enabled).flatMap(p =>
     (p.models ?? []).filter(m => m.enabled).map(m => ({ id: m.id, label: p.name + " · " +
-      (m.alias ? m.alias + " (" + m.upstream + ")" : m.upstream || "宿主默认") })));
+      (m.alias ? m.alias + " (" + m.upstream + ")" : m.upstream) })));
   async function save() {
     setBusy(true);
     try { apply(await models.defaults({ ...draft, expected_revision: revision })); }
@@ -163,11 +162,9 @@ function ProviderEditor({ initial, creating, saved, data, dirty, setDirty, cance
   const [candidates, setCandidates] = useState<string[]>();
   const [checked, setChecked] = useState<string[]>([]);
   const [deleting, setDeleting] = useState(false);
-  const [role, setRole] = useState<Role>("research");
   const secrets = useRef(new Map<string, HTMLInputElement>());
-  const cli = p.kind === "codex";
   const revision = data.catalog.revision;
-  const changedEndpoint = initial.endpoint !== p.endpoint.trim().replace(/\/+$/, "") || initial.kind !== p.kind;
+  const changedEndpoint = initial.endpoint !== p.endpoint.trim().replace(/\/+$/, "");
   const active = data.references[p.id] ?? [];
   const defaults = Object.entries(data.catalog.defaults ?? {}).filter(([, id]) => initial.models.some(m => m.id === id));
   const references = [
@@ -213,12 +210,12 @@ function ProviderEditor({ initial, creating, saved, data, dirty, setDirty, cance
     setError("");
     try {
       const response = await models.probe(p.id, id ? "test" : "discover",
-        { expected_revision: revision, model_id: id, role });
+        { expected_revision: revision, model_id: id, role: "research" });
       if (id) {
         const model = p.models.find(m => m.id === id)!;
         const status = diagnostics[response.result];
         setTests(prev => ({ ...prev, [id]: status }));
-        onTest(status + " · " + (model.alias || model.upstream || "宿主默认") + (cli ? " · " + roles[role] : ""));
+        onTest(status + " · " + (model.alias || model.upstream));
       } else if (response.result !== "connected") setError(diagnostics[response.result] +
         (response.result === "endpoint_not_found" ? "也可手动添加模型。" : ""));
       else {
@@ -237,62 +234,47 @@ function ProviderEditor({ initial, creating, saved, data, dirty, setDirty, cance
       <div className="grid gap-3 sm:grid-cols-2">
         <label>供应商名称<input className="settings-input" placeholder="如团队网关" value={p.name} maxLength={128}
           onChange={e => edit({ name: e.target.value })} /></label>
-        <label>连接方式<select className="settings-input" value={p.kind} disabled={!creating}
-          onChange={e => {
-            const kind = e.target.value as Provider["kind"];
-            edit({ kind, endpoint: "", keys: [], default_key: null, models: kind === "codex" ? [blank()] : [] });
-          }}>
-          <option value="openai-compatible">OpenAI 兼容 · Chat Completions</option>
-          <option value="codex">Codex CLI</option>
-        </select></label>
-      </div>
-      {cli ? <div className="flex flex-wrap items-center justify-between gap-3">
-        <p>使用宿主机登录，测试连接可检查登录状态。模型 ID 留空时沿用 CLI 默认模型。</p>
-        <label>测试角色<select className="settings-input" value={role} onChange={e => { setRole(e.target.value as Role); setTests({}); }}>
-          <option value="research">Research Agent</option><option value="execution">Execution Agent</option>
-        </select></label>
-      </div> : <>
         <label className="block">Base URL<input className="settings-input font-mono" type="url" value={p.endpoint}
           placeholder="https://api.example.com/v1" onChange={e => edit({ endpoint: e.target.value })} /></label>
-        <div className="space-y-3 border-t border-border pt-4">
-          <div className="flex items-center justify-between gap-3">
-            <h3 className="flex items-center gap-2 font-medium text-ink"><KeyRound className="size-4" />API Key</h3>
-            <Button size="sm" disabled={!!data.credential_issue} onClick={() => {
-              const id = uid();
-              edit({ keys: [...p.keys, { id, name: "密钥 " + (p.keys.length + 1), source: "vault", version: 1 }],
-                default_key: p.keys.length ? p.default_key : id });
-            }}><Plus className="size-3.5" />添加密钥</Button>
-          </div>
-          {data.credential_store && <p>密钥保存位置 · {data.credential_store}</p>}
-          {changedEndpoint && initial.keys.length > 0 && <p className="text-amber-200">地址已变化，请重新输入或移除原密钥。</p>}
-          {p.keys.map((k, i) => <div key={k.id} className="grid items-end gap-2 sm:grid-cols-[1fr_1.6fr_auto]">
-            <label>密钥名称<input className="settings-input" value={k.name} onChange={e =>
-              edit({ keys: p.keys.map(key => key.id === k.id ? { ...key, name: e.target.value } : key) })} /></label>
-            <label>{savedKey(k.id) ? (k.source === "environment" ? "环境变量" : "宿主凭据库") + " · 留空保留" : "新密钥"}
-              <input ref={node => { if (node) secrets.current.set(k.id, node); else secrets.current.delete(k.id); }}
-                type="password" autoComplete="new-password" className="settings-input" disabled={isMock || !!data.credential_issue}
-                aria-label={"API Key " + (i + 1)} onChange={() => edit({})}
-                placeholder={isMock ? "演示模式" : savedKey(k.id) ? "••••••••" : "仅写入宿主凭据库"} />
-            </label>
-            <Button variant="ghost" aria-label={"移除密钥 " + k.name} onClick={() => {
-              if (p.default_key === k.id || p.models.some(m => m.key_id === k.id)) {
-                setError("请先修改使用该密钥的供应商默认凭据和模型凭据，再移除密钥。");
-                return;
-              }
-              edit({ keys: p.keys.filter(key => key.id !== k.id) });
-            }}><Trash2 className="size-4" /></Button>
-          </div>)}
-          <label className="block">默认凭据<select className="settings-input" value={p.default_key ?? ""}
-            onChange={e => edit({ default_key: e.target.value || null })}>
-            <option value="">无鉴权</option>{p.keys.map(k => <option key={k.id} value={k.id}>{k.name}</option>)}
-          </select></label>
+      </div>
+      <div className="space-y-3 border-t border-border pt-4">
+        <div className="flex items-center justify-between gap-3">
+          <h3 className="flex items-center gap-2 font-medium text-ink"><KeyRound className="size-4" />API Key</h3>
+          <Button size="sm" disabled={!!data.credential_issue} onClick={() => {
+            const id = uid();
+            edit({ keys: [...p.keys, { id, name: "密钥 " + (p.keys.length + 1), source: "vault", version: 1 }],
+              default_key: p.keys.length ? p.default_key : id });
+          }}><Plus className="size-3.5" />添加密钥</Button>
         </div>
-      </>}
+        {data.credential_store && <p>密钥保存位置 · {data.credential_store}</p>}
+        {changedEndpoint && initial.keys.length > 0 && <p className="text-amber-200">地址已变化，请重新输入或移除原密钥。</p>}
+        {p.keys.map((k, i) => <div key={k.id} className="grid items-end gap-2 sm:grid-cols-[1fr_1.6fr_auto]">
+          <label>密钥名称<input className="settings-input" value={k.name} onChange={e =>
+            edit({ keys: p.keys.map(key => key.id === k.id ? { ...key, name: e.target.value } : key) })} /></label>
+          <label>{savedKey(k.id) ? (k.source === "environment" ? "环境变量" : "宿主凭据库") + " · 留空保留" : "新密钥"}
+            <input ref={node => { if (node) secrets.current.set(k.id, node); else secrets.current.delete(k.id); }}
+              type="password" autoComplete="new-password" className="settings-input" disabled={isMock || !!data.credential_issue}
+              aria-label={"API Key " + (i + 1)} onChange={() => edit({})}
+              placeholder={isMock ? "演示模式" : savedKey(k.id) ? "••••••••" : "仅写入宿主凭据库"} />
+          </label>
+          <Button variant="ghost" aria-label={"移除密钥 " + k.name} onClick={() => {
+            if (p.default_key === k.id || p.models.some(m => m.key_id === k.id)) {
+              setError("请先修改使用该密钥的供应商默认凭据和模型凭据，再移除密钥。");
+              return;
+            }
+            edit({ keys: p.keys.filter(key => key.id !== k.id) });
+          }}><Trash2 className="size-4" /></Button>
+        </div>)}
+        <label className="block">默认凭据<select className="settings-input" value={p.default_key ?? ""}
+          onChange={e => edit({ default_key: e.target.value || null })}>
+          <option value="">无鉴权</option>{p.keys.map(k => <option key={k.id} value={k.id}>{k.name}</option>)}
+        </select></label>
+      </div>
       <div className="space-y-3 border-t border-border pt-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="font-medium text-ink">模型 · {p.models.length}</h3>
           <div className="flex gap-2">
-            {!cli && <Button size="sm" disabled={probeDisabled} onClick={() => void probe()}><Download className="size-3.5" />获取列表</Button>}
+            <Button size="sm" disabled={probeDisabled} onClick={() => void probe()}><Download className="size-3.5" />获取列表</Button>
             <Button size="sm" onClick={() => {
               const model = blank();
               edit({ models: [model, ...p.models] });
@@ -300,7 +282,7 @@ function ProviderEditor({ initial, creating, saved, data, dirty, setDirty, cance
             }}><Plus className="size-3.5" />手动添加</Button>
           </div>
         </div>
-        {!data.offline && (dirty || creating || !p.enabled) && <p>保存并启用供应商后，可测试连接{!cli && "或获取模型列表"}。</p>}
+        {!data.offline && (dirty || creating || !p.enabled) && <p>保存并启用供应商后，可测试连接或获取模型列表。</p>}
         {!isMock && !data.offline && !dirty && !creating && p.enabled && p.models.length > 0 &&
           <p>测试连接会发送一次 ping，可能产生费用。</p>}
         <div className="max-h-[460px] divide-y divide-border overflow-auto">
@@ -309,7 +291,7 @@ function ProviderEditor({ initial, creating, saved, data, dirty, setDirty, cance
               <button type="button" aria-expanded={expanded === m.id} onClick={() => setExpanded(expanded === m.id ? undefined : m.id)}
                 className="flex min-w-24 flex-1 items-center gap-2 truncate rounded-md py-1 text-left font-medium text-ink hover:text-accent-text">
                 <ChevronRight className={"size-3.5 shrink-0 text-ink-muted " + (expanded === m.id ? "rotate-90" : "")} />
-                <span className="truncate" title={m.upstream}>{m.alias || m.upstream || (cli ? "宿主默认" : "新模型")}</span>
+                <span className="truncate" title={m.upstream}>{m.alias || m.upstream || "新模型"}</span>
               </button>
               <label className="flex items-center gap-2"><input type="checkbox" checked={m.enabled}
                 onChange={e => updateModel(m.id, { enabled: e.target.checked })} />启用</label>
@@ -320,13 +302,13 @@ function ProviderEditor({ initial, creating, saved, data, dirty, setDirty, cance
               })}><Trash2 className="size-3.5" /></Button>
             </div>
             {expanded === m.id && <div className="mt-2 grid gap-3 rounded-lg bg-elevated p-3 sm:grid-cols-2">
-              <label>模型 ID<input className="settings-input font-mono" value={m.upstream} placeholder={cli ? "宿主默认" : "上游模型 ID"}
+              <label>模型 ID<input className="settings-input font-mono" value={m.upstream} placeholder="上游模型 ID"
                 onChange={e => updateModel(m.id, { upstream: e.target.value })} /></label>
               <label>显示别名<input className="settings-input" value={m.alias} placeholder="选填" onChange={e => updateModel(m.id, { alias: e.target.value })} /></label>
-              {!cli && <label>模型凭据<select className="settings-input" value={m.key_id ?? ""}
+              <label>模型凭据<select className="settings-input" value={m.key_id ?? ""}
                 onChange={e => updateModel(m.id, { key_id: e.target.value || null })}>
                 <option value="">使用供应商默认凭据</option>{p.keys.map(k => <option value={k.id} key={k.id}>{k.name}</option>)}
-              </select></label>}
+              </select></label>
               <label>估算费率 · 美元 / 百万 Token
                 <input className="settings-input" inputMode="decimal"
                   value={rates.get(m.id) ?? (m.rate == null ? "" : formatUnits(m.rate, 3))}
@@ -352,7 +334,7 @@ function ProviderEditor({ initial, creating, saved, data, dirty, setDirty, cance
           setError("");
           cancel();
         }}>取消</Button>}
-        <Button variant="primary" disabled={!dirty || !p.name.trim() || (!cli && (!p.endpoint.trim() || p.models.some(m => !m.upstream.trim())))}
+        <Button variant="primary" disabled={!dirty || !p.name.trim() || !p.endpoint.trim() || p.models.some(m => !m.upstream.trim())}
           onClick={() => void commit()}>{busy ? "处理中…" : "保存供应商"}</Button>
       </div>
     </fieldset>

@@ -159,16 +159,41 @@ class CatalogTests(TestCase):
             self.assertEqual(self.client.get(task + "/consent").json()["used"], 0)
         self.assertFalse(self.calls)
 
-    def test_missing_store_leaves_codex_and_anonymous_connections_available(self):
+    def test_retired_provider_is_hidden_without_redirecting_existing_tasks(self):
+        active = self.create()
+        self.defaults("a", "c")
+        retired = self.create()
+        before = self.catalog()
+        with closing(connect(self.path)) as db:
+            raw, = db.execute("SELECT value_json FROM settings WHERE key='model-catalog'").fetchone()
+            data = json.loads(raw)
+            provider = next(p for p in data["catalog"]["providers"] if p["id"] == "second")
+            provider.update(kind="codex", endpoint="")
+            provider["models"][0]["upstream"] = ""
+            db.execute("UPDATE settings SET value_json=? WHERE key='model-catalog'", (json.dumps(data),))
+            db.commit()
+
+        catalog = self.catalog()
+        self.assertEqual(catalog["defaults"], {"research": "a", "execution": None})
+        self.assertEqual(catalog["providers"], [before["providers"][0]])
+        self.assertEqual(self.client.get(active + "/consent").json()["state"], "active")
+        self.assertEqual(self.client.get(retired + "/model-selection").json()["valid"],
+                         {"research": True, "execution": False})
+        self.assertEqual(self.client.post(retired + "/messages", json={"text": "retry"}).status_code, 403)
+        self.save(provider, status=422)
+        self.defaults("a", "b")
+        self.assertFalse(self.client.get(retired + "/model-selection").json()["valid"]["execution"])
+        self.assertTrue(self.change(retired, "execution", "b")["valid"]["execution"])
+        self.assertEqual(self.calls, [])
+
+    def test_missing_store_leaves_anonymous_connections_available(self):
         with patch("reproagent.infrastructure.agent.settings._vault", side_effect=NoKeyringError(SECRET)):
             result = self.client.get(ADMIN + "/model-catalog")
             self.assertEqual(result.status_code, 200)
             self.assertIsNone(result.json()["credential_store"])
             self.assertIn("Secret Service", result.json()["credential_issue"])
             self.assertNotIn(SECRET, result.text)
-            added = self.save(dict(id="cli", name="CLI", kind="codex", endpoint="",
-                                   models=[dict(id="codex", upstream="")]))
-            body = {"expected_revision": added.json()["catalog"]["revision"], "model_id": "c"}
+            body = {"expected_revision": result.json()["catalog"]["revision"], "model_id": "c"}
             response = self.client.post(ADMIN + "/providers/second/test", json=body)
             self.assertEqual(response.json()["result"], "connected")
             self.assertEqual([call[1:] for call in self.calls], [("gamma", None)])

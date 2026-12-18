@@ -116,7 +116,7 @@ def _validate(provider):
     for model in provider.models:
         if not model.alias.isprintable() or model.upstream != model.upstream.strip():
             raise _invalid()
-    # Apply the same strict URL/CLI and model rules as the legacy form, including for empty providers.
+    # Apply the same strict URL and model rules as the legacy form, including for empty providers.
     for upstream in [m.upstream for m in provider.models] or ["ping"]:
         draft = ModelUpdate(provider=provider.kind, endpoint=provider.endpoint, model=upstream,
                             credential="clear", expected_revision=1)
@@ -222,7 +222,7 @@ async def probe(provider_id: Id, operation: Literal["test", "discover"], body: P
             raise _invalid()
         config = directory.settings(body.role, binding).resolved()
         return ProbeResponse(result=(await diagnose(config)).result)
-    if provider.kind == "codex" or body.model_id:
+    if body.model_id:
         raise _invalid()
     config = directory.connection(body.role, provider, "模型列表", provider.default_key).resolved()
     try:

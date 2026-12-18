@@ -89,7 +89,7 @@ class MeteredModel:
             interrupted = error.partial_usage
             raise
         except asyncio.CancelledError as error:
-            tokens = getattr(error, "model_total_tokens", getattr(error, "codex_total_tokens", None))
+            tokens = getattr(error, "model_total_tokens", None)
             interrupted = True
             raise
         except OutboundDenied:

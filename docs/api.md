@@ -51,7 +51,7 @@ API 启动后可在 FastAPI 的交互式文档中查看接口结构并发起请�
 
 当前配置与原范围不符时优先返回 `mismatch`，仍可查看原告知。范围一致时，次数用完返回 `exhausted`，否则返回 `active`。单次操作可消耗多次请求，是否放行由服务端在调用前检查。请求次数与 Token 和费用分开计算。
 
-外发记录分别列出 Research 和 Execution 的用途、数据类别、服务、路径标识和模型。路径标识为端点路径或 CLI 可执行路径字符串的 SHA-256 前 12 位十六进制字符。它仅供辨别同一服务下的不同配置。服务端使用完整角色配置范围和外发说明计算 `scope`，不包含密钥。计算时保留旧版说明的结尾以兼容已有记录。原先仅授权特定官方文档的任务继续按原告知校验，保留社区检索和已用次数。重新选择模型后按新版告知开放通用 HTTPS 网页读取。目录授权还绑定连接、模型和凭据版本。轮换密钥后，旧凭据的调用会被拦截。
+外发记录分别列出 Research 和 Execution 的用途、数据类别、服务、路径标识和模型。路径标识为端点路径字符串的 SHA-256 前 12 位十六进制字符。它仅供辨别同一服务下的不同配置。服务端使用完整角色配置范围和外发说明计算 `scope`，不包含密钥。计算时保留旧版说明的结尾以兼容已有记录。原先仅授权特定官方文档的任务继续按原告知校验，保留社区检索和已用次数。重新选择模型后按新版告知开放通用 HTTPS 网页读取。目录授权还绑定连接、模型和凭据版本。轮换密钥后，旧凭据的调用会被拦截。
 
 外发范围失配时返回 `mismatch`。可以在原任务[重新选择模型](#模型配置和单次探测)。两个角色都失效时，需分别重选后才能继续外发。原告知和计数保留。未配置 `REPROAGENT_REQUEST_LIMIT` 时，新任务默认 300 次，已有任务保留原额度。显式覆盖的宿主上限需与建单时的上限一致。
 
@@ -143,7 +143,7 @@ URL 导入支持公开 HTTPS 页面（`web/page`）、GitHub PR 和 Discussion�
   - 余额不足，或已设费用上限但历史模型费用未知时，返回 `409 invalid_transition`。审批仍待处理，任务不会重新入队。补配费率无法追溯历史费用，可在配置费率后新建任务。
   - 批准后保留用量，重新开始已确认阶段。执行重试保留旧 Run 并另建 Run。仍有活动负载或未结算预留时拒绝启动。拒绝追加会停止任务，状态记为 FAILED。
 - recovery_uncertain 允许 retry 或 abandon。重试沿用已确认版本，会产生新的消耗。放弃终止任务。
-- `codex` 表示当前候选沙箱的一次操作。等待期间任务保持 `EXECUTING`，客户端轮询审批列表。可通过本任务的工件下载接口核对所附补丁。`allow` 仅允许当前作业在有效期内领取一次，不能扩大权限。`deny` 与任务转入 `FAILED` 同时提交。重启 API 可按原请求回读。Worker 失联且没有可验证的发布断点时进入恢复决策，旧许可不能用于新运行。
+- `sandbox_operation` 表示当前候选沙箱的一次操作。升级前已停用的连接所发起的待决操作标记为 `superseded`，不能再批准。等待期间任务保持 `EXECUTING`，客户端轮询审批列表。可通过本任务的工件下载接口核对所附补丁。`allow` 仅允许当前作业在有效期内领取一次，不能扩大权限。`deny` 与任务转入 `FAILED` 同时提交。重启 API 可按原请求回读。Worker 失联且没有可验证的发布断点时进入恢复决策，旧许可不能用于新运行。
 - 涉及变更执行范围或预算时，任务进入 `WAITING_USER(plan_change)` 并撤销原作业。审批记录可在重启后回读，等待用户 `request_revision` 或 `deny`。拒绝后终止本次任务，已冻结记录保留。换版在同一事务中保存新草稿，先发布带新版引用的 `goal.updated` 或 `plan.updated`，再发布 `task.status_changed`。研究阶段，包括执行受阻后的补研，重新打开目标审阅。执行阶段重新打开资料包审阅。决议本身不授权变更。
 - 执行中要求换版后，任务进入 `WAITING_USER(confirm_package)`。`package_version` 保留上次冻结包，`GET /plan` 返回待审阅的更高版本。客户端清空旧勾选，核对目标和新版引用。早期换版缺少新版事件时，按 `GET /research/versions` 中相同任务修订、`confirmable=true` 的草稿核对完整引用。旧稿确认返回 409，显式确认新稿后才创建新运行，旧包及运行归属不变。
 
@@ -153,7 +153,7 @@ URL 导入支持公开 HTTPS 页面（`web/page`）、GitHub PR 和 Discussion�
 
 使用 OpenAI 兼容研究模型时，Worker 按 Run 汇总环境准备、基线、候选、独立验证及基础设施失败。部分候选成功时保留原裁决。研究模型接收脱敏的阶段、错误类型、可用退出码、断言差异及尝试摘要。原始执行日志留在运行记录中。`/research-outcome` 的 `source_execution` 给出 `run_id`、首个失败的类型和可选 `attempt_id`，尚无尝试时该字段为空。
 
-模型选择停止时，`analyzed` 的 `warnings` 提供原因及建议，任务返回原运行对应的完成或失败状态。需要补充信息时读取 `questions`。补研可完整修订方案，所有修订均需在 `WAITING_USER(confirm_package)` 重新确认。变更目标、验收标准或指定方法仍需确认新版目标。Codex CLI 沿用候选受阻后的原有处理。
+模型选择停止时，`analyzed` 的 `warnings` 提供原因及建议，任务返回原运行对应的完成或失败状态。需要补充信息时读取 `questions`。补研可完整修订方案，所有修订均需在 `WAITING_USER(confirm_package)` 重新确认。变更目标、验收标准或指定方法仍需确认新版目标。
 
 补研共用任务预算。启动前或调用中额度不足时，本轮研究结果更新为 `budget_exhausted`，保留本轮作业编号和执行来源。若用户主动提交的反馈正在等待追加预算，批准后继续处理这次反馈。
 
@@ -215,7 +215,7 @@ URL 导入支持公开 HTTPS 页面（`web/page`）、GitHub PR 和 Discussion�
 
 以一笔模型结算为例，响应片段为 `{"category":"model","status":"settled","measurement":"actual","amounts":{"tokens":27,"cost_usd_micros":null,"search_rounds":0,"iterations":0,"execution_ms":0}}`。reserved 为未结算，estimated 表示含估算并由 estimate_basis 解释。已发出请求且无报价的模型费用为 null。外发授权在调用供应商前拒绝请求时，该笔结算保留记录，Token 和费用均为 0。金额为微美元，时间均为毫秒，reserved_at 与 settled_at 为 Unix 毫秒。计算记录分列 download_ms、scheduling_ms 和 elapsed_ms。调度耗时自本次作业入队或恢复可领取起算，到 Worker 领取截止。elapsed_ms 是工作流墙钟耗时，包含其内部模型耗时。
 
-任务目标草稿可调整预算，确认后沿用冻结目标和明确批准的追加，不按每个 Run 重置。授权中的外发次数另行限制。每个候选在克隆沙箱前预扣首轮迭代。OpenAI 兼容接口按执行模型决策次数扣减 `max_iterations`，包括纠错和最终提交。同一轮的多个工具调用合计一次，首轮不重复扣减。Codex CLI 沿用原有轮次计费。全部候选以及同一任务的重跑共用余额。预算不足时转入 WAITING_USER/budget_exhausted，审批显示触发的预算维度。Token 或已设上限的费用余额为 0 时，下一次公开检索或资料读取也会暂停。用完最后一轮检索后，仍可在剩余模型预算内处理已取得的资料。草稿澄清不足时可先编辑目标预算。
+任务目标草稿可调整预算，确认后沿用冻结目标和明确批准的追加，不按每个 Run 重置。授权中的外发次数另行限制。每个候选在克隆沙箱前预扣首轮迭代。OpenAI 兼容接口按执行模型决策次数扣减 `max_iterations`，包括纠错和最终提交。同一轮的多个工具调用合计一次，首轮不重复扣减。全部候选以及同一任务的重跑共用余额。预算不足时转入 WAITING_USER/budget_exhausted，审批显示触发的预算维度。Token 或已设上限的费用余额为 0 时，下一次公开检索或资料读取也会暂停。用完最后一轮检索后，仍可在剩余模型预算内处理已取得的资料。草稿澄清不足时可先编辑目标预算。
 
 如果 Worker 租约过期，已有绑定作业编号的预算记录且尚无可发布检查点，等待 Supervisor 销毁该作业的全部沙箱后，任务转入 WAITING_USER/recovery_uncertain。已结算项和未结算预留留在原账单，等待人工核对。迟到的 Worker 用量仍可对原预留结算。未结算预留存在时，审批重试保持阻塞。
 
@@ -341,7 +341,7 @@ SSE 的 `id` 等于 `event_id`，客户端可通过标准 `message` 事件接收
 | `GET /model-defaults`、`PUT /model-defaults` | GET 返回两项模型 ID。PUT 同时写入 `research`、`execution` 和预期版本，返回更新后的目录视图，仅影响新任务与克隆。 |
 | `POST /providers/{id}/discover`、`POST /providers/{id}/test` | 提交预期版本和可选的 `role`，测试时还需 `model_id`。每次 POST 直接执行一次，无需 `X-ReproAgent-Consent`。前者通过默认凭据读取兼容服务的 `/models` 并返回去重的 `models`。后者单独测试所选模型，返回诊断结果。 |
 
-供应商、模型和密钥使用独立稳定 ID。兼容服务的最小保存请求可以是 `{"expected_revision":1,"provider":{"id":"local","kind":"openai-compatible","name":"本地服务","endpoint":"http://127.0.0.1:9000/v1","models":[{"id":"local-chat","upstream":"chat","alias":"对话"}]}}`。模型的 `key_id` 优先于供应商的 `default_key`，两者均空时无鉴权。凭据失效会阻止调用。Codex 使用空端点和宿主登录，模型 ID 留空表示宿主默认。
+供应商、模型和密钥使用独立稳定 ID。兼容服务的最小保存请求可以是 `{"expected_revision":1,"provider":{"id":"local","kind":"openai-compatible","name":"本地服务","endpoint":"http://127.0.0.1:9000/v1","models":[{"id":"local-chat","upstream":"chat","alias":"对话"}]}}`。模型的 `key_id` 优先于供应商的 `default_key`，两者均空时无鉴权。凭据失效会阻止调用。供应商的 `kind` 仅接受 `openai-compatible`，端点及各模型的上游 ID 均为必填。读取旧目录时仅返回支持的供应商。失效的默认选择返回 null，旧任务仍保留原绑定，用户需要主动改选模型才能继续。
 
 ### 对话模型
 
@@ -362,13 +362,13 @@ SSE 的 `id` 等于 `event_id`，客户端可通过标准 `message` 事件接收
 | `credential_missing` | 当前账户下没有对应的已存密钥，核对账户或重新录入。 |
 | `credential_env_invalid`、`credential_env_mismatch`、`credential_env_missing` | 分别检查环境配置有效性、服务与完整端点一致性、原角色环境密钥。 |
 
-单次探测完成后以 200 的 `result` 表达诊断结果。服务返回 401、403、429 分别为 `auth_failed`、`access_denied`、`rate_limited`。接口 404 为 `endpoint_not_found`，明确报告模型不存在时为 `model_not_found`。超时、证书校验失败、连接失败和无效响应分别为 `timeout`、`tls_failed`、`unreachable` 和 `invalid_response`。Codex 无法启动为 `cli_unavailable`，登录失效为 `login_expired`。上游正文不会返回浏览器。
+单次探测完成后以 200 的 `result` 表达诊断结果。服务返回 401、403、429 分别为 `auth_failed`、`access_denied`、`rate_limited`。接口 404 为 `endpoint_not_found`，明确报告模型不存在时为 `model_not_found`。超时、证书校验失败、连接失败和无效响应分别为 `timeout`、`tls_failed`、`unreachable` 和 `invalid_response`。上游正文不会返回浏览器。
 
 ### 兼容角色接口
 
 目录保存后，旧接口读取对应默认值，写入建立独立的角色配置。对 `/api/settings/models/{role}` 分别操作 `research` 与 `execution`。GET 返回当前生效配置，例如 `{"provider":"openai-compatible","model":"local","endpoint":"http://127.0.0.1:9000/v1","revision":1,"masked_key":null}`。已配置凭据时只返回固定掩码。初始值取自宿主机，离线未配置时为待填写的空表单。
 
-PUT 请求示例为 `{"expected_revision":1,"provider":"openai-compatible","model":"local","endpoint":"http://127.0.0.1:9000/v1","credential":"clear"}`，返回版本递增的配置。只允许 HTTPS 或回环 HTTP，禁止 URL 内凭据、查询串和片段。`keep` 仅保留同角色、提供方及完全相同端点的凭据，`replace` 须额外提交只写字段 `api_key`，`clear` 清除引用且不会再继承环境密钥。Codex 使用宿主登录和可执行路径，提交空端点与 clear，可留空模型。保存不探测。版本过期返回 409 model_revision_conflict，非法输入返回 422 invalid_model_settings，不回显输入，凭据库不可用返回 503 credential_unavailable。
+PUT 请求示例为 `{"expected_revision":1,"provider":"openai-compatible","model":"local","endpoint":"http://127.0.0.1:9000/v1","credential":"clear"}`，返回版本递增的配置。只允许 HTTPS 或回环 HTTP，禁止 URL 内凭据、查询串和片段。`keep` 仅保留同角色、提供方及完全相同端点的凭据，`replace` 须额外提交只写字段 `api_key`，`clear` 清除引用且不会再继承环境密钥。`provider` 仅接受 `openai-compatible`。保存不探测。版本过期返回 409 model_revision_conflict，非法输入返回 422 invalid_model_settings，不回显输入，凭据库不可用返回 503 credential_unavailable。
 
 真实模式向同一路径追加 `/test` 并 POST 相同草稿，即向目标模型发送一次固定的 `ping`，可能产生费用。测试不附带任务内容，不保存草稿，无需授权头或重试。离线模式及非本机请求返回 403，版本过期返回 409。探测不使用任务额度。200 示例为 `{"result":"connected"}`，未分类的服务故障报告 `provider_error`。其他结果见[模型错误](#模型错误)。
 

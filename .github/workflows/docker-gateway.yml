@@ -8,7 +8,6 @@ on:
       - backend/pyproject.toml
       - backend/uv.lock
       - backend/src/reproagent/infrastructure/mcp/**
-      - backend/src/reproagent/infrastructure/agent/codex*.py
       - backend/src/reproagent/application/agents/execution.py
       - backend/src/reproagent/application/agents/command_logs.py
       - backend/src/reproagent/application/agents/context.py
@@ -18,7 +17,6 @@ on:
       - backend/tests/test_repair_workflow.py
       - backend/src/reproagent/application/approvals.py
       - backend/src/reproagent/worker/runtime.py
-      - backend/tests/test_codex_sandbox.py
       - backend/src/reproagent/infrastructure/sandbox/**
       - backend/src/reproagent/worker/service.py
       - backend/tests/test_docker_sandbox_provider.py
@@ -78,25 +76,6 @@ jobs:
           result = unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromName(name))
           if not result.wasSuccessful() or result.testsRun != 1 or result.skipped:
               raise SystemExit("Real Docker credential isolation must run and pass without skips.")
-          PY
-      - name: Exercise native Codex requests with a local Responses fixture and Docker
-        working-directory: backend
-        run: |
-          mkdir "$RUNNER_TEMP/codex"
-          (
-            cd "$RUNNER_TEMP/codex"
-            archive="$(npm pack --silent --ignore-scripts @openai/codex@0.144.3-linux-x64)"
-            echo "78366515c7e190cfa58712f6085c4fbc38be444d5ab49411f89026ce39653f2e  $archive" | sha256sum -c -
-            tar -xzf "$archive"
-          )
-          export PATH="$RUNNER_TEMP/codex/package/vendor/x86_64-unknown-linux-musl/bin:$PATH"
-          REPROAGENT_CODEX_DOCKER_TESTS=1 PYTHONPATH=tests .venv/bin/python - <<'PY'
-          import unittest
-
-          suite = unittest.defaultTestLoader.loadTestsFromName("test_codex_sandbox")
-          result = unittest.TextTestRunner(verbosity=2).run(suite)
-          if not result.wasSuccessful() or result.testsRun < 3 or result.skipped:
-              raise SystemExit("Native Codex sandbox acceptance must run and pass without skips.")
           PY
       - name: Verify research role checks and task-level history and SSE
         working-directory: backend
