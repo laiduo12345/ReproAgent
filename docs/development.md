@@ -158,7 +158,7 @@ Diff 在报告发布后读取报告 JSON 的 `attempts[].patch` 引用，再从�
 - 前端 Mock 契约验证在 `apps/web/` 运行 `npm test`。浏览器检查首页对话、表单建单、任务确认、日志分页与过滤、报告下载，以及桌面和窄屏布局。
 - 后端启动后调用健康检查，并按 API 契约核对响应。[健康检查](http://127.0.0.1:8010/api/health) · [API 契约](api.md)
 - 在 `backend/` 运行 `uv run --locked python -m unittest discover -s tests`，验证领域模型序列化和哈希校验。
-- 在 `backend/` 运行 `uv run --locked python -m unittest discover -s tests -p test_research_agent.py`，离线验证官方文档选取、来源降级、引用修复和 Oracle 草案校验。用 `test_feedback_research.py` 替换文件名可验证补研的预算限制、多轮查询、证据引用和候选变更。
+- 在 `backend/` 运行 `uv run --locked python -m unittest discover -s tests -p test_research_agent.py`，离线验证关键词生成、来源降级、引用修复和 Oracle 草案校验。用 `test_public_search.py` 验证公开网页抓取、地址校验、响应限额和分页缓存。用 `test_feedback_research.py` 替换文件名可验证补研的预算限制、多轮查询、证据引用和候选变更。
 
 本地实验数据、数据库和运行日志统一放在仓库根目录的 `var/`，该目录由 Git 忽略。
 
@@ -213,15 +213,22 @@ uv run --locked python -m reproagent.infrastructure.agent.connection_check resea
 
 目标卡可以用自己的话描述现象，无需提供异常原文或指定 Docker 镜像。例如上传 [GBK 案例](../tests/e2e_cases/case_encoding_or_config/)的 `cities.csv` 和 `reproduce.py`，说明「读取中文销售记录时解码失败，希望读到北京 12、上海 7，只修改读取逻辑」。pandas 案例上传 `sample.csv` 和 `reproduce.py`，说明「编号列有空值时被读成浮点数，希望保留缺失值和 Int64 类型」。
 
-第二阶段由真实 Worker 从执行所用的 Docker 引擎读取最多 16 个 `python:*` 和 `reproagent-*:*` 标签。官方 Python 镜像读取版本元数据。`reproagent-*` 前缀用于本机可信实验镜像，Worker 会在只读、断网、限资源、无宿主挂载的临时容器中运行固定 Python 探针。探针列举全局包及 `/opt/packages` 下的独立版本目录，不运行附件。只有用于实验的可信镜像才应使用此前缀。研究模型接收筛选后的镜像名、Python 和包版本、离线 wheel 名称和版本，以及已确认的脚本和依赖文件片段。公开检索不接收这份清单。
+研究阶段通过只读工具 `inspect_environment` 查询 Worker 使用的本机 Docker 引擎。Worker 从两类来源合并去重后检查最多 16 个镜像标签。
+
+- `REPROAGENT_IMAGE_PREFIXES` 是逗号分隔的镜像名前缀，默认值为 `python:,reproagent-`。例如 `python:,registry.example.org/team/` 允许本地 Python 官方镜像与该命名空间下的实验镜像。设为空字符串时只按标签发现。
+- 带有 `io.reproagent.image=true` 的镜像也可参与探测。若镜像另备多个独立包版本，可在 Dockerfile 中添加 `LABEL io.reproagent.capabilities='{"isolated_pins":["example==1.0","example==2.0"]}'` 声明。旧镜像需要重建才能带上标签。声明仅供规划，实际加载方式由实验输入决定。
+
+只将可信实验镜像纳入范围。Worker 在断网、只读、限资源、无宿主挂载的临时容器中按镜像 ID 运行固定探针，读取 Python 版本和全局包元数据。研究模型接收筛选后的镜像名、版本清单、离线 wheel 版本及已确认的输入片段。公开检索不接收这份清单。
 
 研究模型优先选择缓存镜像。镜像中已有的包不需要再列入 `dependencies`。需要额外安装时，预检核对直接依赖的版本要求与离线 wheel 清单，安装和实际导入仍在执行阶段检查。若没有合适的缓存，研究模型可提议从 `docker.io` 拉取带版本的官方 Python 镜像。审阅资料包时可查看「执行边界」和「运行环境与完整预算」。确认后才会拉取，实验容器全程断网。离线任务请在目标中说明禁止下载。
 
-回归 NumPy 2.1 案例时，使用包含 `numpy==2.1.0`、`numpy==1.26.4` 和 `opencv-python-headless==4.9.0.80` 三个独立版本目录的实验镜像。上传 [reproduce.py](../tests/e2e_cases/case_numpy_opencv_compat/reproduce.py) 和基线固定为 NumPy 2.1.0、OpenCV 4.9.0.80 的 `requirements.txt`，描述「升级到 NumPy 2.1 后 import cv2 就失败了，希望保留现有 OpenCV，在 Python 3.11 下导入并转换灰度图」。预期方案自动选择含基线版本的镜像，安装依赖为空。仓库中原始黄金案例的基线为 2.0.0，不能用该版本代替 2.1.0。
+回归 NumPy 2.1 案例时，使用包含 `numpy==2.1.0`、`numpy==1.26.4` 和 `opencv-python-headless==4.9.0.80` 三个独立版本目录的实验镜像，并在 `io.reproagent.capabilities` 中声明这三个版本。上传 [reproduce.py](../tests/e2e_cases/case_numpy_opencv_compat/reproduce.py) 和基线固定为 NumPy 2.1.0、OpenCV 4.9.0.80 的 `requirements.txt`，描述「升级到 NumPy 2.1 后 import cv2 就失败了，希望保留现有 OpenCV，在 Python 3.11 下导入并转换灰度图」。预期方案自动选择含基线版本的镜像，安装依赖为空。仓库中原始黄金案例的基线为 2.0.0，不能用该版本代替 2.1.0。
 
 第二阶段只拟定修复验收和回归判据。第三阶段取得完整触发结果后，Execution 模型用一个计费回合判断现象并选出可复核的故障特征。验证器释放首次运行的容器，在同一镜像和相同输入的新沙箱中独立重跑。核对报告中的 `baseline.trigger`、`baseline.confirm` 两份命令日志和 [故障判断](api.md#故障判断)。通过后所有候选共享同一份基线。修复后验证器执行 `fix` 脚本并重跑原触发步骤，请使用可重复执行的命令。ZIP 重演核对两份日志及其摘要，无需访问模型。离线黄金案例和有预设故障断言的旧方案仍保留 `baseline` 脚本。
 
-pandas CSV 与可空整数问题优先读取 `read_csv` 和可空整数指南。确认的环境中有唯一明确的 pandas 版本时使用对应文档，否则使用当前文档。社区检索使用固定关键词 `pandas read_csv dtype nullable Int64`。每页文档消耗 1 次请求，两家社区来源合计 2 次。检索扣减时为起草保留至少 1 次请求空间，模型调用和重试各自按次扣减。
+初次研究、反馈补研和阻塞回流先用一次模型调用拟定公开技术关键词，校验通过后再检索。社区检索同时访问 GitHub 和 Stack Overflow，合计占 2 次请求。初次研究最多跟进结果正文里的 2 个公开 HTTPS 链接，每页占 1 次请求，检索和读取时为起草保留至少 1 次请求。模型调用和重试各自按次扣减。
+
+`fetch_public` 按字符读取正文。`offset` 从 0 开始，`length` 默认及上限均为 6000。传入 `search_term` 时，从指定偏移处开始查找下一个匹配，不区分大小写，未找到返回空摘录。抓取直连已通过公网地址检查的 IP，按原域名校验证书，禁用环境代理和自动重定向。单次请求连同 DNS 解析限时 12 秒，传输和解压后各限 512000 字节。
 
 从 `backend/` 运行以下离线检查。模型、公开检索和 Docker 边界使用替身，控制平面、持久化和 Worker 工作流使用项目实际实现。
 
@@ -251,7 +258,7 @@ uv run --locked python -c "import asyncio; from reproagent.infrastructure.agent.
 
 Windows 下会从 PATH 查找原生 Codex，或从 npm 启动器定位同一安装中的原生程序。自定义安装可通过 `CodexAppServerClient(executable=...)` 传入 `codex.exe` 的完整路径。
 
-真实执行 Worker 在独立空目录启动只读 Codex 会话。常规修复使用 JSON 统一补丁。遇到原生审批时，客户端取消宿主动作，仅将可核对的 `python --version` 或单文件新增转交当前候选沙箱审批。文件新增要求目标原先不存在。修改现有文件请使用 JSON 补丁。无法确认条目归属、提权、网络和扩大目录授权的原生请求不会放行。研究、澄清与连接探测不启用沙箱审批。
+真实执行 Worker 在独立空目录启动只读 Codex 会话。常规修复使用 JSON 统一补丁。遇到原生审批时，客户端取消宿主动作，仅将与本次允许的检查命令逐参数匹配的请求或单文件新增转交当前候选沙箱审批。命令以参数数组执行，不传递宿主 shell。文件新增要求目标原先不存在。修改现有文件请使用 JSON 补丁。无法确认条目归属、提权、网络和扩大目录授权的原生请求不会放行。研究、澄清与连接探测不启用沙箱审批。
 
 补丁涉及本轮上下文中的可写 Python 输入时，Worker 在沙箱用 `python -I -B -m ast` 做语法检查。失败输出可进入后续修复轮次，历史与最近输出合计超过 8,192 字节时将历史归档。测试或 Oracle 写入直接拒绝，合法但超出可写范围的补丁转交换版。最终裁决仍由独立验证器给出。
 

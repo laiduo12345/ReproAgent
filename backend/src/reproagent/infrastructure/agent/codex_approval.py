@@ -9,12 +9,18 @@ from reproagent.domain.models import canonical_json_sha256
 from .adapters import JSON, SandboxProposal
 
 
-# Compare complete displays to known commands. Never parse or run model-provided shell text.
-VERSION_CHECK = ("python", "--version")
-_VERSION_DISPLAYS = {"python --version"} | {
-    f"{shell} {mode} 'python --version'"
-    for shell in ("/bin/bash", "/usr/bin/bash", "/bin/sh", "/usr/bin/sh") for mode in ("-c", "-lc")
-}
+# Only recognize simple argv displays. Execution still requires an exact match
+# against the checks approved by the host for this attempt, plus human review.
+_SHELL_DISPLAY = re.compile(r"/(?:usr/)?bin/(?:ba)?sh -l?c '([^']+)'")
+_SIMPLE_COMMAND = re.compile(r"[a-zA-Z0-9_./-]+(?: [a-zA-Z0-9_./-]+)*")
+
+
+def _command(display: object) -> tuple[str, ...]:
+    if not isinstance(display, str) or len(display) > 1024:
+        return ()
+    if wrapper := _SHELL_DISPLAY.fullmatch(display):
+        display = wrapper[1]
+    return tuple(display.split()) if _SIMPLE_COMMAND.fullmatch(display) else ()
 
 
 def _addition(root: Path, changes: object) -> str | None:
@@ -74,9 +80,10 @@ class ProposalCapture:
             if (
                 params.get("kind", "command") == "command"
                 and params.get("cwd") == item.get("cwd") == str(self.root)
-                and params.get("command") == item.get("command") in _VERSION_DISPLAYS
+                and params.get("command") == item.get("command")
+                and (argv := _command(item.get("command")))
             ):
-                self.proposal = SandboxProposal(digest, argv=VERSION_CHECK)
+                self.proposal = SandboxProposal(digest, argv=argv)
         elif method == "item/fileChange/requestApproval" and item.get("type") == "fileChange":
             if patch := _addition(self.root, item.get("changes")):
                 self.proposal = SandboxProposal(digest, patch=patch)

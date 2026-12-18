@@ -97,8 +97,8 @@ class SavedPublicSources:
     async def search(self, query, *, limit):
         return await self._load("search", [query, limit], lambda: self.source.search(query, limit=limit))
 
-    async def fetch(self, url):
-        return await self._load("fetch", [url], lambda: self.source.fetch(url))
+    async def fetch(self, url, **page):
+        return await self._load("fetch", [url, page], lambda: self.source.fetch(url, **page))
 
     async def _load(self, kind, args, call):
         key = kind + ":" + canonical_json_sha256(args)

@@ -13,7 +13,7 @@ const executionAudit = /^execution (exec_cmd|read_file|write_file|apply_patch|li
 
 const tools = new Map([
   ["search_public", "检索公开资料"], ["fetch_public", "读取公开网页"],
-  ["read_artifact_slice", "读取文件片段"], ["exec_cmd", "执行命令"],
+  ["inspect_environment", "检查运行环境"], ["read_artifact_slice", "读取文件片段"], ["exec_cmd", "执行命令"],
   ["read_file", "读取文件"], ["write_file", "写入文件"], ["apply_patch", "应用补丁"],
   ["list_files", "查看文件列表"], ["export_diff", "导出文件变更"],
 ]);

@@ -36,8 +36,7 @@ for name, expected in json.loads(sys.argv[1]).items():
 
 
 def oracle_argv(script: str, phase: str) -> tuple[str, ...]:
-    # The Oracle may import NumPy and start another Python interpreter. Its OpenBLAS
-    # thread pools share the container's PID limit, so cap them throughout this process tree.
+    # Limit OpenBLAS threads throughout the process tree sharing the container PID limit.
     launch = (
         "import os, sys\n"
         "os.environ['OPENBLAS_NUM_THREADS'] = '1'\n"
@@ -159,7 +158,7 @@ def sandbox(private, image, environment):
     host_command((*DOCKER, *args, image, "-I", "-c", "import time; time.sleep(2147483647)"))
     try:
         host_command((*DOCKER, "start", name))
-        version = execute(PYTHON, "--version").stdout.decode().strip().removeprefix("Python ")
+        version = execute(PYTHON, "-ISB", "-c", "import sys; print(sys.version.split()[0])").stdout.decode().strip()
         declared = environment["python_version"]
         if declared and version != declared and not version.startswith(declared + "."):
             raise RuntimeError("The image Python version differs from the manifest.")

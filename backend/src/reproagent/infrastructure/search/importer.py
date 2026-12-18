@@ -26,13 +26,10 @@ class UnsupportedSource(ValueError):
 
 
 class PublicDiscussionImporter:
-    def __init__(self, fetch: Callable[[str], str] = fetch_public_text) -> None:
+    def __init__(self, fetch: Callable[[str], str] | None = None) -> None:
         self._fetch = fetch
 
     async def load(self, url: str) -> tuple[ImportedSource, str]:
-        return await asyncio.to_thread(self._load, url)
-
-    def _load(self, url: str) -> tuple[ImportedSource, str]:
         try:
             target = urlsplit(url)
         except ValueError as error:
@@ -51,7 +48,7 @@ class PublicDiscussionImporter:
                 raise UnsupportedSource("Use an Issue or a link to one of its comments.")
             parent = f"{base}/{number}"
             endpoint = f"{base}/comments/{comment[1]}" if comment else parent
-            item = self._json(endpoint)
+            item = await self._json(endpoint)
             if "pull_request" in item or (comment and str(item.get("issue_url", "")).casefold() != parent.casefold()):
                 raise UnsupportedSource("The selected content does not belong to the linked GitHub Issue.")
             body = item.get("body")
@@ -77,7 +74,7 @@ class PublicDiscussionImporter:
                 endpoint = f"{_STACK_API}/questions/{question_id}{_STACK_QUERY}"
             if endpoint is None:
                 raise UnsupportedSource("Use a Stack Overflow question or answer link.")
-            payload = self._json(endpoint)
+            payload = await self._json(endpoint)
             items = payload.get("items")
             if not isinstance(items, list) or not items:
                 raise RunnerError("The public discussion was not found.")
@@ -100,9 +97,10 @@ class PublicDiscussionImporter:
             raise RunnerError("The selected discussion has no importable body.")
         return source, body
 
-    def _json(self, endpoint: str) -> dict:
+    async def _json(self, endpoint: str) -> dict:
         try:
-            result = json.loads(self._fetch(endpoint))
+            raw = await asyncio.to_thread(self._fetch, endpoint) if self._fetch else await fetch_public_text(endpoint)
+            result = json.loads(raw)
             if isinstance(result, dict):
                 return result
         except (ValueError, UnicodeError):

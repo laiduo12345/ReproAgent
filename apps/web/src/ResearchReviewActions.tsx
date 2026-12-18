@@ -99,7 +99,7 @@ function FeedbackDialog({ feedback, draft, job, disabled }: FeedbackProps) {
     {candidate && <p className="break-all text-indigo-200">针对方案 · {title}</p>}
     <label className="block text-sm">补充要求
       <textarea ref={input} className="mt-2 block min-h-24 w-full rounded-lg border border-border bg-transparent p-2"
-        disabled={busy} value={text} maxLength={4000} placeholder="例如，保留第一项，再找兼容 pandas 1.5 的方案"
+        disabled={busy} value={text} maxLength={4000} placeholder="例如，保留第一项，再找兼容旧版本的方案"
         onChange={e => setText(e.target.value)} />
     </label>
     {draft && !revise && <fieldset className="space-y-2 text-sm">

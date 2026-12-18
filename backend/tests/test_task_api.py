@@ -656,10 +656,10 @@ class TaskApiTests(unittest.TestCase):
         store = LocalArtifactStore(self.database)
         source = AsyncMock()
         source.search.return_value = [
-            {"url": "https://example.org/source?secret=synthetic-private", "excerpt": "synthetic-private"},
+            {"url": "https://example.org/source", "excerpt": "synthetic-private https://example.org/a https://example.org/b"},
             {"warning": "synthetic-private"},
         ]
-        source.fetch.side_effect = lambda url: {"url": url, "excerpt": "synthetic-private"}
+        source.fetch.side_effect = lambda url, **page: {"url": url, "excerpt": "synthetic-private"}
         model = AsyncMock()
         model.run.return_value = AgentTurn(json.dumps({
             "candidates": [{"candidate_id": "csv", "title": "Specify dtype", "steps": ["Preserve Int64"],
@@ -670,6 +670,7 @@ class TaskApiTests(unittest.TestCase):
             "oracle": {"path": "oracle.py", "script": "assert True",
                        "failure_assertions": ["Baseline dtype"], "acceptance_assertions": ["Int64 dtype"]},
         }))
+        model.run.side_effect = [AgentTurn('{"query":"nullable types"}'), model.run.return_value]
         agent = ResearchAgent(model, source, store)
 
         class ResearchWithDeniedCall:
@@ -680,7 +681,7 @@ class TaskApiTests(unittest.TestCase):
                 )
                 async with Client(server) as tools:
                     with self.assertRaises(ToolError):
-                        await tools.call_tool("fetch_public", {"url": "https://example.org/not-allowed"})
+                        await tools.call_tool("fetch_public", {"url": "https://127.0.0.1/not-allowed"})
                 return await agent.research(context, goal)
 
         workflow = Workflow(
@@ -701,7 +702,7 @@ class TaskApiTests(unittest.TestCase):
         self.assertTrue(all(event["payload"]["job_id"] for event in progress[1:]))
         self.assertEqual([(event["payload"]["tool"], event["payload"]["outcome"]) for event in progress[:5]], [
             ("search_public", "completed"), ("fetch_public", "denied"),
-            ("fetch_public", "completed"), ("fetch_public", "completed"), ("search_public", "completed"),
+            ("search_public", "completed"), ("fetch_public", "completed"), ("fetch_public", "completed"),
         ])
         self.assertEqual([event["payload"]["kind"] for event in progress[5:]],
                          ["degraded", "source", "source", "source"])

@@ -2,6 +2,7 @@
 
 import asyncio
 from dataclasses import dataclass
+from os import getenv
 from pathlib import Path
 import re
 from typing import Annotated
@@ -10,7 +11,7 @@ from uuid import uuid4
 from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name, parse_wheel_filename
 from packaging.version import Version
-from pydantic import Field, TypeAdapter
+from pydantic import BaseModel, Field, TypeAdapter
 
 from reproagent.domain.models import EnvironmentSpec, ExecutionScope
 from reproagent.domain.ports import SandboxError
@@ -23,19 +24,22 @@ from .preflight import PYTHON, EnvironmentUnsupported, HostPreflightChecker, reg
 _PROBE = """
 import importlib.metadata as meta
 import json
-from pathlib import Path
 import sys
 import sysconfig
-pins = [p.name for p in Path('/opt/packages').glob('*==*') if p.is_dir()]
-packages = meta.distributions(path=[sysconfig.get_path('purelib')])
-installed = [f'{d.name}=={d.version}' for d in packages if d.name]
-print(json.dumps([sys.version.split()[0], sorted(pins), sorted(installed)]))
+paths = {sysconfig.get_path(kind) for kind in ('purelib', 'platlib')}
+installed = {f'{d.name}=={d.version}' for d in meta.distributions(path=paths) if d.name}
+print(json.dumps([sys.version.split()[0], sorted(installed)]))
 """
-_TAG = re.compile(r"(python|reproagent-[a-z0-9._-]+):[\w.-]{1,128}", re.ASCII)
+_TAG = re.compile(r"[a-z0-9][a-z0-9._/:-]{0,254}:[\w][\w.-]{0,127}", re.ASCII)
+_PREFIX = re.compile(r"[a-z0-9][a-z0-9._/:-]{0,254}")
 _Pin = Annotated[str, Field(pattern=r"^[a-zA-Z0-9_.-]{1,80}==[a-zA-Z0-9_.+-]{1,60}$")]
 _PROBE_RESULT = TypeAdapter(tuple[Annotated[str, Field(pattern=r"^[0-9]+\.[0-9]+\.[0-9]+$")],
-                                  tuple[_Pin, ...], tuple[_Pin, ...]])
+                                  tuple[_Pin, ...]])
 _PYTHON = re.compile(r"python:(\d+\.\d+(?:\.\d+)?)(?:-[\w.-]+)?", re.ASCII)
+
+
+class _Capabilities(BaseModel, extra="forbid"):
+    isolated_pins: tuple[_Pin, ...] = Field(default=(), max_length=128)
 
 
 @dataclass(frozen=True)
@@ -53,9 +57,9 @@ class Inventory:
 
     def find(self, reference: str) -> Image | None:
         tag = reference.removeprefix("docker.io/").removeprefix("library/")
-        return next((image for image in self.images if image.tag == tag), None)
+        return next((image for image in self.images if image.tag in {reference, tag}), None)
 
-    def check(self, env: EnvironmentSpec, scope: ExecutionScope, required_pins: tuple[str, ...],
+    def check(self, env: EnvironmentSpec, scope: ExecutionScope,
               *, python: str | None = None, offline: bool = False) -> str | None:
         tag = env.base_image.removeprefix("docker.io/").removeprefix("library/")
         host = registry(env.base_image)
@@ -76,10 +80,6 @@ class Inventory:
         for required in (python, env.python_version):
             if required and version != required and not version.startswith(required + "."):
                 return f"镜像的 Python 版本与要求的 {required} 不一致。"
-        if required_pins:
-            missing = set(required_pins).difference(cached.isolated_pins if cached else ())
-            if missing:
-                return "镜像缺少输入脚本在 /opt/packages 下读取的基线版本：" + "、".join(sorted(missing))
         groups = {}
         for requirement in wheel_requirements(env.dependencies):
             req = Requirement(requirement)
@@ -100,15 +100,27 @@ class EnvironmentPlanner:
         self.docker, self.host, self.wheelhouse = docker, host, wheelhouse
 
     async def inventory(self) -> Inventory:
-        result = await self.docker.run("image", "ls", "--filter", "reference=python:*",
-                                       "--filter", "reference=reproagent-*:*", "--format",
-                                       "{{.Repository}}:{{.Tag}}", timeout=8)
+        prefixes = tuple(p.strip() for p in getenv(
+            "REPROAGENT_IMAGE_PREFIXES", "python:,reproagent-",
+        ).split(",") if p.strip())
+        if any(not _PREFIX.fullmatch(p) for p in prefixes):
+            raise SandboxError("Invalid experiment image prefix")
+        # Different Docker filter kinds intersect. Query them separately for a union.
+        tags = {}
+        filters = [("--filter", "label=io.reproagent.image=true")]
+        if prefixes:
+            filters.append(tuple(arg for p in prefixes for arg in (
+                "--filter", "reference=" + p + ("*" if ":" in p.split("/")[-1] else "*:*"),
+            )))
+        for selection in filters:
+            result = await self.docker.run("image", "ls", *selection, "--format", "{{.Repository}}:{{.Tag}}", timeout=8)
+            for tag in result.stdout.decode().splitlines():
+                if _TAG.fullmatch(tag):
+                    tags.setdefault(tag, None)
         images = []
-        for tag in result.stdout.decode().splitlines()[:16]:
-            if not _TAG.fullmatch(tag):
-                continue
+        for tag in list(tags)[:16]:
             try:
-                image = await self._inspect(tag)
+                image = await self._inspect(tag, prefixes)
             except (TimeoutError, SandboxError, ValueError):
                 # Removed between ls and inspect, unsupported interpreter or invalid probe output.
                 continue
@@ -124,16 +136,16 @@ class EnvironmentPlanner:
                 wheels.clear()
         return Inventory(tuple(images), tuple(sorted(wheels)))
 
-    async def _inspect(self, tag: str) -> Image | None:
+    async def _inspect(self, tag: str, prefixes: tuple[str, ...]) -> Image | None:
         meta = await self.docker.json("image", "inspect", "--format", "{{json .}}", tag)
         if (meta["Os"] != "linux" or meta["Config"].get("Volumes")
                 or not re.fullmatch(r"sha256:[a-f0-9]{64}", meta["Id"])):
             return None
-        if tag.startswith("python:"):
-            for item in meta["Config"].get("Env") or ():
-                if re.fullmatch(r"PYTHON_VERSION=\d+\.\d+\.\d+", item):
-                    return Image(tag, item.split("=")[1])
+        labels = meta["Config"].get("Labels") or {}
+        if not tag.startswith(prefixes) and labels.get("io.reproagent.image") != "true":
             return None
+        # Only expose validated package metadata. Never forward arbitrary labels or Env.
+        capabilities = _Capabilities.model_validate_json(labels.get("io.reproagent.capabilities", "{}"))
         name = "reproagent-inventory-" + uuid4().hex
         try:
             result = await self.docker.run(
@@ -146,4 +158,5 @@ class EnvironmentPlanner:
         except (TimeoutError, SandboxError, asyncio.CancelledError):
             await self.docker.run("rm", "-f", name, check=False, timeout=5)
             raise
-        return Image(tag, *_PROBE_RESULT.validate_json(result.stdout))
+        python, installed = _PROBE_RESULT.validate_json(result.stdout)
+        return Image(tag, python, capabilities.isolated_pins, installed)

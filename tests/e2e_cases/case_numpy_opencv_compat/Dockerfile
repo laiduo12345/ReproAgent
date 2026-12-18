@@ -10,3 +10,5 @@ RUN set -eu; while read -r pin digest; do \
 
 FROM python:3.11-slim-bookworm
 COPY --from=packages /opt/packages /opt/packages
+LABEL io.reproagent.image="true" \
+      io.reproagent.capabilities='{"isolated_pins":["numpy==2.0.0","numpy==1.26.4","opencv-python-headless==4.9.0.80","opencv-python-headless==4.10.0.84"]}'

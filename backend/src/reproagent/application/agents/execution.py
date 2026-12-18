@@ -18,7 +18,6 @@ from reproagent.domain.ports import (
     RunnerEvent, SandboxError, SandboxProvider,
 )
 from reproagent.infrastructure.agent.adapters import AgentBackendAdapter, AgentBackendError, SandboxProposal, begin_turn
-from reproagent.infrastructure.agent.codex_approval import VERSION_CHECK
 from reproagent.infrastructure.mcp.execution import create_execution_server
 from reproagent.infrastructure.mcp.gateway import PolicyGuard, ToolGateway
 
@@ -76,7 +75,7 @@ class ExecutionAgent:
                 guard = PolicyGuard(
                     "execution", scope=package.execution_scope, protected_paths=protected,
                     approved_commands=frozenset(
-                        (".", command) for command in (*self._checks, *syntax.values(), VERSION_CHECK)
+                        (".", command) for command in (*self._checks, *syntax.values())
                     ),
                 )
                 gateway = ToolGateway(context, guard)
@@ -128,7 +127,7 @@ class ExecutionAgent:
                     await self._approvals.record_result(context, request.request_id, canonical_json_sha256(result))
                     if latest_check:
                         prior_checks.append(latest_check)
-                    latest_check = f"Sandbox Python version (exit {result['exit_code']}): {result['stdout'][:256]}"
+                    latest_check = f"Sandbox check (exit {result['exit_code']}): {result['stdout'][:256]}"
                     continue
                 await client.call_tool("apply_patch", {"patch": plan.patch})
                 if request:
@@ -169,11 +168,11 @@ class ExecutionAgent:
             return
 
         if native and plan.argv:
-            if plan.argv != VERSION_CHECK or plan.patch is not None:
+            if plan.patch is not None:
                 raise ApprovalUnavailable("Unknown sandbox command.")
             guard.authorize("exec_cmd", {"argv": list(plan.argv)})
             missing, refs = (), ()
-            action = "在当前候选沙箱运行一次 python --version"
+            action = f"在当前候选沙箱运行一次 {json.dumps(plan.argv, ensure_ascii=False)}"
         else:
             try:
                 missing = guard.missing_patch_paths(plan.patch)
@@ -191,7 +190,7 @@ class ExecutionAgent:
             request_id=("scope-" if missing else "codex-") + canonical_json_sha256([
                 context.task_id, context.revision, context.job_id, context.run_id, package.content_hash,
                 attempt.attempt_id, attempt.candidate_id, attempt.sandbox_id,
-                round_number, plan.callback_digest if native else None, refs[0].sha256 if refs else VERSION_CHECK,
+                round_number, plan.callback_digest if native else None, refs[0].sha256 if refs else plan.argv,
             ]),
             description=f"候选 {attempt.candidate_id} 第 {round_number} 轮{action}。",
             requested_scope=scope.model_copy(update={"writable_paths": (*scope.writable_paths, *missing)}) if missing else None,

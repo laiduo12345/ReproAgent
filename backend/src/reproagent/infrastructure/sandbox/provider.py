@@ -437,9 +437,11 @@ class DockerSandboxProvider:
     async def _prepare(self, sandbox: Sandbox) -> None:
         await self._docker.run("start", sandbox.name)
         if sandbox.spec.python_version:
-            actual = await self._docker.run("exec", sandbox.name, PYTHON, "--version")
+            actual = await self._docker.run(
+                "exec", sandbox.name, PYTHON, "-ISB", "-c", "import sys; print(sys.version.split()[0])",
+            )
             declared = sandbox.spec.python_version
-            version = actual.stdout.decode().strip().removeprefix("Python ")
+            version = actual.stdout.decode().strip()
             if version != declared and not version.startswith(declared + "."):
                 raise EnvironmentUnsupported(f"Image Python {version} does not match {declared}.")
         if sandbox.wheels:

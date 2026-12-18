@@ -65,7 +65,7 @@ class FeedbackResearchTests(unittest.IsolatedAsyncioTestCase):
     async def test_worker_feedback_context_preserves_scope_and_keeps_private_text_out_of_search(self):
         context = replace(self.context, previous_plan=self.previous, remaining_searches=1,
                           research_feedback="private-note", keep_candidate_ids=("a",))
-        self.model.run.return_value = reply(sufficient=True, excluded={"a": "excluded"})
+        self.model.run.side_effect = [reply(query=INITIAL), reply(sufficient=True, excluded={"a": "excluded"})]
         self.source.search.return_value = []
         result = await self.agent.research(context, self.goal)
         self.assertIn("a", [item.candidate_id for item in result.candidates])
@@ -348,6 +348,7 @@ class SameGoalFeedbackDrill(unittest.TestCase):
         source.search.side_effect = [[], [FINDING]]
         model = AsyncMock(spec=AgentBackendAdapter)
         model.run.side_effect = [
+            AgentTurn(json.dumps({"query": INITIAL}), total_tokens=7),
             AgentTurn(json.dumps({"next_query": REFINED}), total_tokens=11),
             AgentTurn(json.dumps({"sufficient": True, "candidates": [{
                 "candidate_id": "compat", "title": "pandas 1.5 approach", "steps": ["Use nullable Int64"],
@@ -366,9 +367,9 @@ class SameGoalFeedbackDrill(unittest.TestCase):
         worker.workflow = metered_workflow
         with patch.dict(os.environ, {"REPROAGENT_MODEL_USD_MICROS_PER_1K_TOKENS": ""}):
             self.assertTrue(asyncio.run(worker.run_once()))
-        source.search.assert_has_awaits([call("pandas read_csv dtype nullable Int64", limit=5), call(REFINED, limit=5)])
+        source.search.assert_has_awaits([call(INITIAL, limit=5), call(REFINED, limit=5)])
         self.assertEqual(source.search.await_count, 2)
-        self.assertEqual(model.run.await_count, 2)
+        self.assertEqual(model.run.await_count, 3)
         self.assertFalse(asyncio.run(worker.run_once()))
 
         event_path = url + "/events"
@@ -393,14 +394,14 @@ class SameGoalFeedbackDrill(unittest.TestCase):
 
         after_budget = get("/budget")
         self.assertEqual(after_budget["used"]["search_rounds"] - before_budget["used"]["search_rounds"], 2)
-        self.assertEqual(after_budget["used"]["tokens"] - before_budget["used"]["tokens"], 28)
-        self.assertEqual(len(after_budget["charges"]) - len(before_budget["charges"]), 4)
+        self.assertEqual(after_budget["used"]["tokens"] - before_budget["used"]["tokens"], 35)
+        self.assertEqual(len(after_budget["charges"]) - len(before_budget["charges"]), 5)
         added = after_budget["charges"][len(before_budget["charges"]):]
-        self.assertEqual(len({c["operation_id"] for c in added}), 4)
-        self.assertEqual(len({c["reservation_id"] for c in added}), 4)
+        self.assertEqual(len({c["operation_id"] for c in added}), 5)
+        self.assertEqual(len({c["reservation_id"] for c in added}), 5)
         self.assertTrue(all(c["status"] == "settled" and c["run_id"] is None for c in added))
-        self.assertCountEqual([c["category"] for c in added], ["model", "model", "search", "search"])
-        self.assertEqual(get("/consent")["used"] - before_consent["used"], 6)
+        self.assertCountEqual([c["category"] for c in added], ["model", "model", "model", "search", "search"])
+        self.assertEqual(get("/consent")["used"] - before_consent["used"], 7)
         self.assertEqual(get("/consent")["scope"], before_consent["scope"])
 
         current = get("/plan")

@@ -96,7 +96,10 @@ def fake_codex_server():
             if prompt == "file grant":
                 params["grantRoot"] = os.getcwd()
         else:
-            params.update(command="/bin/bash -lc 'python --version'", cwd=os.getcwd())
+            command = "python -I -B -m ast ./sample.py"
+            if prompt == "compound":
+                command += " && exit"
+            params.update(command=f"/bin/bash -lc '{command}'", cwd=os.getcwd())
             item.update(command=params["command"], cwd=params["cwd"])
             if prompt == "mismatch":
                 params["command"] = "other"
@@ -316,13 +319,13 @@ class CodexAdapterTests(unittest.IsolatedAsyncioTestCase):
     async def test_sandbox_proposals_cancel_host_and_require_an_exact_started_item(self):
         client = CodexAppServerClient(executable=sys.executable, model="test-model", sandbox_proposals=True)
         command = await client.run("command")
-        self.assertEqual(command.proposal.argv, ("python", "--version"))
+        self.assertEqual(command.proposal.argv, ("python", "-I", "-B", "-m", "ast", "./sample.py"))
         self.assertEqual(command.total_tokens, 17)
         addition = await client.run("file")
         self.assertIn("+++ b/src/new.py\n", addition.proposal.patch)
         self.assertTrue(addition.proposal.patch.endswith("+pass\n"))
         self.assertIsNone(addition.text)
-        for case in ("file escape", "file grant", "network", "mismatch", "missing"):
+        for case in ("file escape", "file grant", "network", "mismatch", "missing", "compound"):
             with self.subTest(case=case), self.assertRaisesRegex(AgentBackendError, "Unsupported Codex"):
                 await client.run(case)
 

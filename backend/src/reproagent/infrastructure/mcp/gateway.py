@@ -9,11 +9,11 @@ from pydantic import TypeAdapter, ValidationError
 
 from reproagent.domain.models import ExecutionScope, WorkspacePath
 from reproagent.domain.ports import RunContext, RunnerEvent
-from reproagent.infrastructure.search.public import is_public_documentation_url
+from reproagent.infrastructure.search.public import is_public_documentation_url, is_public_query
 
 Role = Literal["research", "execution"]
 _ROLE_TOOLS = {
-    "research": frozenset({"search_public", "fetch_public", "read_artifact_slice"}),
+    "research": frozenset({"search_public", "fetch_public", "read_artifact_slice", "inspect_environment"}),
     "execution": frozenset({"exec_cmd", "read_file", "write_file", "apply_patch", "list_files", "export_diff"}),
 }
 _PATH = TypeAdapter(WorkspacePath)
@@ -38,9 +38,12 @@ class PolicyGuard:
     def authorize(self, tool: str, arguments: dict) -> None:
         if tool not in _ROLE_TOOLS[self.role]:
             raise ToolError("Tool is unavailable for this role")
-        if tool == "fetch_public":
+        if tool == "search_public":
+            if not is_public_query(arguments.get("query")):
+                raise ToolError("Expected public keywords without secrets or local paths")
+        elif tool == "fetch_public":
             if not is_public_documentation_url(arguments.get("url")):
-                raise ToolError("URL is outside the public documentation allowlist")
+                raise ToolError("Expected a public HTTPS URL without credentials")
         elif tool in {"read_file", "write_file", "list_files"}:
             path = self._path(arguments.get("path", "." if tool == "list_files" else None))
             if tool == "write_file":

@@ -2166,7 +2166,7 @@ export interface components {
             /** Summary */
             summary: string;
             /** Tool */
-            tool?: ("search_public" | "fetch_public" | "read_artifact_slice" | "unknown") | null;
+            tool?: ("search_public" | "fetch_public" | "inspect_environment" | "read_artifact_slice" | "unknown") | null;
         };
         /** ResearchReceipt */
         ResearchReceipt: {

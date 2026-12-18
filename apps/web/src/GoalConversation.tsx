@@ -49,15 +49,15 @@ const confirmationPhrases = new Set([
 const starterPrompts = [
   {
     tag: "数据处理",
-    label: "pandas CSV 含空值列转 Int64 报错",
+    label: "读取表格时编号丢失前导零",
     prompt:
-      "目标：用 pandas 读取含空值的 CSV\n实际：表里有的编号空着，读完把 id 列转成整数时程序就崩了\n预期：id 列使用可空整数 Int64，保留缺失值和其他编号的原始顺序",
+      "目标：完整保留表格中的编号\n实际：导入后 0012 变成了 12\n预期：保留编号的前导零和原始顺序",
   },
   {
     tag: "依赖冲突",
-    label: "NumPy 2.x 与旧版 OpenCV ABI 冲突",
+    label: "升级依赖后无法导入模块",
     prompt:
-      "目标：解决 NumPy 和 OpenCV 的兼容问题\n实际：升级到 NumPy 2.1 后，原来能跑的程序在 import cv2 时就失败了\n预期：保留现有 OpenCV 版本，在 Python 3.11 下正常导入并转换灰度图",
+      "目标：排查升级依赖后的导入错误\n实际：升级后启动程序时提示找不到原本可用的模块\n预期：保留当前解释器版本，恢复正常启动",
   },
   {
     tag: "配置排错",

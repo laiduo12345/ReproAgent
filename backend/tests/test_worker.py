@@ -182,7 +182,9 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
             return []
 
         source.search.side_effect = expire_during_search
-        self.workflow.research = ResearchAgent(AsyncMock(), source, self.artifacts)
+        model = AsyncMock()
+        model.run.return_value = AgentTurn('{"query":"lease check"}')
+        self.workflow.research = ResearchAgent(model, source, self.artifacts)
         with self.assertRaises(LeaseLost):
             await self.make_worker()._dispatch(job, task)
         source.search.assert_awaited_once()
@@ -500,12 +502,12 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
         worker, _, _, _, blockers = await self.queue_blocked_execution()
         self.assertTrue(await worker.run_once())
         model = AsyncMock()
-        model.run.return_value = AgentTurn('{"questions":["Which version?"]}')
+        model.run.side_effect = [AgentTurn('{"query":"version compatibility"}'), AgentTurn('{"questions":["Which version?"]}')]
         source = AsyncMock(spec=PublicResearch)
         source.search.return_value = [{"url": "https://example.org/guide", "excerpt": "Check the version"}]
         self.workflow.research = ResearchAgent(model, source, self.artifacts)
         self.assertTrue(await worker.run_once())
-        model.run.assert_awaited_once()
+        self.assertEqual(model.run.await_count, 2)
         prompt = model.run.await_args.args[0]
         self.assertNotIn("fixture execution log", prompt)
         self.assertNotIn(blockers[0].description, prompt)
@@ -595,6 +597,7 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
             "candidate_id": "nullable-int", "title": "Use nullable integers",
             "steps": ["Preserve missing integer values"], "evidence_ids": ["source-1"],
         }]}), total_tokens=17)
+        model.run.side_effect = [AgentTurn('{"query":"nullable numbers"}', total_tokens=7), model.run.return_value]
         source = AsyncMock(spec=PublicResearch)
         source_url = "https://pandas.pydata.org/docs/user_guide/integer_na.html"
         source.search.return_value = [{"url": source_url, "excerpt": "Nullable integers preserve missing values."}]
@@ -654,22 +657,22 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(await worker.run_once())
             self.assertFalse(await worker.run_once())
             source.search.assert_awaited_once()
-            model.run.assert_awaited_once()
+            self.assertEqual(model.run.await_count, 2)
             prompt = model.run.await_args.args[0]
             self.assertIn(handoff["attempt_id"], prompt)
             self.assertNotIn(blockers[0].description, prompt)
             self.assertNotIn(blockers[0].artifacts[0].artifact_id, prompt)
             after = get("/budget")
             self.assertEqual(after["used"]["search_rounds"], used.search_rounds + 1)
-            self.assertEqual(after["used"]["tokens"] - before["used"]["tokens"], 17)
-            self.assertEqual(after["used"]["cost_usd_micros"] - before["used"]["cost_usd_micros"], 17)
-            self.assertEqual(len(after["charges"]) - len(before["charges"]), 2)
+            self.assertEqual(after["used"]["tokens"] - before["used"]["tokens"], 24)
+            self.assertEqual(after["used"]["cost_usd_micros"] - before["used"]["cost_usd_micros"], 24)
+            self.assertEqual(len(after["charges"]) - len(before["charges"]), 3)
             added = after["charges"][len(before["charges"]):]
-            self.assertEqual(len({c["operation_id"] for c in added}), 2)
-            self.assertEqual(len({c["reservation_id"] for c in added}), 2)
+            self.assertEqual(len({c["operation_id"] for c in added}), 3)
+            self.assertEqual(len({c["reservation_id"] for c in added}), 3)
             self.assertTrue(all(c["status"] == "settled" and c["run_id"] is None for c in added))
-            self.assertCountEqual([c["category"] for c in added], ["model", "search"])
-            self.assertEqual(get("/consent")["used"], grant["used"] + 3)
+            self.assertCountEqual([c["category"] for c in added], ["model", "search", "model"])
+            self.assertEqual(get("/consent")["used"], grant["used"] + 4)
             self.assertEqual(get("/consent")["scope"], grant["scope"])
 
             outcome = get("/research-outcome")

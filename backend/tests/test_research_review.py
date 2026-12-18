@@ -122,7 +122,9 @@ class ResearchReviewTests(TestCase):
         first = self.plan_command()
         self.assertEqual(self.client.post(self.feedback, json=first).status_code, 200)
         worker = stub_worker(self.db)
-        model = SimpleNamespace(run=AsyncMock(side_effect=TransientModelError("temporary")))
+        model = SimpleNamespace(run=AsyncMock(side_effect=[
+            AgentTurn('{"query":"compatibility"}'), *[TransientModelError("temporary")] * 6,
+        ]))
         source = SimpleNamespace(search=AsyncMock(return_value=[]), policy=SimpleNamespace(database=self.db))
         with patch("reproagent.application.research_attempts.sleep", new_callable=AsyncMock) as wait:
             with closing(connect(self.db)) as db:
@@ -137,7 +139,7 @@ class ResearchReviewTests(TestCase):
 
             worker.workflow = adapt
             self.work(worker)
-            self.assertEqual(model.run.await_count, 6)
+            self.assertEqual(model.run.await_count, 7)
             self.assertEqual([c.args[0] for c in wait.await_args_list], [1, 2, 4, 8, 16])
             self.assertEqual(self.get()["status"], "FAILED")
             self.assertEqual(self.get("/research/versions")["failed_job_id"], old)
@@ -150,7 +152,7 @@ class ResearchReviewTests(TestCase):
             model.run.return_value = AgentTurn(json.dumps({"sufficient":True, "candidates":[]}))
             self.work(worker)
             self.assertEqual(source.search.await_count, 1)
-            self.assertEqual(model.run.await_count, 7)
+            self.assertEqual(model.run.await_count, 8)
             self.assertEqual(self.get()["waiting_reason"], "confirm_package")
             with closing(connect(self.db)) as db:
                 self.assertEqual(db.execute("SELECT count(*) FROM budget_ledger WHERE category='search'").fetchone()[0], 1)

@@ -56,8 +56,8 @@ async def clarify_offline(
     values = {update.field_path: update.fact.value for update in updates}
     questions = tuple(
         question for field, question in (
-            ("observed_behavior", "请补充实际现象（例如：实际：读入后 id 列变为 float64）。"),
-            ("expected_behavior", "请补充预期结果（例如：预期：id 列应为 Int64）。"),
+            ("observed_behavior", "请补充实际现象或报错信息。"),
+            ("expected_behavior", "请补充预期结果。"),
         )
         if not (values.get(field) or (goal and getattr(goal, field).value))
     )

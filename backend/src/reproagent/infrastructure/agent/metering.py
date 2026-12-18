@@ -98,8 +98,8 @@ class MeteredSearch:
     async def search(self, query: str, *, limit: int):
         return await self._measure(True, lambda: self.source.search(query, limit=limit))
 
-    async def fetch(self, url: str):
-        return await self._measure(False, lambda: self.source.fetch(url))
+    async def fetch(self, url: str, **page):
+        return await self._measure(False, lambda: self.source.fetch(url, **page))
 
     async def _measure(self, search, call):
         ledger = SQLiteBudgetLedger(self.source.policy.database)

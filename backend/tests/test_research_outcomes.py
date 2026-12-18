@@ -51,7 +51,8 @@ class ResearchOutcomesTests(unittest.TestCase):
         ]
         for response, expected in cases:
             with self.subTest(response=response):
-                model.run.return_value = AgentTurn(json.dumps(response))
+                draft = AgentTurn(json.dumps(response))
+                model.run.side_effect = [AgentTurn('{"query":"CSV types"}'), draft, draft]
                 task = client.post("/api/tasks", json={"prompt": "目标：转换 CSV\n实际：浮点\n预期：整数"}).json()
                 task = settled(client, "/api/tasks/" + task["id"])
                 path = f"/api/tasks/{task['id']}"

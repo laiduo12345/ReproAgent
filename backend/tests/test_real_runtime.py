@@ -182,22 +182,20 @@ class RealRuntimeTests(unittest.TestCase):
     def test_import_clarification_search_and_blocker_at_the_http_boundary(self):
         database = Path(self.enterContext(TemporaryDirectory())) / "tasks.sqlite3"
         self.enterContext(patch.dict(os.environ, {
-            **_CONFIG, "REPROAGENT_REQUEST_LIMIT": "6", "REPROAGENT_MODEL_API_KEY": "fixture-key",
+            **_CONFIG, "REPROAGENT_REQUEST_LIMIT": "7", "REPROAGENT_MODEL_API_KEY": "fixture-key",
         }, clear=True))
         public, prompts = [], []
 
-        def receive_public(request, *, timeout):
-            self.assertEqual(request.get_method(), "GET")
-            self.assertIsNone(request.get_header("Authorization"))
-            url = urlsplit(request.full_url)
+        def receive_public(request):
+            self.assertEqual(request.method, "GET")
+            self.assertNotIn("Authorization", request.headers)
+            url = urlsplit(str(request.url.copy_with(host=request.headers["Host"])))
             public.append((url.netloc, url.path, parse_qs(url.query)))
             if url.path.startswith("/repos/"):
                 payload = {"title": "fixture", "body": "discussion-excerpt"}
             else:
                 payload = {"items": [{"title": "source", "html_url": "https://github.com/example/test/issues/1"}]}
-            response = io.BytesIO(json.dumps(payload).encode())
-            response.headers = {}
-            return response
+            return httpx.Response(200, stream=httpx.ByteStream(json.dumps(payload).encode()))
 
         def receive_model(request, *, timeout):
             self.assertEqual(request.full_url, _CONFIG["REPROAGENT_MODEL_BASE_URL"] + "/chat/completions")
@@ -208,21 +206,27 @@ class RealRuntimeTests(unittest.TestCase):
             self.assertNotIn("fixture-key", prompt)
             prompts.append(json.loads(prompt.split("Input data:\n", 1)[1]))
             return io.BytesIO(json.dumps({"choices": [{"message": {
-                "content": json.dumps({"questions": ["Which version?"]}),
+                "content": json.dumps({"query": "dependency resolution"} if "_PublicSearch" in prompt
+                                      else {"questions": ["Which version?"]}),
             }}]}).encode())
 
-        # Preserve URL parsing, allowlists, provider fan-out and request serialization.
-        self.enterContext(patch("reproagent.infrastructure.search.public.build_opener",
-                                return_value=SimpleNamespace(open=receive_public)))
+        # Preserve URL parsing, provider fan-out and request serialization.
+        self.enterContext(patch("reproagent.infrastructure.search.public._resolve", return_value="8.8.8.8"))
         self.enterContext(patch("reproagent.infrastructure.agent.openai_compatible.build_opener",
                                 return_value=SimpleNamespace(open=receive_model)))
-        self.enterContext(model_transport(receive_model))
+        def respond(request):
+            if request.method == "GET":
+                return receive_public(request)
+            body = receive_model(Request(str(request.url), request.content, dict(request.headers)), timeout=60)
+            return httpx.Response(200, content=body.read())
+        self.enterContext(patch("httpx.AsyncHTTPTransport.handle_async_request",
+                                side_effect=httpx.MockTransport(respond).handle_async_request))
         client = self.enterContext(TestClient(create_app(database, clarify=None)))
         self.assertEqual((public, prompts), ([], []))
         task = client.post("/api/tasks", json={}).json()["id"]
         path = "/api/tasks/" + task
         notice = client.get(path + "/consent").json()["notice"]
-        for value in ("GitHub", "Stack Exchange", "Python", "工件摘录", "model.example.org"):
+        for value in ("GitHub", "Stack Exchange", "公开 HTTPS", "工件摘录", "model.example.org"):
             self.assertIn(value, notice)
         link = {"url": "https://github.com/example/test/issues/1?private=omit"}
         with patch.dict(os.environ, {"REPROAGENT_MODEL": "unapproved"}):
@@ -247,17 +251,18 @@ class RealRuntimeTests(unittest.TestCase):
             ("api.github.com", "/search/issues"), ("api.stackexchange.com", "/2.3/search/advanced"),
         ])
         for _, _, params in public[2:]:
-            self.assertIn("Python dependency", params["q"][0])
+            self.assertIn("dependency resolution", params["q"][0])
         self.assertNotIn("private", str(public))
         self.assertNotIn("discussion-excerpt", str(public))
-        self.assertEqual(prompts[1]["objective"]["untrusted_blocker"]["artifacts"][0]["excerpt"], "private-log")
+        self.assertNotIn("private-log", str(prompts[1]))
+        self.assertEqual(prompts[2]["objective"]["untrusted_blocker"]["artifacts"][0]["excerpt"], "private-log")
         self.assertEqual(client.get(path + "/consent").json()["state"], "exhausted")
         self.assertEqual(client.post(path + "/imports", json=link).status_code, 403)
         with self.assertRaises(OutboundDenied):
             asyncio.run(search.search("blocked", limit=1))
         with self.assertRaises(OutboundDenied):
             asyncio.run(search.fetch("https://docs.python.org/3/"))
-        self.assertEqual((len(public), len(prompts)), (4, 2))
+        self.assertEqual((len(public), len(prompts)), (4, 3))
 
     def test_shared_and_independent_roles_bind_consent_to_both_destinations(self):
         database = Path("unused.sqlite3")
@@ -280,6 +285,34 @@ class RealRuntimeTests(unittest.TestCase):
                 self.assertNotEqual(changed.scope, original.scope)
                 self.assertIn("model.example.org", changed.notice)
                 self.assertIn("repair.example.org", changed.notice)
+
+    def test_legacy_document_notice_keeps_scope_and_counts_without_extending_page_access(self):
+        database = Path(self.enterContext(TemporaryDirectory())) / "tasks.sqlite3"
+        self.enterContext(patch.dict(os.environ, _CONFIG, clear=True))
+        previous = (
+            "公开资料 · 导入链接时向 GitHub 或 Stack Exchange 提交资源标识。检索时向两者发送目标检索词，"
+            "并可能读取 Python、pandas、NumPy 和 OpenCV 官方文档。"
+        )
+        with patch("reproagent.infrastructure.agent.outbound._PUBLIC_NOTICE", previous), \
+                TestClient(create_app(database, clarify=None)) as client:
+            task_id = client.post("/api/tasks", json={}).json()["id"]
+            endpoint = f"/api/tasks/{task_id}/consent"
+            original = client.get(endpoint).json()
+            self.assertIn(previous, original["notice"])
+        with TestClient(create_app(database, clarify=None)) as client:
+            self.assertEqual(client.get(endpoint).json(), original)
+            policy = OutboundPolicy.lookup(database, task_id)
+            self.assertNotEqual(policy.scope, OutboundPolicy.lookup(database).scope)
+            source = AsyncMock()
+            search = TaskSearch(source, policy, task_id)
+            asyncio.run(search.search("runtime compatibility", limit=1))
+            with self.assertRaises(OutboundDenied):
+                asyncio.run(search.fetch("https://other.example.org/"))
+            source.fetch.assert_not_awaited()
+            self.assertEqual(client.get(endpoint).json(), {**original, "used": 2})
+            for changes in ({"REPROAGENT_REQUEST_LIMIT": "40"}, {"REPROAGENT_MODEL": "other"}):
+                with patch.dict(os.environ, changes):
+                    self.assertEqual(client.get(endpoint).json()["state"], "mismatch")
 
     def test_notice_upgrade_preserves_history_but_cannot_expand_an_existing_grant(self):
         database = Path(self.enterContext(TemporaryDirectory())) / "tasks.sqlite3"
@@ -476,9 +509,9 @@ class RealRuntimeTests(unittest.TestCase):
             self.assertEqual(stub.post(messages, json={"text": "offline content"}).status_code, 403)
             self.assertNotIn("offline content", stub.get(messages).text)
 
-    def test_pandas_lookups_leave_room_for_the_draft_and_charge_each_retry(self):
+    def test_public_lookups_leave_room_for_the_draft_and_charge_each_retry(self):
         goal = make_goal(goal=GoalFact(value="pandas CSV Int64", level=FactLevel.CONFIRMED, source_refs=("user",)))
-        for limit, fetches, searches in ((2, 1, 0), (4, 2, 0), (5, 2, 1)):
+        for limit, fetches in ((4, 0), (5, 1), (6, 2), (7, 2)):
             with self.subTest(limit=limit), TemporaryDirectory() as folder:
                 database = Path(folder) / "tasks.sqlite3"
                 model = AsyncMock()
@@ -486,8 +519,9 @@ class RealRuntimeTests(unittest.TestCase):
                     "candidate_id": "fix", "title": "Set dtype", "steps": ["Use Int64"], "evidence_ids": ["unknown"],
                 }]}))
                 source = AsyncMock()
-                source.fetch.side_effect = lambda url: {"url": url, "excerpt": "Set dtype"}
-                source.search.return_value = []
+                source.fetch.side_effect = lambda url, **page: {"url": url, "excerpt": "Set dtype"}
+                source.search.return_value = [{"url": "https://example.org/issue",
+                                               "excerpt": "https://example.org/a https://example.org/b"}]
                 with (patch.dict(os.environ, {**_CONFIG, "REPROAGENT_REQUEST_LIMIT": str(limit)}),
                       patch("reproagent.api.main.model_backend", return_value=model),
                       TestClient(create_app(database, clarify=None)) as client):
@@ -495,15 +529,16 @@ class RealRuntimeTests(unittest.TestCase):
                     policy = OutboundPolicy.configured(database)
                     agent = ResearchAgent(TaskModel(model, policy, task_id), TaskSearch(source, policy, task_id), AsyncMock())
                     context = RunContext(task_id=task_id, run_id="research", emit_event=AsyncMock())
-                    if limit == 4:
-                        model.run.side_effect = [model.run.return_value, AgentTurn('{"candidates":[]}')]
+                    model.run.side_effect = [AgentTurn('{"query":"csv data types"}'), model.run.return_value,
+                                             AgentTurn('{"candidates":[]}')]
+                    if limit == 7:
                         self.assertTrue(asyncio.run(agent.research(context, goal)).no_solution)
                     else:
                         with self.assertRaises(OutboundDenied):
                             asyncio.run(agent.research(context, goal))
                     self.assertEqual(source.fetch.await_count, fetches)
-                    self.assertEqual(source.search.await_count, searches)
-                    self.assertEqual(model.run.await_count, 2 if limit == 4 else 1)
+                    self.assertEqual(source.search.await_count, 1)
+                    self.assertEqual(model.run.await_count, 3 if limit == 7 else 2)
                     with self.assertRaises(OutboundDenied):
                         policy.reserve(task_id)
 
@@ -584,6 +619,8 @@ class RealRuntimeTests(unittest.TestCase):
                                                 ("constraints", "Keep Python version"),
                                                 ("acceptance_criteria", "Retain empty cells"))
                         ]}))
+                    if "_PublicSearch" in prompt:
+                        return AgentTurn('{"query":"ID parsing errors"}')
                     if "Propose bounded fixes" in prompt:
                         self.assertNotIn("failure_assertions", prompt.split("Input data:\n", 1)[0])
                         data = json.loads(prompt.split("Input data:\n", 1)[1])
@@ -737,8 +774,9 @@ class RealRuntimeTests(unittest.TestCase):
                     events = history.json()["items"]
                     self.assertEqual([event["seq"] for event in events], sorted({event["seq"] for event in events}))
                     progress = [event for event in events if event["type"] == "research.progress"]
-                    self.assertEqual([item["payload"]["kind"] for item in progress], ["tool", "source", "round"])
-                    self.assertIn("预检", progress[-1]["payload"]["summary"])
+                    self.assertEqual([item["payload"]["kind"] for item in progress], ["tool", "source", "round", "tool"])
+                    self.assertIn("预检", progress[-2]["payload"]["summary"])
+                    self.assertEqual(progress[-1]["payload"]["tool"], "inspect_environment")
                     self.assertTrue(all(item["run_id"] is None for item in progress))
                     self.assertNotIn("Use an integer parser", history.text)
                     self.assertEqual(events[-2]["type"], "plan.updated")
@@ -856,7 +894,7 @@ class RealRuntimeTests(unittest.TestCase):
     def test_real_worker_publishes_followup_without_creating_an_execution_job(self):
         database = Path(self.enterContext(TemporaryDirectory())) / "tasks.sqlite3"
         model = AsyncMock()
-        model.run.return_value = AgentTurn('{"questions":["Which parser reads the ID column?"]}')
+        model.run.side_effect = [AgentTurn('{"query":"id parser"}'), AgentTurn('{"questions":["Which parser reads the ID column?"]}')]
         source = AsyncMock()
         source.search.return_value = [{"url": "https://example.org/reference", "excerpt": "Inspect the input."}]
         with (patch.dict(os.environ, _CONFIG),

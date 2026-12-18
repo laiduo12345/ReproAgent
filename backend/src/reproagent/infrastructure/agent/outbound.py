@@ -5,6 +5,7 @@ from dataclasses import dataclass, replace
 import json
 from os import getenv
 from pathlib import Path
+import re
 from sqlite3 import Connection
 from time import perf_counter_ns, time_ns
 
@@ -17,6 +18,14 @@ from .adapters import AgentBackendAdapter, AgentBackendError, AgentTurn
 from .catalog import Binding, Directory, Unavailable
 from .runtime import MODEL_ROLES, ModelRole, RuntimeConfigurationError
 from .settings import RoleSettings, runtime_roles
+
+
+# A grant made before general HTTPS reads contains its original disclosure.
+_LEGACY_DOCUMENTS = re.compile(r"公开资料 · [^\n]+并可能读取 [^\n]+官方文档。")
+_PUBLIC_NOTICE = (
+    "公开资料 · 导入链接时向 GitHub 或 Stack Exchange 提交资源标识。"
+    "检索时向两者发送公开技术关键词，并可能访问检索结果中链接的公开 HTTPS 网页。"
+)
 
 
 # Fence stale in-flight clients, including a credential-only rotation.
@@ -62,7 +71,8 @@ class OutboundPolicy:
         return limit
 
     @classmethod
-    def configured(cls, database: Path, roles: tuple[RoleSettings, RoleSettings] | None = None) -> "OutboundPolicy":
+    def configured(cls, database: Path, roles: tuple[RoleSettings, RoleSettings] | None = None,
+                   *, prior_notice: str = "") -> "OutboundPolicy":
         limit = cls.request_limit()
         roles = roles or runtime_roles(database)
         research, execution = (role.config for role in roles)
@@ -71,12 +81,14 @@ class OutboundPolicy:
             "用于澄清、研究和补研。发送对话、附件片段、目标与环境、公开资料、方案、反馈、阻塞描述和工件摘录。\n\n"
             f"Execution · {execution.destination}\n"
             "用于执行与修复。发送候选方案、目标与环境、复现步骤、验收条件、可写文件路径与片段、检查输出和工件引用。\n\n"
-            "公开资料 · 导入链接时向 GitHub 或 Stack Exchange 提交资源标识。检索时向两者发送目标检索词，"
-            "并可能读取 Python、pandas、NumPy 和 OpenCV 官方文档。\n\n"
+            f"{_PUBLIC_NOTICE}\n\n"
             f"模型请求使用各自的鉴权信息。本任务最多使用 {limit} 次模型调用或资料请求，失败和重试也计数。"
             "该额度仅统计请求次数。"
         )
-        # Keep the original hash input so removing the dialog does not invalidate existing tasks.
+        # Rebuild the old hash with only the frozen public paragraph. Recompute the
+        # destinations, model identities, request ceiling and catalog fingerprints.
+        if legacy := _LEGACY_DOCUMENTS.search(prior_notice):
+            notice = notice.replace(_PUBLIC_NOTICE, legacy[0])
         legacy_notice = notice + "是否允许本任务按以上范围发送数据？"
         scope = canonical_json_sha256([legacy_notice, research.public_scope, execution.public_scope])
         return cls(database, scope, notice, limit, (roles[0].revision, roles[1].revision))
@@ -95,7 +107,7 @@ class OutboundPolicy:
             selected = pinned.model_id if pinned else changes.get(role, directory.catalog.defaults[role])
             bindings[role] = directory.bind(role, selected, pinned=pinned)
         roles = tuple(directory.settings(role, bindings[role]) for role in MODEL_ROLES)
-        policy = cls.configured(path, roles)
+        policy = cls.configured(path, roles, prior_notice="" if changes else record.get("notice", ""))
         # Existing grants use the original public scope until their first explicit switch.
         scope = policy.scope
         if changes or record.get("catalog_scope") or (directory.stored and not record):
@@ -165,10 +177,12 @@ class OutboundPolicy:
         except Unavailable:
             raise denied from None
 
-    def reserve(self, task_id: str, count: int = 1, *, leave_for_model: bool = False) -> None:
+    def reserve(self, task_id: str, count: int = 1, *, leave_for_model: bool = False, public_page: bool = False) -> None:
         with closing(connect(self.database)) as db:
             db.execute("BEGIN IMMEDIATE")
             self.check_current(db, task_id)
+            if public_page and _LEGACY_DOCUMENTS.search(self.notice):
+                raise OutboundDenied("原任务未授权通用网页读取，可在当前对话重新选择模型。")
             updated = db.execute("""
                 UPDATE settings
                    SET value_json = json_set(value_json, '$.used', json_extract(value_json, '$.used') + ?),
@@ -217,6 +231,6 @@ class TaskSearch:
         self.policy.reserve(self.task_id, 2, leave_for_model=True)
         return await self.source.search(query, limit=limit)
 
-    async def fetch(self, url: str) -> dict[str, str]:
-        self.policy.reserve(self.task_id, leave_for_model=True)
-        return await self.source.fetch(url)
+    async def fetch(self, url: str, **page) -> dict[str, str]:
+        self.policy.reserve(self.task_id, leave_for_model=True, public_page=True)
+        return await self.source.fetch(url, **page)

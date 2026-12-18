@@ -43,8 +43,8 @@ class Responses(BaseHTTPRequestHandler):
             return
         action = self.server.steps.pop(0)
         args = {
-            "cmd": "python --version", "sandbox_permissions": "require_escalated",
-            "justification": "Check the sandbox Python version?",
+            "cmd": "python -I -B -m ast ./sample.py", "sandbox_permissions": "require_escalated",
+            "justification": "Check syntax of the sample input?",
         } if action == "command" else {
             "cmd": "apply_patch <<'PATCH'\n*** Begin Patch\n*** Add File: demo.txt\n+safe-fixture\n*** End Patch\nPATCH",
         }
@@ -90,6 +90,15 @@ class FrozenResearch:
 
     async def draft_plan(self, context, goal):
         ref = await self.artifacts.publish(oracle(), media_type="text/x-python")
+        async def publish(path, data):
+            async def body():
+                yield data
+            return OracleFile(path=path, artifact=await self.artifacts.publish(body(), media_type="text/plain"))
+
+        manifest = await publish("verification.json", json.dumps({
+            "schema_version": 1, "script": "check.py", "inputs": ["sample.py"],
+        }).encode())
+        sample = await publish("sample.py", b"pass")
         candidate = CandidateSolution(candidate_id="a", title="Add demo", steps=("Create file",), derivation="Fixture")
         draft = make_plan(
             goal, task_id=context.task_id, budget=goal.budget, environment_spec=ENVIRONMENT,
@@ -97,7 +106,7 @@ class FrozenResearch:
             reproduction_steps=("python -I -B -c \"print(open('demo.txt').read())\"",),
             execution_scope=ExecutionScope(writable_paths=("demo.txt",)), candidates=(candidate,), source_evidence=(),
             verification_oracle=OracleSpec(
-                files=(OracleFile(path="check.py", artifact=ref),),
+                files=(OracleFile(path="check.py", artifact=ref), manifest, sample),
                 failure_assertions=("absent",), acceptance_assertions=("created",),
             ),
         )

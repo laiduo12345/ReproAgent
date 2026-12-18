@@ -334,4 +334,5 @@ it("creates a task through ManualOrchestratorModal in real API mode and navigate
   expect(onClose).toHaveBeenCalledTimes(1);
   expect(received?.prompt).toContain("pandas CSV Int64");
   expect(received?.prompt).toContain("id 列变成 float64");
+  expect(received?.prompt).not.toContain("运行环境");
 });

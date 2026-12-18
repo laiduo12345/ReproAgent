@@ -19,7 +19,7 @@ export function ManualOrchestratorModal({
 }) {
   const [title, setTitle] = useState("");
   const [symptom, setSymptom] = useState("");
-  const [runtime, setRuntime] = useState("Python 3.11 / pandas 2.2.3");
+  const [runtime, setRuntime] = useState("");
   const [researchMode, setResearchMode] = useState("多方案自动探索");
   const client = useQueryClient();
   const navigate = useNavigate();
@@ -41,6 +41,7 @@ export function ManualOrchestratorModal({
       void client.invalidateQueries({ queryKey: ["dashboard"] });
       setTitle("");
       setSymptom("");
+      setRuntime("");
       onClose();
       navigate(`/tasks/${encodeURIComponent(task.id)}/chat`);
     },
@@ -99,7 +100,7 @@ export function ManualOrchestratorModal({
             <input
               value={title}
               onChange={(e) => setTitle(e.target.value)}
-              placeholder="例如：pandas CSV 含空值列转 Int64 失败"
+              placeholder="例如，读取文件时出现编码错误"
               className="h-9 w-full rounded-lg border border-[#252D40] bg-[#151A26] px-3 text-xs text-[#F3F4F6] placeholder:text-[#687187] focus:border-indigo-400/60 focus:outline-none"
             />
           </label>
@@ -120,6 +121,7 @@ export function ManualOrchestratorModal({
               <span className="font-medium text-[#CBD5E1]">运行环境</span>
               <input
                 value={runtime}
+                placeholder="例如，Python 3.11 / Linux"
                 onChange={(e) => setRuntime(e.target.value)}
                 className="h-9 w-full rounded-lg border border-[#252D40] bg-[#151A26] px-3 font-mono text-xs text-[#E5E7EB] focus:border-indigo-400/60 focus:outline-none"
               />
