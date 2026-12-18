@@ -128,8 +128,6 @@ class AgentLoop:
             if cost > remaining or (cost == remaining and not (len(calls) == 1 and calls[0].name in final)):
                 break
             remaining -= cost
-            if turn.proposal:
-                raise RunnerError("Native host proposals are unavailable in the tool loop.")
             if not calls:
                 history.extend([
                     {"role": "assistant", "content": turn.text or ""},

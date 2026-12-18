@@ -43,7 +43,7 @@ class Model(Entry):
 
 class Provider(Entry):
     name: Name
-    kind: Literal["openai-compatible", "codex"]
+    kind: Literal["openai-compatible"]
     endpoint: str = Field(max_length=2048)
     enabled: bool = True
     keys: list[Credential] = Field(default_factory=list, max_length=100)
@@ -54,8 +54,6 @@ class Provider(Entry):
     def check_links(self):
         ids = {k.id for k in self.keys}
         if len(ids) != len(self.keys) or (self.default_key is not None and self.default_key not in ids):
-            raise ValueError()
-        if self.kind == "codex" and (self.endpoint or self.keys):
             raise ValueError()
         if any(m.key_id is not None and m.key_id not in ids for m in self.models):
             raise ValueError()
@@ -97,7 +95,7 @@ class Directory:
 
     def import_role(self, role: ModelRole, saved: settings.RoleSettings, prefix: str):
         config = saved.config
-        if config.kind != "codex" and not config.base_url:
+        if not config.base_url:
             return
         keys = []
         key_id = None
@@ -119,7 +117,16 @@ class Directory:
         row = db.execute("SELECT value_json FROM settings WHERE key='model-catalog'").fetchone()
         if row:
             data = json.loads(row[0])
-            return cls(Catalog.model_validate(data["catalog"]), data["references"])
+            # Retired providers must not break unrelated API connections or redirect pinned tasks.
+            catalog = data["catalog"]
+            providers = [p for p in catalog["providers"] if p["kind"] == "openai-compatible"]
+            if len(providers) != len(catalog["providers"]):
+                catalog["providers"] = providers
+                available = {m["id"] for p in providers for m in p["models"]}
+                for role, model_id in catalog["defaults"].items():
+                    if model_id not in available:
+                        catalog["defaults"][role] = None
+            return cls(Catalog.model_validate(catalog), data["references"])
         directory = cls(Catalog(), {}, stored=False)
         for role in MODEL_ROLES:
             saved = settings.legacy_role(db, role, allow_empty=True)
@@ -177,8 +184,7 @@ class Directory:
         entry = next((k for k in provider.keys if k.id == key), None)
         if key and not entry:
             raise Unavailable()
-        executable = settings.codex_executable(role) if provider.kind == "codex" else None
-        config = ModelConfiguration(provider.kind, provider.endpoint, model.upstream, executable, None)
+        config = ModelConfiguration(provider.kind, provider.endpoint, model.upstream, None)
         digest = canonical_json_sha256([provider.id, model.id, config.public_scope, key, entry.version if entry else 0])
         binding = Binding(provider_id=provider.id, model_id=model.id, key_id=key, fingerprint=digest)
         if pinned and binding != pinned:
@@ -197,14 +203,13 @@ class Directory:
         if reference and reference.startswith("env:"):
             env_role = reference[4:]
             reference = "environment"
-        executable = settings.codex_executable(role) if provider.kind == "codex" else None
-        config = ModelConfiguration(provider.kind, provider.endpoint, upstream, executable, None)
+        config = ModelConfiguration(provider.kind, provider.endpoint, upstream, None)
         return settings.RoleSettings(self.catalog.revision, config, reference, env_role)
 
     def billing(self, role, binding, revision):
         provider, model = self.catalog.find(binding.model_id)
         rate = getenv("REPROAGENT_MODEL_USD_MICROS_PER_1K_TOKENS", "") if model.host_rate else ""
-        return dict(role=role, provider=provider.name, model=model.upstream or "宿主默认",
+        return dict(role=role, provider=provider.name, model=model.upstream,
                     model_id=model.id, selection_revision=revision, host_rate=model.host_rate,
                     rate=int(rate) if rate.isdecimal() else model.rate)
 

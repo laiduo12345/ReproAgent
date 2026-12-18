@@ -7,9 +7,9 @@
 ## 如何核对
 
 - Web 生产构建和 Chromium 运行在 Windows。WSL 2 Ubuntu 26.04 中的 FastAPI、两个 Worker 和独立 Resource Supervisor 共用隔离的 SQLite。Python 3.12.13，Docker Desktop 的 Engine 为 29.9.2。WSL 后端快照 `ded8ba4` 的 `backend/` 和 `tests/` 与验收提交逐文件一致。[#148](https://github.com/laiduo12345/ReproAgent/pull/148) 合并前后的 Git 树相同。
-- 使用本机 ChatGPT 登录的 Windows Codex CLI 0.177.4。API 与 Worker 均指向同一可执行文件，使用真实模式。应用实际访问 pandas 文档、GitHub 和 Stack Exchange。输入由黄金案例及受控附件构成，检索结果按不可信资料处理。依赖安装使用离线 wheel 或本机案例镜像，实验容器不开放外连。
+- 本轮使用[当时的旧版模型后端](https://github.com/laiduo12345/ReproAgent/blob/a42137cfe92a4bfe0c0d8cabf6aa1258659a4c19/docs/m2-e2e/README.md#L10)。当前 API 的真实模型结果见[五例端到端验收](../phase-45-acceptance.md)。应用实际访问 pandas 文档、GitHub 和 Stack Exchange。输入由黄金案例及受控附件构成，检索结果按不可信资料处理。依赖安装使用离线 wheel 或本机案例镜像，实验容器不开放外连。
 - [索引](joint.json)按 A 至 D 关联任务、用户操作检查点、检索作业、来源、目标和资料包版本。每个 Run 下记录执行作业、尝试、基线、沙箱、工具、判据摘要、补丁与验证证据 SHA-256。`report` 和 `zip` 也是 SHA-256。`replay` 只核对主裁决，备选方案逐个核对独立验证工件。原始包和会话保留在验收机。
-- 数据库中 18 个作业均结束。319 条 API 事件按任务逐一与 SQLite 的序号和事件 ID 比对，53 笔结算的操作 ID 均唯一，预留余额归零。25 个沙箱全部销毁。4 个任务合计 47 次外发，含 25 次模型调用、589,104 token。登录恢复实验和 CLI 连通性探测单独计量。CLI 没有提供美元金额，账单保持未知。
+- 数据库中 18 个作业均结束。319 条 API 事件按任务逐一与 SQLite 的序号和事件 ID 比对，53 笔结算的操作 ID 均唯一，预留余额归零。25 个沙箱全部销毁。4 个任务合计 47 次外发，含 25 次模型调用、589,104 token。认证恢复实验和连通性探测单独计量。供应商没有提供美元金额，账单保持未知。
 
 ## 三类案例与版本
 
@@ -48,7 +48,7 @@
 
 每个 Run 中两个候选的基线相同，尝试和沙箱不同。两轮对应候选补丁哈希一致。重复重跑请求仅创建一个新 Run，原运行摘要和报告引用不变。[并排切换右侧候选](joint-comparison.png)后主裁决不变，两个方案均能导入 cv2 且灰度计算正确，升级方案单独违反版本判据。
 
-7 个 Run 共核对 74 份 API 工件的大小、SHA-256 及 ZIP 内容。跨任务读取工件和整包共 81 次均返回 404。C 的浏览器下载含 4 份补丁、4 份独立验证证据、2 份原始报告及 2 个 ZIP。此轮 C 的 CLI 直接生成补丁，未生成单独的候选 stdout 文件，逐项核对工具事件及独立验证输出。带执行日志文件的下载另由[双候选报告测试](../../tests/e2e_cases/verify_opencv_report.py)覆盖。
+7 个 Run 共核对 74 份 API 工件的大小、SHA-256 及 ZIP 内容。跨任务读取工件和整包共 81 次均返回 404。C 的浏览器下载含 4 份补丁、4 份独立验证证据、2 份原始报告及 2 个 ZIP。此轮 C 的模型直接生成补丁，未生成单独的候选 stdout 文件，逐项核对工具事件及独立验证输出。带执行日志文件的下载另由[双候选报告测试](../../tests/e2e_cases/verify_opencv_report.py)覆盖。
 
 只复制数据库、不复制工件，模拟清理后的读取。[页面列出 12 个缺失工件](joint-archive.png)，保留摘要、哈希和主裁决。原文件未经删除。对照[历史与克隆测试](part2-multicandidate-run-history.md)。
 
@@ -68,21 +68,21 @@
 | 4 预算与审批 · #47、#48、#51、#56、#58 | 搜索、迭代、执行时限、模型用量分别触顶，模型按 token 和金额各测一次。五组均覆盖重启后追加和拒绝。排队暂停恢复、撤回、运行中取消与保留、租约丢失、重复决议均有覆盖。默认销毁，选择保留则先停止，再手动释放或 TTL 回收 | [预算矩阵](part2-budget-approval.md)、[重启及清理记录](joint.log)，A 另测审批时断线和 API 重启 |
 | 5 弱网与多案 · #52、#59、#60 | 浏览器断网恢复后按游标续读，A 的 58+8、C 的 26+6 条事件与最终数据库前缀完全一致。研究和执行跨连接测试另核对 289 条。三类案例的实际裁决见上表 | [SSE 和 REST 切换](part2-event-reconnect.md)、[索引](joint.json)中的 `reconnect` |
 | 分盘预检 · #27、#58 | WSL 2 工作文件系统与 Docker 数据盘分别读取可用字节数。两份 VHDX 均由宿主 D 盘承载，另将实际状态目录置于 C 盘复测，读到 45,018,644,480 和 918,892,376,064 字节。两组分别在两侧注入低于 512 MiB 和无法测量，均在镜像准备前拒绝，新增容器为 0。恢复后同一配置运行 Python 成功并回收 | [两组预检记录](joint.log)、[预检测试](../../backend/tests/test_docker_sandbox_provider.py) |
-| 登录失效 · #27、#50、#57 | 隔离 API 中 CLI 状态为已登录，模拟实际调用无法续期，原输入、1 次外发与 7 个模拟 token 均保留。检查页面、事件、消息、账本与服务日志未见合成秘密。切换可执行文件后，原授权建单和旧任务追加消息均为 403。重新同意并新建任务，Windows CLI 实际完成澄清，记录 19,767 token，等待用户确认目标 | [登录适配器](../../backend/tests/test_agent_adapters.py)、[授权测试](../../backend/tests/test_model_settings.py)、[设置页验收](part1-settings-consent.md)、[索引](joint.json)中的 `login_drill` |
+| 认证失败 · #27、#50、#57 | 模拟模型认证失败，原输入、1 次外发与 7 个模拟 token 均保留。检查页面、事件、消息、账本与服务日志未见合成秘密。切换配置后，原授权建单和旧任务追加消息均为 403。新建任务后真实模型完成澄清，记录 19,767 token，等待用户确认目标 | [授权测试](../../backend/tests/test_model_settings.py)、[设置页验收](part1-settings-consent.md)、[索引](joint.json)中的 `login_drill` |
 
 ## 复核入口与边界
 
-[开发指南](../development.md)给出启动、镜像和 wheel 的准备方法。联验设置 `REPROAGENT_API_MODE=real`、`REPROAGENT_MODEL_BACKEND=codex`、`REPROAGENT_REQUEST_LIMIT=40`。API 与 Worker 共用 `REPROAGENT_DB_PATH`、`REPROAGENT_CODEX_EXECUTABLE` 和 `REPROAGENT_WHEELHOUSE`。每次重新联验均需新任务授权，外部结果和 token 数可能变化。
+[开发指南](../development.md)给出启动、镜像和 wheel 的准备方法。[当时的环境配置](https://github.com/laiduo12345/ReproAgent/blob/a42137cfe92a4bfe0c0d8cabf6aa1258659a4c19/docs/m2-e2e/README.md#L75)仅适用于该验收版本。当前执行步骤见[API 复跑指南](../phase-45-acceptance.md#复跑)。每次重新联验均需新任务授权，外部结果和 token 数可能变化。
 
 | 环境 | 验证 |
 | --- | --- |
 | `apps/web/` | `npm ci`、`npm run build`、`npm test`、`npm test -- --sequence.shuffle --sequence.seed=62`。同代码树两次各 189 项通过。`npm run api:snapshot` 和 `npm run api:generate` 无差异。[Web 修复 CI](https://github.com/laiduo12345/ReproAgent/actions/runs/49797649974) |
-| WSL 2 的 `backend/` | `REPROAGENT_DOCKER_TESTS=1 REPROAGENT_CODEX_DOCKER_TESTS=1 uv run --locked python -m unittest discover -s tests -v`，329 项全部通过。套件的 CLI 用例使用本地 Responses 服务，A 至 D 独立使用真实模型和外部检索 |
+| WSL 2 的 `backend/` | 当时的 329 项回归测试全部通过。A 至 D 独立使用真实模型和外部检索 |
 | 原生 Windows 后端补测 | 296 项通过、32 项跳过、1 项沙箱探针因缺少 `geteuid` 报错。仅在测试副本模拟 Unix 身份函数后 297 项通过。发布基线使用 WSL 2，未修改产品或测试以绕过报错 |
 
 ## 风险与 M3 分工建议
 
-公开检索曾部分降级，编码案例也返回了相关性较低的帖子。来源记录只能证明检索过程，裁决以冻结判据和独立运行结果为准。WSL CLI 0.144.3 首次连通探测超时，未据此判断登录失效。美元金额需另有可核对的费率和供应商账单。OpenCV 重演依赖本机 `reproagent-golden-opencv:1` 镜像。
+公开检索曾部分降级，编码案例也返回了相关性较低的帖子。来源记录只能证明检索过程，裁决以冻结判据和独立运行结果为准。美元金额需另有可核对的费率和供应商账单。OpenCV 重演依赖本机 `reproagent-golden-opencv:1` 镜像。
 
 下列事项为待实施的工作，按[模块分工](../work-division-and-contracts.md)拆分。
 

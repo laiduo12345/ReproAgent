@@ -14,11 +14,11 @@ from reproagent.application.verification.oracle import MANIFEST, OracleFreezer
 from reproagent.domain.enums import RunStatus
 from reproagent.domain.models import ArtifactRef, IssuePackageVersion, SolutionAttempt, canonical_json_sha256
 from reproagent.domain.ports import (
-    ApprovalBridge, ApprovalRequest, ApprovalRevisionRequired, ApprovalUnavailable,
+    ApprovalBridge, ApprovalRequest, ApprovalRevisionRequired,
     ArtifactIntegrityError, ArtifactNotFound, ArtifactStore, CommandOutput, ExecutionBlocker, ExecutionOutcome, RunContext, RunnerError,
     RunnerEvent, SandboxError, SandboxProvider,
 )
-from reproagent.infrastructure.agent.adapters import AgentBackendAdapter, AgentBackendError, ModelAdapter, SandboxProposal, begin_turn
+from reproagent.infrastructure.agent.adapters import AgentBackendAdapter, AgentBackendError, ModelAdapter, begin_turn
 from reproagent.infrastructure.agent.outbound import RequestLimitExceeded
 from reproagent.infrastructure.mcp.execution import create_execution_server
 from reproagent.infrastructure.mcp.gateway import PolicyGuard, ToolGateway
@@ -95,7 +95,7 @@ class ExecutionAgent:
                         context, package, attempt, candidate.model_dump(mode="json"),
                         ToolGateway(context, guard), artifacts, diagnostics,
                     )
-                # Native proposals keep the existing command allowlist and human review.
+                # Text-only adapters submit patches and run only preconfigured checks.
                 syntax = {
                     file.path: ("python", "-I", "-B", "-m", "ast", "./" + file.path)
                     for file in inputs if self._check_python_inputs and file.path.endswith(".py")
@@ -245,7 +245,7 @@ class ExecutionAgent:
                     await context.charge_iteration(attempt.candidate_id, round_number)
                 if round_number > 1:
                     begin_turn(self._backend)
-                files = await self._native_context(client)
+                files = await self._workspace_context(client)
                 prior = await self._context.retain_prior_checks(prior_checks, latest=latest_check)
                 if prior.artifact:
                     artifacts.append(prior.artifact)
@@ -253,24 +253,14 @@ class ExecutionAgent:
                 plan = await self._propose(
                     context, package, candidate, files, latest_check, prior.text, artifacts, round_number,
                 )
-                if isinstance(plan, _RepairPlan) and (not plan.patch or plan.blocker):
+                if not plan.patch or plan.blocker:
                     return self._blocked(attempt, artifacts, plan.blocker or "Agent produced no usable patch", diagnostics)
-                request = await self._review(context, package, attempt, guard, plan, round_number)
-                if isinstance(plan, SandboxProposal) and plan.argv:
-                    result = (await client.call_tool("exec_cmd", {"argv": list(plan.argv)})).data
-                    await self._approvals.record_result(context, request.request_id, canonical_json_sha256(result))
-                    if latest_check:
-                        prior_checks.append(latest_check)
-                    diagnostics.append(dict(round=round_number, operation="check", exit_code=result["exit_code"]))
-                    latest_check = f"Sandbox check (exit {result['exit_code']}): {result['stdout'][:256]}"
-                    continue
+                await self._review_scope(context, package, attempt, guard, plan.patch, round_number)
                 await client.call_tool("apply_patch", {"patch": plan.patch})
                 lines = plan.patch.splitlines()
                 diagnostics.append(dict(round=round_number, operation="apply_patch",
                                         added=sum(l.startswith("+") and not l.startswith("+++") for l in lines),
                                         removed=sum(l.startswith("-") and not l.startswith("---") for l in lines)))
-                if request:
-                    await self._approvals.record_result(context, request.request_id, request.artifacts[0].sha256)
                 changed = [command for path, command in syntax.items()
                            if path in files and f"\n+++ b/{path}\n" in plan.patch]
                 passed, feedback = await self._run_checks(client, artifacts, transcript, changed, diagnostics)
@@ -294,54 +284,22 @@ class ExecutionAgent:
                 }))
         return self._blocked(attempt, artifacts, "Repair exhausted its iteration budget", diagnostics)
 
-    async def _review(
+    async def _review_scope(
         self, context: RunContext, package: IssuePackageVersion, attempt: SolutionAttempt,
-        guard: PolicyGuard, plan: _RepairPlan | SandboxProposal, round_number: int,
-    ) -> ApprovalRequest | None:
-        native = isinstance(plan, SandboxProposal)
-        if native:
-            await context.emit_event(RunnerEvent(type="tool_audit", message="codex host request cancelled"))
+        guard: PolicyGuard, patch: str, round_number: int,
+    ) -> None:
         if not self._approvals:
-            if native:
-                raise ApprovalUnavailable("Sandbox proposals require human approval.")
             return
+        try:
+            missing = guard.missing_patch_paths(patch)
+        except ToolError:
+            await context.emit_event(RunnerEvent(type="tool_audit", message="execution apply_patch denied"))
+            raise
+        if missing:
+            evidence = await self._context.retain(patch.encode(), media_type="text/x-diff", always_publish=True)
+            await self._request_scope(context, package, attempt, round_number, missing, evidence.artifact)
 
-        if native and plan.argv:
-            if plan.patch is not None:
-                raise ApprovalUnavailable("Unknown sandbox command.")
-            guard.authorize("exec_cmd", {"argv": list(plan.argv)})
-            refs = ()
-            action = f"在当前候选沙箱运行一次 {json.dumps(plan.argv, ensure_ascii=False)}"
-        else:
-            try:
-                missing = guard.missing_patch_paths(plan.patch)
-            except ToolError:
-                await context.emit_event(RunnerEvent(type="tool_audit", message="execution apply_patch denied"))
-                raise
-            if not missing and not native:
-                return
-            evidence = await self._context.retain(plan.patch.encode(), media_type="text/x-diff", always_publish=True)
-            if missing:
-                await self._request_scope(context, package, attempt, round_number, missing, evidence.artifact)
-            refs = (evidence.artifact,)
-            action = "在当前候选沙箱应用一次所附补丁"
-
-        request = ApprovalRequest(
-            request_id="codex-" + canonical_json_sha256([
-                context.task_id, context.revision, context.job_id, context.run_id, package.content_hash,
-                attempt.attempt_id, attempt.candidate_id, attempt.sandbox_id,
-                round_number, plan.callback_digest if native else None, refs[0].sha256 if refs else plan.argv,
-            ]),
-            description=f"候选 {attempt.candidate_id} 第 {round_number} 轮{action}。",
-            artifacts=refs,
-        )
-        decision = await self._approvals.request_approval(context, request)
-        if not decision.approved:
-            raise ApprovalUnavailable("Sandbox operation declined.")
-        await self._approvals.claim_operation(context, request)
-        return request
-
-    async def _native_context(self, client: Client) -> dict[str, str]:
+    async def _workspace_context(self, client: Client) -> dict[str, str]:
         files = (await client.call_tool("list_files", {})).data or []
         selected = {}
         remaining = 65_536
@@ -376,7 +334,7 @@ class ExecutionAgent:
     async def _propose(
         self, context: RunContext, package: IssuePackageVersion, candidate: dict, files: dict, latest_check: str,
         prior_checks: str, artifacts: Sequence[ArtifactRef], round_number: int,
-    ) -> _RepairPlan | SandboxProposal:
+    ) -> _RepairPlan:
         inputs = self._inputs(context, package, candidate)
         inputs.update(
             untrusted_workspace_files=files, repair_round=round_number,
@@ -389,7 +347,7 @@ class ExecutionAgent:
             "keys patch and blocker. Do not use tools or change any tests.\n"
             + json.dumps(inputs, ensure_ascii=False),
         )
-        return response.proposal or _RepairPlan.model_validate_json(json_text(response))
+        return _RepairPlan.model_validate_json(json_text(response))
 
     async def _run_checks(
         self, client: Client, artifacts: list[ArtifactRef], transcript: BinaryIO,

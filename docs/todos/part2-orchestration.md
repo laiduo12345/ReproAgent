@@ -67,7 +67,7 @@
 
 ### 跨部分配合
 - **配合 Part 1**：联调历史分页、SSE 断线补拉、HITL 审批提交、设置读写、成本账单展示与重跑对比数据。
-- **配合 Part 3**：将 `BudgetLedger` 注入 `ModelAdapter` / 检索器，将 `ApprovalBridge` 注入 Codex App Server 与 `PolicyGuard`。
+- **配合 Part 3**：将 `BudgetLedger` 注入 `ModelAdapter` / 检索器，由执行 Agent 通过 `ApprovalBridge` 请求越界换版。
 - **配合 Part 4**：与 `Resource Supervisor` 联调 `jobs.lease_expires_at` 过期接管、`CANCELLING -> CANCELLED` 状态协同、以及单机并发配额（默认并发 1、超额排队）与清理记录落盘。
 
 ### 阶段验收

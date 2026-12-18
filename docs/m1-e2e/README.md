@@ -16,7 +16,7 @@
 
 - 基线 [2ec3163](https://github.com/laiduo12345/ReproAgent/commit/2ec316306ba6aabc080d77dff704afc3e258dbd5) 已含 #92。首次在 Ubuntu 中直接检查 Docker Desktop 的 `/var/lib/docker` 失败。修复前沙箱套件 8 项中 5 项报错、1 项失败。修复后独立核对工作发行版状态目录和 Docker 数据盘，含新增回归的 9 项全通过。
 - 运行代码 [c16f8a0](https://github.com/laiduo12345/ReproAgent/commit/c16f8a0313e0a3b001db28a3b67a268514fde8cc)。A 的目标建单、附件和澄清在修复前完成，研究前已重启 Worker 加载修复。API 和 Web 逻辑未变。所有正式研究、执行和独立验证均使用修复版本。
-- Windows 上的 Chromium、Node 24.18.0 和 Vite，WSL 2 Ubuntu 26.04、Python 3.13、Docker Desktop 引擎 29.9.2。API 和独立 Worker 使用 `real`，共用隔离 SQLite，按[开发指南](../development.md#agent-接入原型)配置 Codex CLI（Windows 0.177.4）及离线依赖。实验镜像为 `docker.io/library/python:3.11-slim-bookworm`，pandas 2.2.3、NumPy 1.26.4。A 另指定了四个传递依赖版本，按 PyPI 发布摘要校验后与锁文件所需的 wheels 一起冻结。[包内 wheel 摘要](wheels.json)列出可选文件，具体要求见每份记录的 `environment`。
+- Windows 上的 Chromium、Node 24.18.0 和 Vite，WSL 2 Ubuntu 26.04、Python 3.13、Docker Desktop 引擎 29.9.2。API 和独立 Worker 使用 `real`，共用隔离 SQLite。本轮使用[验收时的旧版模型后端](https://github.com/laiduo12345/ReproAgent/blob/a42137cfe92a4bfe0c0d8cabf6aa1258659a4c19/docs/m1-e2e/README.md#L19)及离线依赖。实验镜像为 `docker.io/library/python:3.11-slim-bookworm`，pandas 2.2.3、NumPy 1.26.4。A 另指定了四个传递依赖版本，按 PyPI 发布摘要校验后与锁文件所需的 wheels 一起冻结。[包内 wheel 摘要](wheels.json)列出可选文件，具体要求见每份记录的 `environment`。
 
 ### 外发授权与请求预算
 
@@ -30,7 +30,7 @@
 
 模型可接收样例对话、附件片段、公开资料与可写文件片段。检索可能向 GitHub 和 Stack Overflow 发送公开讨论链接或目标关键词，并访问官方文档。授权记录包含时间、范围摘要及上限。受控预检不发出真实请求。
 
-**本轮累计扣减 40/100。** 正式任务 A、B、C 分别为 9、9、8，异常任务分别为 2、5、4。另有 3 次来自首次环境排查（任务 `771c34f4c93e425a8c6f75fa7d6470c6`）。WSL 直连失败，使用主机代理后仍发现 WSL CLI 登录失效。切换至已登录的 Windows CLI 后，用新数据库重新授权。逐任务上限为 20，失败及重试计入。跨库累计通过只读核账完成，不代表 Token 或费用。
+**本轮累计扣减 40/100。** 正式任务 A、B、C 分别为 9、9、8，异常任务分别为 2、5、4。另有 3 次来自首次环境排查（任务 `771c34f4c93e425a8c6f75fa7d6470c6`）。首次环境排查中遇到连接和认证失败，更换模型配置后用新数据库重新授权。逐任务上限为 20，失败及重试计入。跨库累计通过只读核账完成，不代表 Token 或费用。
 
 ### 输入、确认与研究
 
@@ -70,4 +70,4 @@ python3 -m zipfile -e "$ZIP" "$work"
 
 - 在 `backend/` 运行 `REPROAGENT_DOCKER_TESTS=1 uv run --locked python -m unittest discover -s tests`，169 项通过，无跳过。结束后按 `io.reproagent.sandbox` 标签检查，无残留容器。
 - 在 `apps/web/` 运行 `npm test`，6 个文件的 91 项测试通过，`npm run build` 成功。
-- [M2 清单 #62](https://github.com/laiduo12345/ReproAgent/issues/62) 已补入 WSL 分盘资源预检与模型登录失效后的重新授权。最新提交的 [CI 检查](https://github.com/laiduo12345/ReproAgent/actions?query=branch%3Adocs%2Fm1-e2e-verification) 由交付 PR 逐项链接。
+- [M2 清单 #62](https://github.com/laiduo12345/ReproAgent/issues/62) 已补入 WSL 分盘资源预检与模型认证失败后的重新授权。最新提交的 [CI 检查](https://github.com/laiduo12345/ReproAgent/actions?query=branch%3Adocs%2Fm1-e2e-verification) 由交付 PR 逐项链接。

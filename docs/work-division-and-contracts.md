@@ -47,7 +47,7 @@ flowchart LR
 | --- | --- | --- | --- | --- | --- |
 | **Part 1** | 交互工作台与多端接入 | `apps/web/`<br>`apps/extension/`<br>`apps/tauri/` | FR-01~03, 11, 21~22, 25~26, 29~31, 33 | `VoltAgent/awesome-design-md`（`DESIGN.md` 规范）、`nextlevelbuilder/ui-ux-pro-max-skill`（可用性与视觉准则）、OpenAPI-TS + MSW | [Part 1 TODO](todos/part1-frontend.md) |
 | **Part 2** | 领域核心、任务编排与控制平面 | `backend/src/reproagent/domain/`<br>`backend/src/reproagent/api/`<br>`backend/src/reproagent/application/`（编排/账本/恢复）<br>`backend/src/reproagent/infrastructure/storage/`<br>`backend/src/reproagent/worker/` | FR-04, 11~12, 21~24, 27~31 | OpenHands Event Stream（Append-only 事件流）、确定性 FSM + 乐观锁、SQLite WAL + `BEGIN IMMEDIATE` 租约队列、原子文件发布 | [Part 2 TODO](todos/part2-orchestration.md) |
-| **Part 3** | Agent 运行时、上下文与 MCP 工具网关 | `backend/src/reproagent/application/agents/`<br>`backend/src/reproagent/infrastructure/agent/`<br>`backend/src/reproagent/infrastructure/mcp/`<br>`backend/src/reproagent/infrastructure/search/` | FR-04~10, 18, 23, 26, 32~33 | OpenAI Codex App Server（JSON-RPC 2.0 `Thread/Turn/Item` + 双向 Approval）、Claude Code / SWE-agent ACI 分层记忆、FastMCP + OWASP LLM01 | [Part 3 TODO](todos/part3-agent-mcp.md) |
+| **Part 3** | Agent 运行时、上下文与 MCP 工具网关 | `backend/src/reproagent/application/agents/`<br>`backend/src/reproagent/infrastructure/agent/`<br>`backend/src/reproagent/infrastructure/mcp/`<br>`backend/src/reproagent/infrastructure/search/` | FR-04~10, 18, 23, 26, 32~33 | OpenAI 兼容 Chat Completions API 与工具调用、Claude Code / SWE-agent ACI 分层记忆、FastMCP + OWASP LLM01 | [Part 3 TODO](todos/part3-agent-mcp.md) |
 | **Part 4** | 沙箱运行时、独立验证、资源守护与评测 | `backend/src/reproagent/infrastructure/sandbox/`<br>`backend/src/reproagent/application/verification/`<br>`backend/src/reproagent/supervisor/`<br>`tests/e2e_cases/` | FR-13~17, 19~20, 22, 25, 29~30 | SWE-ReX 沙箱抽象、NIST SP 800-190 容器安全规范、SWE-bench Harness & ACM SIGSIM-PADS 独立工件复现 | [Part 4 TODO](todos/part4-sandbox-verifier.md) |
 
 ### 各部分核心交付内容
@@ -62,7 +62,7 @@ flowchart LR
   - 实现 SQLite WAL 仓储/作业队列表与 `ArtifactStore`（临时写入 → SHA-256 → `os.replace` 原子发布 → 写库索引）；
   - 提供完整 FastAPI REST、SSE 增量流与独立 `worker` 消费/心跳进程。
 - **Part 3（Agent 运行时、上下文与 MCP 工具网关）**：
-  - 对接 OpenAI Codex App Server（并保留同接口 OpenAI-compatible 适配层以支撑双 Agent 独立模型配置 FR-26），凭据严格留存宿主机；
+  - 统一通过 OpenAI 兼容 API 调用模型，支持双 Agent 独立配置（FR-26），凭据严格留存宿主机；
   - 实现 `ResearchAgent`（澄清对话 → 目标卡片 → 多轮检索/去重 → 方案包与 Oracle 草案，以及执行阻塞后的有界补充研究 FR-23）与 `ExecutionAgent`（批准范围内受控修补，越界挂起人工确认）；
   - 实现 `ContextBuilder` 分层记忆与长日志工件下沉（模型仅持摘要与 `artifact_id`，按需切片查阅）；
   - 基于 FastMCP 拆分只读 `research-mcp` 与受控 `execution-mcp`，经 `ToolGateway + PolicyGuard` 逐次鉴权并隔离外部不可信文本。
@@ -103,7 +103,7 @@ flowchart LR
 - [多轮运行时](architecture.md#多轮工具调用)在模型请求和每次工具调用前检查任务与租约。研究循环按模型请求和同批额外工具调用计步。自主修复按模型决策计迭代，每批最多 8 个工具。终结工具必须单独提交，校验失败时返回结构化错误。自主修复仅在完成 `prepare_repair` 后绑定 `RepairPolicy`，范围内无需逐条审批。其他循环须绑定 `ToolReview` 才能调用写入和命令工具。
 - `ArtifactStore.publish` 接收字节流并返回带 SHA-256 与大小的 `ArtifactRef`。`read_slice` 采用从零开始、终点不含的区间，单位为字节或行。完整文件可通过 `iter_bytes` 流式读取，也可用 `verify_integrity` 核对工件摘要。
 - `ApprovalBridge.request_approval` 通过稳定的请求 ID 获取人工决定。SQLiteApprovalBridge 将审批与任务、作业上下文及版本绑定，按命令 ID 保存重试结果。预算与不确定恢复决议使用同一审批入口。超出已确认方案的预算或执行边界时，编排器撤销原作业并保存 `WAITING_USER(plan_change)` 审批。桥接端口抛出 `ApprovalRevisionRequired`，调用方应结束当前回合。用户要求换版后，重新确认目标或资料包才会提交新作业。
-- 执行角色把 Codex 的回调与同一线程、回合中的待处理条目关联。宿主动作一律取消。允许后由 `claim_operation` 核对租约、任务版本、授权和请求内容并原子领取，实际动作只通过候选沙箱的工具网关提交。`record_result` 保存结果摘要。已领取但没有完整发布断点时按不确定恢复处理。模型计时在人工等待前结束，任务执行总时限继续生效。
+- 需要单次审批的沙箱操作经用户允许后，由 `claim_operation` 核对租约、任务版本、授权和请求内容并原子领取，实际动作只通过候选沙箱的工具网关提交。`record_result` 保存结果摘要。已领取但没有完整发布断点时按不确定恢复处理。模型计时在人工等待前结束，任务执行总时限继续生效。
 
 ### 契约 C：工具网关与沙箱运行时（Part 3 ↔ Part 4）
 
@@ -146,7 +146,7 @@ Supervisor 和 Provider 在写事务中领取清理，记录 `cleanup_reason`、
 - [enums.py](../backend/src/reproagent/domain/enums.py) 是序列化值的来源。`WAITING_USER` 必须提供原因。Run 状态、Sandbox 状态和 Verification 裁决独立记录。
 - [models.py](../backend/src/reproagent/domain/models.py) 的版本化模型通过 `freeze()` 生成摘要，通过 `model_validate` 或 `model_validate_json` 读取并复核已保存的摘要。v1 规范化使用键排序、紧凑 UTF-8 JSON 和 SHA-256，保留业务数组顺序，拒绝非有限数。进入模型的时间统一为 UTC。目标和方案的 `content_hash` 排除自身和顶层创建时间，绑定版本标识与授权内容。Oracle 的 `bundle_hash` 绑定按相对路径排列的测试文件及其工件摘要和断言，Verifier 负责复核实际文件。
 - [TaskOrchestrator](../backend/src/reproagent/application/orchestrator.py) 的按钮和对话确认共用版本校验。消息端点仅在澄清空闲、明确确认原目标且 `reviewed_goal` 绑定当前 `reviewed` 与 `expected_revision` 时冻结目标。模型的 `confirms_goal` 不能单独触发确认。版本、摘要或修订号变化返回 `stale_confirmation`，阶段或候选选择冲突返回 `confirmation_conflict`，缺少资源返回 `not_found`。
-- 澄清通过 `RunContext.on_delta` 推送阶段、可展示摘要及正文。OpenAI 兼容研究模型通过 `submit_clarification` 提交目标更新，界面仅逐段展示 `reply` 正文。Codex 继续使用结构化回复。模型适配器标记可重试的传输错误，澄清调用统一控制五次网络重试上限，每次请求经过计量与额度检查。控制平面负责停止、保存正文与步骤、发布终态和按失败回复编号重新提交。Web 在本轮结束后重新读取目标供用户审阅。
+- 澄清通过 `RunContext.on_delta` 推送阶段、可展示摘要及正文。OpenAI 兼容研究模型通过 `submit_clarification` 提交目标更新，界面仅逐段展示 `reply` 正文。模型适配器标记可重试的传输错误，澄清调用统一控制五次网络重试上限，每次请求经过计量与额度检查。控制平面负责停止、保存正文与步骤、发布终态和按失败回复编号重新提交。Web 在本轮结束后重新读取目标供用户审阅。
 - 方案确认一次提交已审阅草稿的版本号、摘要及选择。后端按已确认的目标校验草稿，冻结已审阅的 Oracle 引用及正式方案包。`Confirmation` 绑定正式版本的任务、类型、对象 ID、版本号与摘要。
 - [TaskRepository.commit_transition](../backend/src/reproagent/infrastructure/storage/task_repository.py) 在同一 SQLite 事务写入已确认版本、`Confirmation`、递增的任务修订号和首条 `QUEUED` 作业。Worker 按 `jobs.kind` 分派。`research` 从载荷 `goal_version` 读取准确的 `VersionRef`。`execute` 从载荷 `package_version` 读取准确的 `VersionRef`，并使用同事务创建的 `run_id`。两类作业的 `operation_id` 均为作业类型、冒号与正式版本摘要的拼接。发布审阅草稿也递增修订号，确认只读取当前持久化的草稿。
 - Worker 持有有效租约时才能写入作业结果。方案草稿或任务终态、运行结果与对应的 `plan.updated`、`report.ready`、`task.status_changed` 事件和作业终态在同一 SQLite 事务提交，实验工件通过 ArtifactStore 提前发布。研究作业没有 `run_id`，调用 `ResearchRunner` 时以 `job_id` 作为上下文关联标识。
@@ -159,7 +159,7 @@ Supervisor 和 Provider 在写事务中领取清理，记录 `cleanup_reason`、
 
 | 阶段 | 核心目标 | 跨模块联合验收标准 |
 | --- | --- | --- |
-| **M0 契约冻结** | 锁定 `domain/` 模型与 `ports.py`、`docs/api.md`、`apps/web/DESIGN.md`，跑通 Codex 与 Docker 最小 PoC | 契约基线 PR 合并，四方可用 Mock/Stub 独立开发 |
+| **M0 契约冻结** | 锁定 `domain/` 模型与 `ports.py`、`docs/api.md`、`apps/web/DESIGN.md`，跑通模型 API 与 Docker 最小 PoC | 契约基线 PR 合并，四方可用 Mock/Stub 独立开发 |
 | **M1 单案闭环** | 围绕 `pandas CSV Int64` 黄金案例跑通 Web → API → Worker → Research → Execution → Baseline/Verify → Report 全链路 | 真实输入故障到输出 `VERIFIED_CONDITIONAL` 报告与可下载复现包 |
 | **M2 安全与韧性** | 补齐 6 页完整体验、HITL 弹窗、四维预算熔断、PolicyGuard 全拦截、Supervisor 强杀与断点恢复、多候选隔离 | 通过“篡改断言作弊”“越权路径”“强杀 Worker 恢复”三大破坏性演练 |
 | **M3 多端与验收** | 交付浏览器插件（`apps/extension`）、Tauri 2 桌面/移动端（`apps/tauri`）、多案例回归基准与最终文档 | 全量 E2E 基准报告产出，CI 全绿 |
@@ -169,6 +169,6 @@ Supervisor 和 Provider 在写事务中领取清理，记录 `cleanup_reason`、
 - 推荐提交与 PR `scope`：
   - Part 1：`web`、`ext`、`tauri`、`design`
   - Part 2：`domain`、`api`、`orchestrator`、`storage`、`worker`
-  - Part 3：`agent`、`codex`、`mcp`、`gateway`、`search`
+  - Part 3：`agent`、`mcp`、`gateway`、`search`
   - Part 4：`sandbox`、`verifier`、`supervisor`、`report`、`e2e`
 - 优先采用小步 PR（聚焦单一子目标），后端与 Docker 联调统一以 Linux / WSL 环境为准。

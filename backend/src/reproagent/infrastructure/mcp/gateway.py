@@ -25,7 +25,7 @@ _PRIVILEGED_OR_SHELL = frozenset({
     "rm", "rmdir", "unlink", "chmod", "chown", "env", "printenv", "set", "curl", "wget", "ssh",
     "scp", "docker", "podman",
 })
-# Never use the relaxed policy for native proposals, baseline commands or verification.
+# Never use the relaxed policy for baseline commands or verification.
 _DENIED_PROGRAMS = (_PRIVILEGED_OR_SHELL - {"rm", "rmdir", "unlink", "chmod"}) | {
     "sudoedit", "runuser", "pkexec", "mount", "umount", "unshare", "nsenter", "chroot",
     "sftp", "ftp", "telnet", "nc", "ncat", "netcat", "socat", "ping", "dig", "nslookup", "host",

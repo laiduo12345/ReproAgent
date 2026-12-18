@@ -183,6 +183,15 @@ class RealRuntimeTests(unittest.TestCase):
             self.assertEqual(client.get(f"/api/tasks/{offline}/consent").json(), {"state": "offline"})
         model.run.assert_awaited_once()
 
+    def test_api_is_the_only_backend_and_does_not_require_an_explicit_selector(self):
+        env = {key: value for key, value in _CONFIG.items() if key != "REPROAGENT_MODEL_BACKEND"}
+        with patch.dict(os.environ, env, clear=True):
+            for role in ("research", "execution"):
+                self.assertEqual(model_configuration(role).kind, "openai-compatible")
+            os.environ["REPROAGENT_EXECUTION_MODEL_BACKEND"] = "codex"
+            with self.assertRaises(RuntimeConfigurationError):
+                model_backend("execution")
+
     def test_empty_real_host_can_configure_models_without_creating_stub_tasks(self):
         database = Path(self.enterContext(TemporaryDirectory())) / "tasks.sqlite3"
         with (patch.dict(os.environ, {**_CONFIG, "REPROAGENT_MODEL_BACKEND": ""}, clear=True),

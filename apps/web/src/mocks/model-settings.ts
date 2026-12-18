@@ -31,8 +31,7 @@ export function defaultBudget() {
 }
 
 function destination(fields: ModelFields) {
-  const location = fields.provider === "codex" ? "Codex CLI 当前登录的服务" : fields.endpoint;
-  return location + "（" + (fields.model || "默认模型") + "）";
+  return fields.endpoint + "（" + fields.model + "）";
 }
 
 export function taskDestinations() {
@@ -50,11 +49,10 @@ const conflict = () => HttpResponse.json({ detail: { message: "设置已更新�
 const invalid = () => HttpResponse.json({ detail: { message: "配置无效，请核对参数。" } }, { status: 422 });
 const isRole = (role: unknown): role is Role => role === "research" || role === "execution";
 
-function diagnose({ model, provider }: ModelFields): Diagnostic {
+function diagnose({ model }: ModelFields): Diagnostic {
   if (model === "demo-auth") return "auth_failed";
   if (model === "demo-timeout") return "unreachable";
   if (model === "demo-missing") return "model_not_found";
-  if (model === "demo-expired" && provider === "codex") return "login_expired";
   return "connected";
 }
 
@@ -65,9 +63,8 @@ async function updateModel(role: unknown, request: Request, test: boolean) {
   if ("api_key" in input) return invalid();
   if (input.expected_revision !== current.revision) return conflict();
   const { provider, endpoint, model, credential } = input;
-  if (provider !== "codex" && provider !== "openai-compatible") return invalid();
-  if (provider === "openai-compatible" && (!model || !endpoint || normalizeEndpoint(endpoint) !== endpoint)) return invalid();
-  if (provider === "codex" && (endpoint || credential !== "clear")) return invalid();
+  if (provider !== "openai-compatible") return invalid();
+  if (!model || !endpoint || normalizeEndpoint(endpoint) !== endpoint) return invalid();
   if (!["keep", "clear", "replace"].includes(credential)) return invalid();
   if (credential === "keep" && (current.provider !== provider || current.endpoint !== endpoint)) return invalid();
 

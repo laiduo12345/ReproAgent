@@ -19,14 +19,6 @@ def chat_payload(messages: Sequence[JSON], tools: Sequence[JSON], tool_choice: s
     return payload
 
 
-@dataclass(frozen=True, slots=True)
-class SandboxProposal:
-    """An intercepted tool request. The host never executes its contents."""
-    callback_digest: str
-    patch: str | None = None
-    argv: tuple[str, ...] = ()
-
-
 @dataclass(frozen=True, slots=True, eq=False)
 class ToolCall(Mapping[str, Any]):
     """Typed invocation with a read-only Chat Completions view for existing callers."""
@@ -57,7 +49,6 @@ class AgentTurn:
     tool_calls: tuple[ToolCall, ...] = ()
     total_tokens: int | None = None
     elapsed_ms: int | None = None
-    proposal: SandboxProposal | None = None
     reported_model: str | None = None
     reasoning: str | None = None
 

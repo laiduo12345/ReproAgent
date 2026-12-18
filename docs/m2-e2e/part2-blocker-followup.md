@@ -28,4 +28,4 @@ PYTHONPATH=tests uv run --locked python -m unittest -v \
 | 双模式 | 自动研究保留多个独立候选。指定模式保留冻结目标中的核心方法，受阻时追问，变更范围进入新版确认。工作台读取目标的研究模式。 |
 | 执行阻塞 | API、SQLite、Worker 与 ResearchAgent 通过冻结的 Run、尝试和证据交接联测。额度不足时外部调用为零，批准增加一轮后使用同一阻塞记录完成补研，原报告、判据和范围保持可读。确认新版后才创建新 Run。 |
 
-在 backend/ 复跑 test_research_agent、test_feedback_research、test_worker 和 test_research_review。真实供应商和四方端到端联验归 [#62](https://github.com/laiduo12345/ReproAgent/issues/62)，Codex 工具审批由 [#56](https://github.com/laiduo12345/ReproAgent/issues/56) 跟踪。
+在 backend/ 复跑 test_research_agent、test_feedback_research、test_worker 和 test_research_review。真实供应商和四方端到端联验归 [#62](https://github.com/laiduo12345/ReproAgent/issues/62)，沙箱工具审批由 [#56](https://github.com/laiduo12345/ReproAgent/issues/56) 跟踪。

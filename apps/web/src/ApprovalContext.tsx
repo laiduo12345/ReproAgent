@@ -96,7 +96,7 @@ export function ApprovalContext({ item, pending }: { item: Item; pending: boolea
       <BudgetChange item={item} pending={pending} />}
     {item.artifacts.map((file, index) =>
       <ReportFile key={file.artifact_id} taskId={item.task_id} file={file} name={"现场证据 " + (index + 1)} />)}
-    {pending && item.source === "codex" && <p>仅允许本次请求，不改变已授权的范围或预算。</p>}
+    {pending && item.source === "sandbox_operation" && <p>仅允许本次请求，不改变已授权的范围或预算。</p>}
     {pending && item.source === "plan_change" && <p>换版只生成新草稿。请重新审阅并确认实际权限与预算。</p>}
     {pending && item.source === "recovery_uncertain" && <p>重试将从已确认版本重新开始本阶段并消耗预算。放弃将终止任务。</p>}
   </>;

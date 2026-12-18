@@ -72,11 +72,11 @@ it("tests the current draft once without opening a dialog or saving changes", as
 
 it.each([
   ["demo-auth", "auth_failed"], ["demo-missing", "model_not_found"],
-  ["demo-timeout", "unreachable"], ["demo-expired", "login_expired"],
+  ["demo-timeout", "unreachable"],
 ])("reports a distinct diagnostic for %s", async (model, result) => {
   const saved = await settings.model(role);
   const update: ModelUpdate = {
-    expected_revision: saved.revision, provider: "codex", endpoint: "", model, credential: "clear",
+    expected_revision: saved.revision, provider: "openai-compatible", endpoint: saved.endpoint, model, credential: "clear",
   };
   const response = await settings.test(role, update, new AbortController().signal);
   expect(response.result).toBe(result);
@@ -85,7 +85,7 @@ it.each([
 it("refuses stale model drafts", async () => {
   const saved = await settings.model(role);
   const draft: ModelUpdate = {
-    expected_revision: saved.revision, provider: "codex", endpoint: "", model: "demo", credential: "clear",
+    expected_revision: saved.revision, provider: "openai-compatible", endpoint: saved.endpoint, model: "demo", credential: "clear",
   };
   const signal = new AbortController().signal;
   expect((await settings.test(role, draft, signal)).result).toBe("connected");
@@ -100,7 +100,6 @@ it("aborts late test results on edit and discards the previous draft's outcome",
   const spy = vi.spyOn(settings, "test").mockReturnValueOnce(pending);
   mountResource(<ModelPanel role="research" />);
   const research = await form();
-  await user.selectOptions(research.getByLabelText("提供方"), "codex");
   await user.click(research.getByText("测试连接"));
   expect(spy).toHaveBeenCalledOnce();
   change(research.getByLabelText("模型名称"), "new-name");
@@ -115,7 +114,7 @@ it("blocks old task writes after a destination change, and retrieves the origina
   const task = await api.createTask({ prompt: "synthetic" });
   const saved = await settings.model("execution");
   await settings.saveModel("execution", {
-    expected_revision: saved.revision, model: "changed", provider: "codex", endpoint: "", credential: "clear",
+    expected_revision: saved.revision, model: "changed", provider: "openai-compatible", endpoint: "https://new.example.test/v1", credential: "clear",
   });
   await expect(api.advanceDemo(task.id, "prepare_goal", 0)).rejects.toMatchObject({ status: 403 });
   await expect(api.importUrl(task.id, "https://github.com/org/repo/issues/1")).rejects.toMatchObject({ status: 403 });
@@ -128,7 +127,7 @@ it("blocks old task writes after a destination change, and retrieves the origina
   await screen.findByText(/范围已变更/);
   const next = await api.createTask({});
   expect((await api.consent(next.id, new AbortController().signal))).toMatchObject({
-    state: "active", notice: expect.stringContaining("Codex CLI"),
+    state: "active", notice: expect.stringContaining("new.example.test"),
   });
 });
 
@@ -138,9 +137,8 @@ it("reloads the winning revision on conflict without writing a second time", asy
   const research = await form();
   const saved = await settings.model(role);
   await settings.saveModel(role, {
-    expected_revision: saved.revision, model: "external", provider: "codex", endpoint: "", credential: "clear",
+    expected_revision: saved.revision, model: "external", provider: "openai-compatible", endpoint: saved.endpoint, credential: "clear",
   });
-  await user.selectOptions(research.getByLabelText("提供方"), "codex");
   change(research.getByLabelText("模型名称"), "stale");
   await user.click(research.getByText("保存配置"));
   await user.click(await research.findByText("重试"));

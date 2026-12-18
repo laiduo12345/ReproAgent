@@ -118,10 +118,6 @@ def _remove(reference: str | None) -> None:
             logging.getLogger(__name__).warning("Could not remove an obsolete ReproAgent credential.")
 
 
-def codex_executable(role: ModelRole) -> str | None:
-    return getenv(f"REPROAGENT_{role.upper()}_CODEX_EXECUTABLE", getenv("REPROAGENT_CODEX_EXECUTABLE")) or None
-
-
 @dataclass(frozen=True)
 class RoleSettings:
     revision: int
@@ -163,7 +159,7 @@ def read_role(db: Connection | None, role: ModelRole, *, allow_empty: bool = Fal
         except Unavailable:
             if not allow_empty:
                 raise
-            return RoleSettings(directory.catalog.revision, ModelConfiguration("openai-compatible", "", "", None, None), None)
+            return RoleSettings(directory.catalog.revision, ModelConfiguration("openai-compatible", "", "", None), None)
     return legacy_role(db, role, allow_empty=allow_empty)
 
 
@@ -175,12 +171,15 @@ def legacy_role(db: Connection | None, role: ModelRole, *, allow_empty: bool = F
         except RuntimeConfigurationError:
             if not allow_empty:
                 raise
-            initial = ModelConfiguration("openai-compatible", "", "", None, None)
+            initial = ModelConfiguration("openai-compatible", "", "", None)
         return RoleSettings(1, initial, "environment" if initial.api_key else None, role)
     data = json.loads(row[0])
     kind, base, reference = data["provider"], data["endpoint"], data["reference"]
-    executable = codex_executable(role) if kind == "codex" else None
-    config = ModelConfiguration(kind, base, data["model"], executable, None)
+    if kind != "openai-compatible":
+        if not allow_empty:
+            raise RuntimeConfigurationError("请重新配置该角色的模型服务。")
+        return RoleSettings(data["revision"], ModelConfiguration("openai-compatible", "", "", None), None, role)
+    config = ModelConfiguration(kind, base, data["model"], None)
     return RoleSettings(data["revision"], config, reference, role)
 
 

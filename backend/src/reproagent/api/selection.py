@@ -75,7 +75,7 @@ def _options(directory, task_id=None, record=None, *, offline=False):
         for m in p.models:
             if m.enabled:
                 targets = {role: _target(task_id, record, role, p, m) for role in MODEL_ROLES}
-                models.append(Option(id=m.id, provider=p.name, name=m.alias or m.upstream or "宿主默认",
+                models.append(Option(id=m.id, provider=p.name, name=m.alias or m.upstream,
                                      upstream=m.upstream, targets=targets))
     selected = directory.catalog.defaults.copy()
     valid = {}

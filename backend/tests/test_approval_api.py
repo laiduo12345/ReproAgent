@@ -143,10 +143,36 @@ class ApprovalTests(TestCase):
         self.execution_job()
         job = JobRepository(self.path).claim("owner", lease_ms=60_000)
         context = RunContext(task_id=self.task, run_id=job.run_id, emit_event=AsyncMock())
-        request = ApprovalRequest(request_id="codex-operation", description="候选沙箱检查")
+        request = ApprovalRequest(request_id="sandbox-operation", description="候选沙箱检查")
         item = SQLiteApprovalBridge(self.path, job=job).register(context, request)
         cmd = {"expected_revision": item.revision, "action": "allow", "command_id": "accept", "reason": "ok"}
         return job, context, request, self.api + "/" + request.request_id + "/decision", cmd
+
+    def legacy_approval(self, request):
+        with closing(connect(self.path)) as db:
+            db.execute("""
+                UPDATE settings SET value_json=json_set(value_json,'$.source','codex')
+                WHERE key GLOB 'approval:*' AND json_extract(value_json,'$.request_id')=?
+            """, (request.request_id,))
+            db.commit()
+        item, = [a for a in self.client.get(self.api).json() if a["request_id"] == request.request_id]
+        return item
+
+    def test_retired_pending_action_is_visible_but_cannot_be_approved(self):
+        _, _, request, url, decision = self.begin_approval()
+        item = self.legacy_approval(request)
+        self.assertEqual(item["source"], "sandbox_operation")
+        self.assertEqual(item["status"], "superseded")
+        self.assertEqual(item["allowed_actions"], [])
+        self.assertEqual(self.client.post(url, json=decision).status_code, 409)
+
+    def test_legacy_allow_is_audit_only(self):
+        job, context, request, url, decision = self.begin_approval()
+        self.assertEqual(self.client.post(url, json=decision).status_code, 200)
+        item = self.legacy_approval(request)
+        self.assertEqual(item["decision"], "allow")
+        with self.assertRaises(ApprovalUnavailable):
+            asyncio.run(SQLiteApprovalBridge(self.path, job=job).claim_operation(context, request))
 
     def test_restarted_api_and_bridge_cannot_consume_the_same_allow_twice(self):
         job, context, request, url, cmd = self.begin_approval()
@@ -196,7 +222,7 @@ class ApprovalTests(TestCase):
             asyncio.run(bridge.claim_operation(context, request))
         self.assertFalse(asyncio.run(stub_worker(self.path).run_once()))
 
-    def test_pause_invalidates_pending_codex_decision_before_dispatch(self):
+    def test_pause_invalidates_pending_sandbox_decision_before_dispatch(self):
         job, context, request, url, cmd = self.begin_approval()
         pause = {"expected_revision": cmd["expected_revision"], "command_id": "pause"}
         self.assertEqual(self.client.post(self.url + "/pause", json=pause).status_code, 202)

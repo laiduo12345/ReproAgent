@@ -9,8 +9,6 @@ export type ProbeResult = Schema["ModelDiagnostic"]["result"];
 export const probeFailures: Record<Exclude<ProbeResult, "connected">, string> = {
   auth_failed: "服务拒绝了鉴权（401），请检查 API Key。",
   access_denied: "服务拒绝访问（403），请检查账户和模型权限。",
-  cli_unavailable: "无法启动 Codex CLI，请检查安装路径和执行权限。",
-  login_expired: "Codex 登录已失效，请在运行 API 的环境中执行 codex login。",
   unreachable: "无法连接模型服务，请核对地址、端口和网络。",
   timeout: "请求超时，请检查网络或稍后重试。",
   tls_failed: "证书验证失败，请检查域名和证书链。",
