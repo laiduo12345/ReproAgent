@@ -6,6 +6,7 @@ import type { ResearchFeedback } from "./useResearchFeedback";
 import type { Schema } from "./api/contracts";
 import { Button } from "./components";
 import { Dialog } from "./Dialog";
+import { candidateLabel } from "./run-labels";
 import { FrozenDetails } from "./PlanArtifactPanel";
 
 type Task = Schema["TaskDetail"];
@@ -74,7 +75,9 @@ export function ResearchReviewActions(props: FeedbackProps) {
 
 function FeedbackDialog({ feedback, draft, job, disabled }: FeedbackProps) {
   const candidate = feedback.form?.candidate;
-  const prefix = candidate ? `针对「${candidate.title}」（${candidate.candidate_id}）` : "";
+  const title = candidate && draft
+    ? candidateLabel(candidate.candidate_id, draft.candidates, []) : candidate?.title;
+  const prefix = title ? `针对「${title}」` : "";
   const [text, setText] = useState(prefix);
   const [keep, setKeep] = useState<string[]>([]);
   const [revise, setRevise] = useState(false);
@@ -93,7 +96,7 @@ function FeedbackDialog({ feedback, draft, job, disabled }: FeedbackProps) {
   }
   return <Dialog title={job ? "补充研究条件" : "补充研究"} onDismiss={feedback.close}>
     <p className="text-xs leading-5 text-ink-secondary">沿用本任务的剩余额度。提交后旧稿只读，新方案需重新勾选。</p>
-    {candidate && <p className="break-all text-indigo-200">针对方案 · {candidate.title}（{candidate.candidate_id}）</p>}
+    {candidate && <p className="break-all text-indigo-200">针对方案 · {title}</p>}
     <label className="block text-sm">补充要求
       <textarea ref={input} className="mt-2 block min-h-24 w-full rounded-lg border border-border bg-transparent p-2"
         disabled={busy} value={text} maxLength={4000} placeholder="例如，保留第一项，再找兼容 pandas 1.5 的方案"
@@ -104,7 +107,7 @@ function FeedbackDialog({ feedback, draft, job, disabled }: FeedbackProps) {
       {draft.candidates.map(c => <label key={c.candidate_id} className="flex items-center gap-2 [overflow-wrap:anywhere]">
         <input type="checkbox" checked={keep.includes(c.candidate_id)} disabled={busy}
           onChange={e => setKeep(e.target.checked ? [...keep, c.candidate_id] : keep.filter(k => k !== c.candidate_id))} />
-        {c.title}
+        {candidateLabel(c.candidate_id, draft.candidates, [])}
       </label>)}
     </fieldset>}
     <label className="flex items-center gap-2 text-sm"><input type="checkbox" disabled={busy} checked={revise}

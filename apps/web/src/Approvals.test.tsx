@@ -40,10 +40,21 @@ it("compares the requested scope to the exact frozen package and exposes evidenc
   expect(screen.getByText("新增 · new.py")).toBeTruthy();
   expect(screen.getByText("新增 · packages.example")).toBeTruthy();
   expect(screen.getByText("4321")).toBeTruthy();
-  expect(screen.getByText("现场证据 · reason.txt")).toBeTruthy();
+  expect(screen.getByText("现场证据 1")).toBeTruthy();
+  expect(screen.queryByText(/reason\.txt/)).toBeNull();
   expect(screen.queryByText("允许本次")).toBeNull();
   await user.click(screen.getByText("资料包 v1 · 已冻结"));
   expect(screen.getByText(/SHA-256 c{64}/)).toBeTruthy();
+});
+
+it("links a resolved decision to the precise resumed run without displaying its ID", async () => {
+  const { user } = await openDecision({ ...request, status: "resolved", decision: "retry",
+    source: "recovery_uncertain", resumed_run_id: "resumed-run" });
+  const link = screen.getByRole("link", { name: "查看新运行" });
+  expect(link.getAttribute("href")).toBe("/tasks/demo-4/report?run=resumed-run");
+  expect(screen.getByRole("dialog").textContent).not.toContain("resumed-run");
+  await user.click(link);
+  expect(screen.queryByRole("dialog")).toBeNull();
 });
 
 it("expires a live prompt while open without relying on the next poll", async () => {
@@ -98,7 +109,7 @@ it("validates total limits and preserves TTL and the cost ceiling policy on exte
   await screen.findByText(/不能低于原上限/);
   expect(post).not.toHaveBeenCalled();
   expect(screen.getByLabelText("费用上限（美元）").hasAttribute("readonly")).toBe(true);
-  expect(screen.getByLabelText("沙箱 TTL（秒）").hasAttribute("readonly")).toBe(true);
+  expect(screen.getByLabelText("沙箱保留时长（秒）").hasAttribute("readonly")).toBe(true);
   const limits = { ...current, max_tokens: 5000 };
   const resolved: Schema["Approval"] = { ...item, status: "resolved", approved_limits: limits,
     decision: "extend", decision_reason: "继续核验", allowed_actions: [] };

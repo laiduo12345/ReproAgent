@@ -39,12 +39,19 @@ export function sameVersion(value: unknown, ref?: Version | null) {
     value.version === ref.version && value.content_hash === ref.content_hash;
 }
 
-export function frozenOracle(run: Schema["RunSummary"], versions?: Schema["ResearchVersions"]) {
+export function frozenPackage(
+  run: Pick<Schema["RunSummary"], "task_id" | "run_id" | "package_version">,
+  versions?: Schema["ResearchVersions"],
+) {
   const ref = run.package_version;
   return versions?.packages.find(({ package: pkg, run_ids }) =>
     ref && pkg.task_id === run.task_id && run_ids.includes(run.run_id) &&
     pkg.package_id === ref.object_id && pkg.version === ref.version && pkg.content_hash === ref.content_hash
-  )?.package.verification_oracle;
+  )?.package;
+}
+
+export function frozenOracle(run: Schema["RunSummary"], versions?: Schema["ResearchVersions"]) {
+  return frozenPackage(run, versions)?.verification_oracle;
 }
 
 export function archivedAttempts(run: Schema["RunDetail"]) {

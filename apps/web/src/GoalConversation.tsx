@@ -24,7 +24,8 @@ import { acceptMessage, mergeMessages, type LiveTurn } from "./clarification";
 import { appendFiles, clearDraft, draftKey, prepareUploads, useDraft, type Upload } from "./composerDraft";
 import { api, artifactUrl, ApiRequestError, type Submission } from "./api/client";
 import { goalReference, type Schema } from "./api/contracts";
-import { ChatComposer, formatFileSize } from "./ChatComposer";
+import { formatFileSize, taskTitle } from "./display";
+import { ChatComposer } from "./ChatComposer";
 import { Dialog } from "./Dialog";
 import { GoalArtifactPanel } from "./GoalArtifactPanel";
 import { Transcript } from "./Transcript";
@@ -171,10 +172,9 @@ function MessageRow({ taskId, message, summary, onRetry, retryDisabled }: {
 
           {message.attachments.length > 0 && (
             <div className="flex flex-wrap gap-1.5 pt-0.5">
-              {message.attachments.map((attachment) => (
+              {message.attachments.map((attachment, index) => (
                 <a href={taskId ? artifactUrl(taskId, attachment.artifact_id) : undefined} download={attachment.filename || true}
                   key={attachment.artifact_id}
-                  title={`SHA-256: ${attachment.sha256}`}
                   className="inline-flex max-w-full items-center gap-2 rounded-lg border border-indigo-400/25 bg-[#0F1422] px-2.5 py-1.5 text-xs text-[#D4DCEB]"
                 >
                   <Paperclip
@@ -182,7 +182,7 @@ function MessageRow({ taskId, message, summary, onRetry, retryDisabled }: {
                     aria-hidden="true"
                   />
                   <span className="truncate font-mono text-[11px]">
-                    {attachment.filename ?? attachment.artifact_id}
+                    {attachment.filename || "附件 " + (index + 1)}
                   </span>
                   <span className="shrink-0 text-[10px] text-[#8B94A8] tabular-nums">
                     {formatFileSize(attachment.size_bytes)}
@@ -291,6 +291,13 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
     retry: false,
   });
 
+  const originId = task.data?.origin?.task_id;
+  const originTask = useQuery({
+    queryKey: ["tasks"],
+    queryFn: () => api.tasks(),
+    enabled: !!originId, retry: false, staleTime: 30_000,
+    select: tasks => tasks.find(item => item.id === originId),
+  });
   const messages = useQuery({
     queryKey: ["messages", taskId],
     queryFn: async () => mergeMessages(await api.messages(taskId!),
@@ -763,9 +770,9 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
               <p>克隆自 <Link className="text-indigo-300 underline"
                 to={`/tasks/${encodeURIComponent(task.data.origin.task_id)}/` + (task.data.origin.source_run_id
                   ? "report?run=" + encodeURIComponent(task.data.origin.source_run_id) : "research")}>
-                {task.data.origin.task_id} · 目标 v{task.data.origin.goal_version.version}
+                {originTask.data && originTask.data.title !== originId ? taskTitle(originTask.data) : "查看原任务"} · 目标 v{task.data.origin.goal_version.version}
                 {task.data.origin.package_version && " · 资料包 v" + task.data.origin.package_version.version}
-                {task.data.origin.source_run_id && " · 运行 " + task.data.origin.source_run_id}
+                {task.data.origin.source_run_id && " · 查看原始运行"}
               </Link> · 已复制 {task.data.origin.copied_inputs.length} 个附件</p>
               {task.data.origin.copied_inputs.length > 0 && <p>已复制 · {task.data.origin.copied_inputs.join("、")}</p>}
               {task.data.origin.skipped_inputs.length > 0 && <p className="text-amber-200">

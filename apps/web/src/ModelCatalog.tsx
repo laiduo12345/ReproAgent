@@ -1,3 +1,4 @@
+import { formatUnits, parseUnits } from "./display";
 import { useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -10,6 +11,16 @@ import { Dialog } from "./Dialog";
 
 const catalogKey = ["model-catalog"];
 const uid = () => crypto.randomUUID();
+// One dollar per million tokens is 1,000 microdollars per thousand tokens.
+function withRate(model: Provider["models"][number], draft?: string) {
+  if (draft === undefined) return model;
+  const rate = draft.trim() === "" ? null : parseUnits(draft.trim(), 3);
+  if (rate !== null && (!Number.isSafeInteger(rate) || rate > 1_000_000_000)) {
+    throw new Error("估算费率应为 0 至 1000000 美元/百万 Token，最多三位小数。");
+  }
+  return { ...model, host_rate: false, rate };
+}
+
 const blank = (upstream = "") => ({ id: uid(), upstream, alias: "", enabled: true, host_rate: false });
 const fresh = (): Provider => ({
   id: uid(), name: "", kind: "openai-compatible", endpoint: "", keys: [], models: [], enabled: true,
@@ -144,6 +155,7 @@ function ProviderEditor({ initial, creating, saved, data, dirty, setDirty, cance
   saved: (view: CatalogView, note: string, id?: string) => void; cancel: () => void;
 }) {
   const [p, set] = useState(initial);
+  const [rates, setRates] = useState(new Map<string, string>());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [expanded, setExpanded] = useState<string>();
@@ -181,13 +193,14 @@ function ProviderEditor({ initial, creating, saved, data, dirty, setDirty, cance
         saved(await models.remove(p.id, revision), "供应商已删除。");
         return;
       }
+      const provider = { ...p, models: p.models.map(m => withRate(m, rates.get(m.id))) };
       const replacements: Record<string, string> = {};
       for (const k of p.keys) {
         const secret = secrets.current.get(k.id)?.value;
         if (secret) replacements[k.id] = secret;
         else if (!savedKey(k.id) && !isMock) throw new Error("请填写新密钥，或移除该凭据。");
       }
-      const view = await models.save({ expected_revision: revision, provider: p, replacements });
+      const view = await models.save({ expected_revision: revision, provider, replacements });
       saved(view, "供应商已保存。", p.id);
     } catch (e) { setError(message(e)); }
     finally {
@@ -314,9 +327,16 @@ function ProviderEditor({ initial, creating, saved, data, dirty, setDirty, cance
                 onChange={e => updateModel(m.id, { key_id: e.target.value || null })}>
                 <option value="">使用供应商默认凭据</option>{p.keys.map(k => <option value={k.id} key={k.id}>{k.name}</option>)}
               </select></label>}
-              <label>估算费率 · 微美元 / 千 Token<input className="settings-input" type="number" min="0" value={m.rate ?? ""}
-                placeholder={m.host_rate ? "沿用宿主费率" : "未知"} onChange={e => updateModel(m.id,
-                  { host_rate: false, rate: e.target.value === "" ? null : Number(e.target.value) })} /></label>
+              <label>估算费率 · 美元 / 百万 Token
+                <input className="settings-input" inputMode="decimal"
+                  value={rates.get(m.id) ?? (m.rate == null ? "" : formatUnits(m.rate, 3))}
+                  placeholder={m.host_rate && rates.get(m.id) === undefined ? "沿用宿主费率" : "未知"}
+                  onChange={e => {
+                    setRates(new Map(rates).set(m.id, e.target.value));
+                    setDirty(true);
+                    setError("");
+                  }} />
+              </label>
             </div>}
           </div>)}
         </div>
@@ -327,6 +347,7 @@ function ProviderEditor({ initial, creating, saved, data, dirty, setDirty, cance
         {!creating && <Button className="mr-auto" variant="danger" onClick={() => setDeleting(true)}>删除供应商</Button>}
         {(dirty || creating) && <Button variant="ghost" onClick={() => {
           set(initial);
+          setRates(new Map());
           secrets.current.forEach(node => { node.value = ""; });
           setError("");
           cancel();

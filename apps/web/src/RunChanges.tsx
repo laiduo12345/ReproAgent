@@ -4,7 +4,7 @@ import { artifactUrl } from "./api/client";
 import { readArtifactText } from "./api/artifacts";
 import type { Schema } from "./api/contracts";
 import type { ExecutionRun } from "./useExecutionRun";
-import type { RunAttempt } from "./api/execution-artifacts";
+import { attemptLabels } from "./run-labels";
 import { CodeDiffViewer } from "./CodeDiffViewer";
 import { EmptyState, ErrorNotice } from "./components";
 
@@ -12,6 +12,7 @@ type Props = {
   taskId: string;
   report: Schema["ArtifactRef"];
   attempts: ExecutionRun["attempts"];
+  candidates: ExecutionRun["candidates"];
 };
 
 export function ReportDownload({ taskId, report }: Pick<Props, "taskId" | "report">) {
@@ -25,7 +26,8 @@ export function ReportDownload({ taskId, report }: Pick<Props, "taskId" | "repor
   );
 }
 
-export function RunChanges({ taskId, report, attempts }: Props) {
+export function RunChanges({ taskId, report, attempts, candidates }: Props) {
+  const labels = attemptLabels(attempts.data ?? [], candidates);
   const [selected, setSelected] = useState("");
   const current =
     attempts.data?.find((a) => a.attemptId === selected) ??
@@ -44,7 +46,7 @@ export function RunChanges({ taskId, report, attempts }: Props) {
           >
             {attempts.data.map((item) => (
               <option key={item.attemptId} value={item.attemptId}>
-                {item.candidateId} · {item.attemptId}
+                {labels.get(item.attemptId)}
                 {item.error ? " · 引用异常" : item.artifact ? "" : " · 无补丁"}
               </option>
             ))}
@@ -61,7 +63,7 @@ export function RunChanges({ taskId, report, attempts }: Props) {
         <PatchPreview
           key={current.attemptId}
           taskId={taskId}
-          attempt={current}
+          label={labels.get(current.attemptId)!}
           artifact={current.artifact}
         />
       ) : (
@@ -73,11 +75,11 @@ export function RunChanges({ taskId, report, attempts }: Props) {
 
 function PatchPreview({
   taskId,
-  attempt,
+  label,
   artifact,
 }: {
   taskId: string;
-  attempt: RunAttempt;
+  label: string;
   artifact: Schema["ArtifactRef"];
 }) {
   const query = useQuery({
@@ -89,7 +91,7 @@ function PatchPreview({
     <div className="flex min-h-0 flex-1 flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2 px-4 text-xs text-ink-secondary">
         <span className="break-all">
-          方案 {attempt.candidateId} · 执行 {attempt.attemptId}
+          {label}
         </span>
         <a
           className="text-indigo-300 underline underline-offset-4"
@@ -98,12 +100,6 @@ function PatchPreview({
           下载原始补丁
         </a>
       </div>
-      {query.isSuccess && (
-        <details className="px-4 text-xs text-ink-secondary">
-          <summary className="text-emerald-300">SHA-256 校验通过</summary>
-          <code className="break-all">{artifact.sha256}</code>
-        </details>
-      )}
       {query.isPending && <p className="px-4 text-xs text-ink-secondary">正在校验补丁…</p>}
       {query.isError && (
         <ErrorNotice message={query.error.message} retry={() => void query.refetch()} />

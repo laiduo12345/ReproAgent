@@ -337,7 +337,7 @@ it.each(["history", "live"])("restores two rounds across overlapping %s and reco
   const emit = (row: object) => stream.onmessage!(new MessageEvent("message", { data: JSON.stringify(row) }));
   if (mode === "live") rows.slice(0, 4).forEach(emit);
   await screen.findByText("补充检索第 2 轮");
-  const summary = screen.getByText(/研究作业 uc02/).closest("summary")!;
+  const summary = screen.getByText(/第 1 轮研究/).closest("summary")!;
   await userEvent.click(summary);
   const previous = stream;
   act(() => stream.onerror!());
@@ -348,9 +348,9 @@ it.each(["history", "live"])("restores two rounds across overlapping %s and reco
   await screen.findByText("补研方案：新增 1，保留 1，排除 1");
   expect(summary.closest("details")!.open).toBe(false);
   await userEvent.click(summary);
-  const list = await screen.findByRole("list", { name: "研究作业 uc02" });
+  const list = await screen.findByRole("list", { name: "第 1 轮研究" });
   expect(list.children).toHaveLength(6);
-  expect(list.textContent).toMatch(/第 1 轮.*search_public.*第 2 轮.*search_public.*公开来源.*排除 1/);
+  expect(list.textContent).toMatch(/第 1 轮.*检索公开资料.*第 2 轮.*检索公开资料.*公开来源.*排除 1/);
   task = ready;
   emit(publication(plan!.reference, 8));
   emit(event(9, "task.status_changed", { revision: ready.revision, status: ready.status }));
@@ -369,13 +369,13 @@ it("keeps feedback counts in the collapsed trace and shows reasons only for the 
   server.use(http.get("*/api/tasks/:id/events", () => HttpResponse.json({ items, next_cursor: null })));
   mount();
   await boxes();
-  const current = (await screen.findByText(/研究作业 current/)).closest("summary")!;
+  const current = (await screen.findByText(/第 2 轮研究/)).closest("summary")!;
   expect(current.textContent).toContain(counts);
   await userEvent.click(current);
-  const list = await screen.findByRole("list", { name: "研究作业 current" });
+  const list = await screen.findByRole("list", { name: "第 2 轮研究" });
   for (const reason of reasons) expect(within(list).getByText(reason)).toBeTruthy();
   expect(screen.queryByText(/未提供逐项/)).toBeNull();
-  await userEvent.click(screen.getByText(/研究作业 legacy/));
+  await userEvent.click(screen.getByText(/第 1 轮研究/));
   expect(await screen.findByText(/未提供逐项/)).toBeTruthy();
 });
 
@@ -479,7 +479,7 @@ it("does not offer execution for empty candidates", async () => {
   plan!.candidates = [];
   plan!.source_evidence = [];
   mount();
-  await screen.findByText("未找到可用方案（Not found）");
+  await screen.findByText("未找到可用方案");
   expect(screen.queryByRole("checkbox")).toBeNull();
   expect(button().disabled).toBe(true);
 });
@@ -554,7 +554,7 @@ it.each([true, false])(
         ...draft, ...task.package_version, task_id: task.id, package_id: draft.reference.object_id,
         selected_candidate_ids: [draft.candidates[1].candidate_id],
         verification_oracle: { ...draft.verification_oracle, acceptance_assertions: ["正式判据"] },
-      }, run_ids: ["r1", "r0"] }],
+      }, run_ids: ["r0", "r1"] }],
     })));
     if (!available) plan = null;
     mount();
@@ -563,7 +563,8 @@ it.each([true, false])(
     await screen.findByText("已选 · " + draft.candidates[1].title);
     expect(screen.queryByText("已选 · " + draft.candidates[0].title)).toBeNull();
     expect(screen.getByText("正式判据")).toBeTruthy();
-    expect(screen.getByRole("link", { name: "运行 r0" }).getAttribute("href")).toBe("/tasks/review-18/report?run=r0");
+    expect(screen.getByText("复现步骤与验证文件")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "本版本第 1 次运行 · 查看报告" }).getAttribute("href")).toBe("/tasks/review-18/report?run=r0");
     expect(screen.getByRole("link", { name: "查看执行阶段" }).getAttribute("href")).toBe(
       "/tasks/review-18/execution",
     );
@@ -605,7 +606,8 @@ it("targets a candidate without silently keeping or approving it, locks while se
   await click("针对这项补充 · " + first.title);
   const dialog = within(screen.getByRole("dialog"));
   const field = dialog.getByLabelText<HTMLTextAreaElement>("补充要求");
-  expect(field.value).toContain(first.candidate_id);
+  expect(field.value).toBe(`针对「${first.title}」`);
+  expect(dialog.queryByText(new RegExp(first.candidate_id))).toBeNull();
   expect(dialog.getAllByRole<HTMLInputElement>("checkbox").every(c => !c.checked)).toBe(true);
   await user.type(field, "再找兼容 1.5 的方案");
   await user.click(dialog.getByLabelText(second.title));
@@ -797,9 +799,9 @@ it("keeps one stream between chat and review and separates legacy, job and run a
     HttpResponse.json({ items: [...rows, ...logs], next_cursor: null }),
   ));
   mount("chat");
-  await screen.findByText("早期研究 · 轮次未知 · 1 条");
-  expect(screen.getByText("研究作业 job-a · 10 条")).toBeTruthy();
-  expect(screen.getByText("read_file")).toBeTruthy();
+  await screen.findByText("早期研究记录 · 1 条");
+  expect(screen.getByText("第 1 轮研究 · 10 条")).toBeTruthy();
+  expect(screen.getByText("读取文件")).toBeTruthy();
   expect(screen.getAllByText("拒绝")).toHaveLength(2);
   expect(screen.getByText("失败")).toBeTruthy();
   expect(screen.getByText("完成")).toBeTruthy();
@@ -808,7 +810,7 @@ it("keeps one stream between chat and review and separates legacy, job and run a
   await userEvent.click(screen.getByRole("link", { name: /02.*研究/ }));
   await boxes();
   expect(stream).toBe(original);
-  expect(screen.getByText("研究作业 job-b · 1 条")).toBeTruthy();
+  expect(screen.getByText("第 2 轮研究 · 1 条")).toBeTruthy();
   expect(screen.getByText("部分公开来源不可用")).toBeTruthy();
   expect(screen.queryByText("read_file")).toBeNull();
   expect(sent).toHaveLength(0);

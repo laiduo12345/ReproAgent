@@ -1,3 +1,4 @@
+import { formatUnits, parseUnits } from "./display";
 import type { Schema } from "./api/contracts";
 
 type Limits = Schema["BudgetLimits"];
@@ -6,25 +7,10 @@ export const budgetFields = [
   ["max_search_rounds", "搜索轮次", 0],
   ["max_iterations", "迭代次数", 0],
   ["max_execution_ms", "执行时限（秒）", 3],
-  ["sandbox_ttl_ms", "沙箱 TTL（秒）", 3],
+  ["sandbox_ttl_ms", "沙箱保留时长（秒）", 3],
   ["max_tokens", "Token 上限", 0],
   ["max_cost_usd_micros", "费用上限（美元）", 6],
 ] as const;
-
-// Convert the decimal text directly, without rounding fractional seconds or microdollars.
-function parseUnits(value: string, places: number) {
-  if (!/^\d+(\.\d+)?$/.test(value)) return NaN;
-  const [whole, fraction = ""] = value.split(".");
-  if (fraction.length > places) return NaN;
-  return Number(whole + fraction.padEnd(places, "0"));
-}
-
-export function formatUnits(value: number, places: number) {
-  if (!places) return String(value);
-  const digits = String(value).padStart(places + 1, "0");
-  const fraction = digits.slice(-places).replace(/0+$/, "");
-  return digits.slice(0, -places) + (fraction ? "." + fraction : "");
-}
 
 export function readBudget(form: FormData, initial: Limits, extend = false): Limits {
   const budget = { ...initial };

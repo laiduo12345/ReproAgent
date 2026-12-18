@@ -288,8 +288,21 @@ it("uses a compact conversation title before the first goal is ready", async () 
   task = { ...task, status: "CREATED", title: task.id, waiting_reason: null };
   goal = null;
   mountApp(["/tasks/t17/chat"]);
-  const title = await screen.findByRole("heading", { name: "新对话 · t17" });
-  expect(title.getAttribute("title")).toBe(task.id);
+  const title = await screen.findByRole("heading", { name: "新对话" });
+  expect(title.getAttribute("title")).toBe("新对话");
+});
+
+it("names a cloned task by its source and keeps the exact report link", async () => {
+  const source = { ...task, id: "source-id", title: "原始实验" };
+  task = { ...task, origin: {
+    task_id: source.id, source_run_id: "private-run", copied_inputs: ["input.csv"], skipped_inputs: [],
+    goal_version: { object_id: "goal", content_hash: "b".repeat(64), version: 2 }, package_version: null,
+  } };
+  server.use(http.get("*/api/tasks", () => HttpResponse.json([task, source])));
+  mountApp(["/tasks/t17/chat"]);
+  const link = await screen.findByRole("link", { name: /原始实验.*目标 v2.*查看原始运行/ });
+  expect(link.getAttribute("href")).toBe("/tasks/source-id/report?run=private-run");
+  expect(screen.queryByText(/private-run|source-id|本地 API 已连接/)).toBeNull();
 });
 
 it("shows the opening message on the chat route before the receipt and carries the next draft", async () => {
@@ -725,7 +738,7 @@ it("edits all goal fields, restores evidence on reload and confirms only the new
   change("搜索轮次", "5");
   change("迭代次数", "3");
   change("执行时限（秒）", "7.009");
-  change("沙箱 TTL（秒）", "25.003");
+  change("沙箱保留时长（秒）", "25.003");
   change("Token 上限", "0");
   change("费用上限（美元）", "0");
   await user.click(screen.getByLabelText("验证指定方案"));
@@ -748,7 +761,7 @@ it("edits all goal fields, restores evidence on reload and confirms only the new
   await ready();
   expect(screen.getByText("独立验收条件")).toBeTruthy();
   expect(screen.getAllByText("未知")).toHaveLength(2);
-  expect(screen.getAllByText(/来源：demo-2/).length).toBeGreaterThan(1);
+  expect(screen.queryByText(/^来源：/)).toBeNull();
   expect(screen.getByText(/指定核心方法 · 指定 dtype/)).toBeTruthy();
   await user.click(screen.getByRole("button", { name: "编辑" }));
   await user.click(screen.getByLabelText("自动研究"));

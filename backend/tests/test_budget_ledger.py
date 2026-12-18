@@ -254,6 +254,9 @@ class LedgerTests(TestCase):
         provider.run.assert_awaited_once_with(prompt)
         bill = self.client.get(task_url + "/budget").json()
         self.assertEqual((bill["used"]["search_rounds"], bill["used"]["tokens"]), (1, 6))
+        charge = next(c for c in bill["charges"] if c["category"] == "model")
+        self.assertEqual(charge["estimate_basis"], "宿主费率 1 美元/百万 Token")
+        self.assertEqual(charge["amounts"]["cost_usd_micros"], 6)
         self.assertEqual(self.client.get(task_url).json()["status"], "RESEARCHING")
 
     def test_extension_requires_available_tokens_after_provider_overrun(self):

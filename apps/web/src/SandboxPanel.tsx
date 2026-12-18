@@ -4,6 +4,7 @@ import { Box, RefreshCw } from "lucide-react";
 import { Link } from "react-router-dom";
 import { sandboxes, sandboxLabels as labels, type Retention, type Sandbox, type SandboxAction } from "./api/resources";
 import { Button, EmptyState, ErrorNotice, Panel, Skeleton } from "./components";
+import { formatCPU, formatMemory, taskTitle } from "./display";
 import { Dialog } from "./Dialog";
 
 function duration(ms: number) {
@@ -17,7 +18,7 @@ function canControl(row: Sandbox, now: number) {
     (row.status === "ACTIVE" || row.status === "READY" || row.status === "STOPPED");
 }
 
-function ResourceRow({ row, now, stale }: { row: Sandbox; now: number; stale: boolean }) {
+function ResourceRow({ row, number, now, stale }: { row: Sandbox; number: number; now: number; stale: boolean }) {
   const client = useQueryClient();
   const [choice, setChoice] = useState<SandboxAction | null>(null);
   const [policy, setPolicy] = useState<Retention>(row.retention_policy);
@@ -40,6 +41,8 @@ function ResourceRow({ row, now, stale }: { row: Sandbox; now: number; stale: bo
   const expiry = new Date(row.ttl_expires_at).toLocaleString("zh-CN", { hour12: false });
   const ttl = Date.parse(row.ttl_expires_at) - now;
   const { usage, quota } = row;
+  const title = taskTitle({ title: row.task_title, id: row.task_id });
+  const label = "沙箱 " + number + (row.started_at ? " · " + new Date(row.started_at).toLocaleString() + " 启动" : "");
 
   function choose(action: SandboxAction) {
     setPolicy(row.retention_policy);
@@ -50,11 +53,11 @@ function ResourceRow({ row, now, stale }: { row: Sandbox; now: number; stale: bo
     <tr className="grid grid-cols-2 gap-3 border-t border-border px-4 py-4 first:border-t-0 @min-[880px]/resources:table-row">
       <td className="col-span-2 min-w-0 @min-[880px]/resources:py-3 @min-[880px]/resources:pl-4">
         <Link to={"/tasks/" + encodeURIComponent(row.task_id)}
-          className="block max-w-60 truncate font-medium text-indigo-200 hover:underline" title={row.task_title}>
-          {row.task_title}
+          className="block max-w-60 truncate font-medium text-indigo-200 hover:underline" title={title}>
+          {title}
         </Link>
-        <span title={row.run_id ?? undefined} className="mt-1 block max-w-60 truncate font-mono text-[11px] text-ink-muted">
-          {row.sandbox_id}
+        <span className="mt-1 block text-[11px] text-ink-muted">
+          {label}
         </span>
       </td>
       <td>
@@ -63,7 +66,7 @@ function ResourceRow({ row, now, stale }: { row: Sandbox; now: number; stale: bo
           <span className="size-1.5 rounded-full bg-current" />{labels[row.status]}
         </span>
         {pending && <p role="status" className="mt-1 text-amber-200">{waiting}</p>}
-        {row.cleanup === "ttl_expired" && <p className="text-ink-muted">TTL 到期回收</p>}
+        {row.cleanup === "ttl_expired" && <p className="text-ink-muted">到期自动回收</p>}
         {row.cleanup === "released" && <p className="text-ink-muted">手动释放</p>}
         {row.status === "STOPPED" && row.retention_policy === "retain_until_ttl" &&
           <p className="text-ink-secondary">保留至到期</p>}
@@ -71,8 +74,8 @@ function ResourceRow({ row, now, stale }: { row: Sandbox; now: number; stale: bo
       </td>
       <td className="text-ink-secondary">
         <span className="block text-ink-muted @min-[880px]/resources:hidden">用量 / 配额</span>
-        <p>CPU {usage?.cpu_millicores ?? "—"} / {quota.cpu_millicores ?? "—"} m</p>
-        <p>内存 {usage?.memory_bytes == null ? "—" : Math.round(usage.memory_bytes / 2 ** 20)} / {quota.memory_bytes == null ? "—" : quota.memory_bytes / 2 ** 20} MiB</p>
+        <p>CPU {formatCPU(usage?.cpu_millicores)} / {formatCPU(quota.cpu_millicores)} 核</p>
+        <p>内存 {formatMemory(usage?.memory_bytes)} / {formatMemory(quota.memory_bytes)}</p>
         <p>进程 {usage?.pids ?? "—"} / {quota.pids ?? "—"}</p>
       </td>
       <td>
@@ -81,7 +84,7 @@ function ResourceRow({ row, now, stale }: { row: Sandbox; now: number; stale: bo
           ? "—" : duration((row.stopped_at ? Date.parse(row.stopped_at) : now) - Date.parse(row.started_at))}
       </td>
       <td>
-        <span className="block text-ink-muted @min-[880px]/resources:hidden">剩余 TTL</span>
+        <span className="block text-ink-muted @min-[880px]/resources:hidden">剩余保留时间</span>
         {row.status === "DESTROYED" ? "—" : ttl <= 0 ? "已到期" : duration(ttl)}
         <p className="mt-0.5 text-[11px] text-ink-muted">{expiry}</p>
       </td>
@@ -93,7 +96,7 @@ function ResourceRow({ row, now, stale }: { row: Sandbox; now: number; stale: bo
         {control.isError && <p className="mt-1 max-w-48 text-rose-300" role="alert">{control.error.message}</p>}
         {choice && (
           <Dialog title={stopping ? "停止沙箱" : "释放沙箱"} onDismiss={() => setChoice(null)}>
-            <p className="wrap-anywhere">{row.task_title} · {row.sandbox_id}</p>
+            <p className="wrap-anywhere">{title} · {label} · 到期时间 {expiry}</p>
             {stopping ? (
               <fieldset className="space-y-2 rounded-xl border border-border-strong p-4">
                 <legend className="px-1 text-ink-secondary">停止后如何处理容器</legend>
@@ -177,11 +180,11 @@ export function SandboxPanel() {
             <thead className="hidden bg-canvas/60 text-[11px] text-ink-secondary @min-[880px]/resources:table-header-group">
               <tr className="[&>th]:py-2.5 [&>th]:font-medium">
                 <th className="pl-4">归属任务 / 沙箱</th><th>状态</th><th>用量 / 配额</th>
-                <th>运行时长</th><th>剩余 TTL / 到期时间</th><th className="pr-4 text-right">操作</th>
+                <th>运行时长</th><th>剩余时间 / 到期时间</th><th className="pr-4 text-right">操作</th>
               </tr>
             </thead>
             <tbody className="block @min-[880px]/resources:table-row-group">
-              {query.data.map((row) => <ResourceRow key={row.sandbox_id} row={row} now={now} stale={query.isError} />)}
+              {query.data.map((row, index) => <ResourceRow number={query.data.length - index} key={row.sandbox_id} row={row} now={now} stale={query.isError} />)}
             </tbody>
           </table>)}
     </Panel>

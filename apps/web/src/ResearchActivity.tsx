@@ -11,10 +11,17 @@ const clock = new Intl.DateTimeFormat("zh-CN", { hour12: false, timeStyle: "medi
 // is eligible for the trace. Never include arbitrary log text or arguments.
 const executionAudit = /^execution (exec_cmd|read_file|write_file|apply_patch|list_files|export_diff|unknown) (completed|denied|failed)$/;
 
+const tools = new Map([
+  ["search_public", "检索公开资料"], ["fetch_public", "读取公开网页"],
+  ["read_artifact_slice", "读取文件片段"], ["exec_cmd", "执行命令"],
+  ["read_file", "读取文件"], ["write_file", "写入文件"], ["apply_patch", "应用补丁"],
+  ["list_files", "查看文件列表"], ["export_diff", "导出文件变更"],
+]);
+
 function ToolResult({ tool, outcome }: { tool?: string | null; outcome?: Outcome | null }) {
   return (
     <span className="inline-flex flex-wrap items-center gap-1.5">
-      <code className="text-ink">{tool ?? "未标明工具"}</code>
+      <span className="text-ink">{tool ? tools.get(tool) ?? "未知操作" : "未标明工具"}</span>
       <span className={outcome === "denied" ? "text-amber-200" : outcome === "failed" ? "text-rose-300" : "text-indigo-200"}>
         {outcome ? outcomes[outcome] : "结果未提供"}
       </span>
@@ -78,18 +85,23 @@ function Trace({ title, events, expanded, chat }: {
 
 function groupedActivity(events: TaskEvent[], includeExecution: boolean) {
   const groups = new Map<string, TaskEvent[]>();
+  let research = 0, execution = 0;
   for (const event of events) {
     let label: string;
     if (event.type === "research.progress") {
-      label = event.payload.job_id ? "研究作业 " + event.payload.job_id : "早期研究 · 轮次未知";
+      label = event.payload.job_id ? "research:" + event.payload.job_id : "早期研究记录";
     } else if (includeExecution && event.type === "log" && event.payload.channel === "system" &&
                executionAudit.test(event.payload.message)) {
-      label = "执行 Run " + event.run_id;
+      label = event.run_id ? "execution:" + event.run_id : "早期执行记录";
     } else continue;
     if (!groups.has(label)) groups.set(label, []);
     groups.get(label)!.push(event);
   }
-  return [...groups];
+  return [...groups].map(([key, rows]) => ({
+    key, rows,
+    title: key.startsWith("research:") ? `第 ${++research} 轮研究`
+      : key.startsWith("execution:") ? `第 ${++execution} 次执行` : key,
+  }));
 }
 
 export function ResearchActivity({ chat = false, expanded = false, revision }: {
@@ -109,12 +121,12 @@ export function ResearchActivity({ chat = false, expanded = false, revision }: {
     <section aria-label={chat ? "工具调用与研究记录" : "研究过程"} className="space-y-2">
       <h3 className="flex items-center gap-1.5 text-xs font-medium text-indigo-200">
         <Icon className="size-3.5" aria-hidden="true" />
-        {chat ? "工具调用与研究记录 · PolicyGuard" : "研究过程"}
+        {chat ? "工具调用与研究记录" : "研究过程"}
       </h3>
       {revision !== undefined && !current &&
         <p className="text-xs text-ink-secondary">等待本次研究的进度记录…</p>}
-      {groups.map(([title, rows], index) => (
-        <Trace key={title} title={title} events={rows} chat={chat}
+      {groups.map(({ key, title, rows }, index) => (
+        <Trace key={key} title={title} events={rows} chat={chat}
           expanded={expanded ? index === groups.length - 1 : !!current && rows.includes(current)} />
       ))}
     </section>

@@ -1,3 +1,4 @@
+import { formatFileSize } from "./display";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, BookOpen, FileText, MessageSquare, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -253,8 +254,8 @@ export function ResearchChat({task, details}: {task:Task; details:()=>void}) {
           {messages.data?.map(m=><article key={m.message_id} className={m.role==="user"?
             "ml-auto w-fit max-w-[92%] rounded-2xl rounded-br-md bg-indigo-400/15 px-4 py-3 text-sm":"min-w-0"}>
             {m.role==="user"?<p className="whitespace-pre-wrap break-words">{m.text}</p>:<MarkdownMessage text={m.text}/>}
-            {m.attachments.map(f=><a key={f.artifact_id} href={artifactUrl(id,f.artifact_id)} download={f.filename||true}
-              className="mt-2 flex items-center gap-2 text-xs text-indigo-200"><FileText size={14}/>{f.filename}</a>)}
+            {m.attachments.map((f, index)=><a key={f.artifact_id} href={artifactUrl(id,f.artifact_id)} download={f.filename||true}
+              className="mt-2 flex items-center gap-2 text-xs text-indigo-200"><FileText size={14}/>{f.filename || "附件 " + (index + 1)} · {formatFileSize(f.size_bytes)}</a>)}
             {m.generation_status && <span className={muted}>{m.generation_status==="failed"?"回复失败":"已停止"}</span>}
           </article>)}
           {running && <div className="space-y-3" role="status">

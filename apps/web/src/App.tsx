@@ -1,3 +1,4 @@
+import { taskTitle } from "./display";
 import { ModelCatalog } from "./ModelCatalog";
 import { SettingsWorkspace } from "./SettingsWorkspace";
 import { ConsentHistory } from "./OutboundConsent";
@@ -76,12 +77,6 @@ function statusDotColor(status: TaskStatus): string {
     danger: "bg-rose-400",
     neutral: "bg-slate-500",
   }[tone];
-}
-
-function conversationTitle(task: Schema["TaskSummary"]) {
-  return task.status === "CREATED" && task.title === task.id
-    ? `新对话 · ${task.id.slice(0, 6)}`
-    : task.title;
 }
 
 function groupTasksByRecency(tasks: Schema["TaskSummary"][]) {
@@ -294,18 +289,18 @@ function SidebarContent({
                         <Link
                           to={taskPath(task)}
                           onClick={onNavigateItem}
-                          title={task.title}
+                          title={taskTitle(task)}
                           className="flex min-w-0 flex-1 items-center gap-2 px-2 py-1.5 text-[12.5px]"
                         >
                           <span
                             className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusDotColor(task.status)}`}
                           />
-                          <span className="truncate">{conversationTitle(task)}</span>
+                          <span className="truncate">{taskTitle(task)}</span>
                         </Link>
                         {deletable && (
                           <button
                             type="button"
-                            aria-label={`删除草稿 ${conversationTitle(task)}`}
+                            aria-label={`删除草稿 ${taskTitle(task)}`}
                             title="删除未确认草稿"
                             disabled={deleteDraft.isPending}
                             onClick={() => deleteDraft.mutate(task.id)}
@@ -324,46 +319,11 @@ function SidebarContent({
         )}
       </div>
 
-      {/* Minimal Status Footer */}
-      <div className="shrink-0 border-t border-[#181E2B] px-3.5 py-2.5">
-        <div
-          role="status"
-          className="flex items-center justify-between gap-2 text-[11px] text-[#8B94A8]"
-        >
-          <span className="inline-flex items-center gap-2">
-            <span className="relative flex h-2 w-2 shrink-0">
-              {(isMock || apiOnline) && (
-                <span
-                  className={`absolute inline-flex h-full w-full animate-ping rounded-full opacity-55 ${
-                    isMock ? "bg-indigo-400" : "bg-emerald-400"
-                  }`}
-                />
-              )}
-              <span
-                className={`relative inline-flex h-2 w-2 rounded-full ${
-                  isMock
-                    ? "bg-indigo-400"
-                    : healthPending
-                      ? "bg-amber-400"
-                      : apiOnline
-                        ? "bg-emerald-400"
-                        : "bg-rose-400"
-                }`}
-              />
-            </span>
-            <span>
-              {isMock
-                ? "Mock 演示"
-                : healthPending
-                  ? "连接中…"
-                  : apiOnline
-                    ? "本地 API 已连接"
-                    : "API 不可达"}
-            </span>
-          </span>
-          <span className="font-mono text-[10px] text-[#667085]">LOCAL</span>
+      {(isMock || (!healthPending && !apiOnline)) && (
+        <div role="status" className={`shrink-0 border-t border-border px-3.5 py-2.5 text-xs ${isMock ? "text-indigo-300" : "text-rose-300"}`}>
+          {isMock ? "Mock 演示" : "API 不可达"}
         </div>
-      </div>
+      )}
     </div>
   );
 }
@@ -649,10 +609,10 @@ function TaskLayout() {
               </button>
             )}
             <h1
-              title={task.title}
+              title={taskTitle(task)}
               className="max-w-[180px] truncate text-[13.5px] font-semibold tracking-[-0.01em] text-[#F3F4F6] sm:max-w-[260px] lg:max-w-[320px]"
             >
-              {conversationTitle(task)}
+              {taskTitle(task)}
             </h1>
             <StatusBadge status={task.status} />
           </div>

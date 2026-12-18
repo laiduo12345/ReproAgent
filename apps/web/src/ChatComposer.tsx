@@ -1,12 +1,7 @@
 import { useEffect, useRef, type RefObject } from "react";
 import { ArrowUp, FileText, Link2, Loader2, Paperclip, Square, X } from "lucide-react";
 import { Button, ErrorNotice } from "./components";
-
-export function formatFileSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
+import { formatFileSize } from "./display";
 
 export function ChatComposer({
   text,

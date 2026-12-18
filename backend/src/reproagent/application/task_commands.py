@@ -7,6 +7,7 @@ from collections import defaultdict, deque
 from collections.abc import Callable
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime
+from decimal import Decimal
 from pathlib import Path
 from sqlite3 import Connection
 from uuid import uuid4
@@ -419,10 +420,12 @@ def _edit_summary(fields: dict) -> str:
     if "budget" in fields:
         limits = fields["budget"]
         cost = limits["max_cost_usd_micros"]
+        ceiling = f"{Decimal(cost) / 1_000_000} 美元" if cost is not None else "未设置"
         lines.append(
             f"预算 · 搜索 {limits['max_search_rounds']} 轮，迭代 {limits['max_iterations']} 次，"
-            f"执行 {limits['max_execution_ms']} ms，沙箱 TTL {limits['sandbox_ttl_ms']} ms，"
-            f"{limits['max_tokens']} Token，费用上限 {str(cost) + ' 微美元' if cost is not None else '未设置'}"
+            f"执行 {Decimal(limits['max_execution_ms']) / 1000} 秒，"
+            f"沙箱保留时长 {Decimal(limits['sandbox_ttl_ms']) / 1000} 秒，"
+            f"{limits['max_tokens']} Token，费用上限 {ceiling}"
         )
     return "\n".join(lines)
 

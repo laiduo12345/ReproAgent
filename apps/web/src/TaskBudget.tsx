@@ -1,15 +1,19 @@
+import { formatUnits } from "./display";
+import { runNumber } from "./run-labels";
 import { useState } from "react";
 import { Gauge } from "lucide-react";
 import { useSearchParams } from "react-router-dom";
-import { amount, Charges, useBudget } from "./Billing";
+import { amount, Charges, useBudget, useBillRuns } from "./Billing";
 import type { Schema } from "./api/contracts";
 import { Button, ErrorNotice, Skeleton } from "./components";
 import { Dialog } from "./Dialog";
 
 const labels = {
-  search_rounds: "搜索轮次", iterations: "迭代", execution_ms: "执行时间 (ms)",
-  tokens: "Token", cost_usd_micros: "费用 (微美元)",
+  search_rounds: "搜索轮次", iterations: "迭代", execution_ms: "执行时间（秒）",
+  tokens: "Token", cost_usd_micros: "费用（美元）",
 };
+
+const columns = ["上限", "预留", "已用", "剩余"];
 
 export function TaskBudget({ task }: { task: Schema["TaskDetail"] }) {
   const [open, setOpen] = useState(false);
@@ -19,6 +23,7 @@ export function TaskBudget({ task }: { task: Schema["TaskDetail"] }) {
   const scope = filter && run ? run : undefined;
   const query = useBudget(task, scope, open);
   const data = query.data;
+  const runs = useBillRuns(task, open && !!run);
   return <>
     <Button size="sm" variant="ghost" aria-label="任务预算" title="任务预算" onClick={() => setOpen(true)}>
       <Gauge className="size-4" />
@@ -30,16 +35,29 @@ export function TaskBudget({ task }: { task: Schema["TaskDetail"] }) {
         {scope && <Button size="sm" onClick={() => setFilter(false)}>查看整个任务</Button>}
       </>
         : !data ? <Skeleton /> : <>
-          <table className="w-full text-right text-xs tabular-nums">
-            <thead><tr>{["维度", "上限", "预留", "已用", "剩余"].map((h) =>
-              <th key={h} className="pb-2 first:text-left">{h}</th>)}</tr></thead>
-            <tbody>{(Object.keys(labels) as (keyof typeof labels)[]).map((key) => {
+          <table className="block w-full text-right text-xs tabular-nums min-[540px]:table">
+            <thead className="max-[540px]:sr-only">
+              <tr>{["维度", ...columns].map(h =>
+                <th scope="col" key={h} className="pb-2 pl-2 first:pl-0 first:text-left">{h}</th>)}</tr>
+            </thead>
+            <tbody className="block min-[540px]:table-row-group">{(Object.keys(labels) as (keyof typeof labels)[]).map(key => {
               const limit = data.limits[`max_${key}`];
-              return <tr className="border-t border-border" key={key}>
-                <td className="py-2 text-left">{labels[key]}</td>
-                <td>{limit == null ? "未设" : amount(limit)}</td>
-                <td>{amount(data.reserved[key])}</td><td>{amount(data.used[key])}</td>
-                <td>{limit == null ? "—" : amount(data.remaining[key])}</td>
+              const value = (n?: number | null) => {
+                if (n == null) return "未知";
+                if (key === "execution_ms") return formatUnits(n, 3);
+                if (key === "cost_usd_micros") return formatUnits(n, 6);
+                return amount(n);
+              };
+              const amounts = [
+                limit == null ? "未设" : value(limit), value(data.reserved[key]), value(data.used[key]),
+                limit == null ? "—" : value(data.remaining[key]),
+              ];
+              return <tr key={key} className="grid grid-cols-2 gap-x-5 gap-y-1.5 border-t border-border py-2 min-[540px]:table-row">
+                <th scope="row" className="col-span-2 text-left font-medium min-[540px]:py-2">{labels[key]}</th>
+                {amounts.map((text, i) => <td key={columns[i]} className="flex justify-between gap-1 wrap-anywhere min-[540px]:table-cell min-[540px]:pl-2">
+                  <span aria-hidden="true" className="shrink-0 text-ink-secondary min-[540px]:hidden">{columns[i]}</span>
+                  <span>{text}</span>
+                </td>)}
               </tr>;
             })}</tbody>
           </table>
@@ -49,8 +67,8 @@ export function TaskBudget({ task }: { task: Schema["TaskDetail"] }) {
             {run && <label><input type="checkbox" checked={filter} onChange={(e) => setFilter(e.target.checked)} /> 仅看所选运行</label>}
             <Button size="sm" variant="ghost" onClick={() => void query.refetch()}>刷新</Button>
           </div>
-          {scope && <p className="break-all text-xs text-ink-secondary">运行 {scope}</p>}
-          <Charges charges={data.charges} />
+          {scope && <p className="break-all text-xs text-ink-secondary">{runNumber(scope, runs)}</p>}
+          <Charges runs={runs} charges={data.charges} />
         </>}
     </Dialog>}
   </>;

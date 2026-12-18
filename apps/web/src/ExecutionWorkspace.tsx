@@ -31,7 +31,7 @@ export function ExecutionWorkspace({ task }: { task: Task }) {
       : task.status === "CANCELLED"
         ? "任务已取消，未创建运行"
         : task.status === "EXECUTING"
-          ? "正在同步运行编号…"
+          ? "正在同步运行记录…"
           : task.status === "RESEARCHING"
             ? "正在研究，尚未创建运行"
             : task.waiting_reason === "confirm_package"
@@ -235,6 +235,7 @@ function RunWorkspace({ task, runId }: { task: Task; runId: string }) {
                   key={report.data.report.artifact_id}
                   taskId={task.id}
                   attempts={run.attempts}
+                  candidates={run.candidates}
                   report={report.data.report}
                 />
               </section>

@@ -37,6 +37,6 @@ it("reads frozen choices and links the exact run", async () => {
   const task = await api.task("demo-8");
   mountResource(<ReviewHistory task={task} />);
   await userEvent.setup().click(screen.getByText("版本与勾选记录"));
-  expect((await screen.findByText("运行 " + task.latest_run_id)).getAttribute("href")).toContain("?run=" + task.latest_run_id);
+  expect((await screen.findByText("本版本第 1 次运行 · 查看报告")).getAttribute("href")).toContain("?run=" + task.latest_run_id);
   expect(screen.getAllByText(/^已选 · /).length).toBeGreaterThan(0);
 });

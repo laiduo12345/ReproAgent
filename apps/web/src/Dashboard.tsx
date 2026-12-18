@@ -1,3 +1,4 @@
+import { taskTitle } from "./display";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import {
   Activity,
@@ -293,9 +294,6 @@ export function Dashboard({
                     <th scope="col" className="px-4 py-3">
                       任务
                     </th>
-                    <th scope="col" className="hidden px-4 py-3 xl:table-cell">
-                      编号
-                    </th>
                     <th scope="col" className="px-4 py-3">
                       状态
                     </th>
@@ -317,13 +315,13 @@ export function Dashboard({
                         key={task.id}
                         className={`grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 border-t border-border p-4 transition-colors hover:bg-hover md:table-row md:p-0 ${review ? "bg-amber-500/5" : ""}`}
                       >
-                        <td className="col-span-2 min-w-0 pb-3 md:max-w-80 md:px-4 md:py-4">
+                        <td className="col-span-2 min-w-0 pb-3 md:max-w-md md:px-4 md:py-4">
                           <div className="flex flex-wrap items-center gap-2">
                             <Link
                               to={taskPath(task)}
-                              className="break-words font-medium text-ink hover:text-indigo-300"
+                              className="wrap-anywhere font-medium text-ink hover:text-indigo-300"
                             >
-                              {task.title}
+                              {taskTitle(task)}
                             </Link>
                             {isMock && task.id === "demo-flow" && (
                               <span className="rounded border border-indigo-400/30 bg-indigo-500/12 px-1.5 py-0.5 font-mono text-[10px] text-indigo-300">
@@ -331,17 +329,11 @@ export function Dashboard({
                               </span>
                             )}
                           </div>
-                          <p className="mt-1 break-all font-mono text-[11px] text-ink-muted xl:hidden">
-                            {task.id}
-                          </p>
                           {task.waiting_reason && (
                             <p className="mt-1 text-xs text-amber-300">
                               {waitingReasonLabels[task.waiting_reason]}
                             </p>
                           )}
-                        </td>
-                        <td className="hidden break-all px-4 py-4 font-mono text-[11px] text-ink-secondary xl:table-cell">
-                          {task.id}
                         </td>
                         <td className="md:px-4 md:py-4">
                           <StatusBadge status={task.status} />
