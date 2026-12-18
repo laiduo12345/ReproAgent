@@ -190,7 +190,7 @@ Worker 启动时会应用 SQLite 迁移，默认与控制平面使用仓库的 `
 
 ## Agent 接入原型
 
-API 和 Worker 的真实运行时默认启用，两个进程应使用相同的模型配置、宿主登录环境和 `REPROAGENT_DB_PATH`，并显式设置相同的每任务请求上限，例如 `REPROAGENT_REQUEST_LIMIT=20`。缺少上限或上限不在 1 至 2147483647 之间时，真实模式拒绝启动。在 Linux 或 WSL 2 中运行 Worker，先确认 Docker CLI 可连接 `/var/run/docker.sock`。有 Python 依赖时设置 `REPROAGENT_WHEELHOUSE`，指向按案例锁文件准备的离线 wheel 目录。
+API 和 Worker 的真实运行时默认启用，两个进程应使用相同的模型配置、宿主登录环境和 `REPROAGENT_DB_PATH`，并显式设置相同的每任务请求上限，例如 `REPROAGENT_REQUEST_LIMIT=20`。缺少上限或上限不在 1 至 2147483647 之间时，真实模式拒绝启动。在 Linux 或 WSL 2 中运行 Worker，先确认 Docker CLI 可连接 `/var/run/docker.sock`。若要用本地 wheel 安装额外依赖，请设置 `REPROAGENT_WHEELHOUSE` 指向单独的离线 wheel 目录。使用获批的 PyPI 准备模式时可以不配置该目录。
 
 - Codex CLI 模式设置 `REPROAGENT_MODEL_BACKEND=codex`。进程使用宿主机登录，找不到可执行文件时可用 `REPROAGENT_CODEX_EXECUTABLE` 指定。
 - 兼容服务模式设置 `REPROAGENT_MODEL_BACKEND=openai-compatible`、`REPROAGENT_MODEL_BASE_URL`、`REPROAGENT_MODEL` 和服务需要的 `REPROAGENT_MODEL_API_KEY`。凭据只配置在宿主进程。
@@ -221,7 +221,13 @@ uv run --locked python -m reproagent.infrastructure.agent.connection_check resea
 
 只将可信实验镜像纳入范围。Worker 在断网、只读、限资源、无宿主挂载的临时容器中按镜像 ID 运行固定探针，读取 Python 版本和全局包元数据。研究模型接收筛选后的镜像名、版本清单、离线 wheel 版本及已确认的输入片段。公开检索不接收这份清单。
 
-研究模型优先选择缓存镜像。镜像中已有的包不需要再列入 `dependencies`。需要额外安装时，预检核对直接依赖的版本要求与离线 wheel 清单，安装和实际导入仍在执行阶段检查。若没有合适的缓存，研究模型可提议从 `docker.io` 拉取带版本的官方 Python 镜像。审阅资料包时可查看「执行边界」和「运行环境与完整预算」。确认后才会拉取，实验容器全程断网。离线任务请在目标中说明禁止下载。
+研究模型优先选择缓存镜像。镜像中已有的包可直接使用。若声明了 `dependencies`，Worker 将在新虚拟环境中统一安装，依赖及其传递依赖都要有兼容的预编译 wheel。方案确认前只检查本地能力、版本约束和权限。确认后，目标镜像中的 pip 才解析出匹配平台的文件。
+
+- 目标要求离线或未授权下载时，只使用本地镜像与本地 wheel。官方 Python 镜像缺失时，可单独申请 `docker.io`。镜像拉取由本机 Docker 引擎负责。
+- 缺包时可在方案中同时申请 `pypi.org` 和 `files.pythonhosted.org`。即使镜像已缓存也需单独确认。获批后，该次解析只使用 PyPI，避免混合来源。声明的包名、版本要求与请求域名可在执行前审阅。
+- 不接受 URL 依赖、带环境标记的直接要求或源码构建。缺少匹配 wheel 时记录环境准备失败，补研可调整版本或运行环境，变更须重新确认。实验和离线回放不下载依赖。
+
+五个案例的自动化和真实模型验收见[阶段 4、5 验收记录与复跑步骤](phase-45-acceptance.md)。
 
 回归 NumPy 2.1 案例时，使用包含 `numpy==2.1.0`、`numpy==1.26.4` 和 `opencv-python-headless==4.9.0.80` 三个独立版本目录的实验镜像，并在 `io.reproagent.capabilities` 中声明这三个版本。上传 [reproduce.py](../tests/e2e_cases/case_numpy_opencv_compat/reproduce.py) 和基线固定为 NumPy 2.1.0、OpenCV 4.9.0.80 的 `requirements.txt`，描述「升级到 NumPy 2.1 后 import cv2 就失败了，希望保留现有 OpenCV，在 Python 3.11 下导入并转换灰度图」。预期方案自动选择含基线版本的镜像，安装依赖为空。仓库中原始黄金案例的基线为 2.0.0，不能用该版本代替 2.1.0。
 
@@ -335,8 +341,8 @@ REPROAGENT_DOCKER_TESTS=1 uv run --locked python -m unittest discover -s tests -
 
 `DockerSandboxProvider` 实现 [SandboxProvider 端口](../backend/src/reproagent/domain/ports.py#L229)。运行需要 Linux 或 WSL 2、Python 3.12+、Git，以及可访问本地 Docker socket 的 Docker Engine。主机体检核对 cgroup v2、默认 seccomp、资源控制、可用 CPU、内存及 Docker 数据目录和实验临时目录的磁盘空间。体检不通过时抛出带具体原因的 `EnvironmentUnsupported`，其裁决值为 `ENVIRONMENT_UNSUPPORTED`。
 
-- 镜像须为 Linux Python 镜像，提供 `/usr/local/bin/python`，且不声明额外可写卷。若镜像未缓存，控制平面仅在 `setup_network_hosts` 批准相应仓库后拉取。用镜像 ID 创建容器和克隆，容器全程使用 `--network=none`。Docker 守护进程的镜像源及传输端点由宿主机配置管理。Oracle 在验证和 ZIP 重演时以 `OPENBLAS_NUM_THREADS=1` 启动，Oracle 启动的子进程继承这个值，避免数值库的线程池触达容器的 32 个进程和线程上限。
-- 声明 Python 依赖时，向 Provider 传入仅包含所需 wheel 的 `wheelhouse`。运行时复制一份只读输入，通过 `pip --no-index` 在容器内安装。实验可写工作区为 16 MiB tmpfs，快照保留常规文件和目录及文件可执行位。快照由同一 Provider 持有，完成使用后可调用 `release_snapshot`，退出 Provider 的异步上下文时会统一释放。
+- 镜像须为 Linux Python 镜像，提供 `python3` 或 `python`，解析出的 Python 3 绝对路径须位于 `/usr/local/bin`、`/usr/bin` 或 `/bin`，且镜像不能声明额外可写卷。若镜像未缓存，控制平面仅在 `setup_network_hosts` 批准相应仓库后拉取。用镜像 ID 创建容器和克隆，容器全程使用 `--network=none`。Docker 守护进程的镜像源及传输端点由宿主机配置管理。Oracle 在验证和 ZIP 重演时以 `OPENBLAS_NUM_THREADS=1` 启动，Oracle 启动的子进程继承这个值，避免数值库的线程池触达容器的 32 个进程和线程上限。
+- 声明额外依赖时，镜像还须提供 `venv` 和支持 `--python` 的 pip。临时容器通过 `pip download --only-binary=:all:` 解析，下载目录上限 256 MiB。最终选中的文件经 SHA-256 校验后只读挂载至 `/wheels`，用 `pip install --no-index` 装入私有的 `/deps`（192 MiB）。实验可写工作区为 16 MiB tmpfs，快照保留常规文件和目录及文件可执行位。快照由同一 Provider 持有，完成使用后可调用 `release_snapshot`，退出 Provider 的异步上下文时会统一释放。
 - 在首条命令前调用 `mount_readonly(sandbox_id, path, artifact)`。Provider 从 `ArtifactStore` 核验文件摘要和大小后，将文件呈现在容器内的 `/oracle/<path>`。调用者可使用 `sample_resources` 取得活动容器的 CPU 毫核数和内存字节数。
 - 用 `SandboxOwner` 绑定任务与可选的运行、作业和租约持有者后，Provider 会同步生命周期、配额、TTL、单步截止时间和容器引用至 SQLite。退出异步上下文时按策略清理。显式保留且已确认停止的容器由 [Resource Supervisor](#启动-resource-supervisor) 到期回收。
 
@@ -393,7 +399,7 @@ PYTHONPATH=backend/tests REPROAGENT_DOCKER_TESTS=1 uv run --locked --project bac
 
 API 启动时读取 `REPROAGENT_SANDBOX_CAPACITY`（正整数，默认 1）。同一主机的 API 和所有 Worker 应使用同一个 SQLite 文件。单个 Worker 串行执行，启动多个 Worker 时共享该上限。即使只有一个作业，真实 Worker 也会检查机器当前可用内存。主机和 Docker Engine 的 CPU、总内存上限分别取较小值。临时资源不足时执行作业保持 `QUEUED`，资源恢复后重新尝试。单个方案超过机器硬上限时，空闲 Worker 交由 Docker 体检给出明确原因。Worker 日志按作业编号区分排队时间 `queue_wait_ms`、镜像拉取时间 `download_ms` 和依赖准备时间 `setup_ms`。
 
-真实 Worker 默认将离线 wheel 的安装结果缓存在数据库同级的 `sandbox-cache/`。用 `REPROAGENT_SANDBOX_CACHE_DIR` 指定 Worker 独占的本地目录，设为空字符串可关闭。直接构造 Provider 时传入 `cache_dir` 才开启。缓存键包含镜像 ID、Python 版本、依赖要求及每个冻结 wheel 的文件名和 SHA-256。安装成功后、装入工作区前，用镜像内的 `tar` 流式导出 `/deps`，单条最多 224 MiB，保留最近写入的 4 条。命中后核验摘要，在新容器的私有 tmpfs 内解包。缓存目录不会挂进容器。镜像缺少 `tar` 时仍可从离线 wheel 安装。
+真实 Worker 默认将离线 wheel 的安装结果缓存在数据库同级的 `sandbox-cache/`。用 `REPROAGENT_SANDBOX_CACHE_DIR` 指定 Worker 独占的本地目录，设为空字符串可关闭。直接构造 Provider 时传入 `cache_dir` 才开启。缓存键包含镜像 ID、解释器绝对路径和 Python 版本、依赖要求及每个冻结 wheel 的文件名和 SHA-256。安装成功后、装入工作区前，用镜像内的 `tar` 流式导出 `/deps`，单条最多 224 MiB，保留最近写入的 4 条。命中后核验摘要，在新容器的私有 tmpfs 内解包。缓存目录不会挂进容器。镜像缺少 `tar` 时仍可从离线 wheel 安装。
 
 按 [pandas 黄金案例](#pandas-csv-int64-黄金案例)的锁文件准备 CPython 3.11 的 Linux wheel，在仓库根目录执行下列命令。`--output` 使用尚未创建的目录。
 

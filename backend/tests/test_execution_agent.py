@@ -258,6 +258,34 @@ class ExecutionAgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.sandbox.exec_cmd.await_args.kwargs["repair"])
         self.sandbox.snapshot.assert_awaited_once_with("sandbox")
 
+    async def test_read_only_input_failed_reproduction_second_edit_and_verified_export(self):
+        backend = AsyncMock(spec=ModelAdapter)
+        package = make_package(budget=self.package.budget.model_copy(update={"max_iterations": 8}))
+        self.sandbox.list_files.return_value = ("sample.csv", "src/case.py")
+        self.sandbox.read_file.side_effect = [b"input", b"pass", b"print(1)"]
+        self.sandbox.exec_cmd.side_effect = [
+            CommandResult(exit_code=1, elapsed_ms=1, stdout=b"", stderr=b"expected 2"),
+            CommandResult(exit_code=0, elapsed_ms=1, stdout=b"success", stderr=b""),
+        ]
+        run = ("exec_cmd", {"argv": ["python", "src/case.py"]})
+        backend.complete.side_effect = [
+            decision(("read_file", {"path": "sample.csv"})),
+            decision(("edit_file", dict(path="src/case.py", old_text="pass", new_text="print(1)")), run),
+            decision(("edit_file", dict(path="src/case.py", old_text="print(1)", new_text="print(2)")), run),
+            decision(("export_diff", {})),
+            decision(("finish_attempt", {"summary": "Retested"})),
+        ]
+        agent = ExecutionAgent(backend, self.sandbox, self.store)
+        result = await agent.run_attempt(self.ctx, package, self.attempt)
+        self.assertIsNone(result.blocker)
+        self.assertIn("expected 2", str(backend.complete.await_args_list[2].args[0]))
+        self.assertIn("success", str(backend.complete.await_args_list[3].args[0]))
+        self.assertEqual(self.sandbox.write_file.await_args_list, [
+            call("sandbox", "src/case.py", b"print(1)"), call("sandbox", "src/case.py", b"print(2)"),
+        ])
+        self.assertEqual(self.sandbox.export_diff.await_count, 2)
+        self.sandbox.snapshot.assert_awaited_once()
+
     async def test_empty_diff_and_failed_command_can_be_reported_without_snapshot(self):
         model = AsyncMock(spec=ModelAdapter)
         self.sandbox.export_diff.return_value = b""

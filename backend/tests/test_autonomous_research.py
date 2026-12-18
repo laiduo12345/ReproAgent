@@ -168,6 +168,26 @@ class AutonomousTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.candidates[0].candidate_id, "changed")
         self.assertEqual(previous.candidates[0].candidate_id, "a")
 
+    async def test_reformulate_primary_query_then_page_without_brave(self):
+        self.source.search.side_effect = [[], [{"url": "https://example.org/v2", "excerpt": "version two"}]]
+        self.source.fetch.side_effect = [
+            {"url": "https://example.org/v2", "excerpt": "first page"},
+            {"url": "https://example.org/v2", "excerpt": "parameter changed"},
+        ]
+        model = Model(
+            ("search_public", {"query": "package migration", "sources": ["github"]}),
+            ("search_public", {"query": "package v2 removed option", "sources": ["stackoverflow"]}),
+            ("fetch_public", {"url": "https://example.org/v2", "offset": 0}),
+            ("fetch_public", {"url": "https://example.org/v2", "offset": 10}),
+            ("submit_plan", plan()),
+        )
+        result = await ResearchAgent(model, self.source, self.artifacts).research(self.context, make_goal())
+        self.assertEqual([c.args[0] for c in self.source.search.await_args_list],
+                         ["package migration", "package v2 removed option"])
+        self.assertEqual(self.source.fetch.await_count, 2)
+        self.assertIn("parameter changed", str(model.history[-1]))
+        self.assertTrue(result.candidates)
+
     async def test_primary_brave_fallback_page_cache_and_actual_reservations(self):
         policy = Mock()
         source = TaskSearch(CommunityResearch(), policy, "task-1")

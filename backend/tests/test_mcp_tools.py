@@ -152,6 +152,20 @@ class GuardTests(unittest.TestCase):
         with self.assertRaises(ToolError):
             guard.authorize("exec_cmd", {"argv": ["ls"], "cwd": "tests"})
 
+    def test_setup_network_grant_never_extends_execution_tools(self):
+        guard = PolicyGuard("execution", autonomous=True, scope=ExecutionScope(
+            writable_paths=("src",), setup_network_hosts=("docker.io", "pypi.org", "files.pythonhosted.org"),
+        ))
+        for name, args in (
+            ("fetch_public", {"url": "https://pypi.org/simple/"}),
+            ("exec_cmd", {"argv": ["curl", "https://pypi.org"]}),
+            ("exec_cmd", {"argv": ["cat", "/proc/1/environ"]}),
+            ("edit_file", {"path": "tests/test_contract.py"}),
+        ):
+            with self.subTest(name=name), self.assertRaises(ToolError):
+                guard.authorize(name, args)
+        guard.authorize("exec_cmd", {"argv": ["wc", "-l", "input.csv"]})
+
     def test_docker_workspace_helper_refuses_symlinked_parent(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
