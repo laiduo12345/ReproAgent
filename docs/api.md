@@ -46,14 +46,14 @@ API 启动后可在 FastAPI 的交互式文档中查看接口结构并发起请�
 查询 `GET /api/tasks/{id}/consent` 不触发外发或扣减。任务不存在或已删除返回 404。离线任务返回 `{"state":"offline"}`。有记录时返回当前外发说明、范围标识、UTC 记录时间、已用次数和上限，例如
 
 ```json
-{"state":"active","scope":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","notice":"允许向测试服务发送对话用于澄清，最多 20 次请求。","at":"2026-12-14T07:00:00Z","used":1,"limit":20}
+{"state":"active","scope":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","notice":"允许向测试服务发送对话用于澄清，最多 300 次请求。","at":"2026-12-14T07:00:00Z","used":1,"limit":300}
 ```
 
 当前配置与原范围不符时优先返回 `mismatch`，仍可查看原告知。范围一致时，次数用完返回 `exhausted`，否则返回 `active`。单次操作可消耗多次请求，是否放行由服务端在调用前检查。请求次数与 Token 和费用分开计算。
 
 外发记录分别列出 Research 和 Execution 的用途、数据类别、服务、路径标识和模型。路径标识为端点路径或 CLI 可执行路径字符串的 SHA-256 前 12 位十六进制字符。它仅供辨别同一服务下的不同配置。服务端使用完整角色配置范围和外发说明计算 `scope`，不包含密钥。计算时保留旧版说明的结尾以兼容已有记录。原先仅授权特定官方文档的任务继续按原告知校验，保留社区检索和已用次数。重新选择模型后按新版告知开放通用 HTTPS 网页读取。目录授权还绑定连接、模型和凭据版本。轮换密钥后，旧凭据的调用会被拦截。
 
-外发范围失配时返回 `mismatch`。可以在原任务[重新选择模型](#模型配置和单次探测)。两个角色都失效时，需分别重选后才能继续外发。原告知和计数保留。宿主请求上限变更时，需按新上限创建或克隆任务。
+外发范围失配时返回 `mismatch`。可以在原任务[重新选择模型](#模型配置和单次探测)。两个角色都失效时，需分别重选后才能继续外发。原告知和计数保留。未配置 `REPROAGENT_REQUEST_LIMIT` 时，新任务默认 300 次，已有任务保留原额度。显式覆盖的宿主上限需与建单时的上限一致。
 
 ### 任务输入
 
@@ -137,7 +137,9 @@ URL 导入支持公开 HTTPS 页面（`web/page`）、GitHub PR 和 Discussion�
 
 向 `POST /api/tasks/{id}/approvals/{request_id}/decision` 提交 `{"command_id":"decision-01","expected_revision":4,"action":"deny","reason":"不再追加预算"}`，成功返回 200，示例片段为 `{"status":"resolved","decision":"deny","allowed_actions":[]}`。同一意图重试使用相同标识和内容。不同内容复用标识返回 409 idempotency_conflict，旧版本、已处理、过期、动作越界分别为 stale_revision、approval_resolved、approval_expired、invalid_transition。跨任务返回 404。涉及继续执行的决议必须匹配外发范围，范围变化返回 403。
 
-- budget_exhausted 允许 extend 或 deny。extend 另传完整的 limits 新总上限，不能缩减、改变费用限制方式或沙箱 TTL。必须提高触发熔断的上限，并覆盖全部已结算用量。迭代、Token 和已设上限的费用均须留有余额。恢复研究还需剩余检索轮次，恢复执行还需剩余执行时间。补研用完最后一轮检索时，须追加 `max_search_rounds`。
+- 外发请求不足时，`source=budget_exhausted` 且 `request_budget` 提供已用次数 `used`、当前上限 `limit`、最低新上限 `minimum` 和是否重新开始阶段 `restart`。检索可能同时请求多个来源，还需留一次模型调用。追加示例为 `{"command_id":"more-01","expected_revision":4,"action":"extend","request_limit":600,"reason":"继续研究"}`。只接受更高的整数总上限，最大 2147483647。批准后 `request_budget.approved_limit` 记录新值，原用量、目标、方案及授权目的地均保留。
+  - 研究或执行等待审批时，`/budget` 的 `exhausted` 包含 `requests`。批准后从已确认版本重新开始该阶段，拒绝会终止任务。澄清、链接导入和历史失败任务没有等待恢复的作业，只能追加后手动继续。
+- 其他 `budget_exhausted` 审批允许 extend 或 deny。extend 另传完整的 limits 新总上限，不能缩减、改变费用限制方式或沙箱 TTL。必须提高触发熔断的上限，并覆盖全部已结算用量。迭代、Token 和已设上限的费用均须留有余额。恢复研究还需剩余检索轮次，恢复执行还需剩余执行时间。补研用完最后一轮检索时，须追加 `max_search_rounds`。
   - 余额不足，或已设费用上限但历史模型费用未知时，返回 `409 invalid_transition`。审批仍待处理，任务不会重新入队。补配费率无法追溯历史费用，可在配置费率后新建任务。
   - 批准后保留用量，重新开始已确认阶段。执行重试保留旧 Run 并另建 Run。仍有活动负载或未结算预留时拒绝启动。拒绝追加会停止任务，状态记为 FAILED。
 - recovery_uncertain 允许 retry 或 abandon。重试沿用已确认版本，会产生新的消耗。放弃终止任务。

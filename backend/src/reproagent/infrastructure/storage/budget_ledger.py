@@ -321,7 +321,11 @@ class SQLiteBudgetLedger:
                     break
             db.execute("COMMIT")
 
-    def _stop(self, db: Connection, task_id: str, dimension: str, now: int) -> None:
+    def stop_requests(self, job: ClaimedJob, minimum: int) -> None:
+        with JobRepository(self.path).active_lease(job) as (db, now):
+            self._stop(db, job.task_id, "requests", now, minimum=minimum)
+
+    def _stop(self, db: Connection, task_id: str, dimension: str, now: int, *, minimum: int | None = None) -> None:
         row = db.execute("SELECT status FROM tasks WHERE task_id=?", (task_id,)).fetchone()
         if row[0] not in ("RESEARCHING", "EXECUTING"):
             return
@@ -338,8 +342,8 @@ class SQLiteBudgetLedger:
                              updated_at=? WHERE task_id=? RETURNING revision
         """, (now, task_id)).fetchone()
         db.execute("""
-            INSERT OR REPLACE INTO settings VALUES (?,json_object('dimension',?,'stage',?,'job_id',?),?)
-        """, ("budget_stop:" + task_id, dimension, row[0], job[0] if job else None, now))
+            INSERT OR REPLACE INTO settings VALUES (?,json_object('dimension',?,'stage',?,'job_id',?,'minimum',?),?)
+        """, ("budget_stop:" + task_id, dimension, row[0], job[0] if job else None, minimum, now))
         events = EventRepository(self.path)
         if job and job[2] == "research":
             # Budget admission and provider overruns retire the lease before Worker._finish.

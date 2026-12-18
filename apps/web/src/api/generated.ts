@@ -919,6 +919,7 @@ export interface components {
             package_version?: components["schemas"]["VersionRef"] | null;
             /** Reason */
             reason: string;
+            request_budget?: components["schemas"]["RequestBudget"] | null;
             /** Request Id */
             request_id: string;
             requested_budget?: components["schemas"]["BudgetLimits"] | null;
@@ -1295,6 +1296,8 @@ export interface components {
             limits?: components["schemas"]["BudgetLimits"] | null;
             /** Reason */
             reason: string;
+            /** Request Limit */
+            request_limit?: number | null;
         };
         /** DefaultUpdate */
         DefaultUpdate: {
@@ -2015,6 +2018,19 @@ export interface components {
             run_id: string;
             verification: components["schemas"]["VerificationResult"];
         };
+        /** RequestBudget */
+        RequestBudget: {
+            /** Approved Limit */
+            approved_limit?: number | null;
+            /** Limit */
+            limit: number;
+            /** Minimum */
+            minimum: number;
+            /** Restart */
+            restart: boolean;
+            /** Used */
+            used: number;
+        };
         /** ResearchFeedback */
         ResearchFeedback: {
             /**
@@ -2490,7 +2506,7 @@ export interface components {
             /** Charges */
             charges: components["schemas"]["Charge"][];
             /** Exhausted */
-            exhausted: ("search_rounds" | "iterations" | "execution_ms" | "tokens" | "cost_usd_micros")[];
+            exhausted: ("search_rounds" | "iterations" | "execution_ms" | "tokens" | "cost_usd_micros" | "requests")[];
             limits: components["schemas"]["BudgetLimits"];
             remaining: components["schemas"]["Amounts"];
             reserved: components["schemas"]["Amounts"];

@@ -56,6 +56,14 @@ class OutboundDenied(RunnerError):
     """The task has no matching consent or no remaining request allowance."""
 
 
+class RequestLimitExceeded(OutboundDenied):
+    """Only a shortage of request allowance can be addressed by a budget decision."""
+
+    def __init__(self, minimum: int):
+        self.minimum = minimum
+        super().__init__("外发请求额度不足。请在「人工审批」中选择是否追加额度。")
+
+
 @dataclass(frozen=True)
 class OutboundPolicy:
     database: Path
@@ -71,7 +79,7 @@ class OutboundPolicy:
     @staticmethod
     def request_limit() -> int:
         try:
-            limit = int(getenv("REPROAGENT_REQUEST_LIMIT", ""))
+            limit = int(getenv("REPROAGENT_REQUEST_LIMIT", "300"))
             if not 1 <= limit <= 2**31 - 1:
                 raise ValueError
         except ValueError:
@@ -80,8 +88,9 @@ class OutboundPolicy:
 
     @classmethod
     def configured(cls, database: Path, roles: tuple[RoleSettings, RoleSettings] | None = None,
-                   *, prior_notice: str = "") -> "OutboundPolicy":
-        limit = cls.request_limit()
+                   *, prior_notice: str = "", limit: int | None = None) -> "OutboundPolicy":
+        if limit is None:
+            limit = cls.request_limit()
         roles = roles or runtime_roles(database)
         research, execution = (role.config for role in roles)
         notice = (
@@ -117,12 +126,42 @@ class OutboundPolicy:
             selected = pinned.model_id if pinned else changes.get(role, directory.catalog.defaults[role])
             bindings[role] = directory.bind(role, selected, pinned=pinned)
         roles = tuple(directory.settings(role, bindings[role]) for role in MODEL_ROLES)
-        policy = cls.configured(path, roles, prior_notice="" if changes else record.get("notice", ""))
+        policy = cls.configured(path, roles, prior_notice="" if changes else record.get("notice", ""),
+                                limit=cls.task_limit(record))
         # Existing grants use the original public scope until their first explicit switch.
         scope = policy.scope
         if changes or record.get("catalog_scope") or (directory.stored and not record):
             scope = canonical_json_sha256([scope, *[b.fingerprint for b in bindings.values()]])
         return replace(policy, scope=scope, bindings=bindings, selection_revision=record.get("revision", 1))
+
+    @classmethod
+    def task_limit(cls, record):
+        # Defaults apply at creation. A configured host override must still match the
+        # original policy, even when the user later increased this task's allowance.
+        configured = cls.request_limit()
+        if not record or "limit" not in record:
+            return configured
+        if (getenv("REPROAGENT_REQUEST_LIMIT") is not None
+                and record.get("initial_limit", record["limit"]) != configured):
+            raise Unavailable()
+        return record["limit"]
+
+    @classmethod
+    def increase_limit(cls, path, db, task_id, new_limit, now):
+        record = grant_record(db, task_id)
+        if not record or not record["limit"] < new_limit <= 2**31 - 1:
+            raise OutboundDenied("请提高本任务的外发请求上限。")
+        directory = Directory.load(db)
+        if cls.resolve(path, directory, record).scope != record["scope"]:
+            raise OutboundDenied("授权范围已变化，请重新核对模型。")
+        previous = record.copy()
+        history = previous.pop("history", [])
+        record.setdefault("initial_limit", record["limit"])
+        record.update(limit=new_limit, revision=record.get("revision", 1) + 1, at=now, history=[*history, previous])
+        policy = cls.resolve(path, directory, record)
+        record.update(scope=policy.scope, notice=policy.notice)
+        db.execute("UPDATE settings SET value_json=?,updated_at=? WHERE key=?",
+                   (json.dumps(record, ensure_ascii=False), now, "outbound:" + task_id))
 
     @classmethod
     def lookup(cls, path, task_id=None, *, db=None):
@@ -179,7 +218,7 @@ class OutboundPolicy:
                 # Only a turn already admitted against that exact revision can finish on it.
                 match = next((r for r in [record, *record.get("history", [])]
                               if r["scope"] == self.scope and r.get("revision", 1) == self.selection_revision), None)
-                if not match or self.limit != self.request_limit():
+                if not match or self.limit != self.task_limit(record):
                     raise denied
                 directory.settings(self.pinned_role, self.bindings[self.pinned_role])
             elif record["scope"] != self.scope or self.resolve(self.database, directory, record).scope != self.scope:
@@ -207,6 +246,11 @@ class OutboundPolicy:
                    AND json_extract(value_json, '$.used') + ? <= json_extract(value_json, '$.limit')
             """, (count, time_ns() // 1_000_000, "outbound:" + task_id, count + int(leave_for_model)))
             if not updated.rowcount:
+                status = db.execute("SELECT status FROM tasks WHERE task_id=?", (task_id,)).fetchone()
+                grant = grant_record(db, task_id)
+                minimum = grant["used"] + count + int(leave_for_model)
+                if status and status[0] not in ("CANCELLING", "CANCELLED", "PAUSED") and minimum > grant["limit"]:
+                    raise RequestLimitExceeded(minimum)
                 raise OutboundDenied("外发授权不匹配或本任务的请求额度不足，已停止本次调用。")
             db.execute("COMMIT")
 

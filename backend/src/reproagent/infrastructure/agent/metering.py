@@ -16,7 +16,7 @@ from reproagent.infrastructure.storage.budget_ledger import SQLiteBudgetLedger, 
 from reproagent.infrastructure.storage.jobs import ClaimedJob
 
 from .adapters import AgentBackendError, AgentTurn, JSON, chat_payload
-from .outbound import OutboundDenied, TaskModel, TaskSearch
+from .outbound import OutboundDenied, RequestLimitExceeded, TaskModel, TaskSearch
 
 
 def _tokens(text: str) -> int:
@@ -134,8 +134,12 @@ class MeteredSearch:
         start = perf_counter_ns()
         try:
             return await call()
-        except OutboundDenied:
+        except OutboundDenied as error:
             usage = BudgetUsage()
+            if isinstance(error, RequestLimitExceeded):
+                # MCP may mask the exception. Retire the lease before returning to the tool.
+                ledger.stop_requests(self.job, error.minimum)
+                raise BudgetExceeded("requests") from error
             raise
         finally:
             await ledger.settle(reservation, usage, elapsed_ms=(perf_counter_ns() - start) // 1_000_000)

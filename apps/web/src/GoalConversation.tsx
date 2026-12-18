@@ -324,7 +324,7 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
 
   async function refresh(id: string) {
     await Promise.all(
-      ["task", "messages", "goal"].map((key) =>
+      ["task", "messages", "goal", "approvals", "consent"].map((key) =>
         client.invalidateQueries({ queryKey: [key, id] }),
       ),
     );

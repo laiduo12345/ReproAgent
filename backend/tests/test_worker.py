@@ -420,6 +420,100 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
         await ledger.settle(ticket, BudgetUsage(tokens=8))
         self.assertEqual(ledger.read(task.task_id).used.tokens, 8)
 
+    def grant_requests(self, task, limit):
+        self.enterContext(patch.dict(os.environ, {
+            "REPROAGENT_API_MODE": "real", "REPROAGENT_REQUEST_LIMIT": str(limit),
+            "REPROAGENT_MODEL_BACKEND": "openai-compatible",
+            "REPROAGENT_MODEL_BASE_URL": "http://127.0.0.1/v1", "REPROAGENT_MODEL": "fixture",
+        }, clear=True))
+        policy = OutboundPolicy.lookup(self.database)
+        with closing(connect(self.database)) as db:
+            policy.grant(db, task.task_id)
+        self.jobs = JobRepository(self.database, outbound_scope=lambda db, tid: OutboundPolicy.lookup(
+            self.database, tid, db=db,
+        ).scope)
+        return policy
+
+    async def test_request_limit_stops_execution_and_approval_restarts_only_once(self):
+        task = self.enqueue_research()
+        policy = self.grant_requests(task, 1)
+        worker = self.make_worker()
+        await worker.run_once()
+        task = self.tasks.get_task(task.task_id)
+        plan = self.tasks.get_plan_draft(task.task_id)
+        self.orchestrator.confirm_plan(task.task_id, review(task, plan), ("stub-candidate",))
+        original = self.agent.run_attempt
+
+        async def run(context, package, attempt):
+            policy.reserve(task.task_id)
+            policy.reserve(task.task_id)
+            self.fail("The second request must not run.")
+
+        self.agent.run_attempt = run
+        self.assertTrue(await worker.run_once())
+        self.assertFalse(await worker.run_once())
+        self.assertEqual(self.sandbox._workspaces, {})
+        self.assertEqual(self.tasks.get_task(task.task_id).waiting_reason, WaitingReason.BUDGET_EXHAUSTED)
+        self.assertEqual(self.query("SELECT count(*) FROM budget_ledger WHERE settled_at IS NULL"), [(0,)])
+        base = "/api/tasks/" + task.task_id
+        with TestClient(create_app(self.database, clarify=None)) as api:
+            self.assertIn("requests", api.get(base + "/budget").json()["exhausted"])
+            item, = api.get(base + "/approvals").json()
+            self.assertTrue(item["request_budget"]["restart"])
+            self.assertEqual(item["run_id"], api.get(base).json()["latest_run_id"])
+            url = base + "/approvals/" + item["request_id"] + "/decision"
+            body = dict(action="extend", command_id="more", request_limit=301,
+                        expected_revision=item["revision"], reason="继续执行")
+            self.assertEqual(api.post(url, json={**body, "request_limit": 1}).status_code, 409)
+            self.assertEqual(api.post(url, json={**body, "limits": item["current_budget"]}).status_code, 422)
+            self.assertEqual(api.post(url, json={**body, "expected_revision": 0}).status_code, 409)
+            result = api.post(url, json=body)
+            self.assertEqual(result.status_code, 200, result.text)
+            self.assertEqual(api.post(url, json=body).json(), result.json())
+            self.assertTrue(result.json()["resumed_run_id"])
+            self.assertEqual(result.json()["request_budget"]["approved_limit"], 301)
+            grant = api.get(base + "/consent").json()
+            self.assertEqual((grant["limit"], grant["used"], grant["state"]), (301, 1, "active"))
+            self.assertIn("301 次", grant["notice"])
+            self.assertNotEqual(grant["scope"], policy.scope)
+            self.assertEqual(api.get(base).json()["package_version"], item["package_version"])
+        self.agent.run_attempt = original
+        OutboundPolicy.lookup(self.database, task.task_id).reserve(task.task_id)
+        self.assertTrue(await worker.run_once())
+        self.assertEqual(self.tasks.get_task(task.task_id).status, TaskStatus.COMPLETED)
+        self.assertFalse(await worker.run_once())
+
+    async def test_request_batch_waits_before_search_and_refusal_does_not_retry(self):
+        task = self.enqueue_research()
+        policy = self.grant_requests(task, 2)
+        search = AsyncMock()
+
+        @asynccontextmanager
+        async def limited(job):
+            async def research(context, goal):
+                client = MeteredSearch(TaskSearch(search, policy, task.task_id), job)
+                await client.search("version", limit=1, sources=("github", "stackoverflow"))
+                self.fail("Need a spare model call after both providers.")
+            self.agent.research = research
+            yield self.workflow
+
+        worker = Worker(self.jobs, self.tasks, self.events, limited)
+        await worker.run_once()
+        search.search.assert_not_awaited()
+        self.assertEqual(SQLiteBudgetLedger(self.database).read(task.task_id).used.search_rounds, 0)
+        base = "/api/tasks/" + task.task_id
+        with TestClient(create_app(self.database, clarify=None)) as api:
+            item, = api.get(base + "/approvals").json()
+            self.assertEqual(item["request_budget"]["minimum"], 3)
+            self.assertEqual(item["request_budget"]["used"], 0)
+            url = base + "/approvals/" + item["request_id"] + "/decision"
+            result = api.post(url, json=dict(action="deny", command_id="stop", reason="停止",
+                                             expected_revision=item["revision"]))
+            self.assertEqual(result.status_code, 200, result.text)
+            self.assertEqual(api.get(base).json()["status"], "FAILED")
+            self.assertEqual(api.get(base + "/consent").json()["limit"], 2)
+        self.assertFalse(await worker.run_once())
+
     async def test_exhausted_iterations_stop_before_cloning_next_candidate(self):
         task = self.enqueue_research()
         worker = self.make_worker()

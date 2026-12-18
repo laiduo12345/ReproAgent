@@ -35,7 +35,7 @@ from reproagent.domain.ports import (
 from reproagent.domain.research_outcome import ResearchOutcome
 from reproagent.domain.state_machine import FinishTask, TransitionError
 from reproagent.infrastructure.agent.turns import configured_for_tools
-from reproagent.infrastructure.agent.outbound import OutboundDenied
+from reproagent.infrastructure.agent.outbound import OutboundDenied, RequestLimitExceeded, grant_record
 from reproagent.infrastructure.agent.settings import CredentialUnavailable
 from reproagent.infrastructure.storage.artifacts import LocalArtifactStore
 from reproagent.infrastructure.storage.budget_ledger import (
@@ -118,9 +118,16 @@ class Worker:
             return
 
         try:
+            with self.jobs.active_lease(job) as (db, _):
+                grant = grant_record(db, job.task_id)
+                if grant and grant["used"] >= grant["limit"]:
+                    raise RequestLimitExceeded(grant["used"] + 1)
             live = publish(self.tasks.path, job, task.revision) if job.kind == "research" else nullcontext()
             with live:
                 result = await self._dispatch(job, task)
+        except RequestLimitExceeded as error:
+            SQLiteBudgetLedger(self.tasks.path).stop_requests(job, error.minimum)
+            return
         except BudgetOperationReplay:
             with self.jobs.active_lease(job) as (db, now):
                 park_uncertain(self.tasks.path, db, job.task_id, now)

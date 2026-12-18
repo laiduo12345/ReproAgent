@@ -479,7 +479,37 @@ class RealRuntimeTests(unittest.TestCase):
             self.assertEqual(client.get(path).json()["waiting_reason"], "confirm_goal")
             model.run.assert_awaited_once()
 
-    def test_missing_request_limit_blocks_real_launch_and_stub_cannot_import_public_urls(self):
+    def test_default_300_preserves_old_grants_and_extend_never_resends_chat(self):
+        db = Path(self.enterContext(TemporaryDirectory())) / "tasks.sqlite3"
+        self.enterContext(patch.dict(os.environ, _CONFIG, clear=True))
+        with TestClient(create_app(db, clarify=None)) as api:
+            key = api.post("/api/tasks", json={}).json()["id"]
+            OutboundPolicy.lookup(db, key).reserve(key, 20)
+        del os.environ["REPROAGENT_REQUEST_LIMIT"]
+        with TestClient(create_app(db, clarify=None)) as api:
+            base = "/api/tasks/" + key
+            self.assertEqual(api.get(base + "/consent").json()["state"], "exhausted")
+            other = api.post("/api/tasks", json={}).json()["id"]
+            self.assertEqual(api.get("/api/tasks/" + other + "/consent").json()["limit"], 300)
+            item, = api.get(base + "/approvals").json()
+            self.assertFalse(item["request_budget"]["restart"])
+            url = base + "/approvals/" + item["request_id"] + "/decision"
+            cmd = dict(action="extend", command_id="grant", expected_revision=item["revision"],
+                       reason="增加外发额度", request_limit=300)
+            with patch.dict(os.environ, {"REPROAGENT_MODEL": "changed"}):
+                self.assertEqual(api.post(url, json=cmd).status_code, 403)
+            self.assertEqual(api.post(url, json=cmd).status_code, 200)
+            grant = api.get(base + "/consent").json()
+            self.assertEqual((grant["used"], grant["limit"], grant["state"]), (20, 300, "active"))
+            self.assertEqual(api.get(base + "/messages").json(), [])
+            self.assertEqual(api.get(base).json()["status"], "CREATED")
+            OutboundPolicy.lookup(db, key).reserve(key, 280)
+            second, old = api.get(base + "/approvals").json()
+            self.assertNotEqual(second["request_id"], old["request_id"])
+            self.assertEqual(second["request_budget"]["minimum"], 301)
+            self.assertEqual(old["status"], "resolved")
+
+    def test_empty_request_limit_blocks_real_launch_and_stub_cannot_import_public_urls(self):
         database = Path(self.enterContext(TemporaryDirectory())) / "tasks.sqlite3"
         with patch.dict(os.environ, {**_CONFIG, "REPROAGENT_REQUEST_LIMIT": ""}):
             with self.assertRaisesRegex(RuntimeConfigurationError, "REPROAGENT_REQUEST_LIMIT"):

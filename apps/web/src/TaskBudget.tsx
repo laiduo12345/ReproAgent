@@ -61,7 +61,7 @@ export function TaskBudget({ task }: { task: Schema["TaskDetail"] }) {
               </tr>;
             })}</tbody>
           </table>
-          {data.exhausted.length > 0 && <p className="text-xs text-amber-200">额度不足 · {data.exhausted.map((k) => labels[k]).join("、")}</p>}
+          {data.exhausted.length > 0 && <p className="text-xs text-amber-200">额度不足 · {data.exhausted.map(k => k === "requests" ? "外发请求" : labels[k]).join("、")}</p>}
           <div className="flex items-center justify-between text-xs">
             <strong>账单明细</strong>
             {run && <label><input type="checkbox" checked={filter} onChange={(e) => setFilter(e.target.checked)} /> 仅看所选运行</label>}

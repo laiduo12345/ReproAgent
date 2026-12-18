@@ -12,7 +12,7 @@ from reproagent.infrastructure.storage.database import connect
 from .adapters import AgentTurn, JSON, TurnBackend
 from .catalog import Directory, Unavailable
 from .metering import MeteredModel
-from .outbound import OutboundDenied, OutboundPolicy, TaskModel, grant_record
+from .outbound import OutboundDenied, OutboundPolicy, RequestLimitExceeded, TaskModel, grant_record
 from .runtime import RuntimeConfigurationError
 
 
@@ -72,7 +72,7 @@ class JobTurns(TurnBackend):
             self.check_current(db, self.job.task_id)
             grant = grant_record(db, self.job.task_id)
             if grant["used"] >= grant["limit"]:
-                raise OutboundDenied("外发请求额度已用完，无法继续调用工具。")
+                raise RequestLimitExceeded(grant["used"] + 1)
 
     async def run(self, prompt):
         return await self.current.get().run(prompt)

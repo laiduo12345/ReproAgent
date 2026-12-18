@@ -40,14 +40,24 @@ class DecisionInput(TaskCommand):
     action: Action
     reason: str = Field(min_length=1, max_length=1000, pattern=r"\S")
     limits: BudgetLimits | None = None
+    request_limit: int | None = Field(default=None, strict=True, ge=1, le=2**31 - 1)
 
     @model_validator(mode="after")
     def validate_limits(self):
-        if (self.action == "extend") != (self.limits is not None):
-            raise ValueError("Only extend requires new absolute limits.")
+        supplied = [value for value in (self.limits, self.request_limit) if value is not None]
+        if len(supplied) != (1 if self.action == "extend" else 0):
+            raise ValueError("An extension requires exactly one new absolute limit or budget.")
         if self.limits and any(n is not None and n > 2**53 - 1 for n in self.limits.model_dump().values()):
             raise ValueError("Limits exceed the supported range.")
         return self
+
+
+class RequestBudget(BaseModel):
+    used: int
+    limit: int
+    minimum: int
+    restart: bool
+    approved_limit: int | None = None
 
 
 class Approval(BaseModel):
@@ -63,6 +73,7 @@ class Approval(BaseModel):
     goal_version: VersionRef | None = None
     package_version: VersionRef | None = None
     current_budget: BudgetLimits | None = None
+    request_budget: RequestBudget | None = None
     requested_budget: BudgetLimits | None = None
     requested_scope: ExecutionScope | None = None
     artifacts: list[ArtifactRef] = []
@@ -128,9 +139,36 @@ def _pausing(db, task_id):
 
 def _waiting(db, task):
     source = task.waiting_reason
+    stop = setting(db, "budget_stop:" + task.task_id) or {}
+    grant = setting(db, "outbound:" + task.task_id)
+    restart = source == "budget_exhausted" and stop.get("dimension") == "requests"
+    # Clarifications and URL imports have no running job. Completed inputs remain
+    # available for a manual retry, including tasks failed by older workers.
+    idle = (task.status in ("CREATED", "FAILED", "COMPLETED")
+            or source in ("confirm_goal", "confirm_package", "research_followup"))
+    if grant and (restart or (idle and grant["used"] >= grant["limit"] and not stop)):
+        if db.execute("SELECT 1 FROM clarification_turns WHERE task_id=? AND status='generating'",
+                      (task.task_id,)).fetchone():
+            return None
+        budget = RequestBudget(used=grant["used"], limit=grant["limit"], restart=restart,
+                               minimum=stop.get("minimum") or grant["used"] + 1)
+        stage = "研究" if stop.get("stage") == "RESEARCHING" else "执行"
+        job = db.execute("SELECT run_id FROM jobs WHERE task_id=? AND job_id=?",
+                         (task.task_id, stop.get("job_id"))).fetchone()
+        reason = (f"已用 {budget.used} / {budget.limit} 次外发请求，额度不足。是否增加预算？"
+                  "模型调用、检索、读取资料和重试共用此额度。"
+                  + (f"追加后将从已确认版本重新开始{stage}阶段，可能产生额外费用。拒绝将终止任务。"
+                     if restart else "追加后请手动继续或重试，不会自动发送消息。"))
+        return Approval(
+            task_id=task.task_id, request_id=f"requests-{task.revision}-{grant.get('revision', 1)}-{budget.limit}",
+            source="budget_exhausted", status="pending", revision=task.revision, reason=reason,
+            created_at=int(task.updated_at.timestamp() * 1000), request_budget=budget, run_id=job[0] if job else None,
+            allowed_actions=["extend", "deny"] if restart else ["extend"],
+            goal_version=task.goal_version, package_version=task.package_version,
+            current_budget=_limits(db, task.task_id),
+        )
     if source not in ("budget_exhausted", "recovery_uncertain"):
         return None
-    stop = setting(db, "budget_stop:" + task.task_id) or {}
     reason = {
         "budget_exhausted": "预算不足，请核对新上限。超限维度为 " + stop.get("dimension", "研究预算"),
         "recovery_uncertain": "原断点无法安全续接。重试将从已确认版本重新开始该阶段，可能产生新费用。",
@@ -208,7 +246,7 @@ def _restart(path, db, task, item, command, now):
     version = task.package_version if execution else task.goal_version
     if not version:
         raise CommandConflict("invalid_transition", "没有可重试的已确认版本。")
-    if command.action == "extend":
+    if command.action == "extend" and not item.request_budget:
         budget = _snapshot(db, task_id, None)
         _check_extension(item.current_budget, command.limits, stop.get("dimension"), budget.used, execution=execution)
         put(db, "budget_extension:" + task_id, {"limits": command.limits.model_dump()}, now)
@@ -234,8 +272,10 @@ def _restart(path, db, task, item, command, now):
         # A pending user request can exhaust the budget before a new job is inserted.
         if feedback and feedback["goal_version"] == version.model_dump():
             payload["research_feedback"] = feedback
-        elif previous_payload.get("goal_version") == version.model_dump() and "blocker_research" in previous_payload:
-            payload["blocker_research"] = previous_payload["blocker_research"]
+        elif previous_payload.get("goal_version") == version.model_dump():
+            for field in ("blocker_research", "conversation", "revalidate"):
+                if field in previous_payload:
+                    payload[field] = previous_payload[field]
     if item.approved_limits or item.current_budget:
         payload["approved_budget"] = (item.approved_limits or item.current_budget).model_dump()
     db.execute("""
@@ -359,7 +399,17 @@ class SQLiteApprovalBridge:
                 raise CommandConflict("invalid_transition", "当前请求不允许此操作。")
             if command.action in ("allow", "extend", "retry"):
                 _require_scope(db, task_id, scope)
-            if command.action in ("extend", "retry"):
+            if command.action == "extend" and bool(item.request_budget) != (command.request_limit is not None):
+                raise CommandConflict("invalid_transition", "请核对本次需要追加的预算类型。")
+            if command.action == "extend" and item.request_budget:
+                if command.request_limit < item.request_budget.minimum:
+                    raise CommandConflict("invalid_transition", f"新上限至少为 {item.request_budget.minimum} 次。")
+                OutboundPolicy.increase_limit(self.path, db, task_id, command.request_limit, now)
+                item.request_budget.approved_limit = command.request_limit
+                if item.request_budget.restart:
+                    _restart(self.path, db, task, item, command, now)
+                    db.execute("DELETE FROM settings WHERE key=?", ("budget_stop:" + task_id,))
+            elif command.action in ("extend", "retry"):
                 _restart(self.path, db, task, item, command, now)
             elif command.action == "request_revision":
                 _revise(self.path, db, task, item, now)

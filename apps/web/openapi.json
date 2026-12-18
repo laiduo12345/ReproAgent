@@ -228,6 +228,16 @@
             "title": "Reason",
             "type": "string"
           },
+          "request_budget": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RequestBudget"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "request_id": {
             "title": "Request Id",
             "type": "string"
@@ -1461,6 +1471,19 @@
             "pattern": "\\S",
             "title": "Reason",
             "type": "string"
+          },
+          "request_limit": {
+            "anyOf": [
+              {
+                "maximum": 2147483647.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Request Limit"
           }
         },
         "required": [
@@ -3590,6 +3613,45 @@
         "title": "ReportResponse",
         "type": "object"
       },
+      "RequestBudget": {
+        "properties": {
+          "approved_limit": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approved Limit"
+          },
+          "limit": {
+            "title": "Limit",
+            "type": "integer"
+          },
+          "minimum": {
+            "title": "Minimum",
+            "type": "integer"
+          },
+          "restart": {
+            "title": "Restart",
+            "type": "boolean"
+          },
+          "used": {
+            "title": "Used",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "used",
+          "limit",
+          "minimum",
+          "restart"
+        ],
+        "title": "RequestBudget",
+        "type": "object"
+      },
       "ResearchFeedback": {
         "additionalProperties": false,
         "properties": {
@@ -5191,7 +5253,8 @@
                 "iterations",
                 "execution_ms",
                 "tokens",
-                "cost_usd_micros"
+                "cost_usd_micros",
+                "requests"
               ],
               "type": "string"
             },

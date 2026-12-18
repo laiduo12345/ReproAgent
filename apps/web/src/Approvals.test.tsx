@@ -18,6 +18,52 @@ const request: Schema["Approval"] = {
   status: "pending", reason: "核对本次读取", allowed_actions: ["allow", "deny"], artifacts: [], created_at: Date.now(),
 };
 
+it("asks once on request exhaustion, preserves the spent total and waits for an explicit decision", async () => {
+  const user = userEvent.setup();
+  const item: Schema["Approval"] = {
+    ...request, source: "budget_exhausted", allowed_actions: ["extend", "deny"],
+    request_budget: { used: 300, limit: 300, minimum: 301, restart: true },
+    reason: "已用 300 / 300 次外发请求，额度不足。是否增加预算？",
+  };
+  const records = vi.spyOn(api, "approvals").mockResolvedValue([item]);
+  const post = vi.spyOn(api, "decide");
+  mountResource(<Approvals task={{...active, status: "WAITING_USER", waiting_reason: "budget_exhausted"}} />);
+  await screen.findByText(item.reason);
+  expect(screen.queryByLabelText("Token 上限")).toBeNull();
+  await user.keyboard("{Escape}");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  await user.click(screen.getByLabelText("人工审批"));
+  const limit = screen.getByRole("spinbutton") as HTMLInputElement;
+  expect(limit.value).toBe("600");
+  fireEvent.change(limit, {target: {value: "300"}});
+  await user.click(screen.getByText("追加并重新开始"));
+  await screen.findByText(/请填写 301/);
+  expect(post).not.toHaveBeenCalled();
+  const resolved: Schema["Approval"] = { ...item, status: "resolved", allowed_actions: [], decision: "extend" };
+  records.mockResolvedValue([resolved]);
+  post.mockResolvedValue(resolved);
+  fireEvent.change(limit, {target: {value: "380"}});
+  await user.click(screen.getByText("追加并重新开始"));
+  await screen.findByText("外发请求额度 · 已处理");
+  expect(post).toHaveBeenCalledOnce();
+  expect(post.mock.calls[0][2]).toMatchObject({action: "extend", request_limit: 380});
+  expect(post.mock.calls[0][2].limits).toBeUndefined();
+});
+
+it("offers 300 for a legacy task and never silently reruns it", async () => {
+  const item: Schema["Approval"] = {
+    ...request, source: "budget_exhausted", allowed_actions: ["extend"],
+    request_budget: { used: 20, limit: 20, minimum: 21, restart: false },
+  };
+  vi.spyOn(api, "approvals").mockResolvedValue([item]);
+  const post = vi.spyOn(api, "decide");
+  mountResource(<Approvals task={{...active, status: "FAILED"}} />);
+  expect((await screen.findByRole("spinbutton") as HTMLInputElement).value).toBe("300");
+  expect(screen.getByRole("button", {name: "追加额度"})).toBeTruthy();
+  expect(screen.queryByText("追加并重新开始")).toBeNull();
+  expect(post).not.toHaveBeenCalled();
+});
+
 async function openDecision(item: Schema["Approval"]) {
   const user = userEvent.setup();
   const records = vi.spyOn(api, "approvals").mockResolvedValue([item]);

@@ -16,7 +16,7 @@ export type ConsentRecord = Schema["OfflineConsent"] | Schema["OutboundGrant"];
 export const consentStatus = {
   active: "授权范围有效",
   mismatch: "外发范围已变更，此任务已停止外发。请在对话底部重新选择模型。",
-  exhausted: "请求额度已耗尽，后续外发已停止。",
+  exhausted: "请求额度已耗尽，后续外发已停止。可在「人工审批」中追加额度。",
 };
 
 export function useTaskConsent(taskId: string | undefined, enabled: boolean) {

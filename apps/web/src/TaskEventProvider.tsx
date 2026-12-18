@@ -19,6 +19,7 @@ function refreshResources(client: QueryClient, task: Task, batch: TaskEvent[]) {
       case "model.changed":
         keys.add("model-selection");
         keys.add("consent");
+        keys.add("approvals");
         break;
       case "message.added": {
         const rows = client.getQueryData<Schema["TaskMessage"][]>(["messages", task.id]);

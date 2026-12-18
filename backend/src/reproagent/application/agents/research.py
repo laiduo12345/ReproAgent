@@ -29,6 +29,7 @@ from reproagent.application.verification.report import chunks
 from reproagent.infrastructure.agent.adapters import (
     AgentBackendAdapter, AgentBackendError, ModelAdapter, TransientModelError, begin_turn, model_stream,
 )
+from reproagent.infrastructure.agent.outbound import RequestLimitExceeded
 from reproagent.infrastructure.mcp.gateway import PolicyGuard, ToolGateway
 from reproagent.infrastructure.mcp.research import EvidenceRegistry, PublicResearch, create_research_server
 from reproagent.infrastructure.mcp.inputs import TaskInputs, redact
@@ -932,6 +933,8 @@ class ResearchAgent:
                         },
                         attempts=1,
                     )
+                except RequestLimitExceeded:
+                    raise
                 except RunnerError:
                     stop = "unavailable"
                     break

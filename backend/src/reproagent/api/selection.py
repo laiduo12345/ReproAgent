@@ -123,7 +123,7 @@ def switch(id: str, body: Switch, services: Services,
         if record.get("revision", 1) != body.expected_selection_revision:
             raise _conflict()
         target = _target(id, record, body.role, *directory.catalog.find(body.model_id))
-        if target.scope != consent or record["limit"] != OutboundPolicy.request_limit():
+        if target.scope != consent or record["limit"] != OutboundPolicy.task_limit(record):
             raise denied
         other = "execution" if body.role == "research" else "research"
         try:
@@ -143,6 +143,8 @@ def switch(id: str, body: Switch, services: Services,
         history = record.pop("history", [])
         history.append(record)
         snapshot.update(limit=record["limit"], used=record["used"], history=history)
+        if "initial_limit" in record:
+            snapshot["initial_limit"] = record["initial_limit"]
         put(db, "outbound:" + id, snapshot, now)
         services.events.append(event_id=uuid4().hex, task_id=id, type="model.changed", timestamp=now,
                                payload={"role": body.role, "revision": snapshot["revision"]}, connection=db)

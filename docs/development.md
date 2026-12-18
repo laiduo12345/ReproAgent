@@ -190,7 +190,7 @@ Worker 启动时会应用 SQLite 迁移，默认与控制平面使用仓库的 `
 
 ## Agent 接入原型
 
-API 和 Worker 的真实运行时默认启用，两个进程应使用相同的模型配置、宿主登录环境和 `REPROAGENT_DB_PATH`，并显式设置相同的每任务请求上限，例如 `REPROAGENT_REQUEST_LIMIT=20`。缺少上限或上限不在 1 至 2147483647 之间时，真实模式拒绝启动。在 Linux 或 WSL 2 中运行 Worker，先确认 Docker CLI 可连接 `/var/run/docker.sock`。若要用本地 wheel 安装额外依赖，请设置 `REPROAGENT_WHEELHOUSE` 指向单独的离线 wheel 目录。使用获批的 PyPI 准备模式时可以不配置该目录。
+API 和 Worker 的真实运行时默认启用，两个进程应使用相同的模型配置、宿主登录环境和 `REPROAGENT_DB_PATH`。新任务默认有 300 次外发请求额度。需要覆盖默认值时，在两个进程中设置相同的 `REPROAGENT_REQUEST_LIMIT`，取值为 1 至 2147483647。显式留空或超出范围会阻止真实模式启动。在 Linux 或 WSL 2 中运行 Worker，先确认 Docker CLI 可连接 `/var/run/docker.sock`。若要用本地 wheel 安装额外依赖，请设置 `REPROAGENT_WHEELHOUSE` 指向单独的离线 wheel 目录。使用获批的 PyPI 准备模式时可以不配置该目录。
 
 - Codex CLI 模式设置 `REPROAGENT_MODEL_BACKEND=codex`。进程使用宿主机登录，找不到可执行文件时可用 `REPROAGENT_CODEX_EXECUTABLE` 指定。
 - 兼容服务模式设置 `REPROAGENT_MODEL_BACKEND=openai-compatible`、`REPROAGENT_MODEL_BASE_URL`、`REPROAGENT_MODEL` 和服务需要的 `REPROAGENT_MODEL_API_KEY`。凭据只配置在宿主进程。
@@ -207,7 +207,8 @@ uv run --locked python -m reproagent.infrastructure.agent.connection_check resea
 输出的 `result` 可区分[模型服务错误](api.md#模型错误)。仅在模型服务明确返回 `model_not_found` 时报告模型不存在。此命令只读取宿主环境变量。目录内模型的诊断在设置页执行。
 - API 使用 `REPROAGENT_API_MODE=real`，运行 `uv run --locked uvicorn reproagent.api.main:app --port 8010`。Worker 运行 `uv run --locked python -m reproagent.worker --mode real`。允许启动后再配置模型。创建真实任务前需选齐两个角色。Worker 缺少 Docker CLI、套接字或显式指定的 wheel 目录时直接报错。仍可显式选用离线模式。
 - 选择模型并发送消息即可创建真实任务。任务顶栏可查看外发范围、请求上限和已用次数。API 调用方见[任务输入](api.md#任务输入)。离线与真实 Worker 只领取与各自配置匹配的作业。仅当配置与告知范围都能恢复时，旧任务才可继续。升级改变告知范围时，旧记录保留，可新建任务或从报告克隆。Codex CLI 使用宿主当前登录，进程不会验证登录账号。
-- API 与 Worker 共用持久化的任务额度。模型每回合、URL 导入及文档读取各占一次，社区搜索同时访问 GitHub 和 Stack Overflow，占两次。调用前扣减，失败不退，重试另计。该额度不统计 CLI 内部 HTTP 请求、Token 或费用。
+- API 与 Worker 共用持久化的任务额度。模型每回合、URL 导入及文档读取各占一次，社区搜索同时访问 GitHub 和 Stack Overflow，占两次。调用前扣减，失败不退，重试另计。该额度不统计 CLI 内部 HTTP 请求、Token 或费用。搜索轮次和执行迭代仍受各自预算限制。
+- 当额度无法覆盖下一次调用时，任务页会询问是否提高总上限。关闭窗口后可在「人工审批」继续处理。批准后保留已有消耗，研究或执行从已确认版本重新开始，可能产生额外费用。澄清和链接导入需要手动重试。
 - M1 真实冒烟前，核对 [#50](https://github.com/laiduo12345/ReproAgent/issues/50) 的外发记录和 [#47](https://github.com/laiduo12345/ReproAgent/issues/47) 的请求次数保护。用隔离数据库验证目标变化时首条消息不会发往新地址，正常发送时保存匹配的范围标识，额度耗尽时停止出站请求。完整资源设置和四维账本在 M2 验收。
 
 复现包记录基线的镜像摘要，依赖取自该作业冻结的 wheel 目录，宿主目录后续更新不改变打包内容。真实研究使用确认目标时冻结的实验输入。在方案的 Oracle 文件清单中检查文件编号和摘要，确认后基线按 `verification.json` 写入已审阅的字节。确认以来的后续上传不会替换运行输入。

@@ -19,6 +19,7 @@ from reproagent.domain.ports import (
     RunnerEvent, SandboxError, SandboxProvider,
 )
 from reproagent.infrastructure.agent.adapters import AgentBackendAdapter, AgentBackendError, ModelAdapter, SandboxProposal, begin_turn
+from reproagent.infrastructure.agent.outbound import RequestLimitExceeded
 from reproagent.infrastructure.mcp.execution import create_execution_server
 from reproagent.infrastructure.mcp.gateway import PolicyGuard, ToolGateway
 
@@ -113,6 +114,8 @@ class ExecutionAgent:
                     )
         except TimeoutError:
             return self._blocked(attempt, artifacts, "Repair exceeded its execution time budget", diagnostics, "TimeoutError")
+        except RequestLimitExceeded:
+            raise
         except (SandboxError, ToolError, AgentBackendError, ValidationError, ArtifactIntegrityError, ArtifactNotFound,
                 RunnerError) as error:
             return self._blocked(attempt, artifacts, "Sandbox or model rejected the repair step",
