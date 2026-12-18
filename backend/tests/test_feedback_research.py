@@ -73,6 +73,21 @@ class FeedbackResearchTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("private-note", str(self.source.search.await_args))
         self.assertIn("private-note", str(self.model.run.await_args))
 
+    async def test_feedback_language_applies_to_new_candidates_and_exclusion_reasons(self):
+        self.source.search.return_value = [FINDING]
+        self.model.run.return_value = reply(sufficient=True, excluded={"b": "与当前版本不兼容"})
+        feedback = "请保留第一种方案，再查一下 pandas 1.5 的兼容性。"
+        result = await self.research(feedback=feedback)
+
+        instruction, data = self.model.run.await_args.args[0].split("Input data:\n", 1)
+        instruction = instruction.split("Return a single JSON object", 1)[0]
+        self.assertIn("user's language", instruction)
+        self.assertIn("latest substantive feedback", instruction)
+        self.assertIn("reasons in excluded", instruction)
+        self.assertEqual(json.loads(data)["feedback"], feedback)
+        self.assertEqual(result.result.candidates, (self.previous.candidates[0],))
+        self.source.search.assert_awaited_once_with(INITIAL, limit=5)
+
     async def test_refines_query_and_preserves_review_details(self):
         equivalent = {
             "candidate_id": "related", "title": "Nullable dtype", "steps": ["Pass dtype to read_csv"],
