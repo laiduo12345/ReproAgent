@@ -1,3 +1,4 @@
+from reproagent.application.agents.tool_executor import ToolExecutor
 from collections.abc import Awaitable, Callable
 from typing import Annotated
 
@@ -6,14 +7,15 @@ from pydantic import Field
 
 from reproagent.domain.ports import CommandOutput, CommandResult, SandboxProvider, WorkspaceInputError
 
-from .gateway import RepairInputError, ToolGateway
+from .gateway import ToolGateway
+from reproagent.application.agents.errors import ToolExecutionError
 
 
 async def _query[T](operation: Awaitable[T]) -> T:
     try:
         return await operation
     except WorkspaceInputError as error:
-        raise RepairInputError(str(error)) from None
+        raise ToolExecutionError(str(error)) from None
 
 
 def create_execution_server(
@@ -24,9 +26,11 @@ def create_execution_server(
     reset: Callable[[], Awaitable[str]] | None = None,
     on_output: Callable[[CommandOutput], Awaitable[None]] | None = None,
     on_command: Callable[[tuple[str, ...], str, CommandResult | None], Awaitable[dict[str, str | bool]]] | None = None,
-) -> FastMCP:
+    local: bool = False,
+    preparing: bool = False,
+) -> FastMCP | ToolExecutor:
     """Bind execution tools to one caller-assigned sandbox."""
-    server = FastMCP("execution-mcp", middleware=[gateway], mask_error_details=True)
+    server = ToolExecutor(gateway, preparing=preparing) if local else FastMCP("execution-mcp", middleware=[gateway], mask_error_details=True)
 
     policy = gateway.guard.scope.experiment
     if policy and reset and gateway.guard.autonomous:
@@ -75,7 +79,7 @@ def create_execution_server(
     ) -> str:
         """Read UTF-8 text from [start, stop) in bytes, up to 16384 bytes per call."""
         if not 0 <= stop - start <= 16_384:
-            raise RepairInputError("File slice is outside the permitted range")
+            raise ToolExecutionError("File slice is outside the permitted range")
         data = await _query(provider.read_file(sandbox_id, path, start=start, stop=stop))
         return data.decode("utf-8", errors="replace")
 
@@ -95,14 +99,14 @@ def create_execution_server(
         try:
             text = source.decode()
         except UnicodeDecodeError:
-            raise RepairInputError("Expected a UTF-8 text file") from None
+            raise ToolExecutionError("Expected a UTF-8 text file") from None
         count = text.count(old_text)
         if not count:
-            raise RepairInputError("No exact match. Read the file again")
+            raise ToolExecutionError("No exact match. Read the file again")
         if count > 1 and not replace_all:
-            raise RepairInputError("More than one match. Supply more context or set replace_all")
+            raise ToolExecutionError("More than one match. Supply more context or set replace_all")
         if len(source) + count * (len(new_text.encode()) - len(old_text.encode())) > limit:
-            raise RepairInputError("Replacement exceeds the workspace limit")
+            raise ToolExecutionError("Replacement exceeds the workspace limit")
         await provider.write_file(sandbox_id, path, text.replace(old_text, new_text).encode())
         return {"replaced": count}
 

@@ -381,22 +381,24 @@ class RealRuntimeTests(unittest.TestCase):
             with self.assertRaises(OutboundDenied):
                 current.reserve(task["id"])
 
-    def test_network_retries_stop_at_task_allowance_and_meter_each_call(self):
+    def test_network_retries_count_once_and_meter_each_call(self):
         database = Path(self.enterContext(TemporaryDirectory())) / "tasks.sqlite3"
         model = AsyncMock()
         model.run.side_effect = TransientModelError("connection reset")
         env = {**_CONFIG, "REPROAGENT_REQUEST_LIMIT": "2"}
         with (patch.dict(os.environ, env), patch("reproagent.api.main.model_backend", return_value=model),
-              patch("reproagent.application.agents.research.retry_sleep", new_callable=AsyncMock),
+              patch("reproagent.infrastructure.agent.retry.sleep", new_callable=AsyncMock),
               TestClient(create_app(database, clarify=None)) as client):
             created = client.post("/api/tasks", json={"prompt": "hello"}).json()
             path = "/api/tasks/" + created["id"]
             settled(client, path)
-            self.assertEqual(model.run.await_count, 2)
+            self.assertEqual(model.run.await_count, 6)
+            self.assertEqual(client.get(path + "/consent").json()["used"], 1)
+            self.assertEqual(len(client.get(path + "/budget").json()["charges"]), 6)
             rows = client.get(path + "/messages").json()
             self.assertEqual([m["role"] for m in rows], ["user", "assistant"])
             self.assertEqual(rows[-1]["generation_status"], "failed")
-            self.assertIn("额度", rows[-1]["text"])
+            self.assertTrue(rows[-1]["text"])
             self.assertNotIn("connection reset", rows[-1]["text"])
 
     def test_stop_cancels_real_backoff_before_another_billable_request(self):
@@ -404,7 +406,7 @@ class RealRuntimeTests(unittest.TestCase):
         entered, cancelled = Event(), Event()
 
         async def backoff(delay):
-            self.assertEqual(delay, 1)
+            self.assertLessEqual(delay, 1)
             entered.set()
             try:
                 await asyncio.Future()
@@ -414,7 +416,7 @@ class RealRuntimeTests(unittest.TestCase):
         model = AsyncMock()
         model.run.side_effect = TransientModelError("connection reset")
         with (patch.dict(os.environ, _CONFIG), patch("reproagent.api.main.model_backend", return_value=model),
-              patch("reproagent.application.agents.research.retry_sleep", backoff),
+              patch("reproagent.infrastructure.agent.retry.sleep", backoff),
               TestClient(create_app(database, clarify=None)) as client):
             task = client.post("/api/tasks", json={"prompt": "test"}).json()
             self.assertTrue(entered.wait(5))

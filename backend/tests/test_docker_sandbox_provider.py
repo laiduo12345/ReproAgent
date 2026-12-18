@@ -544,6 +544,15 @@ Path("binary.dat").write_bytes(bytes([0, 255, 18]))
         with self.assertRaises(SandboxError):
             await provider.exec_cmd(sid, ("python", "-V"), repair=True, timeout_ms=5000)
         await provider.prepare_repair(sid, scope, ("src/guard.py",))
+        timed = await provider.exec_cmd(
+            sid, ("python", "-u", "-c", "import time; print('partial'); time.sleep(30)"),
+            repair=True, timeout_ms=400,
+        )
+        self.assertEqual(timed.exit_code, 124)
+        self.assertIn(b"partial", timed.stdout)
+        self.assertIn(b"timed out", timed.stderr)
+        resumed = await provider.exec_cmd(sid, ("python", "-V"), repair=True, timeout_ms=5000)
+        self.assertEqual(resumed.exit_code, 0)
         self.assertEqual(await provider.list_files(sid), ("sample.csv", "src/code.py"))
         with self.assertRaises(WorkspaceInputError):
             await provider.read_file(sid, "unknown.py", start=0, stop=100)

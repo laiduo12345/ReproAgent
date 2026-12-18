@@ -709,18 +709,22 @@ class DockerSandboxProvider:
             path_env = ("/deps/bin:" if has_deps else "") + SYSTEM_PATH
             if argv[0] in {"python", "python3"}:
                 argv = ("/deps/bin/python" if has_deps else sandbox.python, *argv[1:])
+            # The supervisor remains a hard backstop if the in-container watchdog fails.
+            hard_ms = timeout_ms + (8_000 if repair else 0)
             if self._owner:
-                await asyncio.to_thread(self._step_deadline, sandbox_id, timeout_ms)
+                await asyncio.to_thread(self._step_deadline, sandbox_id, hard_ms)
             started = monotonic()
             remaining = max(0, sandbox.expires_at - now_ms())
             try:
                 debug = repair and not sandbox.broker
                 identity = ("--user", "10002:10001") if debug else ()
                 variables = variable_args(sandbox.variables.items())
+                mode = "debug" if debug else "experiment" if repair else "exec"
+                command = (str(timeout_ms), *argv) if repair else argv
                 result = await self._docker.run(
                     "exec", *identity, *variables, "--env", f"PATH={path_env}", sandbox.name, sandbox.python,
-                    "-I", "-B", "-c", HELPER, "debug" if debug else "exec", path, *argv,
-                    timeout=min(timeout_ms, remaining) / 1000,
+                    "-I", "-B", "-c", HELPER, mode, path, *command,
+                    timeout=min(hard_ms, remaining) / 1000,
                     on_output=on_output, limit=self._output_limit, check=False,
                 )
                 if debug:

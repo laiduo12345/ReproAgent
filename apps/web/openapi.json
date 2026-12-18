@@ -22,6 +22,11 @@
             "title": "Iterations",
             "type": "integer"
           },
+          "record_bytes": {
+            "default": 0,
+            "title": "Record Bytes",
+            "type": "integer"
+          },
           "search_rounds": {
             "title": "Search Rounds",
             "type": "integer"
@@ -585,6 +590,18 @@
             "minimum": 0.0,
             "title": "Max Iterations",
             "type": "integer"
+          },
+          "max_record_bytes": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Record Bytes"
           },
           "max_search_rounds": {
             "minimum": 0.0,
@@ -5452,6 +5469,7 @@
                 "execution_ms",
                 "tokens",
                 "cost_usd_micros",
+                "record_bytes",
                 "requests"
               ],
               "type": "string"

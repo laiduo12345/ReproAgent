@@ -1,5 +1,6 @@
 """Integration through the real FastAPI routes with two local, non-billable HTTP receivers."""
 
+import httpx
 import asyncio
 import io
 import json
@@ -236,8 +237,15 @@ class CatalogTests(TestCase):
                     error = (HTTPError(self.receiver, reason, SECRET, {}, io.BytesIO(SECRET.encode()))
                              if isinstance(reason, int) else URLError(reason))
                     opener.return_value.open.side_effect = error
-                    response = self.client.post(url, json=body)
-                    opener.return_value.open.assert_called_once()
+                    with patch("httpx.AsyncHTTPTransport.handle_async_request") as send:
+                        if isinstance(reason, int):
+                            send.return_value = httpx.Response(reason, content=SECRET.encode())
+                        elif isinstance(reason, TimeoutError):
+                            send.side_effect = httpx.ReadTimeout("timeout")
+                        else:
+                            send.side_effect = httpx.ConnectError("CERTIFICATE_VERIFY_FAILED")
+                        response = self.client.post(url, json=body)
+                        (send if op == "test" else opener.return_value.open).assert_called_once()
                     self.assertEqual(response.json()["result"], code)
                     self.assertNotIn(SECRET, response.text)
 

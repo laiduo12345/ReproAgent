@@ -285,13 +285,13 @@ class ResearchAgent:
             begin_turn(self._backend)
         return isinstance(self._backend, ModelAdapter) and getattr(self._backend, "supports_tools", True)
 
-    def _tools(self, context, *, inputs=None, registry=None, check=None, attachments_only=False):
+    def _tools(self, context, *, inputs=None, registry=None, check=None, attachments_only=False, local=True):
         inputs = inputs or TaskInputs(self._artifacts, self._inputs, context.reference_inputs)
         return create_research_server(
             public_sources(self._source), self._artifacts, readable_artifacts=frozenset(inputs.items),
             gateway=ToolGateway(context, PolicyGuard("research")),
             planner=None if attachments_only else self._planner, inputs=inputs, registry=registry,
-            validate_environment=check, attachments_only=attachments_only,
+            validate_environment=check, attachments_only=attachments_only, local=local,
         )
 
     async def _loop(self, context, server, instruction, data, terminal, *, stream=None):
@@ -302,14 +302,12 @@ class ResearchAgent:
         ]
         agent = AgentLoop(self._backend, ContextBuilder(self._artifacts, threshold=32768),
                           max_steps=24, max_context_bytes=256 * 1024, bound=True, reply_stream=stream)
-        async with Client(server) as client:
-            try:
-                return (await agent.run(context, client, messages, terminals=[terminal])).value
-            except TransientModelError:
-                raise
-            except AgentBackendError:
-                raise RunnerError("Research model could not finish the draft") from None
-
+        try:
+            return (await agent.run(context, server, messages, terminals=[terminal])).value
+        except TransientModelError:
+            raise
+        except AgentBackendError:
+            raise RunnerError("Research model could not finish the draft") from None
     async def _autonomous_plan(self, context, goal, previous=None, *, diagnosis=None):
         if goal.task_id != context.task_id or previous and (
             previous.task_id != context.task_id or previous.goal_version != goal.reference()
@@ -443,7 +441,7 @@ class ResearchAgent:
                 if item.path.endswith("requirements.txt") and len(raw) < item.artifact.size_bytes:
                     raw = raw.rpartition(b"\n")[0]
                 excerpts[item.path] = redact(raw.decode(errors="replace"))
-        async with Client(self._tools(context)) as client:
+        async with Client(self._tools(context, local=False)) as client:
             try:
                 response = await client.call_tool("inspect_environment", {})
             except ToolError:
@@ -706,7 +704,7 @@ class ResearchAgent:
         specified: str | None = None, inspect_documentation: bool = True, candidate_only: bool = False,
     ) -> ResearchResult:
         warnings: list[str] = []
-        async with Client(self._tools(context)) as client:
+        async with Client(self._tools(context, local=False)) as client:
             documentation = []
             try:
                 response = await client.call_tool("search_public", {"query": query, "limit": 5})
@@ -862,7 +860,7 @@ class ResearchAgent:
         changes: tuple[FeedbackChange, ...] = ()
         stop: FeedbackStop = "budget"
 
-        async with Client(self._tools(context)) as client:
+        async with Client(self._tools(context, local=False)) as client:
             while len(searched_queries) < round_limit:
                 key = " ".join(query.casefold().split())
                 if not key or key in searched_queries:

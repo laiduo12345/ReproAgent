@@ -41,7 +41,7 @@ class ClarificationRetriesExhausted(RunnerError):
     """The model remained unavailable after all allowed network retries."""
 
 
-BudgetDimension = Literal["search_rounds", "iterations", "execution_ms", "tokens", "cost_usd_micros", "requests"]
+BudgetDimension = Literal["search_rounds", "iterations", "execution_ms", "tokens", "cost_usd_micros", "record_bytes", "requests"]
 
 
 class BudgetExceeded(PortError):

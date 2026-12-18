@@ -17,6 +17,8 @@ from reproagent.domain.models import OracleFile
 from reproagent.application.verification.packager import ReproductionPackager
 from reproagent.application.verification.report import ReportBuilder
 from reproagent.application.verification.runner import IndependentVerifier
+from reproagent.infrastructure.agent.openai_compatible import model_session
+from reproagent.infrastructure.storage.runtime_records import recording
 from reproagent.infrastructure.agent.metering import MeteredSearch
 from reproagent.infrastructure.agent.outbound import OutboundPolicy, TaskSearch
 from reproagent.infrastructure.agent.turns import JobTurns
@@ -79,23 +81,24 @@ def real_worker(database: Path) -> Worker:
         owner = SandboxOwner(
             database=database, task_id=job.task_id, run_id=job.run_id, job_id=job.job_id, worker_id=job.worker_id,
         )
-        async with DockerSandboxProvider(
+        async with model_session(), DockerSandboxProvider(
             artifacts=artifacts, owner=owner, wheelhouse=wheelhouse, docker_executable=docker, cache_dir=cache_dir,
         ) as sandbox:
-            yield Workflow(
-                research=ResearchAgent(
-                    research, search, artifacts, inputs=inputs, planner=sandbox.environment_planner(),
-                ),
-                execution=ExecutionAgent(
-                    execution, sandbox, artifacts,
-                    approvals=SQLiteApprovalBridge(database, job=job, policy=execution), check_python_inputs=True,
-                ),
-                sandbox=sandbox, verification=IndependentVerifier(sandbox, artifacts, matcher=FailureMatcher(execution)),
-                reports=ReportBuilder(artifacts),
-                packager=ReproductionPackager(
-                    artifacts, wheelhouse=sandbox.frozen_wheelhouse, environment_lock=sandbox.environment_lock,
-                ),
-            )
+            with recording(database, job.task_id, job):
+                yield Workflow(
+                    research=ResearchAgent(
+                        research, search, artifacts, inputs=inputs, planner=sandbox.environment_planner(),
+                    ),
+                    execution=ExecutionAgent(
+                        execution, sandbox, artifacts,
+                        approvals=SQLiteApprovalBridge(database, job=job, policy=execution), check_python_inputs=True,
+                    ),
+                    sandbox=sandbox, verification=IndependentVerifier(sandbox, artifacts, matcher=FailureMatcher(execution)),
+                    reports=ReportBuilder(artifacts),
+                    packager=ReproductionPackager(
+                        artifacts, wheelhouse=sandbox.frozen_wheelhouse, environment_lock=sandbox.environment_lock,
+                    ),
+                )
 
     jobs = JobRepository(database, outbound_scope=current_scope, host_resources=host_resources)
     return Worker(jobs, tasks, EventRepository(database), workflow_for_job)

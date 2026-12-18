@@ -875,6 +875,11 @@ export interface components {
             execution_ms: number;
             /** Iterations */
             iterations: number;
+            /**
+             * Record Bytes
+             * @default 0
+             */
+            record_bytes: number;
             /** Search Rounds */
             search_rounds: number;
             /** Tokens */
@@ -1020,6 +1025,8 @@ export interface components {
             max_execution_ms: number;
             /** Max Iterations */
             max_iterations: number;
+            /** Max Record Bytes */
+            max_record_bytes?: number | null;
             /** Max Search Rounds */
             max_search_rounds: number;
             /** Max Tokens */
@@ -2597,7 +2604,7 @@ export interface components {
             /** Charges */
             charges: components["schemas"]["Charge"][];
             /** Exhausted */
-            exhausted: ("search_rounds" | "iterations" | "execution_ms" | "tokens" | "cost_usd_micros" | "requests")[];
+            exhausted: ("search_rounds" | "iterations" | "execution_ms" | "tokens" | "cost_usd_micros" | "record_bytes" | "requests")[];
             limits: components["schemas"]["BudgetLimits"];
             remaining: components["schemas"]["Amounts"];
             reserved: components["schemas"]["Amounts"];

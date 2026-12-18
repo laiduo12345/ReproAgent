@@ -1,4 +1,9 @@
 import asyncio
+from contextlib import AsyncExitStack, asynccontextmanager
+from contextvars import ContextVar
+from email.utils import parsedate_to_datetime
+from time import time
+from reproagent.application.agents.errors import ContextWindowExceededError
 import json
 from collections.abc import Sequence
 from http.client import HTTPException
@@ -138,52 +143,62 @@ def _merge_calls(calls: dict[int, JSON], fragments: list[JSON]) -> bool:
     return progress
 
 
+_clients = ContextVar("agent_clients", default=None)
+
+
+@asynccontextmanager
+async def model_session():
+    """Share sockets only for the lifetime of this job or interactive turn."""
+    async with AsyncExitStack() as stack:
+        token = _clients.set((stack, {}))
+        try:
+            yield
+        finally:
+            _clients.reset(token)
+
+
+def _retry_after(value):
+    try:
+        return int(value) if value.isdigit() else max(0, parsedate_to_datetime(value).timestamp() - time())
+    except (ValueError, TypeError, OverflowError, OSError):
+        return 0
+
+
 class OpenAICompatibleModel:
     """Chat Completions transport. Function calls are returned for host dispatch."""
 
     def __init__(
         self, *, base_url: str, model: str, api_key: str | None = None,
-        timeout: float = 60,
+        timeout: float = 120, probe: bool = False,
     ) -> None:
         validate_base_url(base_url)
         self._endpoint = base_url.rstrip("/") + "/chat/completions"
         self._model = model
         self._api_key = api_key
         self._timeout = timeout
+        self._probe = probe
 
     async def complete(
         self, messages: Sequence[JSON], *, tools: Sequence[JSON] = (), tool_choice: str | JSON | None = None,
     ) -> AgentTurn:
-        payload = {"model": self._model, **chat_payload(messages, tools, tool_choice)}
-        callback = model_stream.get()
-        if callback:
-            payload.update(stream=True, stream_options={"include_usage": True})
-            return await self._stream(payload, callback)
-        return await asyncio.to_thread(self._complete, payload)
-
-    def _complete(self, payload: JSON) -> AgentTurn:
-        headers = {"Content-Type": "application/json"}
-        if self._api_key:
-            headers["Authorization"] = f"Bearer {self._api_key}"
-        request = Request(self._endpoint, json.dumps(payload).encode(), headers)
-        try:
-            # A loopback probe must never forward its bearer token through the host's HTTP proxy.
-            local = urlsplit(self._endpoint).hostname in {"localhost", "127.0.0.1", "::1"}
-            opener = build_opener(_NoRedirect(), ProxyHandler({}) if local else ProxyHandler())
-            with opener.open(request, timeout=self._timeout) as response:
-                body = json.load(response)
-        except HTTPError as exc:
+        payload = {"model": self._model, **chat_payload(messages, tools, tool_choice),
+                   "stream": True, "stream_options": {"include_usage": True}}
+        if self._probe:
+            payload = {"model": self._model, **chat_payload(messages, tools, tool_choice)}
+        emit = model_stream.get() or (lambda *_: None)
+        async with AsyncExitStack() as own:
+            stack, pool = _clients.get() or (own, {})
+            if self not in pool:
+                local = urlsplit(self._endpoint).hostname in {"localhost", "127.0.0.1", "::1"}
+                pool[self] = await stack.enter_async_context(httpx.AsyncClient(
+                    timeout=httpx.Timeout(self._timeout, connect=min(15, self._timeout)),
+                    trust_env=not local, follow_redirects=False,
+                ))
             try:
-                reason = _http_failure(exc)
-            finally:
-                exc.close()
-            raise ModelConnectionError(reason, f"Model endpoint returned HTTP {exc.code}") from None
-        except (OSError, HTTPException) as exc:
-            raise ModelConnectionError(_network_failure(exc), "Model endpoint connection failed") from None
-        except (ValueError, UnicodeError):
-            raise AgentBackendError("Model endpoint returned invalid JSON") from None
-
-        return self._parse(body)
+                async with asyncio.timeout(600):
+                    return await self._stream(payload, emit, pool[self])
+            except TimeoutError:
+                raise TransientModelError("Model turn timed out") from None
 
     def _parse(self, body: JSON) -> AgentTurn:
         usage = body.get("usage") if isinstance(body, dict) else None
@@ -211,11 +226,10 @@ class OpenAICompatibleModel:
         return AgentTurn(text, tool_calls, total_tokens=count, reported_model=reported,
                          reasoning=reasoning if isinstance(reasoning, str) else None)
 
-    async def _stream(self, payload: JSON, emit) -> AgentTurn:
+    async def _stream(self, payload: JSON, emit, client) -> AgentTurn:
         headers = {"Accept": "text/event-stream"}
         if self._api_key:
             headers["Authorization"] = f"Bearer {self._api_key}"
-        local = urlsplit(self._endpoint).hostname in {"localhost", "127.0.0.1", "::1"}
         parts: list[str] = []
         thoughts: list[str] = []
         calls: dict[int, JSON] = {}
@@ -225,9 +239,22 @@ class OpenAICompatibleModel:
         try:
             # A long reasoning stream is healthy while tokens are arriving. Comments
             # and heartbeat-only chunks must not keep a stalled turn alive forever.
-            async with asyncio.timeout(self._timeout) as idle, httpx.AsyncClient(
-                timeout=self._timeout, trust_env=not local, follow_redirects=False,
-            ) as client, client.stream("POST", self._endpoint, json=payload, headers=headers) as response:
+            async with asyncio.timeout(self._timeout) as idle, client.stream(
+                "POST", self._endpoint, json=payload, headers=headers,
+            ) as response:
+                if response.status_code >= 400:
+                    status = response.status_code
+                    raw = (await response.aread())[:4096].decode(errors="ignore").lower()
+                    if self._probe:
+                        reason = {401: "auth_failed", 403: "access_denied", 404: "endpoint_not_found",
+                                  408: "timeout", 504: "timeout", 429: "rate_limited"}.get(status, "provider_error")
+                        if status in (400, 404) and "model_not_found" in raw:
+                            reason = "model_not_found"
+                        raise ModelConnectionError(reason, f"Model endpoint returned HTTP {status}")
+                    if status == 400 and any(x in raw for x in (
+                        "context_length_exceeded", "maximum context length", "too many tokens", "context_window_exceeded",
+                    )):
+                        raise ContextWindowExceededError("Model context window exceeded")
                 response.raise_for_status()
                 if "text/event-stream" not in response.headers.get("content-type", "").lower():
                     # Some compatible servers ignore stream=true.
@@ -281,12 +308,15 @@ class OpenAICompatibleModel:
                 delay = exc.response.headers.get("Retry-After", "").strip()
                 raise TransientModelError(
                     f"Model endpoint returned HTTP {status}",
-                    retry_after=int(delay) if delay.isascii() and delay.isdigit() and len(delay) <= 6 else 0,
+                    retry_after=_retry_after(delay),
                 ) from None
             raise AgentBackendError(f"Model endpoint returned HTTP {status}") from None
         except (httpx.NetworkError, httpx.TimeoutException, httpx.RemoteProtocolError, TimeoutError) as exc:
             if isinstance(exc, httpx.ConnectError) and "CERTIFICATE_VERIFY_FAILED" in str(exc):
-                raise AgentBackendError("Model TLS verification failed") from None
+                raise ModelConnectionError("tls_failed", "Model TLS verification failed") from None
+            if self._probe:
+                reason = "timeout" if isinstance(exc, (TimeoutError, httpx.TimeoutException)) else "unreachable"
+                raise ModelConnectionError(reason, "Model endpoint connection failed") from None
             raise TransientModelError("Model stream interrupted", total_tokens=count) from None
         except (httpx.HTTPError, ValueError, AttributeError, TypeError, KeyError, IndexError):
             raise AgentBackendError("Model stream failed", total_tokens=count, partial_usage=True) from None

@@ -754,7 +754,7 @@ it("edits all goal fields, restores evidence on reload and confirms only the new
     environment: [expect.objectContaining({ name: "运行环境" }), { name: "pandas", value: null }],
     reproduction_steps: ["先导入\n再运行", null], constraints: ["仅离线"], acceptance_criteria: ["保留缺失值"],
     budget: { max_search_rounds: 5, max_iterations: 3, max_execution_ms: 7009,
-      sandbox_ttl_ms: 25003, max_tokens: 0, max_cost_usd_micros: 0 },
+      sandbox_ttl_ms: 25003, max_record_bytes: 2 ** 30, max_tokens: 0, max_cost_usd_micros: 0 },
   });
   view.unmount();
   mountApp([path]);

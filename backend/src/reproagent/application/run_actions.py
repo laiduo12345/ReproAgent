@@ -115,7 +115,7 @@ async def rerun(tasks, store, task_id, run_id, command, policy):
         budget = _snapshot(db, task_id, None)
         remaining = budget.remaining
         if (remaining.iterations < len(package.selected_candidate_ids) or not remaining.execution_ms
-                or not remaining.tokens or (budget.limits.max_cost_usd_micros is not None
+                or not remaining.record_bytes or not remaining.tokens or (budget.limits.max_cost_usd_micros is not None
                                             and not remaining.cost_usd_micros)
                 or setting(db, "budget_stop:" + task_id)):
             raise CommandConflict("invalid_transition", "原任务剩余额度不足，不能重跑。")

@@ -25,7 +25,7 @@ class BudgetDefaults(BaseModel, frozen=True):
 _DEFAULTS = BudgetDefaults(revision=1, budget=BudgetLimits(
     max_search_rounds=20, max_iterations=20, max_execution_ms=3_600_000,
     sandbox_ttl_ms=3_600_000, max_tokens=100_000_000,
-))
+).resolved())
 
 # Tasks created before per-task budget snapshots retain their original allowance.
 _LEGACY_BUDGET = BudgetLimits(
@@ -36,7 +36,8 @@ _LEGACY_BUDGET = BudgetLimits(
 
 def read_defaults(db: Connection) -> BudgetDefaults:
     row = db.execute("SELECT value_json FROM settings WHERE key = 'budget_defaults'").fetchone()
-    return BudgetDefaults.model_validate_json(row[0]) if row else _DEFAULTS
+    current = BudgetDefaults.model_validate_json(row[0]) if row else _DEFAULTS
+    return current.model_copy(update={"budget": current.budget.resolved()})
 
 
 def save_defaults(database: Path, revision: int, budget: BudgetLimits) -> BudgetDefaults:
@@ -44,7 +45,7 @@ def save_defaults(database: Path, revision: int, budget: BudgetLimits) -> Budget
         db.execute("BEGIN IMMEDIATE")
         if read_defaults(db).revision != revision:
             raise BudgetRevisionConflict("默认配额已更新，请重新读取后核对。")
-        updated = BudgetDefaults(revision=revision + 1, budget=budget)
+        updated = BudgetDefaults(revision=revision + 1, budget=budget.resolved())
         db.execute("""
             INSERT INTO settings (key, value_json, updated_at) VALUES ('budget_defaults', ?, ?)
             ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json, updated_at=excluded.updated_at

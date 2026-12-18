@@ -1,7 +1,7 @@
 import type { Schema } from "../api/contracts";
 import { createdAt } from "./pandas";
 
-const empty = { search_rounds: 0, iterations: 0, execution_ms: 0, tokens: 0, cost_usd_micros: 0 };
+const empty = { record_bytes: 0, search_rounds: 0, iterations: 0, execution_ms: 0, tokens: 0, cost_usd_micros: 0 };
 
 export function demoBudget(limits: Schema["BudgetLimits"], finished: string[], run_id: string | null): Schema["TaskBudget"] {
   const charges: Schema["Charge"][] = [];
@@ -29,7 +29,7 @@ export function demoBudget(limits: Schema["BudgetLimits"], finished: string[], r
   const exhausted: Schema["TaskBudget"]["exhausted"] = [];
   for (const k of Object.keys(empty) as (keyof typeof empty)[]) {
     used[k] = charges.reduce((n, c) => n + (c.amounts[k] ?? 0), 0);
-    const limit = limits[`max_${k}`];
+    const limit = k === "record_bytes" ? limits.max_record_bytes ?? 2 ** 30 : limits[`max_${k}`];
     if (limit == null) remaining.cost_usd_micros = null;
     else remaining[k] = Math.max(0, limit - used[k]);
     if (remaining[k] === 0) exhausted.push(k);
