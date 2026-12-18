@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from reproagent.api.main import create_app
 from reproagent.domain.models import BudgetUsage
 from reproagent.domain.ports import BudgetExceeded
-from reproagent.infrastructure.agent.adapters import AgentTurn
+from reproagent.infrastructure.agent.adapters import AgentTurn, ModelAdapter, ToolCall, TransientModelError
 from reproagent.infrastructure.agent.metering import MeteredModel
 from reproagent.infrastructure.agent.outbound import OutboundDenied, OutboundPolicy, TaskModel
 from reproagent.infrastructure.storage.budget_ledger import SQLiteBudgetLedger, job_operation
@@ -258,6 +258,56 @@ class LedgerTests(TestCase):
         self.assertEqual(charge["estimate_basis"], "宿主费率 1 美元/百万 Token")
         self.assertEqual(charge["amounts"]["cost_usd_micros"], 6)
         self.assertEqual(self.client.get(task_url).json()["status"], "RESEARCHING")
+
+    def test_tool_continuation_requires_room_after_exact_model_budget_consumption(self):
+        job, url = self.claim_research_job(max_tokens=100)
+        policy = Mock(database=self.path)
+        backend = AsyncMock(spec=ModelAdapter)
+        backend.complete.return_value = AgentTurn(None, (ToolCall("a", "list_files", "{}"),), total_tokens=100)
+        model = MeteredModel(TaskModel(backend, policy, self.task), job)
+        asyncio.run(model.complete([]))
+        with self.assertRaises(BudgetExceeded) as stopped:
+            self.ledger.require_model_budget(job)
+        self.assertEqual(stopped.exception.dimension, "tokens")
+        self.assertEqual(self.client.get(url).json()["waiting_reason"], "budget_exhausted")
+        self.assertEqual(self.ledger.read(self.task).used.tokens, 100)
+
+    def test_complete_accounts_for_tool_payload_and_rejects_next_round_before_outbound(self):
+        job, _ = self.claim_research_job(max_tokens=500)
+        policy = Mock(database=self.path)
+        backend = AsyncMock(spec=ModelAdapter)
+        call = ToolCall("call", "read_file", json.dumps({"path": "private-path"}))
+        backend.complete.return_value = AgentTurn(None, (call,), reasoning="analysis")
+        model = MeteredModel(TaskModel(backend, policy, self.task), job)
+        messages = [{"role": "user", "content": "inspect"}]
+        tools = [{"type": "function", "function": {"name": "read_file", "description": "x" * 300}}]
+        with patch.dict(os.environ, {"REPROAGENT_MODEL_USD_MICROS_PER_1K_TOKENS": "1000"}):
+            asyncio.run(model.complete(messages, tools=tools, tool_choice="required"))
+            bill = self.ledger.read(self.task)
+            self.assertGreater(bill.used.tokens, 110)
+            self.assertEqual(bill.charges[0].measurement, "estimated")
+            self.assertNotIn("private-path", bill.model_dump_json())
+            with self.assertRaises(BudgetExceeded):
+                asyncio.run(model.complete(messages + [{"role": "tool", "content": "x" * 2000}], tools=tools))
+        backend.complete.assert_awaited_once_with(messages, tools=tools, tool_choice="required")
+        policy.reserve.assert_called_once_with(self.task)
+        self.assertEqual(self.ledger.read(self.task).reserved.tokens, 0)
+
+    def test_interrupted_complete_settles_partial_usage_once_per_request(self):
+        job, _ = self.claim_research_job(max_tokens=500)
+        policy = Mock(database=self.path)
+        backend = AsyncMock(spec=ModelAdapter)
+        cancelled = asyncio.CancelledError()
+        cancelled.model_total_tokens = 8
+        backend.complete.side_effect = [TransientModelError("interrupted", total_tokens=13), cancelled]
+        model = MeteredModel(TaskModel(backend, policy, self.task), job)
+        for error in (TransientModelError, asyncio.CancelledError):
+            with self.assertRaises(error):
+                asyncio.run(model.complete([], tools=[{"type": "function"}]))
+        bill = self.ledger.read(self.task)
+        self.assertEqual((bill.used.tokens, bill.reserved.tokens, policy.reserve.call_count), (21, 0, 2))
+        self.assertEqual(len(bill.charges), 2)
+        self.assertTrue(all("回合中断" in charge.estimate_basis for charge in bill.charges))
 
     def test_extension_requires_available_tokens_after_provider_overrun(self):
         job, task_url = self.claim_research_job(max_tokens=100)

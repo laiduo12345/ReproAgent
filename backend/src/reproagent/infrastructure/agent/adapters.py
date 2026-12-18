@@ -1,13 +1,22 @@
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Any, Protocol, runtime_checkable
 
 JSON = dict[str, Any]
 
 # Scoped to a single model invocation, including through policy and metering decorators.
-# Non-chat callers keep the complete-response path (including tool calls).
 model_stream: ContextVar[Callable[[str, str], None] | None] = ContextVar("model_stream", default=None)
+
+
+def chat_payload(messages: Sequence[JSON], tools: Sequence[JSON], tool_choice: str | JSON | None) -> JSON:
+    """Keep transport and input usage estimates on the same message and tool representation."""
+    payload: JSON = {"messages": list(messages)}
+    if tools:
+        payload["tools"] = list(tools)
+    if tool_choice is not None:
+        payload["tool_choice"] = tool_choice
+    return payload
 
 
 @dataclass(frozen=True, slots=True)
@@ -18,14 +27,39 @@ class SandboxProposal:
     argv: tuple[str, ...] = ()
 
 
+@dataclass(frozen=True, slots=True, eq=False)
+class ToolCall(Mapping[str, Any]):
+    """Typed invocation with a read-only Chat Completions view for existing callers."""
+
+    id: str
+    name: str
+    arguments_json: str
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(("id", "type", "function"))
+
+    def __len__(self) -> int:
+        return 3
+
+    def __getitem__(self, key: str) -> Any:
+        if key == "id":
+            return self.id
+        if key == "type":
+            return "function"
+        if key == "function":
+            return {"name": self.name, "arguments": self.arguments_json}
+        raise KeyError(key)
+
+
 @dataclass(frozen=True)
 class AgentTurn:
     text: str | None
-    tool_calls: tuple[JSON, ...] = ()
+    tool_calls: tuple[ToolCall, ...] = ()
     total_tokens: int | None = None
     elapsed_ms: int | None = None
     proposal: SandboxProposal | None = None
     reported_model: str | None = None
+    reasoning: str | None = None
 
 
 def reported_token_count(value: object) -> int | None:
@@ -45,18 +79,23 @@ class TurnBackend:
     def begin_turn(self) -> None:
         raise NotImplementedError
 
+    def check_continuation(self) -> None:
+        """A nonterminal tool needs another funded model request to consume its result."""
+        raise NotImplementedError
 
-def begin_turn(backend: AgentBackendAdapter):
-    if isinstance(backend, TurnBackend):
-        backend.begin_turn()
 
-
+@runtime_checkable
 class ModelAdapter(Protocol):
     """Complete a model turn and return proposed function calls to the caller."""
 
     async def complete(
-        self, messages: Sequence[JSON], *, tools: Sequence[JSON] = ()
+        self, messages: Sequence[JSON], *, tools: Sequence[JSON] = (), tool_choice: str | JSON | None = None,
     ) -> AgentTurn: ...
+
+
+def begin_turn(backend: AgentBackendAdapter | ModelAdapter):
+    if isinstance(backend, TurnBackend):
+        backend.begin_turn()
 
 
 class ModelAgentBackend:
@@ -65,6 +104,11 @@ class ModelAgentBackend:
 
     async def run(self, prompt: str) -> AgentTurn:
         return await self._model.complete([{"role": "user", "content": prompt}])
+
+    async def complete(
+        self, messages: Sequence[JSON], *, tools: Sequence[JSON] = (), tool_choice: str | JSON | None = None,
+    ) -> AgentTurn:
+        return await self._model.complete(messages, tools=tools, tool_choice=tool_choice)
 
 
 class AgentBackendError(RuntimeError):

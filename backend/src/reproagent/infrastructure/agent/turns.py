@@ -1,16 +1,18 @@
 """Resolve a model once per turn. Concurrent attempts never share mutable clients."""
 
+from collections.abc import Sequence
 from contextlib import closing
 from contextvars import ContextVar
 from dataclasses import replace
 from itertools import count
 
+from reproagent.infrastructure.storage.budget_ledger import SQLiteBudgetLedger
 from reproagent.infrastructure.storage.database import connect
 
-from .adapters import TurnBackend
+from .adapters import AgentTurn, JSON, TurnBackend
 from .catalog import Directory
 from .metering import MeteredModel
-from .outbound import OutboundDenied, OutboundPolicy, TaskModel
+from .outbound import OutboundDenied, OutboundPolicy, TaskModel, grant_record
 from .runtime import RuntimeConfigurationError
 
 
@@ -43,8 +45,22 @@ class JobTurns(TurnBackend):
     def begin_turn(self):
         self.current.set(bind_turn(self.path, self.job.task_id, self.role, self.factory, self.job, self.sequence))
 
+    def check_continuation(self) -> None:
+        SQLiteBudgetLedger(self.path).require_model_budget(self.job)
+        with closing(connect(self.path)) as db:
+            db.execute("BEGIN")
+            self.check_current(db, self.job.task_id)
+            grant = grant_record(db, self.job.task_id)
+            if grant["used"] >= grant["limit"]:
+                raise OutboundDenied("外发请求额度已用完，无法继续调用工具。")
+
     async def run(self, prompt):
         return await self.current.get().run(prompt)
+
+    async def complete(
+        self, messages: Sequence[JSON], *, tools: Sequence[JSON] = (), tool_choice: str | JSON | None = None,
+    ) -> AgentTurn:
+        return await self.current.get().complete(messages, tools=tools, tool_choice=tool_choice)
 
     def check_current(self, db, task_id):
         self.current.get().model.policy.check_current(db, task_id)

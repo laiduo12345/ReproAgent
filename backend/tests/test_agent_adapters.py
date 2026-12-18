@@ -160,6 +160,60 @@ def fake_codex_server():
 
 
 class StreamingChatTests(unittest.IsolatedAsyncioTestCase):
+    async def test_interleaved_function_calls_match_nonstreaming_without_previewing_arguments(self):
+        model = OpenAICompatibleModel(base_url="http://127.0.0.1/v1", model="local")
+        tools = [{"type": "function", "function": {"name": "lookup"}}]
+        events = []
+        token = model_stream.set(lambda *item: events.append(item))
+        self.addCleanup(model_stream.reset, token)
+        chunks = [
+            {"choices": [{"delta": {"reasoning_content": "计划", "tool_calls": [
+                {"index": 1, "id": "b", "type": "function", "function": {"name": "look", "arguments": "{"}},
+                {"index": 0, "id": "a", "function": {"name": "lookup", "arguments": "{\"q\":"}},
+            ]}}]},
+            {"choices": [{"delta": {"reasoning": "检索", "tool_calls": [
+                {"index": 0, "function": {"arguments": "\"private\"}"}},
+                {"index": 1, "function": {"name": "up", "arguments": "}"}},
+            ]}, "finish_reason": "tool_calls"}]},
+            {"choices": [], "usage": {"total_tokens": 37}, "model": "reported"},
+        ]
+        wire = "".join(f"data: {json.dumps(chunk)}\n\n" for chunk in chunks) + "data: [DONE]\n\n"
+        with patch("httpx.AsyncHTTPTransport.handle_async_request") as transport:
+            transport.return_value = httpx.Response(200, headers={"content-type": "text/event-stream"}, text=wire)
+            turn = await model.complete([], tools=tools, tool_choice=tools[0])
+            sent = json.loads(transport.call_args.args[-1].content)
+            self.assertTrue(sent["stream"])
+            self.assertEqual((sent["tools"], sent["tool_choice"]), (tools, tools[0]))
+            self.assertEqual(events, [("reasoning", "计划"), ("reasoning", "检索")])
+            self.assertEqual((turn.text, turn.reasoning, turn.total_tokens, turn.reported_model),
+                             (None, "计划检索", 37, "reported"))
+            self.assertEqual([(c.id, c.name, json.loads(c.arguments_json)) for c in turn.tool_calls],
+                             [("a", "lookup", {"q": "private"}), ("b", "lookup", {})])
+            full = {**chunks[-1], "choices": [{"message": {
+                "reasoning": "计划检索", "tool_calls": [dict(c) for c in turn.tool_calls],
+            }}]}
+            transport.return_value = httpx.Response(200, json=full)
+            self.assertEqual(await model.complete([], tools=tools), turn)
+
+    async def test_interrupted_or_malformed_tool_stream_never_returns_partial_calls(self):
+        model = OpenAICompatibleModel(base_url="http://127.0.0.1/v1", model="local")
+        token = model_stream.set(lambda *_: None)
+        self.addCleanup(model_stream.reset, token)
+        call = {"index": 0, "id": "id", "function": {"name": "modify", "arguments": "{}"}}
+        for calls, tail in [
+            ([call], ""), ([call], "data: {broken}\n\n"),
+            ([call], 'data: {"error":{"code":503}}\n\n'),
+            ([{**call, "index": -1}], "data: [DONE]\n\n"),
+            ([call, {**call, "index": 1}], "data: [DONE]\n\n"),
+        ]:
+            chunk = {"choices": [{"delta": {"tool_calls": calls}}], "usage": {"total_tokens": 19}}
+            with self.subTest(calls=calls, tail=tail), patch("httpx.AsyncHTTPTransport.handle_async_request") as send:
+                send.return_value = httpx.Response(200, headers={"content-type": "text/event-stream"},
+                                                   text=f"data: {json.dumps(chunk)}\n\n{tail}")
+                with self.assertRaises(AgentBackendError) as caught:
+                    await model.complete([], tools=[{}])
+                self.assertEqual(caught.exception.total_tokens, 19)
+
     async def test_slow_healthy_stream_outlives_idle_timeout_and_only_transient_failures_can_retry(self):
         class SlowStream(httpx.AsyncByteStream):
             async def __aiter__(self):
@@ -472,6 +526,22 @@ class ModelAdapterTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(result.text)
         self.assertEqual(result.tool_calls, (call,))
         self.assertEqual(json.loads(open_request.call_args.args[0].data)["tools"], [tool])
+
+    async def test_json_tool_choice_and_usage_are_preserved_on_nonstreaming_path(self):
+        model = OpenAICompatibleModel(base_url="http://127.0.0.1/v1", model="fixture")
+        tool = {"type": "function", "function": {"name": "lookup"}}
+        example = {"id": "abc", "function": {"name": "lookup", "arguments": "{}"}}
+        body = {"choices": [{"message": {"tool_calls": [example], "reasoning_content": "preview"}}],
+                "usage": {"total_tokens": 21}}
+        with patch("urllib.request.OpenerDirector.open", return_value=io.BytesIO(json.dumps(body).encode())) as send:
+            result = await ModelAgentBackend(model).complete([], tools=[tool], tool_choice=tool)
+        self.assertEqual(json.loads(send.call_args.args[0].data)["tool_choice"], tool)
+        self.assertEqual((result.reasoning, result.tool_calls[0].name), ("preview", "lookup"))
+        body["choices"][0]["message"]["tool_calls"].append(example)
+        with patch("urllib.request.OpenerDirector.open", return_value=io.BytesIO(json.dumps(body).encode())):
+            with self.assertRaises(AgentBackendError) as rejected:
+                await model.complete([], tools=[tool])
+        self.assertEqual(rejected.exception.total_tokens, 21)
 
     async def test_keeps_reported_usage_on_complete_and_truncated_turns(self):
         model = OpenAICompatibleModel(base_url="https://models.example/v1", model="custom")

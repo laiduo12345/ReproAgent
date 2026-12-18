@@ -1,0 +1,196 @@
+"""Bounded multi-turn runtime for job-scoped FastMCP clients."""
+
+from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass
+import json
+
+from fastmcp import Client
+from fastmcp.exceptions import ToolError
+from pydantic import BaseModel
+
+from reproagent.domain.models import ArtifactRef, canonical_json_sha256
+from reproagent.domain.ports import (
+    ApprovalBridge, ApprovalRequest, ApprovalUnavailable, RunContext, RunnerError, RunnerEvent,
+)
+from reproagent.domain.research_events import TOOL_SUMMARIES
+from reproagent.infrastructure.agent.adapters import (
+    AgentTurn, JSON, ModelAdapter, ToolCall, TurnBackend, begin_turn, model_stream,
+)
+from reproagent.infrastructure.research_live import current as research_preview
+from .context import ContextBuilder
+from .terminals import TerminalTool
+
+
+_REVIEWED = frozenset({"write_file", "apply_patch", "exec_cmd"})
+
+
+@dataclass(frozen=True, slots=True)
+class ToolReview:
+    """The host binds the request to this candidate, sandbox, revision and exact operation."""
+
+    bridge: ApprovalBridge
+    request_for: Callable[[ToolCall], Awaitable[ApprovalRequest]]
+
+    async def admit(
+        self, context: RunContext, call: ToolCall, check_continuation: Callable[[], None],
+    ) -> ApprovalRequest:
+        request = await self.request_for(call)
+        _active(context)
+        decision = await self.bridge.request_approval(context, request)
+        if not decision.approved:
+            raise ApprovalUnavailable("Sandbox operation declined.")
+        _active(context)
+        check_continuation()
+        await self.bridge.claim_operation(context, request)
+        return request
+
+
+@dataclass(frozen=True, slots=True)
+class LoopResult:
+    terminal: str
+    value: BaseModel
+    artifacts: tuple[ArtifactRef, ...]
+
+
+def _active(context: RunContext) -> None:
+    if context.tool_call_allowed is not None and not context.tool_call_allowed():
+        raise RunnerError("Task or job lease no longer authorizes agent steps.")
+
+
+def _definition(name: str, description: str, parameters: JSON) -> JSON:
+    return {"type": "function", "function": {"name": name, "description": description, "parameters": parameters}}
+
+
+class AgentLoop:
+    """One run owns one history. Every model request costs a step, as does each extra call in a batch."""
+
+    def __init__(
+        self, backend: ModelAdapter, builder: ContextBuilder, *, max_steps: int = 12,
+        max_context_bytes: int = 128 * 1024,
+    ) -> None:
+        if max_steps < 1 or max_context_bytes < 1:
+            raise ValueError("Agent limits must be positive")
+        self._backend = backend
+        self._builder = builder
+        self._max_steps = max_steps
+        self._max_context_bytes = max_context_bytes
+
+    async def run(
+        self, context: RunContext, client: Client, messages: Sequence[JSON], *,
+        terminals: Sequence[TerminalTool], review: ToolReview | None = None,
+    ) -> LoopResult:
+        """Use the open client of the role's gateway-bound server. Only the host supplies terminal tools."""
+        _active(context)
+        catalog = await client.list_tools()
+        final = {tool.name: tool for tool in terminals}
+        if not final or len(final) != len(terminals) or any(tool.name in final for tool in catalog):
+            raise ValueError("Terminal tools must be nonempty, unique and separate from MCP tools")
+        exposed = {t.name for t in catalog if review is not None or t.name not in _REVIEWED}
+        tools = [_definition(t.name, t.description or "", t.inputSchema) for t in catalog if t.name in exposed]
+        tools.extend(_definition(t.name, t.description, t.schema.model_json_schema()) for t in terminals)
+        history = list(messages)
+        prefix = len(history)
+        available = self._max_context_bytes - len(json.dumps(tools, ensure_ascii=False).encode())
+        artifacts: list[ArtifactRef] = []
+        remaining = self._max_steps
+        begin_turn(self._backend)
+        while remaining:
+            _active(context)
+            archived = await self._builder.fit_history(history, prefix=prefix, max_bytes=available)
+            if archived:
+                artifacts.append(archived)
+            turn = await self._complete(context, history, tools)
+            _active(context)
+            calls = turn.tool_calls
+            cost = max(1, len(calls))
+            # A nonterminal result must have a following model step to consume it.
+            if cost > remaining or (cost == remaining and not (len(calls) == 1 and calls[0].name in final)):
+                break
+            remaining -= cost
+            if turn.proposal:
+                raise RunnerError("Native host proposals are unavailable in the tool loop.")
+            if not calls:
+                history.extend([
+                    {"role": "assistant", "content": turn.text or ""},
+                    {"role": "user", "content": "Use an available tool. Finish with a single terminal call."},
+                ])
+                continue
+            if len({call.id for call in calls}) != len(calls):
+                raise RunnerError("Duplicate tool call ID in model response.")
+            history.append({"role": "assistant", "content": turn.text, "tool_calls": [dict(c) for c in calls]})
+            mixed = len(calls) > 1 and any(call.name in final for call in calls)
+            for call in calls:
+                _active(context)
+                if mixed:
+                    # Never partly execute a batch that also claims to be finished.
+                    data = {"error": {"code": "terminal_must_be_called_alone"}}
+                elif call.name not in final and call.name not in exposed:
+                    data = {"error": {"code": "unavailable_tool"}}
+                else:
+                    await context.emit_event(RunnerEvent(
+                        type="tool_start", message=TOOL_SUMMARIES.get(call.name, "正在调用工具。"),
+                    ))
+                    _active(context)
+                    if terminal := final.get(call.name):
+                        value = await terminal.validate(call.arguments_json)
+                        _active(context)
+                        if isinstance(value, BaseModel):
+                            return LoopResult(call.name, value, tuple(artifacts))
+                        data = {"error": value}
+                    else:
+                        data = await self._dispatch(context, client, call, review, artifacts)
+                history.append({
+                    "role": "tool", "tool_call_id": call.id, "content": json.dumps(data, ensure_ascii=False),
+                })
+        raise RunnerError("Agent step limit exhausted without a valid terminal call.")
+
+    async def _complete(self, context: RunContext, history: list[JSON], tools: list[JSON]) -> AgentTurn:
+        preview = context.on_delta or research_preview.get() or model_stream.get()
+
+        def stream(kind: str, value: str) -> None:
+            if kind == "reasoning":
+                preview(kind, value)
+
+        token = model_stream.set(stream if preview else None)
+        try:
+            _active(context)
+            return await self._backend.complete(tuple(history), tools=tools, tool_choice="required")
+        finally:
+            model_stream.reset(token)
+
+    def _check_continuation(self) -> None:
+        if isinstance(self._backend, TurnBackend):
+            self._backend.check_continuation()
+
+    async def _dispatch(
+        self, context: RunContext, client: Client, call: ToolCall, review: ToolReview | None,
+        artifacts: list[ArtifactRef],
+    ) -> JSON:
+        try:
+            arguments = json.loads(call.arguments_json)
+        except (ValueError, RecursionError):
+            arguments = None
+        if not isinstance(arguments, dict):
+            return {"error": {"code": "invalid_arguments"}}
+        self._check_continuation()
+        request = None
+        if call.name in _REVIEWED:
+            if review is None:
+                raise ApprovalUnavailable("Missing sandbox review.")
+            request = await review.admit(context, call, self._check_continuation)
+        _active(context)
+        try:
+            result = await client.call_tool(call.name, arguments)
+        except ToolError:
+            # The MCP boundary can mask a budget or lease failure. Do not continue the batch.
+            raise RunnerError("Tool was denied or failed. See the gateway audit.") from None
+        if request and review:
+            await review.bridge.record_result(context, request.request_id, canonical_json_sha256(result.data))
+        _active(context)
+        raw = result.data if isinstance(result.data, str) else json.dumps(result.data, ensure_ascii=False)
+        retained = await self._builder.retain(raw.encode())
+        output = {"untrusted_tool_output": retained.text}
+        if retained.artifact:
+            artifacts.append(retained.artifact)
+            output["artifact_id"] = retained.artifact.artifact_id
+        return output

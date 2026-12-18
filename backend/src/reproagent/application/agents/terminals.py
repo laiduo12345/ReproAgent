@@ -1,0 +1,118 @@
+"""Host-validated terminal calls. These tools never invoke an MCP server."""
+
+from collections.abc import Awaitable, Callable, Collection
+from dataclasses import dataclass
+from typing import Self
+
+from pydantic import BaseModel, Field, ValidationError, model_validator
+
+from reproagent.application.verification.oracle import MANIFEST
+from reproagent.domain.models import CandidateSolution, EnvironmentSpec, ExecutionScope, NonEmptyStr, RelativePath
+from reproagent.domain.ports import RunnerError
+
+
+@dataclass(frozen=True, slots=True)
+class TerminalTool[T: BaseModel]:
+    name: str
+    description: str
+    schema: type[T]
+    check: Callable[[T], Awaitable[str | None]] | None = None
+
+    async def validate(self, arguments: str) -> T | dict:
+        try:
+            value = self.schema.model_validate_json(arguments, strict=True)
+        except ValidationError as error:
+            # Never echo the submitted object, provider diagnostics or exception messages.
+            return {"code": "invalid_arguments", "issues": [
+                {"path": issue["loc"], "type": issue["type"]}
+                for issue in error.errors(include_input=False, include_context=False)[:8]
+            ]}
+        if self.check and (problem := await self.check(value)):
+            return {"code": problem}
+        return value
+
+
+# Keep the original draft schema names. ResearchAttempts keys existing checkpoints by class name.
+class _OracleDraft(BaseModel):
+    path: RelativePath
+    script: str = Field(min_length=1, max_length=20_000)
+    acceptance_assertions: tuple[NonEmptyStr, ...] = Field(min_length=1)
+    regression_assertions: tuple[NonEmptyStr, ...] = ()
+
+    def check_entrypoint(self, input_paths: Collection[str]) -> None:
+        if self.path == MANIFEST or self.path in input_paths:
+            raise RunnerError("The Oracle entrypoint conflicts with an approved input filename.")
+        try:
+            if not self.path.endswith(".py"):
+                raise ValueError
+            compile(self.script, self.path, "exec")
+        except (SyntaxError, ValueError):
+            raise RunnerError("Research returned an invalid Python oracle draft") from None
+
+    @model_validator(mode="after")
+    def check_assertion_ids(self) -> Self:
+        # Match OracleFreezer before publishing a draft for user review.
+        ids = self.acceptance_assertions + self.regression_assertions
+        if len(set(ids)) != len(ids) or any(not item.strip() for item in ids):
+            raise ValueError("Assertion IDs must be nonblank and unique.")
+        return self
+
+
+class _ProposedSolution(CandidateSolution):
+    equivalent_fix: str | None = Field(default=None, max_length=100)
+
+
+class _ResearchDraft(BaseModel, extra="forbid", str_strip_whitespace=True):
+    candidates: tuple[_ProposedSolution, ...] = Field(default=(), max_length=5)
+    environment_spec: EnvironmentSpec | None = None
+    reproduction_steps: tuple[str, ...] = ()
+    proposed_scope: ExecutionScope | None = None
+    oracle: _OracleDraft | None = None
+    questions: tuple[NonEmptyStr, ...] = ()
+
+    @model_validator(mode="after")
+    def check_result(self) -> Self:
+        if "candidates" not in self.model_fields_set and not self.questions:
+            raise ValueError("Return candidates or questions, using an explicit empty candidates array for no solution.")
+        return self
+
+
+def submit_plan(
+    evidence_ids: Collection[str], *,
+    check_environment: Callable[[EnvironmentSpec | None, ExecutionScope | None], Awaitable[str | None]] | None = None,
+    input_paths: Collection[str] = (),
+) -> TerminalTool:
+    """Use a live collection of host-registered evidence and the task's preflight, when applicable."""
+    async def check(draft: _ResearchDraft) -> str | None:
+        if any(key not in evidence_ids for item in draft.candidates for key in item.evidence_ids):
+            return "unknown_evidence_id"
+        if draft.oracle:
+            try:
+                draft.oracle.check_entrypoint(input_paths)
+            except RunnerError:
+                return "invalid_oracle"
+        if draft.candidates and check_environment:
+            if await check_environment(draft.environment_spec, draft.proposed_scope):
+                return "environment_preflight_failed"
+        return None
+
+    return TerminalTool("submit_plan", "Submit the research draft with verified citations.", _ResearchDraft, check)
+
+
+class RepairSummary(BaseModel, extra="forbid", str_strip_whitespace=True):
+    summary: str = Field(min_length=1, max_length=4096)
+
+
+def finish_repair(ready: Callable[[], Awaitable[bool]]) -> TerminalTool:
+    """The host checks the sandbox, then the independent verifier still decides acceptance."""
+    async def check(_: RepairSummary) -> str | None:
+        return None if await ready() else "repair_checks_incomplete"
+
+    return TerminalTool("finish_repair", "Submit the current sandbox changes for verification.", RepairSummary, check)
+
+
+class BlockerReport(BaseModel, extra="forbid", str_strip_whitespace=True):
+    description: str = Field(min_length=1, max_length=4096)
+
+
+report_blocker = TerminalTool("report_blocker", "Describe the unresolved blocker.", BlockerReport)

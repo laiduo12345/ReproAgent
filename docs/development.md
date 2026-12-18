@@ -158,6 +158,7 @@ Diff 在报告发布后读取报告 JSON 的 `attempts[].patch` 引用，再从�
 - 前端 Mock 契约验证在 `apps/web/` 运行 `npm test`。浏览器检查首页对话、表单建单、任务确认、日志分页与过滤、报告下载，以及桌面和窄屏布局。
 - 后端启动后调用健康检查，并按 API 契约核对响应。[健康检查](http://127.0.0.1:8010/api/health) · [API 契约](api.md)
 - 在 `backend/` 运行 `uv run --locked python -m unittest discover -s tests`，验证领域模型序列化和哈希校验。
+- 在 `backend/` 运行 `uv run --locked python -m unittest discover -s tests -p test_agent_loop.py`，用受控模型响应和实际 FastMCP 服务验证研究及执行角色的多轮工具调用。将文件名换成 `test_agent_adapters.py`、`test_budget_ledger.py` 和 `test_worker.py` 可分别检查流式分片、预算结算、租约与 SSE 进展。这些测试无需外部模型密钥。
 - 在 `backend/` 运行 `uv run --locked python -m unittest discover -s tests -p test_research_agent.py`，离线验证关键词生成、来源降级、引用修复和 Oracle 草案校验。用 `test_public_search.py` 验证公开网页抓取、地址校验、响应限额和分页缓存。用 `test_feedback_research.py` 替换文件名可验证补研的预算限制、多轮查询、证据引用和候选变更。
 
 本地实验数据、数据库和运行日志统一放在仓库根目录的 `var/`，该目录由 Git 忽略。

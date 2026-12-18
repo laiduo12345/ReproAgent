@@ -2,6 +2,22 @@
 
 import re
 
+TOOL_SUMMARIES = {
+    "search_public": "正在搜索公开资料。",
+    "fetch_public": "正在阅读公开文档。",
+    "read_artifact_slice": "正在读取已授权的附件。",
+    "inspect_environment": "正在检查实验环境。",
+    "list_files": "正在列出沙箱文件。",
+    "read_file": "正在读取沙箱文件。",
+    "write_file": "正在写入沙箱文件。",
+    "apply_patch": "正在应用修复补丁。",
+    "export_diff": "正在检查修复差异。",
+    "exec_cmd": "正在运行沙箱命令。",
+    "submit_plan": "正在校验研究方案。",
+    "finish_repair": "正在检查修复结果。",
+    "report_blocker": "正在核对阻塞原因。",
+}
+
 _AUDIT = re.compile(r"research (search_public|fetch_public|inspect_environment|read_artifact_slice|unknown) (completed|denied|failed)")
 _NOTICES = {
     "research_intent": ("round", "核对用户要求、引用方案和实验输入。"),
@@ -31,6 +47,8 @@ _COUNTED_NOTICES = {
 
 def research_progress(kind: str, message: str, job_id: str | None) -> dict | None:
     payload = {"job_id": job_id, "stage": "research"}
+    if kind == "tool_start" and message in TOOL_SUMMARIES.values():
+        return {**payload, "kind": "round", "summary": message}
     if kind == "tool_audit":
         match = _AUDIT.fullmatch(message)
         # Legacy logs have no job identifier. Only the exact gateway format identifies them.

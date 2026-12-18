@@ -1,10 +1,11 @@
 from collections.abc import Sequence
 from dataclasses import dataclass
 from io import BytesIO
+import json
 from typing import BinaryIO
 
 from reproagent.domain.models import ArtifactRef
-from reproagent.domain.ports import ArtifactStore
+from reproagent.domain.ports import ArtifactStore, RunnerError
 
 
 @dataclass(frozen=True, slots=True)
@@ -19,6 +20,29 @@ class ContextBuilder:
             raise ValueError("Context threshold must be at least 16 bytes")
         self._artifacts = artifacts
         self._threshold = threshold
+
+    async def fit_history(
+        self, messages: list[dict], *, prefix: int, max_bytes: int,
+    ) -> ArtifactRef | None:
+        """Keep the prompt and the latest exchange. Evict earlier exchanges as complete units."""
+        sizes = [len(json.dumps(item, ensure_ascii=False).encode()) + 2 for item in messages]
+        size = sum(sizes)
+        if size <= max_bytes:
+            return None
+        start = prefix
+        for index in range(prefix + 1, len(messages)):
+            if messages[index]["role"] != "assistant":
+                continue
+            size -= sum(sizes[start:index])
+            start = index
+            if size <= max_bytes:
+                archived = await self.retain(
+                    json.dumps(messages[prefix:start], ensure_ascii=False).encode(),
+                    media_type="application/json", always_publish=True,
+                )
+                del messages[prefix:start]
+                return archived.artifact
+        raise RunnerError("The prompt and latest tool exchange exceed the context limit.")
 
     async def retain_prior_checks(self, prior: Sequence[str], *, latest: str) -> ContextOutput:
         history = "\n\n".join(prior)

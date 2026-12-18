@@ -17,7 +17,7 @@ from reproagent.domain.state_machine import NotFound
 from .budget_defaults import initial_budget
 from .database import connect
 from .events import EventRepository
-from .jobs import ClaimedJob, LeaseLost
+from .jobs import ClaimedJob, JobRepository, LeaseLost
 from .task_repository import _from_millis, record_research_outcome
 
 
@@ -185,6 +185,18 @@ class SQLiteBudgetLedger:
         with closing(connect(self.path)) as db:
             db.execute("BEGIN")
             return _snapshot(db, task_id, run_id)
+
+    def require_model_budget(self, job: ClaimedJob) -> None:
+        """Stop before a sandbox side effect if the preceding request spent the exact balance."""
+        with JobRepository(self.path).active_lease(job) as (db, now):
+            budget = _snapshot(db, job.task_id, job.run_id)
+            for key in ("tokens", "cost_usd_micros"):
+                if key in budget.exhausted:
+                    self._stop(db, job.task_id, key, now)
+                    break
+            else:
+                return
+        raise BudgetExceeded(key)
 
     async def reserve(self, *, task_id: str, run_id: str | None, operation_id: str, estimate: BudgetUsage,
                       category: Category = "compute", cost_known: bool = True,

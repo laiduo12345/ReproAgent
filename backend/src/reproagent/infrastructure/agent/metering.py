@@ -1,9 +1,11 @@
 """Meter real model and retrieval operations. Never persist prompts or provider bodies."""
 
 import asyncio
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
 from itertools import count
+import json
 from os import getenv
 from time import perf_counter_ns
 from uuid import uuid4
@@ -13,7 +15,7 @@ from reproagent.domain.ports import BudgetExceeded
 from reproagent.infrastructure.storage.budget_ledger import SQLiteBudgetLedger, job_operation
 from reproagent.infrastructure.storage.jobs import ClaimedJob
 
-from .adapters import AgentBackendError, AgentTurn
+from .adapters import AgentBackendError, AgentTurn, JSON, chat_payload
 from .outbound import OutboundDenied, TaskModel, TaskSearch
 
 
@@ -29,6 +31,18 @@ class MeteredModel:
     info: dict | None = None
 
     async def run(self, prompt: str) -> AgentTurn:
+        return await self._measure(_tokens(prompt), lambda: self.model.run(prompt))
+
+    async def complete(
+        self, messages: Sequence[JSON], *, tools: Sequence[JSON] = (), tool_choice: str | JSON | None = None,
+    ) -> AgentTurn:
+        payload = chat_payload(messages, tools, tool_choice)
+        return await self._measure(
+            _tokens(json.dumps(payload, ensure_ascii=False)),
+            lambda: self.model.complete(messages, tools=tools, tool_choice=tool_choice),
+        )
+
+    async def _measure(self, input_tokens: int, invoke: Callable[[], Awaitable[AgentTurn]]) -> AgentTurn:
         ledger = SQLiteBudgetLedger(self.model.policy.database)
         rate = getenv("REPROAGENT_MODEL_USD_MICROS_PER_1K_TOKENS")
         price = int(rate) if rate and rate.isdecimal() else None
@@ -40,7 +54,7 @@ class MeteredModel:
         def usage(tokens):
             return BudgetUsage(tokens=tokens, cost_usd_micros=(tokens * (price or 0) + 999) // 1000)
 
-        estimate = _tokens(prompt) + 1
+        estimate = input_tokens + 1
         operation = job_operation(self.job, f"model:{next(self._sequence)}") if self.job else "model:" + uuid4().hex
         try:
             reservation = await ledger.reserve(
@@ -57,10 +71,13 @@ class MeteredModel:
         denied = False
         interrupted = False
         try:
-            turn = await self.model.run(prompt)
+            turn = await invoke()
             reported = turn.reported_model
             tokens = turn.total_tokens
-            fallback = _tokens(prompt) + _tokens(turn.text or "")
+            if tokens is None:
+                fallback = input_tokens + _tokens(turn.text or "") + _tokens(turn.reasoning or "")
+                if turn.tool_calls:
+                    fallback += _tokens(json.dumps([dict(call) for call in turn.tool_calls], ensure_ascii=False))
             return turn
         except AgentBackendError as error:
             tokens = error.total_tokens

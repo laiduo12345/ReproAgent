@@ -16,7 +16,7 @@ from pydantic_core import from_json
 from reproagent.domain.enums import FactLevel
 from reproagent.domain.models import (
     CandidateSolution, EnvironmentSpec, ExecutionScope, GoalCardVersion, GoalFact,
-    NonEmptyStr, OracleFile, OracleSpec, PlanDraft, RelativePath, SourceEvidence,
+    NonEmptyStr, OracleFile, OracleSpec, PlanDraft, SourceEvidence,
 )
 from reproagent.domain.ports import (
     ArtifactStore, ClarificationResult, ClarificationRetriesExhausted, ConversationMessage, ExecutionBlocker,
@@ -37,6 +37,7 @@ from reproagent.infrastructure.research_live import current as research_preview
 from reproagent.infrastructure.sandbox.planning import EnvironmentPlanner, Inventory
 from reproagent.infrastructure.sandbox.preflight import EnvironmentUnsupported
 from .structured import json_text
+from .terminals import _OracleDraft, _ProposedSolution, _ResearchDraft
 
 
 class _Fact(BaseModel):
@@ -126,40 +127,6 @@ class _Clarification(BaseModel, str_strip_whitespace=True):
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ClarificationDraft(ClarificationResult):
     confirms_goal: bool = False
-
-
-class _OracleDraft(BaseModel):
-    path: RelativePath
-    script: str = Field(min_length=1, max_length=20_000)
-    acceptance_assertions: tuple[NonEmptyStr, ...] = Field(min_length=1)
-    regression_assertions: tuple[NonEmptyStr, ...] = ()
-
-    @model_validator(mode="after")
-    def check_assertion_ids(self) -> Self:
-        # Match OracleFreezer before publishing a draft for user review.
-        ids = self.acceptance_assertions + self.regression_assertions
-        if len(set(ids)) != len(ids) or any(not item.strip() for item in ids):
-            raise ValueError("Assertion IDs must be nonblank and unique.")
-        return self
-
-
-class _ProposedSolution(CandidateSolution):
-    equivalent_fix: str | None = Field(default=None, max_length=100)
-
-
-class _ResearchDraft(BaseModel, extra="forbid", str_strip_whitespace=True):
-    candidates: tuple[_ProposedSolution, ...] = Field(default=(), max_length=5)
-    environment_spec: EnvironmentSpec | None = None
-    reproduction_steps: tuple[str, ...] = ()
-    proposed_scope: ExecutionScope | None = None
-    oracle: _OracleDraft | None = None
-    questions: tuple[NonEmptyStr, ...] = ()
-
-    @model_validator(mode="after")
-    def check_result(self) -> Self:
-        if "candidates" not in self.model_fields_set and not self.questions:
-            raise ValueError("Return candidates or questions, using an explicit empty candidates array for no solution.")
-        return self
 
 
 class _PublicSearch(BaseModel, extra="forbid"):
@@ -805,14 +772,7 @@ class ResearchAgent:
 
     async def _publish_oracle(self, draft: _OracleDraft) -> OracleSpec:
         inputs = self._inputs
-        if draft.path == MANIFEST or any(item.path == draft.path for item in inputs):
-            raise RunnerError("The Oracle entrypoint conflicts with an approved input filename.")
-        try:
-            if not draft.path.endswith(".py"):
-                raise ValueError
-            compile(draft.script, draft.path, "exec")
-        except (SyntaxError, ValueError):
-            raise RunnerError("Research returned an invalid Python oracle draft") from None
+        draft.check_entrypoint({item.path for item in inputs})
 
         async def script():
             yield draft.script.encode()

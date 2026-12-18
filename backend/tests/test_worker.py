@@ -129,6 +129,130 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
             [("SUCCEEDED", None, None)],
         )
 
+    async def test_agent_loop_uses_job_binding_ledger_gateway_and_redacted_sse(self):
+        import httpx
+        from reproagent.api.tasks import stream_events
+        from reproagent.application.agents.context import ContextBuilder
+        from reproagent.application.agents.loop import AgentLoop
+        from reproagent.application.agents.terminals import submit_plan
+        from reproagent.domain.ports import ResearchResult
+        from reproagent.infrastructure.agent.outbound import OutboundDenied, grant_record
+        from reproagent.infrastructure.agent.runtime import model_backend
+        from reproagent.infrastructure.agent.turns import JobTurns
+
+        task = self.enqueue_research()
+        self.enterContext(patch.dict(os.environ, {
+            "REPROAGENT_REQUEST_LIMIT": "4", "REPROAGENT_MODEL_BACKEND": "openai-compatible",
+            "REPROAGENT_MODEL_BASE_URL": "http://127.0.0.1/v1", "REPROAGENT_MODEL": "fixture",
+            "REPROAGENT_MODEL_USD_MICROS_PER_1K_TOKENS": "1000",
+        }, clear=True))
+        policy = OutboundPolicy.lookup(self.database)
+        with closing(connect(self.database)) as db:
+            policy.grant(db, task.task_id)
+        self.jobs = JobRepository(self.database, outbound_scope=policy.scope)
+        job = self.jobs.claim("worker", lease_ms=30_000)
+        backend = JobTurns(self.database, job, "research", model_backend)
+        source = AsyncMock(spec=PublicResearch)
+        source.search.return_value = [{"url": "https://example.org/private-doc"}]
+        lookup = MeteredSearch(TaskSearch(source, policy, task.task_id), job)
+        previews, requests = [], []
+
+        async def respond(request):
+            body = json.loads(request.content)
+            requests.append(body)
+            self.assertTrue(body["stream"])
+            self.assertEqual(body["tool_choice"], "required")
+            name, args = (("search_public", {"query": "private keywords"}) if len(requests) == 1
+                          else ("submit_plan", {"candidates": []}))
+            delta = {"reasoning_content": "preview", "tool_calls": [{
+                "index": 0, "id": "lookup", "function": {"name": name, "arguments": json.dumps(args)},
+            }]}
+            chunk = {"choices": [{"delta": delta, "finish_reason": "tool_calls"}],
+                     "usage": {"total_tokens": len(requests) * 10}}
+            return httpx.Response(200, headers={"content-type": "text/event-stream"},
+                                  text=f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n")
+
+        async def research(context, goal):
+            context = replace(context, on_delta=lambda *args: previews.append(args))
+            server = create_research_server(lookup, self.artifacts, readable_artifacts=frozenset(),
+                                            gateway=ToolGateway(context, PolicyGuard("research")))
+            async with Client(server) as client:
+                result = await AgentLoop(backend, ContextBuilder(self.artifacts)).run(
+                    context, client, [{"role": "user", "content": "probe"}], terminals=[submit_plan(set())],
+                )
+            self.assertEqual(result.terminal, "submit_plan")
+            return ResearchResult(evidence=(), candidates=(), no_solution=True)
+
+        self.workflow.research = AsyncMock()
+        self.workflow.research.research.side_effect = research
+        with patch("httpx.AsyncHTTPTransport.handle_async_request", side_effect=respond):
+            await self.make_worker()._dispatch(job, task)
+            with self.assertRaises(OutboundDenied):
+                await backend.complete([{"role": "user", "content": "over quota"}])
+        self.assertEqual(len(requests), 2)
+        with self.assertRaises(OutboundDenied):
+            backend.check_continuation()
+        self.assertIn("private-doc", requests[1]["messages"][-1]["content"])
+        self.assertEqual(previews, [("reasoning", "preview")] * 2)
+        with closing(connect(self.database)) as db:
+            self.assertEqual(grant_record(db, task.task_id)["used"], 4)
+        bill = SQLiteBudgetLedger(self.database).read(task.task_id)
+        self.assertEqual((bill.used.tokens, bill.used.search_rounds, bill.reserved.tokens), (30, 1, 0))
+        self.assertCountEqual([c.amounts.tokens for c in bill.charges if c.category == "model"], [10, 20, 0])
+        with TestClient(create_app(self.database)) as client:
+            frames = stream_events(task.task_id, client.app.state.services()).body_iterator
+            async with asyncio.timeout(3):
+                await anext(frames)  # connected
+                events = [json.loads((await anext(frames)).split("data: ")[1]) for _ in range(3)]
+            await frames.aclose()
+        self.assertEqual([e["payload"]["kind"] for e in events], ["round", "tool", "round"])
+        self.assertEqual(events[1]["payload"]["outcome"], "completed")
+        self.assertEqual(len(self.events.list_after(task.task_id)), 3)
+        self.assertNotIn("private", str(events))
+        self.assertNotIn("preview", str(events))
+
+    async def test_agent_loop_fences_the_second_call_in_a_batch_after_pause_cancel_or_lease_loss(self):
+        from reproagent.application.agents.context import ContextBuilder
+        from reproagent.application.agents.loop import AgentLoop
+        from reproagent.application.agents.terminals import submit_plan
+        from reproagent.infrastructure.agent.adapters import ModelAdapter, ToolCall
+
+        task = self.enqueue_research()
+        job = self.jobs.claim("worker", lease_ms=30_000)
+        source = AsyncMock(spec=PublicResearch)
+        source.search.return_value = []
+        model = AsyncMock(spec=ModelAdapter)
+        model.complete.return_value = AgentTurn(None, (
+            ToolCall("a", "search_public", '{"query":"first"}'),
+            ToolCall("b", "search_public", '{"query":"second"}'),
+        ))
+        loop = AgentLoop(model, ContextBuilder(self.artifacts))
+
+        async def research(context, goal):
+            async def interrupt(event):
+                await context.emit_event(event)
+                if event.type == "tool_audit":
+                    with closing(connect(self.database)) as db:
+                        db.execute(statement)
+
+            bound = replace(context, emit_event=interrupt)
+            server = create_research_server(source, self.artifacts, readable_artifacts=frozenset(),
+                                            gateway=ToolGateway(bound, PolicyGuard("research")))
+            async with Client(server) as client:
+                await loop.run(bound, client, [{"role": "user", "content": "probe"}], terminals=[submit_plan(set())])
+
+        self.workflow.research = AsyncMock()
+        self.workflow.research.research.side_effect = research
+        for statement in ("UPDATE tasks SET status='PAUSED'", "UPDATE tasks SET status='CANCELLED'",
+                          "UPDATE jobs SET lease_expires_at=0"):
+            with self.subTest(statement=statement):
+                with closing(connect(self.database)) as db:
+                    db.execute("UPDATE tasks SET status='RESEARCHING'")
+                source.search.reset_mock()
+                with self.assertRaisesRegex(RunnerError, "lease"):
+                    await self.make_worker()._dispatch(job, task)
+                source.search.assert_awaited_once_with("first", limit=5)
+
     async def test_tool_authorization_is_rechecked_and_denial_survives_expired_lease(self):
         task = self.enqueue_research()
         job = self.jobs.claim("worker-1", lease_ms=30_000)

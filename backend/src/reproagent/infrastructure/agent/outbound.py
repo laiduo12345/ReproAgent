@@ -1,5 +1,6 @@
 """Freeze each task's outbound targets and enforce its atomic request ceiling."""
 
+from collections.abc import Awaitable, Callable, Sequence
 from contextlib import closing
 from dataclasses import dataclass, replace
 import json
@@ -14,7 +15,7 @@ from reproagent.domain.ports import RunnerError
 from reproagent.infrastructure.search.public import CommunityResearch
 from reproagent.infrastructure.storage.database import connect
 
-from .adapters import AgentBackendAdapter, AgentBackendError, AgentTurn
+from .adapters import AgentBackendAdapter, AgentBackendError, AgentTurn, JSON, ModelAdapter
 from .catalog import Binding, Directory, Unavailable
 from .runtime import MODEL_ROLES, ModelRole, RuntimeConfigurationError
 from .settings import RoleSettings, runtime_roles
@@ -210,10 +211,21 @@ class TaskModel:
     task_id: str
 
     async def run(self, prompt: str) -> AgentTurn:
+        return await self._request(lambda: self.backend.run(prompt))
+
+    async def complete(
+        self, messages: Sequence[JSON], *, tools: Sequence[JSON] = (), tool_choice: str | JSON | None = None,
+    ) -> AgentTurn:
+        backend = self.backend
+        if not isinstance(backend, ModelAdapter):
+            raise OutboundDenied("当前后端未启用多轮工具调用。")
+        return await self._request(lambda: backend.complete(messages, tools=tools, tool_choice=tool_choice))
+
+    async def _request(self, invoke: Callable[[], Awaitable[AgentTurn]]) -> AgentTurn:
         self.policy.reserve(self.task_id)
         started = perf_counter_ns()
         try:
-            turn = await self.backend.run(prompt)
+            turn = await invoke()
         except AgentBackendError as exc:
             exc.elapsed_ms = (perf_counter_ns() - started) // 1_000_000
             raise

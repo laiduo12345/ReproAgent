@@ -11,7 +11,8 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 import httpx
 
 from .adapters import (
-    AgentBackendError, AgentTurn, JSON, TransientModelError, model_stream, reported_token_count, transient_http_status,
+    AgentBackendError, AgentTurn, JSON, ToolCall, TransientModelError, chat_payload, model_stream, reported_token_count,
+    transient_http_status,
 )
 
 
@@ -98,6 +99,45 @@ def discover_models(base_url: str, api_key: str | None) -> list[str]:
         raise ModelConnectionError("invalid_response", "Invalid model list") from None
 
 
+def _calls(raw: object) -> tuple[ToolCall, ...]:
+    if raw is None:
+        return ()
+    if not isinstance(raw, list):
+        raise ValueError()
+    calls = []
+    seen = set()
+    for item in raw:
+        function = item["function"]
+        call = ToolCall(item["id"], function["name"], function["arguments"])
+        if (item.get("type", "function") != "function"
+                or not isinstance(call.id, str) or not call.id.strip() or call.id in seen
+                or not isinstance(call.name, str) or not call.name.strip()
+                or not isinstance(call.arguments_json, str)):
+            raise ValueError()
+        seen.add(call.id)
+        calls.append(call)
+    return tuple(calls)
+
+
+def _merge_calls(calls: dict[int, JSON], fragments: list[JSON]) -> bool:
+    # Calls can be interleaved and even the function name can span multiple deltas.
+    progress = False
+    for fragment in fragments:
+        index = fragment["index"]
+        if type(index) is not int or index < 0 or fragment.get("type") not in (None, "function"):
+            raise ValueError()
+        call = calls.setdefault(index, {"id": "", "function": {"name": "", "arguments": ""}})
+        function = fragment.get("function") or {}
+        for target, source, key in (
+            (call, fragment, "id"), (call["function"], function, "name"), (call["function"], function, "arguments"),
+        ):
+            value = source.get(key)
+            if value is not None:
+                target[key] += value
+                progress |= bool(value)
+    return progress
+
+
 class OpenAICompatibleModel:
     """Chat Completions transport. Function calls are returned for host dispatch."""
 
@@ -112,13 +152,11 @@ class OpenAICompatibleModel:
         self._timeout = timeout
 
     async def complete(
-        self, messages: Sequence[JSON], *, tools: Sequence[JSON] = ()
+        self, messages: Sequence[JSON], *, tools: Sequence[JSON] = (), tool_choice: str | JSON | None = None,
     ) -> AgentTurn:
-        payload: JSON = {"model": self._model, "messages": list(messages)}
-        if tools:
-            payload["tools"] = list(tools)
+        payload = {"model": self._model, **chat_payload(messages, tools, tool_choice)}
         callback = model_stream.get()
-        if callback and not tools:
+        if callback:
             payload.update(stream=True, stream_options={"include_usage": True})
             return await self._stream(payload, callback)
         return await asyncio.to_thread(self._complete, payload)
@@ -154,15 +192,15 @@ class OpenAICompatibleModel:
             choice = body["choices"][0]
             message = choice["message"]
             text = message.get("content")
-            tool_calls = message.get("tool_calls") or []
-        except (AttributeError, IndexError, KeyError, TypeError):
-            raise AgentBackendError("Missing message in model response", total_tokens=count) from None
+            reasoning = message.get("reasoning_content") or message.get("reasoning")
+            tool_calls = _calls(message.get("tool_calls"))
+        except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+            raise AgentBackendError("Invalid message in model response", total_tokens=count) from None
 
         if (
             choice.get("finish_reason") in {"length", "content_filter"}
             or (text is not None and not isinstance(text, str))
-            or not isinstance(tool_calls, list)
-            or not all(isinstance(call, dict) for call in tool_calls)
+            or (choice.get("finish_reason") == "tool_calls" and not tool_calls)
             or (text is None and not tool_calls)
         ):
             raise AgentBackendError("Model response did not contain a complete turn", total_tokens=count)
@@ -170,8 +208,8 @@ class OpenAICompatibleModel:
         if (not isinstance(reported, str) or len(reported) > 256 or not reported.isprintable()
                 or self._api_key and self._api_key in reported):
             reported = None
-        return AgentTurn(text, tuple(tool_calls), total_tokens=count, reported_model=reported)
-
+        return AgentTurn(text, tool_calls, total_tokens=count, reported_model=reported,
+                         reasoning=reasoning if isinstance(reasoning, str) else None)
 
     async def _stream(self, payload: JSON, emit) -> AgentTurn:
         headers = {"Accept": "text/event-stream"}
@@ -179,7 +217,10 @@ class OpenAICompatibleModel:
             headers["Authorization"] = f"Bearer {self._api_key}"
         local = urlsplit(self._endpoint).hostname in {"localhost", "127.0.0.1", "::1"}
         parts: list[str] = []
+        thoughts: list[str] = []
+        calls: dict[int, JSON] = {}
         usage, reported, finish = None, None, None
+        count = None
         done = False
         try:
             # A long reasoning stream is healthy while tokens are arriving. Comments
@@ -192,24 +233,25 @@ class OpenAICompatibleModel:
                     # Some compatible servers ignore stream=true.
                     body = json.loads(await response.aread())
                     result = self._parse(body)
-                    message = body["choices"][0]["message"]
-                    reasoning = message.get("reasoning_content") or message.get("reasoning")
-                    if isinstance(reasoning, str) and reasoning:
-                        emit("reasoning", reasoning)
+                    if result.reasoning:
+                        emit("reasoning", result.reasoning)
                     return result
                 async for data in _events(response):
                     if data == "[DONE]":
                         done = True
                         break
                     body = json.loads(data)
+                    if isinstance(body.get("usage"), dict):
+                        current = reported_token_count(body["usage"].get("total_tokens"))
+                        if current is not None:
+                            count, usage = current, body["usage"]
                     if "error" in body:
                         error = body["error"]
                         code = error.get("code") if isinstance(error, dict) else None
                         if transient_http_status(code) or code in ("rate_limit_exceeded", "server_error", "timeout"):
-                            raise TransientModelError("Model service temporarily unavailable")
+                            raise TransientModelError("Model service temporarily unavailable", total_tokens=count)
                         raise ValueError()
                     reported = body.get("model") or reported
-                    usage = body.get("usage") or usage
                     if not body.get("choices"):
                         continue  # Usage-only tail.
                     choice = body["choices"][0]
@@ -217,16 +259,17 @@ class OpenAICompatibleModel:
                     delta = choice.get("delta") or {}
                     reasoning = delta.get("reasoning_content") or delta.get("reasoning")
                     content = delta.get("content")
-                    if (isinstance(reasoning, str) and reasoning) or (isinstance(content, str) and content):
+                    progress = _merge_calls(calls, delta.get("tool_calls") or [])
+                    if progress or (isinstance(reasoning, str) and reasoning) or (isinstance(content, str) and content):
                         idle.reschedule(asyncio.get_running_loop().time() + self._timeout)
                     if isinstance(reasoning, str) and reasoning:
+                        thoughts.append(reasoning)
                         emit("reasoning", reasoning)
                     if isinstance(content, str) and content:
                         parts.append(content)
                         emit("content", content)
         except asyncio.CancelledError as exc:
-            if isinstance(usage, dict):
-                exc.model_total_tokens = reported_token_count(usage.get("total_tokens"))
+            exc.model_total_tokens = count
             raise
         except httpx.HTTPStatusError as exc:
             status = exc.response.status_code
@@ -240,16 +283,18 @@ class OpenAICompatibleModel:
         except (httpx.NetworkError, httpx.TimeoutException, httpx.RemoteProtocolError, TimeoutError) as exc:
             if isinstance(exc, httpx.ConnectError) and "CERTIFICATE_VERIFY_FAILED" in str(exc):
                 raise AgentBackendError("Model TLS verification failed") from None
-            count = reported_token_count(usage.get("total_tokens")) if isinstance(usage, dict) else None
             raise TransientModelError("Model stream interrupted", total_tokens=count) from None
         except (httpx.HTTPError, ValueError, AttributeError, TypeError, KeyError, IndexError):
-            raise AgentBackendError("Model stream failed", partial_usage=True) from None
+            raise AgentBackendError("Model stream failed", total_tokens=count, partial_usage=True) from None
         if not done and not finish:
-            raise TransientModelError("Incomplete model stream")
-        if not parts:
-            raise AgentBackendError("Missing model content", partial_usage=True)
+            raise TransientModelError("Incomplete model stream", total_tokens=count)
+        if sorted(calls) != list(range(len(calls))):
+            raise AgentBackendError("Incomplete tool calls", total_tokens=count, partial_usage=True)
         return self._parse({"usage": usage, "model": reported, "choices": [
-            {"finish_reason": finish, "message": {"content": "".join(parts)}},
+            {"finish_reason": finish, "message": {
+                "content": "".join(parts) if parts else None, "reasoning": "".join(thoughts) or None,
+                "tool_calls": [calls[i] for i in range(len(calls))],
+            }},
         ]})
 
 
