@@ -1,6 +1,7 @@
 """Verify the M1 verdicts, evidence, and sandbox boundaries without Docker."""
 
 import json
+from dataclasses import replace
 from datetime import UTC, datetime
 from io import BytesIO
 import os
@@ -12,13 +13,14 @@ import unittest
 from unittest.mock import AsyncMock
 from zipfile import ZipFile
 
+from test_domain_contracts import make_goal
 from reproagent.application.agents.failure import FailureMatcher
 from reproagent.application.verification import IndependentVerifier, ReportBuilder, ReproductionPackager
 from reproagent.application.verification.replay import check_observation, oracle_argv
 from reproagent.application.verification.report import chunks
 from reproagent.domain.enums import RunStatus, VerificationStageStatus, VerificationVerdict
 from reproagent.domain.models import (
-    BudgetLimits, CandidateSolution, EnvironmentSpec, ExecutionScope, IssuePackageVersion,
+    BudgetLimits, CandidateSolution, EnvironmentFact, EnvironmentSpec, ExecutionScope, IssuePackageVersion,
     OracleFile, RunManifest, SolutionAttempt, VerificationOracle, VersionRef,
 )
 from reproagent.domain.ports import ArtifactIntegrityError, BudgetExceeded, CommandResult, RunContext, SandboxError, SandboxTimeout
@@ -499,6 +501,8 @@ class VerificationTests(unittest.IsolatedAsyncioTestCase):
         baseline = await self.verifier.run_baseline(self.context, self.package)
         for response, mount_changes in (
             (assertion_report(("fixed", True)), False),
+            (assertion_report(("fixed", True), ("preserved", True), code=1), False),
+            (assertion_report(("fixed", True), ("fixed", True)), False),
             (assertion_report(("fixed", True), ("preserved", False)), False),
             (SandboxTimeout("timed out"), False),
             (TimeoutError("provider command timed out"), False),
@@ -511,6 +515,15 @@ class VerificationTests(unittest.IsolatedAsyncioTestCase):
                 verification = await self.verify(baseline)
                 self.assertEqual(verification.verdict, VerificationVerdict.INCONCLUSIVE)
                 self.assertEqual(self.sandbox.calls[-1], ("destroy", "clean-verifier"))
+
+    async def test_offline_goal_blocks_stale_network_grant_before_any_setup(self):
+        fact = EnvironmentFact(name="network", value="offline", level="confirmed", source_refs=("m",))
+        context = replace(self.context, confirmed_goal=make_goal(environment=(fact,)))
+        fields = self.package.model_dump(exclude={"content_hash"})
+        fields["execution_scope"]["setup_network_hosts"] = ("pypi.org", "files.pythonhosted.org")
+        baseline = await self.verifier.run_baseline(context, IssuePackageVersion.freeze(**fields))
+        self.assertFalse(baseline.experiment.reproduced)
+        self.assertEqual(self.sandbox.calls, [])
 
     async def test_changed_oracle_artifact_and_digest_never_start_a_sandbox(self):
         changed = self.package.verification_oracle.model_copy(update={"bundle_hash": "0" * 64})

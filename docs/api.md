@@ -157,7 +157,18 @@ URL 导入支持公开 HTTPS 页面（`web/page`）、GitHub PR 和 Discussion�
 
 初次研究预算为零时不调用研究服务，指定方案也需要先授权预算。检索轮次用尽后，如模型预算和授权仍有效，可基于已有证据分析运行失败。部分来源失败但仍有可执行方案时保留审阅。审阅页同时展示研究结果中的追问与警告。无可读草稿时 `/plan` 返回 404，具体原因以研究结果为准。使用下文的补研命令追加条件。
 
-真实研究通过 `research.progress` 的 `round` 通知环境预检和重新规划。只读环境探测会产生 `kind=tool`、`tool=inspect_environment` 的审计事件，事件不含镜像和包清单。预检未通过且重新规划仍有冲突时，研究结果为 `needs_input`，原因见 `questions`，不生成可执行草稿。需要下载官方 Python 镜像时，`warnings` 提示待拉取的镜像，`execution_scope.setup_network_hosts` 列出 `docker.io`。原有方案确认同时确认这项权限，执行时仅在缓存未命中时拉取，容器本身保持断网。
+真实研究通过 `research.progress` 的 `round` 通知环境预检和重新规划。只读环境探测会产生 `kind=tool`、`tool=inspect_environment` 的审计事件，事件不含镜像和包清单。预检未通过且重新规划仍有冲突时，研究结果为 `needs_input`，原因见 `questions`，不生成可执行草稿。需要下载官方 Python 镜像时，`warnings` 提示待拉取的镜像，`execution_scope.setup_network_hosts` 列出 `docker.io`。执行时仅在缓存未命中时拉取。镜像和 Python 依赖的准备权限分开处理。
+
+| `execution_scope.setup_network_hosts` | 方案确认后允许的准备行为 |
+| --- | --- |
+| `[]` | 仅用本地镜像和本地 wheel |
+| `["docker.io"]` | 可拉取指定的官方 Python 镜像，依赖仍取自本地 |
+| `["pypi.org", "files.pythonhosted.org"]` | 使用缓存镜像，允许解析并下载 `environment_spec.dependencies` 及传递依赖的 wheel |
+| 三个域名同时列出 | 允许上述两种下载 |
+
+目标要求离线时，域名列表必须为空。PyPI 两项必须成对出现，且方案须声明依赖。其他域名或重复项无法通过预检。方案确认使用现有的 `reviewed`、`expected_revision` 和候选 ID，任何依赖或权限变更均需重新确认。实际实验容器和回放始终断网。
+
+可回放的真实 Worker ZIP 保留 `schema_version=1`。新增 `run-manifest.json` 的 `environment_lock`，记录 `interpreter`、`version` 与实际选中版本的 `packages`。文件摘要由 `wheel_sha256` 记录。旧包可缺省该字段。默认不附带镜像。
 
 两阶段确认均提交 `reviewed`（含 `object_id`、`version`、`content_hash`）和读取任务时取得的 `expected_revision`。目标确认的 `object_id` 来自目标卡片的 `goal_id`，方案确认的 `reviewed` 对应 `PlanDraft.reference`，还需提交非空的 `selected_candidate_ids`。后端根据已审阅内容校验并固化正式方案包，返回任务详情和绑定正式版本的 `Confirmation`。按钮与明确的对话确认遵守同一版本校验，确认渠道由服务端记录。对话确认将 `reviewed` 和 `expected_revision` 放在消息端点的 `reviewed_goal` 中，并提交明确的 `text`，例如「确认目标」。消息端点仍返回 `TaskMessage`，客户端读任务详情或监听 `task.status_changed` 获取确认结果。缺少审阅上下文的确认文字会作为普通消息保存，并提示审阅当前版本。澄清或目标修复期间，目标编辑和确认均返回 `409`。客户端应在更新完成后重新展示最新版本，等待用户重新确认。附带新条件的消息按补充信息处理。
 

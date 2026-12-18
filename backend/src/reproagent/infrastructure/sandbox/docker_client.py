@@ -29,12 +29,13 @@ class DockerClient:
         self, *args: str, data: bytes | BinaryIO | None = None, timeout: float = 30,
         limit: int = 128 * 1024, on_output: Callable[[CommandOutput], Awaitable[None]] | None = None,
         check: bool = True,
+        exchange: Callable[[asyncio.StreamReader, asyncio.StreamWriter], Awaitable[None]] | None = None,
         cwd: Path | None = None,
     ) -> ProcessResult:
         if self.executable is None:
             raise SandboxError("Docker CLI was not found.")
         environment = {"PATH": os.defpath, "HOME": str(self.config_dir), "LC_ALL": "C"}
-        with_input = asyncio.subprocess.PIPE if isinstance(data, bytes) else data or asyncio.subprocess.DEVNULL
+        with_input = asyncio.subprocess.PIPE if exchange or isinstance(data, bytes) else data or asyncio.subprocess.DEVNULL
         try:
             proc = await asyncio.create_subprocess_exec(
                 self.executable, "--config", str(self.config_dir),
@@ -46,6 +47,11 @@ class DockerClient:
             raise SandboxError(f"Cannot start Docker CLI: {error.strerror}") from error
 
         async def drain(reader, stream: Literal["stdout", "stderr"]) -> tuple[bytes, bool]:
+            if stream == "stdout" and exchange:
+                try:
+                    await exchange(reader, proc.stdin)
+                finally:
+                    proc.stdin.close()
             preview = bytearray()
             truncated = False
             while chunk := await reader.read(16 * 1024):

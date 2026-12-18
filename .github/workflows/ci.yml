@@ -90,6 +90,8 @@ jobs:
           uv run --locked python -m unittest discover -s tests -p test_autonomous_research.py
           uv run --locked python -m unittest discover -s tests -p test_public_search.py
           uv run --locked python -m unittest discover -s tests -p test_environment_planning.py
+          uv run --locked python -m unittest discover -s tests -p test_wheel_resolution.py
+          uv run --locked python -m unittest discover -s tests -p test_wheel_cache.py
           uv run --locked python -m unittest discover -s tests -p test_feedback_research.py
           uv run --locked python -m unittest discover -s tests -p test_research_review.py
 

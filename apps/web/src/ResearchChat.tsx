@@ -121,6 +121,15 @@ function PlanList({id, plan, previous, current, choose, canRun, confirm, pending
     <footer className="space-y-2 border-t border-border p-4">
       {review === version.content_hash && canRun ?
         <><p className="text-sm">确认执行 v{version.version} 的 {checked.map(c => c.title).join("、")}？</p>
+          <div className="max-h-40 overflow-auto break-all text-sm">
+            <p>基础镜像 · {plan.environment_spec.base_image}</p>
+            <p>依赖 · {plan.environment_spec.dependencies.join("、") || "无需额外安装"}</p>
+            <p>允许写入 · {plan.execution_scope.writable_paths.join("、") || "无"}</p>
+            {plan.execution_scope.setup_network_hosts.length ?
+              <p className="text-amber-200">确认后允许准备阶段访问 {plan.execution_scope.setup_network_hosts.join("、")}
+                {plan.execution_scope.setup_network_hosts.includes("pypi.org") && " 下载依赖及其传递依赖的 wheel"}。实验阶段断网。</p>
+              : <p>准备与实验阶段均断网。</p>}
+          </div>
           <Button size="sm" disabled={pending} onClick={() => confirm(checked.map(c => c.candidate_id))}>确认并开始执行</Button>
           <button className="ml-4 text-xs" onClick={() => setReview("")}>返回审阅</button></> :
         <Button disabled={!checked.length || !canRun || pending} onClick={() => setReview(version.content_hash)}>

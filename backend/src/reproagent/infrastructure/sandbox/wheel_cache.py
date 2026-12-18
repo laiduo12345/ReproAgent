@@ -13,6 +13,7 @@ from typing import BinaryIO
 from reproagent.domain.ports import CommandOutput, SandboxError
 
 from .docker_client import DockerClient
+from .preflight import wheel_files
 
 
 LOG = logging.getLogger(__name__)
@@ -22,7 +23,7 @@ _ENTRY = re.compile(r"[0-9a-f]{64}\.[0-9a-f]{64}\.tar")
 
 def wheel_fingerprint(directory: Path) -> tuple[tuple[str, str], ...]:
     hashes = []
-    for wheel in sorted(directory.iterdir()):
+    for wheel in sorted(wheel_files(directory)):
         with wheel.open("rb") as stream:
             hashes.append((wheel.name, file_digest(stream, "sha256").hexdigest()))
     return tuple(hashes)

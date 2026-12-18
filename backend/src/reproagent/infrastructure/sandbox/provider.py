@@ -32,8 +32,9 @@ from reproagent.infrastructure.storage.sandbox_control import SandboxControl, no
 from .docker_client import DockerClient
 from .git_workspace import diff, patch_edits
 from .wheel_cache import WheelCache, wheel_fingerprint
-from .planning import EnvironmentPlanner
-from .preflight import PYTHON, EnvironmentUnsupported, HostPreflightChecker, registry, wheel_files, wheel_requirements
+from .planning import OFFICIAL_PYTHON, EnvironmentPlanner, probe_python
+from .wheels import resolve_wheels
+from .preflight import SYSTEM_PATH, EnvironmentUnsupported, HostPreflightChecker, permits_pypi, registry, wheel_requirements
 from .reclaim import LABEL, reconcile
 
 
@@ -64,6 +65,8 @@ class Sandbox:
     spec: EnvironmentSpec
     scope: ExecutionScope
     image: str
+    python: str
+    version: str
     expires_at: int
     oracle_dir: Path
     wheels: Path | None
@@ -130,7 +133,9 @@ class DockerSandboxProvider:
         self._wheelhouse = wheelhouse.resolve() if wheelhouse else None
         self._cache_dir = cache_dir
         self._cache: WheelCache | None = None
-        self._frozen_wheels: Path | None = None
+        self._interpreters: dict[str, tuple[str, str]] = {}
+        self._selection: tuple[str, tuple[str, ...]] | None = None
+        self._hashes: tuple[tuple[str, str], ...] = ()
         self._wheel_lock = asyncio.Lock()
         self._output_limit = output_limit
         self._sandboxes: dict[str, Sandbox] = {}
@@ -180,6 +185,25 @@ class DockerSandboxProvider:
         except KeyError:
             raise SandboxError("Unknown or destroyed sandbox.") from None
 
+    def _require_lease(self, database: sqlite3.Connection, timestamp: int) -> None:
+        owner = self._owner
+        if owner.job_id is not None and database.execute("""
+            SELECT 1 FROM jobs j JOIN tasks t USING (task_id)
+             WHERE j.task_id = ? AND j.job_id = ? AND j.worker_id = ? AND j.run_id IS ?
+               AND j.kind = 'execute' AND j.status = 'RUNNING' AND j.lease_expires_at > ?
+               AND j.cancel_requested_at IS NULL
+               AND t.status NOT IN ('CANCELLING', 'CANCELLED')
+        """, (owner.task_id, owner.job_id, owner.worker_id, owner.run_id, timestamp)).fetchone() is None:
+            raise SandboxError("Sandbox creation requires the current active job lease.")
+
+    def _check_setup_owner(self) -> None:
+        if self._owner and self._owner.job_id is not None:
+            try:
+                with closing(connect(self._owner.database)) as database:
+                    self._require_lease(database, now_ms())
+            except sqlite3.Error as error:
+                raise SandboxError("Cannot check the current setup lease.") from error
+
     def _persist(self, sandbox: Sandbox, creating: bool) -> None:
         owner = self._owner
         if owner is None:
@@ -191,14 +215,7 @@ class DockerSandboxProvider:
             if creating:
                 # Serialize creation with cancellation and lease revocation so the orchestrator
                 # cannot observe an empty task and then receive a sandbox from a stale owner.
-                if owner.job_id is not None and database.execute("""
-                    SELECT 1 FROM jobs j JOIN tasks t USING (task_id)
-                     WHERE j.task_id = ? AND j.job_id = ? AND j.worker_id = ? AND j.run_id IS ?
-                       AND j.kind = 'execute' AND j.status = 'RUNNING' AND j.lease_expires_at > ?
-                       AND j.cancel_requested_at IS NULL
-                       AND t.status NOT IN ('CANCELLING', 'CANCELLED')
-                """, (owner.task_id, owner.job_id, owner.worker_id, owner.run_id, timestamp)).fetchone() is None:
-                    raise SandboxError("Sandbox creation requires the current active job lease.")
+                self._require_lease(database, timestamp)
                 quota = json.dumps({
                     "cpu_millicores": sandbox.spec.cpu_millicores,
                     "memory_bytes": sandbox.spec.memory_bytes, "pids": 32,
@@ -257,11 +274,13 @@ class DockerSandboxProvider:
         cached = not inspect.code
         download_ms = 0
         if inspect.code:
-            if host not in scope.setup_network_hosts:
+            if (host != "docker.io" or host not in scope.setup_network_hosts
+                    or not OFFICIAL_PYTHON.fullmatch(image)):
                 raise EnvironmentUnsupported(
                     f"The image is not cached and pulling from {host} is not authorized."
                 )
             try:
+                await asyncio.to_thread(self._check_setup_owner)
                 pull_started = monotonic()
                 await self._docker.run("pull", image, timeout=300)
                 download_ms = round((monotonic() - pull_started) * 1000)
@@ -281,25 +300,16 @@ class DockerSandboxProvider:
         return image_id
 
     async def create(self, environment: EnvironmentSpec, scope: ExecutionScope, *, ttl_ms: int) -> str:
+        wheel_requirements(environment.dependencies)
+        permits_pypi(scope.setup_network_hosts, environment.dependencies)
+        await asyncio.to_thread(self._check_setup_owner)
         await self.preflight.check(environment)
         image = await self._image(environment, scope)
         return await self._create(environment, scope, ttl_ms, image, b"")
 
-    def _copy_wheels(self) -> Path:
-        files = wheel_files(self._wheelhouse)
-        target = self.frozen_wheelhouse
-        target.mkdir(mode=0o755)
-        try:
-            for entry in files:
-                copied = target / entry.name
-                shutil.copyfile(entry, copied)
-                copied.chmod(0o444)
-            if self._cache_dir is not None:
-                self._cache = WheelCache(self._cache_dir, wheel_fingerprint(target))
-        except OSError as error:
-            shutil.rmtree(target)
-            raise EnvironmentUnsupported("Cannot copy the offline wheel files.") from error
-        return target
+    def environment_lock(self, digest: str) -> dict:
+        path, version = self._interpreters["sha256:" + digest]
+        return {"interpreter": path, "version": version, "wheels": dict(self._hashes)}
 
     async def _create(
         self, environment: EnvironmentSpec, scope: ExecutionScope, ttl_ms: int, image: str, baseline: bytes,
@@ -309,16 +319,43 @@ class DockerSandboxProvider:
             raise SandboxError("Sandbox TTL must be positive.")
         requirements = wheel_requirements(environment.dependencies)
         wheels = None
-        if requirements:
-            async with self._wheel_lock:
-                if self._frozen_wheels is None:
-                    self._frozen_wheels = await asyncio.to_thread(self._copy_wheels)
-                wheels = self._frozen_wheels
+        async with self._wheel_lock:
+            if image not in self._interpreters:
+                await asyncio.to_thread(self._check_setup_owner)
+                version, _, python = await probe_python(self._docker, image)
+                self._interpreters[image] = (python, version)
+            python, version = self._interpreters[image]
+            declared = environment.python_version
+            if declared and version != declared and not version.startswith(declared + "."):
+                raise EnvironmentUnsupported(f"Image Python {version} does not match {declared}.")
+            if requirements:
+                wheels = self.frozen_wheelhouse
+                if self._selection is None:
+                    if baseline:
+                        raise EnvironmentUnsupported("Missing frozen wheels for snapshot.")
+                    online = permits_pypi(scope.setup_network_hosts, requirements)
+                    await asyncio.to_thread(self._check_setup_owner)
+                    started = monotonic()
+                    await resolve_wheels(
+                        self._docker, image, python, requirements, wheels, online=online, local=self._wheelhouse,
+                        check_owner=self._check_setup_owner,
+                    )
+                    if online:
+                        self.download_ms += round((monotonic() - started) * 1000)
+                    self._hashes = await asyncio.to_thread(wheel_fingerprint, wheels)
+                    if self._cache_dir is not None:
+                        self._cache = WheelCache(self._cache_dir, self._hashes)
+                    self._selection = (image, requirements)
+                elif (
+                    self._selection != (image, requirements)
+                    or await asyncio.to_thread(wheel_fingerprint, wheels) != self._hashes
+                ):
+                    raise EnvironmentUnsupported("Frozen dependency set changed during execution.")
         sandbox_id = uuid4().hex
         oracle_dir = self._root / sandbox_id
         oracle_dir.mkdir(mode=0o755)
         sandbox = Sandbox(
-            sandbox_id, environment, scope, image, now_ms() + ttl_ms,
+            sandbox_id, environment, scope, image, python, version, now_ms() + ttl_ms,
             oracle_dir, wheels, baseline, repair,
         )
         self._sandboxes[sandbox_id] = sandbox
@@ -336,7 +373,7 @@ class DockerSandboxProvider:
                 "--cpus", f"{environment.cpu_millicores / 1000:.3f}",
                 "--tmpfs", "/workspace:rw,noexec,nosuid,nodev,size=16m,uid=10001,gid=10001,mode=0700",
                 "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777",
-                "--workdir", WORKSPACE, "--restart=no", "--entrypoint", PYTHON,
+                "--workdir", WORKSPACE, "--restart=no", "--no-healthcheck", "--entrypoint", python,
             ]
             if not repair:
                 args.extend(["--mount", readonly_mount(oracle_dir, ORACLE)])
@@ -408,7 +445,7 @@ class DockerSandboxProvider:
             await self._expire(sandbox)
             if sandbox.status in TERMINAL:
                 raise SandboxError("Sandbox is no longer available.")
-            # Only the control plane may pull an approved image. Workload networking is always none.
+            # Only the control plane can access approved setup sources.
             mode = await self._docker.run(
                 "inspect", "--format", "{{.HostConfig.NetworkMode}}", sandbox.name,
             )
@@ -444,14 +481,6 @@ class DockerSandboxProvider:
 
     async def _prepare(self, sandbox: Sandbox) -> None:
         await self._docker.run("start", sandbox.name)
-        if sandbox.spec.python_version:
-            actual = await self._docker.run(
-                "exec", sandbox.name, PYTHON, "-ISB", "-c", "import sys; print(sys.version.split()[0])",
-            )
-            declared = sandbox.spec.python_version
-            version = actual.stdout.decode().strip()
-            if version != declared and not version.startswith(declared + "."):
-                raise EnvironmentUnsupported(f"Image Python {version} does not match {declared}.")
         if sandbox.wheels:
             try:
                 started = monotonic()
@@ -468,14 +497,14 @@ class DockerSandboxProvider:
         requirements = wheel_requirements(sandbox.spec.dependencies)
         cache = self._cache
         if cache:
-            key = cache.key(sandbox.image, sandbox.spec.python_version, requirements)
+            key = cache.key(sandbox.image, f"{sandbox.python}@{sandbox.version}", requirements)
             if await cache.restore(self._docker, sandbox.name, key):
                 return "hit"
         await self._docker.run(
-            "exec", sandbox.name, PYTHON, "-I", "-m", "venv", "--without-pip", "/deps",
+            "exec", sandbox.name, sandbox.python, "-I", "-m", "venv", "--without-pip", "/deps",
         )
         await self._docker.run(
-            "exec", sandbox.name, PYTHON, "-I", "-m", "pip", "--isolated",
+            "exec", sandbox.name, sandbox.python, "-I", "-m", "pip", "--isolated",
             "--disable-pip-version-check", "--python", "/deps/bin/python", "install",
             "--no-index", "--no-cache-dir", "--only-binary=:all:", "--find-links=/wheels",
             *requirements, timeout=120,
@@ -488,7 +517,7 @@ class DockerSandboxProvider:
     async def _helper(self, sandbox: Sandbox, *args: str, data: bytes | None = None, **kwargs):
         interactive = ("-i",) if data is not None else ()
         return await self._docker.run(
-            "exec", *interactive, sandbox.name, PYTHON, "-I", "-B", "-c", HELPER, *args,
+            "exec", *interactive, sandbox.name, sandbox.python, "-I", "-B", "-c", HELPER, *args,
             data=data, **kwargs,
         )
 
@@ -522,7 +551,9 @@ class DockerSandboxProvider:
                 await self._helper(sandbox, "restrict", data=json.dumps({
                     "writable": sandbox.scope.writable_paths, "protected": sandbox.protected,
                 }).encode())
-            path_env = ("/deps/bin:" if sandbox.wheels else "") + "/usr/local/bin:/usr/bin:/bin"
+            path_env = ("/deps/bin:" if sandbox.wheels else "") + SYSTEM_PATH
+            if argv[0] in {"python", "python3"}:
+                argv = ("/deps/bin/python" if sandbox.wheels else sandbox.python, *argv[1:])
             if self._owner:
                 await asyncio.to_thread(self._step_deadline, sandbox_id, timeout_ms)
             started = monotonic()
@@ -530,14 +561,14 @@ class DockerSandboxProvider:
             try:
                 identity = ("--user", "10002:10001") if repair else ()
                 result = await self._docker.run(
-                    "exec", *identity, "--env", f"PATH={path_env}", sandbox.name, PYTHON,
+                    "exec", *identity, "--env", f"PATH={path_env}", sandbox.name, sandbox.python,
                     "-I", "-B", "-c", HELPER, "debug" if repair else "exec", path, *argv,
                     timeout=min(timeout_ms, remaining) / 1000,
                     on_output=on_output, limit=self._output_limit, check=False,
                 )
                 if repair:
                     await self._docker.run(
-                        "exec", *identity, sandbox.name, PYTHON, "-IB", "-c", HELPER, "reap", timeout=3,
+                        "exec", *identity, sandbox.name, sandbox.python, "-IB", "-c", HELPER, "reap", timeout=3,
                     )
             except BaseException as error:
                 async with sandbox.lifecycle:

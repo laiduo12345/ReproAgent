@@ -100,6 +100,12 @@ class BaselineRunner:
         try:
             if package.task_id != context.task_id:
                 raise OracleEvidenceError("The approved package belongs to a different task.")
+            if (context.confirmed_goal and package.execution_scope.setup_network_hosts and any(
+                item.name.casefold() == "network" and item.value and
+                item.value.strip().casefold() in {"none", "offline", "离线", "断网"}
+                for item in context.confirmed_goal.environment
+            )):
+                raise OracleEvidenceError("离线任务不能申请准备阶段联网。")
             commands = reproduction_argv(package.reproduction_steps)
             frozen = await self._oracle.freeze(package)
             derive = not frozen.specification.failure_assertions

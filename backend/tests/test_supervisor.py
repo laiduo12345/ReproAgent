@@ -186,6 +186,7 @@ class ControlTests(unittest.IsolatedAsyncioTestCase):
             provider._docker = self.docker
             with self.assertRaisesRegex(SandboxError, "active job lease"):
                 await provider.create(IMAGE, ExecutionScope(), ttl_ms=60_000)
+            provider._image.assert_not_awaited()
         self.docker.run.assert_not_awaited()
         self.assertEqual(self.db.execute("SELECT count(*) FROM sandboxes").fetchone(), (0,))
 

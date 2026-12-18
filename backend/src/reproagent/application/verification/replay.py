@@ -16,7 +16,8 @@ from time import monotonic
 from uuid import uuid4
 
 
-PYTHON = "/usr/local/bin/python"
+# The sentinel distinguishes control commands from user commands using the dependency venv.
+PYTHON = object()
 DOCKER = ("docker", "--host", "unix:///var/run/docker.sock")
 STAGES = ("environment_setup", "baseline_reproduction", "fix_verification")
 VERIFY_MOUNT = """
@@ -126,7 +127,10 @@ def bind(source, target):
 
 
 @contextmanager
-def sandbox(private, image, environment):
+def sandbox(private, image, environment, lock=None):
+    python = lock["interpreter"] if lock else "python"
+    if lock and not re.fullmatch(r"/(?:usr/local/bin|usr/bin|bin)/python(?:3(?:\.\d+)?)?", python):
+        raise ValueError("Invalid system interpreter path.")
     name = f"reproagent-replay-{uuid4().hex}"
     memory = str(environment["memory_bytes"])
     args = [
@@ -138,7 +142,7 @@ def sandbox(private, image, environment):
         "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777",
         "--tmpfs", "/workspace:rw,noexec,nosuid,nodev,size=16m,uid=10001,gid=10001,mode=0700",
         "--mount", bind(private / "oracle", "/oracle"),
-        "--workdir", "/workspace", "--entrypoint", PYTHON,
+        "--workdir", "/workspace", "--no-healthcheck", "--entrypoint", python,
     ]
     requirements = environment["dependencies"]
     if requirements:
@@ -149,6 +153,10 @@ def sandbox(private, image, environment):
 
     def execute(*argv, timeout=30, check=True, data=None):
         path = ("/deps/bin:" if requirements else "") + "/usr/local/bin:/usr/bin:/bin"
+        if argv[0] is PYTHON:
+            argv = (python, *argv[1:])
+        elif argv[0] in {"python", "python3"}:
+            argv = ("/deps/bin/python" if requirements else python, *argv[1:])
         interactive = ("-i",) if data is not None else ()
         return host_command(
             (*DOCKER, "exec", *interactive, "--env", f"PATH={path}", name, *argv),
@@ -159,6 +167,8 @@ def sandbox(private, image, environment):
     try:
         host_command((*DOCKER, "start", name))
         version = execute(PYTHON, "-ISB", "-c", "import sys; print(sys.version.split()[0])").stdout.decode().strip()
+        if lock and version != lock["version"]:
+            raise RuntimeError("Python version differs from the frozen interpreter.")
         declared = environment["python_version"]
         if declared and version != declared and not version.startswith(declared + "."):
             raise RuntimeError("The image Python version differs from the manifest.")
@@ -344,7 +354,7 @@ def replay(root):
         script = str(relative(config["script"]))
         reproduction = []
         snapshot = None
-        with sandbox(private, image, environment) as execute:
+        with sandbox(private, image, environment, manifest.get("environment_lock")) as execute:
             remaining = deadline()
             execute(PYTHON, "-I", "-B", "-c", VERIFY_MOUNT, digests, timeout=remaining())
             for name in config.get("inputs", []):
@@ -382,7 +392,7 @@ def replay(root):
             if patch:
                 patch_path = verified(root / "changes.patch", patch["sha256"], patch["size_bytes"])
                 snapshot = patched_snapshot(snapshot, patch_path, private / "candidate")
-            with sandbox(private, image, environment) as execute:
+            with sandbox(private, image, environment, manifest.get("environment_lock")) as execute:
                 remaining = deadline()
                 execute(PYTHON, "-I", "-B", "-c", workspace, "restore", data=snapshot, timeout=remaining())
                 validation = run_oracle(

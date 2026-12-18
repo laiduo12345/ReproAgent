@@ -19,7 +19,9 @@ from reproagent.infrastructure.storage.quota import HostResources
 
 from .docker_client import DockerClient
 
-PYTHON = "/usr/local/bin/python"
+PYPI_HOSTS = frozenset({"pypi.org", "files.pythonhosted.org"})
+SYSTEM_PATH = "/usr/local/bin:/usr/bin:/bin"
+PYTHON_PATH = re.compile(r"/(?:usr/local/bin|usr/bin|bin)/python(?:3(?:\.\d+)?)?")
 
 
 class EnvironmentUnsupported(SandboxError):
@@ -33,9 +35,24 @@ def registry(image: str) -> str:
     return first if separator and ("." in first or ":" in first or first == "localhost") else "docker.io"
 
 
+def permits_pypi(hosts: tuple[str, ...], dependencies: tuple[str, ...]) -> bool:
+    approved = set(hosts)
+    if approved - PYPI_HOSTS - {"docker.io"} or len(hosts) != len(approved):
+        raise EnvironmentUnsupported("Unsupported or duplicate setup network host.")
+    if approved & PYPI_HOSTS:
+        if not dependencies or not PYPI_HOSTS <= approved:
+            raise EnvironmentUnsupported("Wheel downloads require both pypi.org and files.pythonhosted.org.")
+        return True
+    return False
+
+
 def wheel_requirements(dependencies: tuple[str, ...]) -> tuple[str, ...]:
+    if len(dependencies) > 128:
+        raise EnvironmentUnsupported("At most 128 direct dependencies are supported.")
     requirements = []
     for dependency in dependencies:
+        if len(dependency) > 512:
+            raise EnvironmentUnsupported("Package requirement exceeds the length limit.")
         try:
             requirement = Requirement(dependency)
         except InvalidRequirement as error:
@@ -47,7 +64,7 @@ def wheel_requirements(dependencies: tuple[str, ...]) -> tuple[str, ...]:
 
 
 def wheel_files(source: Path | None) -> list[Path]:
-    files = list(source.iterdir()) if source is not None and source.is_dir() else []
+    files = list(source.iterdir()) if source is not None and not source.is_symlink() and source.is_dir() else []
     if not files or any(
         entry.is_symlink() or not entry.is_file() or entry.suffix != ".whl" for entry in files
     ):

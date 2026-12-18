@@ -78,6 +78,11 @@ class FixtureSandbox(FakeSandbox):
     def image_digest(self, sandbox_id):
         return "b" * 64
 
+    def environment_lock(self, digest):
+        if digest != "b" * 64:
+            raise AssertionError("Unexpected image digest")
+        return {"interpreter": "/usr/bin/python3.12", "version": "3.12.10", "wheels": {}}
+
     def environment_planner(self):
         planner = AsyncMock()
         planner.inventory.return_value = Inventory((Image("python:3.12-slim", "3.12.10"),), ())
@@ -949,7 +954,13 @@ class RealRuntimeTests(unittest.TestCase):
                             self.assertNotIn("confirmation", assessment)
                             self.assertEqual(len(report["baseline_logs"]), 1)
                         self.assertEqual(report["replay"]["observed_behavior"], "ID parsing breaks")
-                        self.assertEqual(json.loads(zipped.read("run-manifest.json"))["image_digest"], "b" * 64)
+                        manifest = json.loads(zipped.read("run-manifest.json"))
+                        self.assertEqual(manifest["image_digest"], "b" * 64)
+                        if manifest["replayable"]:
+                            self.assertEqual(manifest["environment_lock"], {
+                                "interpreter": "/usr/bin/python3.12", "version": "3.12.10", "packages": [],
+                            })
+                        self.assertNotIn("image.tar", zipped.namelist())
                         self.assertEqual(zipped.read("artifacts/" + sample["sha256"]), _SAMPLE)
                         self.assertEqual("changes.patch" in zipped.namelist(), verified)
                         if patch_bytes is not None:

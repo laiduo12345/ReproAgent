@@ -114,6 +114,7 @@ flowchart LR
 ### 契约 D：执行调度、验证与带外守护（Part 2 ↔ Part 4）
 
 - API 启动时将单机并发上限写入 SQLite 的 `settings` 表（键名 `sandbox_capacity`，默认 1）。Worker 在领取作业的同一写事务内为 `execute` 保留名额，跨 Worker 和外发授权范围合计。无容器的预留随租约失效而释放，存活的孤儿容器继续占用名额和资源。创建容器前在同一写事务核对任务、运行、作业、当前租约持有者及剩余配额，再写入 `CREATING`。研究作业可独立领取。
+- 研究 Agent 提交依赖需求与准备期访问域名。用户确认后，Worker 按镜像与依赖授权分别准备环境。Docker Provider 只向断网解析容器提供受限包索引和二进制 wheel，控制面持有冻结文件和摘要，打包器拒绝导出不一致的文件。
 - 同批候选按确认顺序从冻结的基线快照克隆，分别记录 `attempt_id`、`sandbox_id`、补丁摘要及验证结果。`verify_attempt` 按分配的沙箱 ID 向提供方获取工作区快照，自主修复使用与真实 Git 补丁绑定的已封存快照，销毁候选容器后再启动独立验证容器。每个容器使用私有的可写工作区和依赖目录，缓存只包含执行用户代码前的离线安装产物。
 - `VerificationRunner.run_baseline` 在无法进入修复阶段时返回终止裁决，此时可以没有 `SolutionAttempt`。`verify_attempt` 产出环境准备、基线复现、修复验证三个阶段的结果及适用边界。
 - 方案包的 `observed_behavior` 保留用户描述。`reproduction_steps` 逐项提供命令，按 POSIX 引号规则拆分参数并直接执行。真实 Worker 在首个非零退出步骤停止。全部成功时使用最后一步，以支持退出码为零的错误结果。研究阶段保留空的 `failure_assertions`。执行阶段由 Execution 模型比较实际现象和预期，选出能表明故障存在的输出流和片段。验证器绑定触发步骤与退出码，释放首次沙箱，按镜像摘要和原始输入在新沙箱中重跑。只有同一断言再次成立才保存快照，冻结该次运行的故障特征和两份证据引用。已确认的方案包及其摘要保持不变。
@@ -121,7 +122,7 @@ flowchart LR
 - 冻结包仅含一个 Python 文件时，该文件即为 Oracle 入口。多文件包须在根目录提供 `verification.json`，例如 `{"schema_version":1,"script":"checks.py","inputs":["sample.csv"]}`。路径相对包根目录，`inputs` 中的冻结文件在复现前复制到基线工作区。验证器以只读方式挂载 Oracle，并在每次执行入口前后复核文件摘要。
 - 新方案的 Oracle 入口仅接收 `fix`，向标准输出写入形如 `{"assertions":[{"id":"id_dtype","passed":true}]}` 的 JSON 对象，逐项报告 `acceptance_assertions` 和 `regression_assertions`。旧方案和离线案例中的非空 `failure_assertions` 仍由 `baseline` 入口逐项报告，通过表示原始故障存在。每个批准的 ID 在对应阶段恰好出现一次，可附字符串 `expected` 和 `observed`。全部通过退出 0，有断言失败退出 1。报告与批准的断言或退出码不符时，裁决为 `INCONCLUSIVE`。
 - `ReportBuilder.build_report` 与 `ReproductionPackager.build_package` 分别返回已发布的结构化报告和复现压缩包引用。打包输入包含 `RunManifest` 及对应报告的工件引用。
-- `report.json` 保留所有候选的补丁引用、三阶段结果、逐项断言与原始日志引用。ZIP 按摘要收录这些工件，`changes.patch` 对应主裁决的候选。脱敏的 `run-manifest.json` 只投影镜像和依赖描述、补丁及 Oracle 摘要、固定重演命令与适用边界。精确重演可随 ZIP 提供对应镜像和离线 wheel。无可重演裁决的运行可以导出证据包。见[报告和复现包验收](development.md#报告和复现包验收)。
+- `report.json` 保留所有候选的补丁引用、三阶段结果、逐项断言与原始日志引用。ZIP 按摘要收录这些工件，`changes.patch` 对应主裁决的候选。脱敏的 `run-manifest.json` 只投影镜像和依赖描述、补丁及 Oracle 摘要、固定重演命令与适用边界。真实 Worker 将解释器路径与版本、解析出的包版本、wheel 和摘要写入 ZIP。目标机器需预先备好相同 ID 的 Docker 镜像。无可重演裁决的运行可以导出证据包。见[报告和复现包验收](development.md#报告和复现包验收)。
 - SQLite 共享表承载 `jobs` 租约、心跳，`sandboxes` 生命周期、TTL 和取消标记。`Resource Supervisor` 通过 SQLite 状态和沙箱端口带外协调。
 
 首版迁移的共享字段见 [SQLite Schema](../backend/src/reproagent/infrastructure/storage/migrations/0001_initial.sql)。SQLite 中的时间字段统一使用 UTC Unix 毫秒。

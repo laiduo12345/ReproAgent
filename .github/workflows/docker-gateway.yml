@@ -22,6 +22,8 @@ on:
       - backend/src/reproagent/infrastructure/sandbox/**
       - backend/src/reproagent/worker/service.py
       - backend/tests/test_docker_sandbox_provider.py
+      - backend/tests/test_wheel_resolution.py
+      - backend/src/reproagent/application/verification/**
       - backend/tests/test_real_runtime.py
       - backend/tests/test_mcp_tools.py
       - backend/tests/test_task_api.py
@@ -57,6 +59,8 @@ jobs:
           names = [
               "test_docker_sandbox_provider.DockerSandboxTests.test_execution_gateway_routes_scoped_tools_to_docker",
               "test_docker_sandbox_provider.DockerSandboxTests.test_repair_clone_isolates_children_and_seals_only_checked_changes",
+              "test_docker_sandbox_provider.DockerSandboxTests.test_system_python3_only_is_locked_and_reused_on_clones",
+              "test_docker_sandbox_provider.DockerSandboxTests.test_offline_install_from_wheelhouse",
               "test_repair_workflow",
           ]
           suite = unittest.defaultTestLoader.loadTestsFromNames(names)

@@ -1,5 +1,6 @@
 """Assemble a portable replay archive and publish it through the artifact port."""
 
+from collections.abc import Callable
 from hashlib import sha256
 from importlib.resources import files
 import json
@@ -8,6 +9,7 @@ import re
 from tempfile import TemporaryFile
 from zipfile import ZIP_DEFLATED, ZipFile
 
+from packaging.utils import parse_wheel_filename
 from packaging.requirements import InvalidRequirement, Requirement
 
 from reproagent.domain.enums import VerificationStageStatus, VerificationVerdict
@@ -29,10 +31,12 @@ _WHEEL = re.compile(r"[A-Za-z0-9_.+-]+\.whl")
 class ReproductionPackager:
     def __init__(
         self, artifacts: ArtifactStore, *, wheelhouse: Path | None = None, image_archive: Path | None = None,
+        environment_lock: Callable[[str], dict] | None = None,
     ) -> None:
         self._artifacts = artifacts
         self._wheelhouse = wheelhouse
         self._image_archive = image_archive
+        self._environment_lock = environment_lock
 
     async def _copy_artifact(self, archive: ZipFile, name: str, artifact: ArtifactRef) -> None:
         digest = sha256()
@@ -183,11 +187,20 @@ class ReproductionPackager:
                 archive.write(Path(__file__).with_name("replay.py"), "replay.py")
                 workspace_helper = files("reproagent.infrastructure.sandbox").joinpath("_workspace.py").read_bytes()
                 archive.writestr("workspace.py", workspace_helper)
+                lock = None
+                if replayable and self._environment_lock and manifest.image_digest:
+                    lock = self._environment_lock(manifest.image_digest)
+                    expected = {f"wheels/{name}": digest for name, digest in lock.pop("wheels").items()}
+                    if expected != wheels:
+                        raise ArtifactIntegrityError("Frozen wheels changed before packaging.")
+                    lock["packages"] = [f"{name}=={version}" for name, version, *_ in
+                                        (parse_wheel_filename(Path(path).name) for path in wheels)]
                 archive.writestr("run-manifest.json", canonical_json_bytes({
                     "schema_version": 1,
                     "package_content_hash": manifest.package_version.content_hash,
                     "environment_spec": environment,
                     "image_digest": manifest.image_digest,
+                    "environment_lock": lock,
                     "image_archive_sha256": image_sha,
                     "wheel_sha256": wheels,
                     "patch": (

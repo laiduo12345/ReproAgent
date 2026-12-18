@@ -2,6 +2,7 @@
 
 import asyncio
 from contextlib import closing
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -10,12 +11,14 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import AsyncMock, patch
+from uuid import uuid4
 from zipfile import ZipFile
 
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
 
 from reproagent.application.orchestrator import TaskOrchestrator
+from reproagent.application.verification import replay
 from reproagent.domain.enums import SandboxStatus, VerificationVerdict
 from reproagent.domain.models import EnvironmentSpec, ExecutionScope
 from reproagent.domain.ports import ResearchResult, SandboxError, SandboxTimeout, WorkspaceInputError
@@ -83,6 +86,18 @@ class PreflightTests(unittest.IsolatedAsyncioTestCase):
         metadata = json.dumps({"Os": "linux", "Config": {}, "Id": image}).encode()
 
         async def docker_run(command, *args, **kwargs):
+            if command == "run":
+                if kwargs.get("exchange"):
+                    self.assertIn("--network=none", args)
+                    self.assertNotIn("--mount", args)
+                    reader = asyncio.StreamReader()
+                    for request in ("/simple/example/", "/files/" + wheel.name,
+                                    {wheel.name: sha256(wheel.read_bytes()).hexdigest()}):
+                        reader.feed_data(json.dumps(request).encode() + b"\n")
+                    reader.feed_eof()
+                    await kwargs["exchange"](reader, AsyncMock(spec=asyncio.StreamWriter))
+                    return ProcessResult(0, b"", b"", False)
+                return ProcessResult(0, b'["3.12.4", [], "/usr/bin/python3"]', b"", False)
             if command == "create":
                 self.assertIn(image, args)
                 self.assertTrue(any(f"source={frozen},target=/wheels,readonly" in arg for arg in args))
@@ -98,6 +113,10 @@ class PreflightTests(unittest.IsolatedAsyncioTestCase):
                 wheel.write_bytes(b"replacement wheel")
                 await provider.destroy(sandbox)
                 self.assertEqual((frozen / wheel.name).read_bytes(), b"baseline wheel")
+                (frozen / wheel.name).chmod(0o644)
+                (frozen / wheel.name).write_bytes(b"changed after resolution")
+                with self.assertRaisesRegex(EnvironmentUnsupported, "changed"):
+                    await provider.create(spec, SCOPE, ttl_ms=60_000)
         self.assertFalse(frozen.exists())
 
     async def test_missing_docker_maps_to_unsupported(self):
@@ -577,6 +596,48 @@ subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(50)'],
         with self.assertRaises(SandboxError):
             await provider.write_file(sid, "src/code.py", b"tampered")
         self.assertEqual(snapshot, await provider.snapshot(sid))
+
+    async def test_system_python3_only_is_locked_and_reused_on_clones(self):
+        tag = "reproagent-python3-probe:" + uuid4().hex
+        docker = self.provider._docker
+        # Derive a disposable image locally without any registry traffic.
+        name = "reproagent-python3-" + uuid4().hex
+        try:
+            await docker.run(
+                "run", "--name", name, "--pull=never", "--network=none", "--entrypoint", "/bin/sh",
+                ENVIRONMENT.base_image, "-ec",
+                "unlink /usr/local/bin/python; mv /usr/local/bin/python3.12 /usr/bin/python3.12; "
+                "ln -s /usr/bin/python3.12 /usr/local/bin/python3.12; "
+                "ln -s /usr/local/lib/python3.12 /usr/lib/python3.12; "
+                "ln -s /usr/bin/python3.12 /usr/bin/python3",
+            )
+            await docker.run("commit", name, tag)
+        finally:
+            await docker.run("rm", "-f", name, check=False)
+        try:
+            async with DockerSandboxProvider() as provider:
+                spec = ENVIRONMENT.model_copy(update={"base_image": tag})
+                sid = await provider.create(spec, SCOPE, ttl_ms=60000)
+                lock = provider.environment_lock(provider.image_digest(sid))
+                self.assertEqual(lock["interpreter"], "/usr/bin/python3.12")
+                snap = await provider.snapshot(sid)
+                await provider.destroy(sid)
+                clone = await provider.clone(snap, SCOPE, ttl_ms=60000)
+                result = await provider.exec_cmd(
+                    clone, ("python", "-I", "-c", "import sys; print(sys.executable)"), timeout_ms=5000,
+                )
+                self.assertEqual(result.stdout.decode().strip(), lock["interpreter"])
+                image = "sha256:" + provider.image_digest(clone)
+                (self.root / "oracle").mkdir()
+
+                def check_replay():
+                    with replay.sandbox(self.root, image, spec.model_dump(), lock) as run:
+                        self.assertEqual(run("python", "-I", "-c", "import sys; print(sys.executable)").stdout,
+                                         result.stdout)
+
+                await asyncio.to_thread(check_replay)
+        finally:
+            await docker.run("image", "rm", tag)
 
     async def test_offline_install_from_wheelhouse(self):
         wheels = self.root / "wheels"

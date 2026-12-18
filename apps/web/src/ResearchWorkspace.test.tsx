@@ -141,6 +141,24 @@ const button = () => screen.getByRole<HTMLButtonElement>("button", { name: "冻�
 const boxes = () => screen.findAllByRole<HTMLInputElement>("checkbox");
 const click = (name: string | RegExp) => userEvent.click(screen.getByRole("button", { name }));
 
+it("shows the frozen dependencies and setup grants before the final chat confirmation", async () => {
+  task.research_chat = true;
+  localStorage.removeItem("repro:selection:" + task.id);
+  plan!.execution_scope.setup_network_hosts = ["pypi.org", "files.pythonhosted.org"];
+  mount();
+  await screen.findByText("研究对话", {}, {timeout:4000});
+  await userEvent.click((await boxes())[0]);
+  await click(/审阅并执行/);
+  expect(screen.getByText(/确认后允许准备阶段访问/).textContent).toContain("pypi.org、files.pythonhosted.org");
+  expect(screen.getByText(/依赖 ·/).textContent).toContain("pandas==2.2.3");
+  expect(screen.getByText(/允许写入 ·/).textContent).toContain("reproduce.py");
+  expect(sent).toHaveLength(0);
+  await click("确认并开始执行");
+  await waitFor(() => expect(sent).toHaveLength(1));
+  expect(sent[0].reviewed).toEqual(plan!.reference);
+  localStorage.removeItem("repro:selection:" + task.id);
+});
+
 it("keeps viewing, citing and checking independent and drops materially changed checks", async () => {
   task.research_chat = true;
   localStorage.removeItem("repro:selection:" + task.id);

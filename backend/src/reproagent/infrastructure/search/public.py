@@ -102,12 +102,14 @@ async def _read_body(response: httpx.Response, limit: int = _MAX_BODY) -> bytes:
     return bytes(data)
 
 
-async def fetch_public_text(url: str, *, brave_key: str | None = None) -> str:
+async def fetch_public_bytes(
+    url: str, *, limit: int, accept: str = "*/*", brave_key: str | None = None,
+) -> bytes:
     if not is_public_documentation_url(url):
         raise RunnerError("Expected a public HTTPS URL without credentials")
     target = httpx.URL(url)
     host = target.raw_host.decode()
-    headers = {"Host": target.netloc.decode(), "User-Agent": "ReproAgent/0.1",
+    headers = {"Accept": accept, "Host": target.netloc.decode(), "User-Agent": "ReproAgent/0.1",
                "Accept-Encoding": "gzip, identity"}
     if brave_key:
         if not url.startswith(_BRAVE_ENDPOINT + "?"):
@@ -124,11 +126,15 @@ async def fetch_public_text(url: str, *, brave_key: str | None = None) -> str:
                     headers=headers,
                     extensions={"sni_hostname": host},
                 ) as response:
-                    # Large release histories often exceed the public page limit.
-                    package = host == "pypi.org" and re.fullmatch(r"/pypi/[\w.-]+/json", target.path)
-                    data = await _read_body(response, 8 * 1024**2 if package else _MAX_BODY)
+                    return await _read_body(response, limit)
     except (httpx.HTTPError, httpx.InvalidURL, OSError, EOFError, zlib.error, ValueError):
         raise RunnerError("Could not retrieve the public source") from None
+
+
+async def fetch_public_text(url: str, *, brave_key: str | None = None) -> str:
+    # Large release histories often exceed the public page limit.
+    package = re.fullmatch(r"https://pypi\.org/pypi/[\w.-]+/json", url)
+    data = await fetch_public_bytes(url, limit=8 * 1024**2 if package else _MAX_BODY, brave_key=brave_key)
     return data.decode("utf-8", errors="replace")
 
 

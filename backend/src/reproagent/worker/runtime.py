@@ -92,7 +92,9 @@ def real_worker(database: Path) -> Worker:
                 ),
                 sandbox=sandbox, verification=IndependentVerifier(sandbox, artifacts, matcher=FailureMatcher(execution)),
                 reports=ReportBuilder(artifacts),
-                packager=ReproductionPackager(artifacts, wheelhouse=sandbox.frozen_wheelhouse),
+                packager=ReproductionPackager(
+                    artifacts, wheelhouse=sandbox.frozen_wheelhouse, environment_lock=sandbox.environment_lock,
+                ),
             )
 
     jobs = JobRepository(database, outbound_scope=current_scope, host_resources=host_resources)

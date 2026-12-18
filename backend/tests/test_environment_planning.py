@@ -91,6 +91,26 @@ class PlanningTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("docker.io", result.warnings[0])
         self.assertEqual([call.args[:2] for call in self.docker.run.await_args_list], [("image", "ls")] * 2)
 
+    async def test_pypi_approval_survives_registry_cache_hit_and_offline_vetoes_both(self):
+        inv = Inventory((Image(GENERIC, "3.11.8"),), ())
+        hosts = ("pypi.org", "files.pythonhosted.org")
+        env = ENV.model_copy(update={"dependencies": ("package==2",)})
+        scope = OFFLINE.model_copy(update={"setup_network_hosts": hosts})
+        both = scope.model_copy(update={"setup_network_hosts": ("docker.io", *hosts)})
+        self.assertIsNone(inv.check(env, scope))
+        self.assertIsNone(Inventory((), ()).check(env, both))
+        self.assertTrue(Inventory((), ()).check(env, scope))
+        self.assertTrue(inv.check(env, scope, offline=True))
+        self.assertTrue(inv.check(ENV, scope))
+        for invalid in (hosts[:1], hosts[1:], (*hosts, "other.org"), (*hosts, hosts[0])):
+            self.assertTrue(inv.check(env, scope.model_copy(update={"setup_network_hosts": invalid})))
+        self.planner.inventory = AsyncMock(return_value=inv)
+        self.model.run.side_effect = [QUERY, proposal(GENERIC, env.dependencies, both)]
+        agent = ResearchAgent(self.model, self.source, self.files, planner=self.planner)
+        result = await agent.research(self.ctx, make_goal())
+        self.assertEqual(result.proposed_scope, scope)
+        self.docker.run.assert_not_called()
+
     async def test_runtime_and_wheel_constraints_do_not_assume_a_specific_package_layout(self):
         inv = Inventory((OLD, DEMO), ("numpy==1.26.4",))
         wrong = ENV.model_copy(update={"base_image": OLD.tag})
@@ -148,7 +168,7 @@ class PlanningTests(unittest.IsolatedAsyncioTestCase):
             self.docker.run.side_effect = [
                 ProcessResult(0, b"unrelated:private\n", b"", False),
                 ProcessResult(0, b"python:3.11\nreproagent-demo-local:test\n", b"", False),
-                ProcessResult(0, b'["3.11.8", ["packaging==24.2"]]', b"", False),
+                ProcessResult(0, b'["3.11.8", ["packaging==24.2"], "/usr/bin/python3"]', b"", False),
                 TimeoutError(), ProcessResult(0, b"", b"", False),
             ]
             self.docker.json.return_value = dict(Os="linux", Id="sha256:"+"f"*64,
@@ -168,7 +188,7 @@ class PlanningTests(unittest.IsolatedAsyncioTestCase):
         self.docker.run.side_effect = [
             result(b"other:lab\nbroken:test\n"),
             result(b"registry.local:5000/dev/python:fast\nother:lab\n"),
-            result(b'["3.13.2", ["httpx==0.28.0"]]'), result(b'["3.12.4", []]'),
+            result(b'["3.13.2", ["httpx==0.28.0"], "/usr/bin/python3"]'), result(b'["3.12.4", [], "/usr/bin/python3"]'),
         ]
 
         def metadata(*args):
