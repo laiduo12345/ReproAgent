@@ -10,9 +10,10 @@ from urllib.parse import urlsplit
 from reproagent.domain.models import ImportedSource
 from reproagent.domain.ports import RunnerError
 
-from .public import fetch_public_text
+from .public import _PageText, fetch_public_text, is_public_documentation_url
 
 _ISSUE = re.compile(r"/([\w.-]+)/([\w.-]+)/issues/([1-9][0-9]*)/?", re.ASCII)
+_GITHUB_THREAD = re.compile(r"/([\w.-]+)/([\w.-]+)/(pull|discussions)/([1-9][0-9]*)/?", re.ASCII)
 _COMMENT = re.compile(r"issuecomment-([1-9][0-9]*)")
 _QUESTION = re.compile(r"/questions/([1-9][0-9]*)(?:/[^/]+)?(?:/([1-9][0-9]*))?/?")
 _QUESTION_SHORT = re.compile(r"/q/([1-9][0-9]*)(?:/[0-9]+)?/?")
@@ -25,6 +26,15 @@ class UnsupportedSource(ValueError):
     pass
 
 
+def uses_legacy_import_api(url: str) -> bool:
+    try:
+        target = urlsplit(url)
+        return bool((target.netloc == "github.com" and _ISSUE.fullmatch(target.path))
+                    or target.netloc == "stackoverflow.com")
+    except ValueError:
+        return False
+
+
 class PublicDiscussionImporter:
     def __init__(self, fetch: Callable[[str], str] | None = None) -> None:
         self._fetch = fetch
@@ -34,7 +44,7 @@ class PublicDiscussionImporter:
             target = urlsplit(url)
         except ValueError as error:
             raise UnsupportedSource("Invalid discussion URL.") from error
-        if target.scheme != "https":
+        if not is_public_documentation_url(url) or target.hostname.endswith(".test"):
             raise UnsupportedSource("Use an HTTPS link to a public discussion.")
 
         endpoint = None
@@ -54,6 +64,19 @@ class PublicDiscussionImporter:
             body = item.get("body")
             source = ImportedSource(
                 url=url, platform="github", kind="comment" if comment else "issue",
+                title=_text(item, "title"), author=_text(item.get("user"), "login"),
+            )
+        elif target.netloc == "github.com" and (thread := _GITHUB_THREAD.fullmatch(target.path)):
+            owner, repo, kind, number = thread.groups()
+            if owner in {".", ".."} or repo in {".", ".."}:
+                raise UnsupportedSource("Invalid repository name.")
+            collection = "pulls" if kind == "pull" else "discussions"
+            item = await self._json(f"https://api.github.com/repos/{owner}/{repo}/{collection}/{number}")
+            if str(item.get("number")) != number:
+                raise UnsupportedSource("The GitHub thread does not match the requested resource.")
+            body = _text(item, "body") or _text(item, "title")
+            source = ImportedSource(
+                url=url, platform="github", kind="pull_request" if kind == "pull" else "discussion",
                 title=_text(item, "title"), author=_text(item.get("user"), "login"),
             )
         elif target.netloc == "stackoverflow.com":
@@ -91,7 +114,11 @@ class PublicDiscussionImporter:
                 title=unescape(title) if title else None, author=unescape(author) if author else None,
             )
         else:
-            raise UnsupportedSource("Use a public GitHub Issue or Stack Overflow question or answer.")
+            page = _PageText()
+            page.feed(await asyncio.to_thread(self._fetch, url) if self._fetch else await fetch_public_text(url))
+            page.close()
+            body = page.excerpt(length=32000)
+            source = ImportedSource(url=url, platform="web", kind="page")
 
         if not isinstance(body, str) or not body.strip():
             raise RunnerError("The selected discussion has no importable body.")

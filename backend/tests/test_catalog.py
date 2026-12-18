@@ -74,7 +74,11 @@ class CatalogTests(TestCase):
                 self.end_headers()
                 self.wfile.write(json.dumps({
                     "model": name + "-version", "usage": {"total_tokens": 11},
-                    "choices": [{"message": {"content": '{"questions":["Which version?"]}'}}],
+                    "choices": [{"message": {"tool_calls": [{
+                        "id": "clarify", "type": "function", "function": {
+                            "name": "submit_clarification", "arguments": '{"questions":["Which version?"]}',
+                        },
+                    }]} if body.get("tools") else {"content": '{"questions":["Which version?"]}'}}],
                 }).encode())
 
             def log_message(self, *_):

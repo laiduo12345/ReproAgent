@@ -82,7 +82,7 @@ export function ChatComposer({
               className="flex items-center gap-1.5 text-xs font-medium text-[#CBD5E1]"
             >
               <Link2 className="h-3.5 w-3.5 text-indigo-400" aria-hidden="true" />
-              导入公开 GitHub Issue / 评论或 Stack Overflow 问答
+              导入公开 GitHub 讨论、Stack Overflow 问答或其他 HTTPS 网页
             </label>
             <button
               type="button"
@@ -211,7 +211,7 @@ export function ChatComposer({
               type="button"
               disabled={busy || readOnly}
               onClick={() => onToggleUrl(!showUrl)}
-              title="导入公开 GitHub Issue 或 Stack Overflow 链接"
+              title="导入公开 HTTPS 链接"
               className={`inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium transition-colors disabled:opacity-40 ${
                 showUrl
                   ? "bg-indigo-500/15 text-indigo-200"

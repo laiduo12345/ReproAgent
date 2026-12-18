@@ -95,6 +95,8 @@ class RunContext:
     revision: int | None = None
     approved_budget: BudgetLimits | None = None
     research_feedback: str | None = None
+    reference_inputs: tuple[ArtifactRef, ...] = ()
+    confirmed_goal: GoalCardVersion | None = None
     previous_plan: PlanDraft | None = None
     keep_candidate_ids: tuple[str, ...] = ()
     remaining_searches: int | None = None
@@ -134,13 +136,16 @@ class ResearchResult:
     oracle_draft: OracleSpec | None = None
     questions: tuple[str, ...] = ()
     warnings: tuple[str, ...] = ()
+    analysis_only: bool = False
     no_solution: bool = False
     budget_exhausted: bool = False
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class ExecutionBlocker:
-    attempt_id: str
+    attempt_id: str | None
+    diagnostics: tuple[dict, ...] = ()
+    verified_candidate_ids: tuple[str, ...] = ()
     description: str
     artifacts: tuple[ArtifactRef, ...] = ()
     source_run_id: str | None = None

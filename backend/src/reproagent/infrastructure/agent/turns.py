@@ -10,10 +10,23 @@ from reproagent.infrastructure.storage.budget_ledger import SQLiteBudgetLedger
 from reproagent.infrastructure.storage.database import connect
 
 from .adapters import AgentTurn, JSON, TurnBackend
-from .catalog import Directory
+from .catalog import Directory, Unavailable
 from .metering import MeteredModel
 from .outbound import OutboundDenied, OutboundPolicy, TaskModel, grant_record
 from .runtime import RuntimeConfigurationError
+
+
+def configured_for_tools(db, task_id, role):
+    """Inspect the frozen provider without resolving credentials while archiving a run."""
+    record = grant_record(db, task_id) or {}
+    binding = record.get("bindings", {}).get(role)
+    if not binding:
+        return False
+    try:
+        provider, _ = Directory.load(db).catalog.find(binding["model_id"])
+    except Unavailable:
+        return False
+    return provider.kind == "openai-compatible"
 
 
 def bind_turn(path, task_id, role, factory, job=None, sequence=None, *, policy=None):
@@ -44,6 +57,13 @@ class JobTurns(TurnBackend):
 
     def begin_turn(self):
         self.current.set(bind_turn(self.path, self.job.task_id, self.role, self.factory, self.job, self.sequence))
+
+    @property
+    def supports_tools(self):
+        if model := self.current.get(None):
+            return model.supports_tools
+        with closing(connect(self.path)) as db:
+            return configured_for_tools(db, self.job.task_id, self.role)
 
     def check_continuation(self) -> None:
         SQLiteBudgetLedger(self.path).require_model_budget(self.job)

@@ -62,6 +62,11 @@ export function ReportWorkspace() {
   const compareId = params.get("compare");
   const other = others.find(item => item.run_id === compareId);
   const comparison = useArchivedRun(task.id, other?.run_id, other);
+  const analysis = useQuery({
+    queryKey: ["research-outcome", task.id, task.revision],
+    queryFn: () => api.researchOutcome(task.id),
+    enabled: task.research_status === "analyzed",
+  });
   const versions = useQuery({
     queryKey: ["research-versions", task.id, task.revision],
     queryFn: () => api.researchVersions(task.id),
@@ -122,6 +127,11 @@ export function ReportWorkspace() {
         to={"/tasks/" + encodeURIComponent(task.id) + "/execution"}>
         <ArrowLeft className="size-3.5" />返回执行记录
       </Link>
+      {analysis.data?.status === "analyzed" && analysis.data.source_execution?.run_id === runId &&
+        <section className="rounded-xl border border-border bg-surface p-4 text-sm leading-6">
+          <h3 className="font-medium">执行失败分析</h3>
+          {analysis.data.warnings.map((text, i) => <p key={i}>{text}</p>)}
+        </section>}
       {(runs.length > 0 || selection) && (
         <div className="rounded-xl border border-border bg-surface p-3 text-xs">
           <label className="flex items-center gap-3">

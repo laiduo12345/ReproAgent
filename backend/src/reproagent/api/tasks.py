@@ -264,7 +264,7 @@ async def import_url(id: str, body: UrlImportRequest, services: WritableServices
     if services.importer is None:
         raise _error(403, "outbound_denied", "离线模式不访问外部讨论。请粘贴需要分析的内容。")
     if services.outbound:
-        services.outbound.reserve(id)
+        services.outbound.reserve(id, import_url=body.url)
     try:
         source, text = await services.importer.load(body.url)
     except UnsupportedSource as error:

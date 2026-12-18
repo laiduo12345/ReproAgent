@@ -30,6 +30,11 @@ class MeteredModel:
     _sequence: count = field(default_factory=lambda: count(1), repr=False, compare=False)
     info: dict | None = None
 
+    @property
+    def supports_tools(self):
+        from .adapters import ModelAdapter
+        return isinstance(self.model.backend, ModelAdapter)
+
     async def run(self, prompt: str) -> AgentTurn:
         return await self._measure(_tokens(prompt), lambda: self.model.run(prompt))
 
@@ -112,8 +117,8 @@ class MeteredSearch:
     job: ClaimedJob
     _sequence: count = field(default_factory=lambda: count(1), init=False, repr=False, compare=False)
 
-    async def search(self, query: str, *, limit: int):
-        return await self._measure(True, lambda: self.source.search(query, limit=limit))
+    async def search(self, query: str, *, limit: int, **options):
+        return await self._measure(True, lambda: self.source.search(query, limit=limit, **options))
 
     async def fetch(self, url: str, **page):
         return await self._measure(False, lambda: self.source.fetch(url, **page))

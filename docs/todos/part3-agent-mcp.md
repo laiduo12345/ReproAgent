@@ -12,8 +12,9 @@
 以下 Phase 对应[多轮工具调用](../architecture.md#多轮工具调用)的重构顺序，与下方 M0–M3 课程里程碑分开跟踪。
 
 - [x] **Phase 1 · OpenAI 兼容 API 优先**。通用 `AgentLoop`、流式工具调用、逐轮计量与双角色集成测试已完成。Codex CLI 保留现有流程。
-- [ ] **Phase 2 · 优先使用免 Key 来源**。研究流程接入 `AgentLoop`，保留 GitHub Issues 和 Stack Exchange（Stack Overflow），新增 PyPI JSON API 查询包版本与依赖。
-- [ ] **Phase 2 · 接入通用网页搜索引擎**。通过环境变量配置，优先来源证据不足时才补充搜索。验证证据充足时不发出额外请求，未配置或服务失败时仍能使用前三种来源和公开 HTTPS 链接抓取。各来源共用隐私检查和请求预算。
+- [x] **Phase 2 · 优先使用免 Key 来源**。研究流程接入 `AgentLoop`，保留 GitHub Issues 和 Stack Exchange（Stack Overflow），新增 PyPI JSON API 查询包版本与依赖。
+- [x] **Phase 2 · 接入 Brave Search**。通过宿主环境变量 `REPROAGENT_BRAVE_API_KEY` 配置，优先来源证据不足时才补充搜索。验证证据充足时不发出额外请求，未配置或服务失败时仍能使用前三种来源和公开 HTTPS 链接抓取。各来源共用隐私检查和请求预算。
+- [x] **Phase 2 · 自主研究和方案重审**。澄清、初研、反馈补研和失败分析共用只读研究工具。按运行汇总脱敏诊断，由模型判断是否补研。完整修订以新草稿提交，展示差异并重新确认。
 - [ ] **Phase 3 · 放宽修复沙箱的 `exec_cmd`**。执行流程接入 `AgentLoop`，在断网、无凭据、无 Oracle 的修复容器内默认放行非黑名单命令，包括 `python -c`。同步调整网关与逐条审批逻辑，保留越界扩权审批。
 - [ ] **Phase 3 · 验证隔离边界**。拒绝提权、联网、环境探测和容器控制命令。验证解释器与子进程同样受只读根文件系统、`writable_paths`、测试目录保护、资源限额和硬超时约束。
 - [ ] **后续独立任务 · Codex 原生 MCP 桥接**。复用任务内线程，替换单文件新增限制，保持宿主隔离和沙箱审批。API 路径可独立验收。

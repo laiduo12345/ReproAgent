@@ -6,15 +6,16 @@ from pydantic import BaseModel
 
 from .models import NonEmptyStr, SourceEvidence, UtcDatetime
 
-type ResearchStatus = Literal["reviewable", "not_found", "needs_input", "budget_exhausted", "failed"]
+type ResearchStatus = Literal["reviewable", "not_found", "needs_input", "budget_exhausted", "failed", "analyzed"]
 
 
-type ExecutionBlockerKind = Literal["candidate_blocked", "verification_failed"]
+type ExecutionBlockerKind = Literal["candidate_blocked", "verification_failed", "environment_setup",
+                                    "baseline_reproduction", "infrastructure"]
 
 
 class ExecutionResearchSource(BaseModel, frozen=True):
     run_id: NonEmptyStr
-    attempt_id: NonEmptyStr
+    attempt_id: NonEmptyStr | None = None
     kind: ExecutionBlockerKind = "candidate_blocked"
 
 

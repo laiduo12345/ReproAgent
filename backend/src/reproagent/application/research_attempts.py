@@ -94,8 +94,8 @@ class SavedPublicSources:
     def __init__(self, source, session):
         self.source, self.session = source, session
 
-    async def search(self, query, *, limit):
-        return await self._load("search", [query, limit], lambda: self.source.search(query, limit=limit))
+    async def search(self, query, *, limit, **options):
+        return await self._load("search", [query, limit, options], lambda: self.source.search(query, limit=limit, **options))
 
     async def fetch(self, url, **page):
         return await self._load("fetch", [url, page], lambda: self.source.fetch(url, **page))

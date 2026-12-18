@@ -12,6 +12,7 @@ import { Button, ErrorNotice } from "./components";
 import { MarkdownMessage } from "./MarkdownMessage";
 import { ReasoningPreview } from "./ReasoningPreview";
 import { useTaskEvents } from "./TaskEventProvider";
+import { comparisonPlan, PlanChanges } from "./PlanChanges";
 import { Transcript } from "./Transcript";
 
 type Task = Schema["TaskDetail"];
@@ -55,8 +56,10 @@ function GoalChange({before, goal, pending, approve}: {
 
 function executionSignature(item: Candidate, plan:Plan) {
   const lines = [item.steps, item.prerequisites,plan.reproduction_steps].map(group => group.map(s => s.trim()));
-  return JSON.stringify([lines,plan.environment_spec,plan.execution_scope]);
-
+  const oracle = plan.verification_oracle;
+  return JSON.stringify([lines, plan.goal_version, plan.environment_spec, plan.execution_scope,
+    oracle.failure_assertions, oracle.acceptance_assertions, oracle.regression_assertions,
+    oracle.files.map(file => [file.path, file.artifact.sha256])]);
 }
 
 function PlanList({id, plan, previous, current, choose, canRun, confirm, pending}: {
@@ -101,16 +104,7 @@ function PlanList({id, plan, previous, current, choose, canRun, confirm, pending
     </div>
     <div key={current.candidate_id} className="min-h-0 flex-1 space-y-4 overflow-auto break-words p-5 text-sm leading-6">
       <h3 className="font-semibold">{current.title}</h3>
-      {previous && changed(current) && JSON.stringify([plan.environment_spec,plan.reproduction_steps,plan.execution_scope]) !==
-        JSON.stringify([previous.environment_spec,previous.reproduction_steps,previous.execution_scope]) &&
-        <details className="text-xs text-amber-200"><summary>环境、复现步骤或执行范围有变化</summary>
-          {[previous,plan].map(p=><div key={p.reference.version} className="mt-2 break-all">
-            v{p.reference.version} · {p.environment_spec.base_image} · {p.environment_spec.python_version}
-            <p>{p.environment_spec.dependencies.join("，")}</p><p>{p.reproduction_steps.join(" → ")}</p>
-            <p>可写路径 · {p.execution_scope.writable_paths.join("，") || "无"}</p>
-            <p>联网主机 · {p.execution_scope.setup_network_hosts.join("，") || "无"}</p>
-          </div>)}
-        </details>}
+      <PlanChanges id={id} before={previous} plan={plan}/>
       {current.derivation && <MarkdownMessage text={current.derivation}/>}
       {(["prerequisites","steps"] as const).map(field => <section key={field}>
         <h4 className="mb-2 text-xs font-medium text-indigo-200">{field === "steps" ? "执行步骤" : "前置条件"}</h4>
@@ -283,7 +277,7 @@ export function ResearchChat({task, details}: {task:Task; details:()=>void}) {
                 重新校验方案 v{plan.reference.version}</Button>}
             </div>
           </div>}
-          {!running && reason==="confirm_package" && outcome.data?.warnings.map((w,i)=>
+          {!running && (reason==="confirm_package" || reason==="research_followup") && outcome.data?.warnings.map((w,i)=>
             <p key={i} className="text-xs text-amber-200">{w}</p>)}
           {!canSend && reason!=="confirm_goal" && <button className="text-indigo-200" onClick={details}>查看研究状态和可用操作</button>}
         </div>
@@ -309,7 +303,7 @@ export function ResearchChat({task, details}: {task:Task; details:()=>void}) {
         <h2 className="text-sm font-medium">候选方案</h2>
         <span className={"ml-auto "+muted}>目标 v{task.goal_version?.version}</span>
       </header>
-      {plan && current ? <PlanList id={id} plan={plan} previous={data?.drafts[1]?.draft} current={current}
+      {plan && current ? <PlanList id={id} plan={plan} previous={comparisonPlan(data)} current={current}
         choose={choose} canRun={!!data?.drafts[0].confirmable && reason==="confirm_package" && ready}
         pending={busy} confirm={approve}/> : <p className="m-auto p-6 text-sm text-ink-secondary">{running?"研究完成后，方案将在这里展示。":"暂无可用方案"}</p>}
     </aside>

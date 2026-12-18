@@ -78,7 +78,10 @@ class ModelSettingsTests(TestCase):
                 self.send_response({"missing": 404, "bad": 401, "error": 500}.get(data["model"], 200))
                 self.end_headers()
                 content = '{"questions":["Which version?"]}' if data["model"] == "recovered" else _SECRET
-                self.wfile.write(json.dumps({"choices": [{"message": {"content": content}}],
+                message = {"tool_calls": [{"id": "clarify", "type": "function", "function": {
+                    "name": "submit_clarification", "arguments": content,
+                }}]} if data.get("tools") else {"content": content}
+                self.wfile.write(json.dumps({"choices": [{"message": message}],
                                              "error": {"code": "model_not_found", "message": _SECRET}}).encode())
 
             def log_message(self, *_):

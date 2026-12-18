@@ -105,7 +105,7 @@ class ResearchProgressPayload(BaseModel):
     stage: Literal["research"]
     kind: Literal["tool", "source", "degraded", "empty", "lookup_failed", "round", "feedback_summary"]
     summary: NonEmptyStr
-    tool: Literal["search_public", "fetch_public", "inspect_environment", "read_artifact_slice", "unknown"] | None = None
+    tool: Literal["search_public", "fetch_public", "inspect_environment", "read_artifact_slice", "list_task_inputs", "validate_plan_environment", "unknown"] | None = None
     outcome: Literal["completed", "denied", "failed"] | None = None
 
 

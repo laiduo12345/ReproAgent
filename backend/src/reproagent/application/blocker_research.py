@@ -35,7 +35,7 @@ def verify_blocker_source(db: Connection, task: Task, followup: BlockerResearch)
         raise RunnerError("The blocked Run no longer refers to the task's confirmed package.")
     row = db.execute("""
         SELECT json_extract(result_json,'$.blocker_research') FROM runs
-        WHERE task_id=? AND run_id=? AND package_id=? AND package_version=? AND status='FINISHED'
+        WHERE task_id=? AND run_id=? AND package_id=? AND package_version=? AND status IN ('FINISHED','FAILED')
     """, (task.task_id, followup.source.run_id, followup.package_version.object_id,
           followup.package_version.version)).fetchone()
     if not row or not row[0] or BlockerResearch.model_validate_json(row[0]) != followup:

@@ -88,14 +88,14 @@ flowchart LR
 
 - 浏览器用 IndexedDB 按任务和页面保存草稿、原始文件与暂存回执，发送成功后清除。用户可单独移除或重传失败项。确认目标时服务端按确认编号快照实验输入，Worker 只读取对应版本，旧任务按确认时间回溯。
 - 研究恢复绑定失败作业、当前目标和任务修订。Worker 保留已用预算，按有效断点继续。前端可用 `/research/jobs/{job_id}/retry` 重试，或用 `/research/versions/{version}/revalidate` 校验旧方案并重新审阅。
-- 研究对话使用 `/research/messages`。左栏接收当前作业的进度和回复，右栏独立保存浏览、引用与执行选择。步骤或前提变化后须重新勾选。旧版仅供查看，执行确认始终校验当前草稿。
+- 研究对话使用 `/research/messages`。左栏接收当前作业的进度和回复，右栏独立保存浏览、引用与执行选择。步骤、前提、执行环境、权限或 Oracle 变化后须重新勾选。旧版仅供查看，执行确认始终校验当前草稿。
 - 主动补研通过 `POST /api/tasks/{id}/research/feedback` 绑定任务修订、冻结目标与当前草稿或追问作业。Part 2 负责回执、作业、历史版本和任务总账，Part 3 消费旧稿、反馈与保留候选，Part 1 通过 `GET /api/tasks/{id}/research/versions` 回读正式选择。每次换版须重新审阅。
 
 ### 契约 B：编排器与智能体运行时（Part 2 ↔ Part 3）
 
 九个异步端口与失败类型定义在 [ports.py](../backend/src/reproagent/domain/ports.py)。`RunContext` 提供任务 ID、运行 ID 和事件回调。编排器拥有任务状态和事件持久化。
 
-- `ResearchRunner` 的 `clarify`、`research`、`research_blocker` 分别返回事实更新、研究草案和补充研究结果。`ExecutionRunner.run_attempt` 接收正式方案包与已分配工作区的单次尝试，返回尝试结果及可选的阻塞证据。
+- `ResearchRunner` 的 `clarify`、`research`、`research_blocker` 分别返回事实更新、研究草案和补充研究结果。`ExecutionRunner.run_attempt` 接收正式方案包与已分配工作区的单次尝试，返回尝试结果及可选的阻塞证据。OpenAI 兼容研究路径按运行汇总失败阶段及脱敏诊断。Part 2 保留运行与已确认版本，Part 3 决定是否补研，Part 1 对照 `base_version` 和 `source_run_id` 展示修订并重新请求确认。
 - 供应商、模型和角色默认值统一存入 settings，密钥只在宿主机凭据库或环境变量中。任务按角色保存选择和授权，选择版本与任务修订独立。API 与 Worker 在轮次开始时固定客户端和费率，领取作业及发出请求前校验授权。Web 消费 `model.changed`，按调用快照展示账单。点击获取列表或测试连接时直接执行一次。两项操作均不携带任务内容，也不改变任务授权。
 - 真实模式提交即建单，按选定模型记录外发范围与每任务请求上限。API 和 Worker 在每次模型回合、导入或资料请求前共用 SQLite 原子扣减。真实 Worker 仅领取已授权且范围匹配的作业。任务预算账本与请求次数分开核算，Run 之前的预留使用空 run_id。按任务、运行及 operation_id 去重，未结算预留占用额度。
 - `BudgetLedger.reserve` 按操作 ID 预留预算，`settle` 按预留 ID 结算，预算耗尽时抛出 `BudgetExceeded`。时间统一用毫秒，金额用美元百万分之一整数。
@@ -144,7 +144,7 @@ Supervisor 和 Provider 在写事务中领取清理，记录 `cleanup_reason`、
 - [enums.py](../backend/src/reproagent/domain/enums.py) 是序列化值的来源。`WAITING_USER` 必须提供原因。Run 状态、Sandbox 状态和 Verification 裁决独立记录。
 - [models.py](../backend/src/reproagent/domain/models.py) 的版本化模型通过 `freeze()` 生成摘要，通过 `model_validate` 或 `model_validate_json` 读取并复核已保存的摘要。v1 规范化使用键排序、紧凑 UTF-8 JSON 和 SHA-256，保留业务数组顺序，拒绝非有限数。进入模型的时间统一为 UTC。目标和方案的 `content_hash` 排除自身和顶层创建时间，绑定版本标识与授权内容。Oracle 的 `bundle_hash` 绑定按相对路径排列的测试文件及其工件摘要和断言，Verifier 负责复核实际文件。
 - [TaskOrchestrator](../backend/src/reproagent/application/orchestrator.py) 的按钮和对话确认共用版本校验。消息端点仅在澄清空闲、明确确认原目标且 `reviewed_goal` 绑定当前 `reviewed` 与 `expected_revision` 时冻结目标。模型的 `confirms_goal` 不能单独触发确认。版本、摘要或修订号变化返回 `stale_confirmation`，阶段或候选选择冲突返回 `confirmation_conflict`，缺少资源返回 `not_found`。
-- 澄清通过 `RunContext.on_delta` 推送阶段、可展示摘要及正文。Research Agent 从首轮 JSON 提取 `reply`，校验失败只修复结构化目标数据。模型适配器标记可重试的传输错误，澄清调用统一控制五次网络重试上限，每次请求经过计量与额度检查。控制平面负责停止、保存正文与步骤、发布终态和按失败回复编号重新提交。Web 在本轮结束后重新读取目标供用户审阅。
+- 澄清通过 `RunContext.on_delta` 推送阶段、可展示摘要及正文。OpenAI 兼容研究模型通过 `submit_clarification` 提交目标更新，界面仅逐段展示 `reply` 正文。Codex 继续使用结构化回复。模型适配器标记可重试的传输错误，澄清调用统一控制五次网络重试上限，每次请求经过计量与额度检查。控制平面负责停止、保存正文与步骤、发布终态和按失败回复编号重新提交。Web 在本轮结束后重新读取目标供用户审阅。
 - 方案确认一次提交已审阅草稿的版本号、摘要及选择。后端按已确认的目标校验草稿，冻结已审阅的 Oracle 引用及正式方案包。`Confirmation` 绑定正式版本的任务、类型、对象 ID、版本号与摘要。
 - [TaskRepository.commit_transition](../backend/src/reproagent/infrastructure/storage/task_repository.py) 在同一 SQLite 事务写入已确认版本、`Confirmation`、递增的任务修订号和首条 `QUEUED` 作业。Worker 按 `jobs.kind` 分派。`research` 从载荷 `goal_version` 读取准确的 `VersionRef`。`execute` 从载荷 `package_version` 读取准确的 `VersionRef`，并使用同事务创建的 `run_id`。两类作业的 `operation_id` 均为作业类型、冒号与正式版本摘要的拼接。发布审阅草稿也递增修订号，确认只读取当前持久化的草稿。
 - Worker 持有有效租约时才能写入作业结果。方案草稿或任务终态、运行结果与对应的 `plan.updated`、`report.ready`、`task.status_changed` 事件和作业终态在同一 SQLite 事务提交，实验工件通过 ArtifactStore 提前发布。研究作业没有 `run_id`，调用 `ResearchRunner` 时以 `job_id` 作为上下文关联标识。

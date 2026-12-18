@@ -1349,11 +1349,11 @@ export interface components {
             next_cursor: string | null;
         };
         /** @enum {string} */
-        ExecutionBlockerKind: "candidate_blocked" | "verification_failed";
+        ExecutionBlockerKind: "candidate_blocked" | "verification_failed" | "environment_setup" | "baseline_reproduction" | "infrastructure";
         /** ExecutionResearchSource */
         ExecutionResearchSource: {
             /** Attempt Id */
-            attempt_id: string;
+            attempt_id?: string | null;
             /** @default candidate_blocked */
             kind: components["schemas"]["ExecutionBlockerKind"];
             /** Run Id */
@@ -1540,12 +1540,12 @@ export interface components {
              * Kind
              * @enum {string}
              */
-            kind: "issue" | "comment" | "question" | "answer";
+            kind: "issue" | "comment" | "question" | "answer" | "pull_request" | "discussion" | "page";
             /**
              * Platform
              * @enum {string}
              */
-            platform: "github" | "stackoverflow";
+            platform: "github" | "stackoverflow" | "web";
             /** Title */
             title?: string | null;
             /** Url */
@@ -2166,7 +2166,7 @@ export interface components {
             /** Summary */
             summary: string;
             /** Tool */
-            tool?: ("search_public" | "fetch_public" | "inspect_environment" | "read_artifact_slice" | "unknown") | null;
+            tool?: ("search_public" | "fetch_public" | "inspect_environment" | "read_artifact_slice" | "list_task_inputs" | "validate_plan_environment" | "unknown") | null;
         };
         /** ResearchReceipt */
         ResearchReceipt: {
@@ -2182,7 +2182,7 @@ export interface components {
             waiting_reason: string | null;
         };
         /** @enum {string} */
-        ResearchStatus: "reviewable" | "not_found" | "needs_input" | "budget_exhausted" | "failed";
+        ResearchStatus: "reviewable" | "not_found" | "needs_input" | "budget_exhausted" | "failed" | "analyzed";
         /** ResearchVersions */
         ResearchVersions: {
             /** Active Job Id */
@@ -2223,9 +2223,13 @@ export interface components {
         };
         /** ReviewedDraft */
         ReviewedDraft: {
+            /** Base Version */
+            base_version?: number | null;
             /** Confirmable */
             confirmable: boolean;
             draft: components["schemas"]["PlanDraft"];
+            /** Source Run Id */
+            source_run_id?: string | null;
         };
         /** RunDetail */
         RunDetail: {
@@ -2711,6 +2715,10 @@ export interface components {
             assertions: components["schemas"]["AssertionResult"][];
             /** Detail */
             detail?: string | null;
+            /** Error Type */
+            error_type?: string | null;
+            /** Exit Code */
+            exit_code?: number | null;
             status: components["schemas"]["VerificationStageStatus"];
         };
         /**

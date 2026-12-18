@@ -44,6 +44,7 @@ from reproagent.worker.stubs import FakeAgentRunner, FakeReportPublisher, FakeSa
 from reproagent.worker.workflow import Workflow
 
 from test_domain_contracts import NOW, make_goal
+from test_autonomous_research import Model, plan as revised_plan
 from test_task_orchestration import review
 
 
@@ -575,6 +576,78 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
 
         self.workflow.execution = BlockedRunner()
         return worker, task, package, draft, blockers
+
+    async def test_failure_research_replaces_complete_plan_but_requires_fresh_review(self):
+        worker, task, package, original, _ = await self.queue_blocked_execution()
+        model = Model(
+            ("assess_failure", {"action": "research", "reason": "Try a compatible runtime."}),
+            ("submit_plan", revised_plan()),
+        )
+        self.workflow.research = ResearchAgent(model, AsyncMock(), self.artifacts)
+        self.assertTrue(await worker.run_once())
+        previous, = self.query("SELECT run_id,result_json FROM runs")
+        self.assertTrue(await self.make_worker().run_once())
+        self.assertFalse(await worker.run_once())
+        self.assertEqual(self.query("SELECT run_id,result_json FROM runs"), [previous])
+        self.assertIn("solution_execution", str(model.history[0]))
+        self.assertNotIn("fixture execution log", str(model.history))
+        updated = self.tasks.get_task(task.task_id)
+        draft = self.tasks.get_plan_draft(task.task_id)
+        self.assertEqual(updated.waiting_reason, WaitingReason.CONFIRM_PACKAGE)
+        self.assertEqual(updated.package_version, package.reference())
+        self.assertEqual(draft.reproduction_steps, ("python parse.py",))
+        self.assertEqual(draft.execution_scope.writable_paths, ("parse.py",))
+        self.assertEqual(draft.environment_spec.base_image, "python:3.11")
+        self.assertEqual(draft.verification_oracle.acceptance_assertions, ("ids",))
+        self.assertEqual(draft.goal_version, original.goal_version)
+        with self.assertRaises(StaleConfirmation):
+            self.orchestrator.confirm_plan(task.task_id, review(updated, original), ("stub-candidate",))
+        with TestClient(create_app(self.database)) as client:
+            latest = client.get(f"/api/tasks/{task.task_id}/research/versions").json()["drafts"][0]
+            self.assertEqual(latest["base_version"], package.version)
+            self.assertEqual(latest["source_run_id"], previous[0])
+
+    async def test_failure_analysis_can_keep_report_or_ask_for_data(self):
+        worker, task, package, _, _ = await self.queue_blocked_execution()
+        model = Model(("assess_failure", dict(action="needs_input", reason="Insufficient data",
+                                               questions=["Please supply a sample."])))
+        self.workflow.research = ResearchAgent(model, AsyncMock(), self.artifacts)
+        await worker.run_once()
+        await worker.run_once()
+        updated = self.tasks.get_task(task.task_id)
+        self.assertEqual(updated.waiting_reason, WaitingReason.RESEARCH_FOLLOWUP)
+        self.assertEqual(updated.package_version, package.reference())
+        self.assertIsNone(self.tasks.get_plan_draft(task.task_id))
+        self.assertFalse(await worker.run_once())
+
+    async def test_stop_after_analysis_retains_completed_run_and_does_not_requeue(self):
+        worker, task, _, _, _ = await self.queue_blocked_execution()
+        model = Model(("assess_failure", dict(action="stop", reason="Restart Docker.")))
+        self.workflow.research = ResearchAgent(model, AsyncMock(), self.artifacts)
+        await worker.run_once()
+        await worker.run_once()
+        self.assertEqual(self.tasks.get_task(task.task_id).status, TaskStatus.COMPLETED)
+        self.assertEqual(self.query("SELECT status FROM runs"), [("FINISHED",)])
+        self.assertEqual(self.tasks.list_messages(task.task_id)[-1].text, "Restart Docker.")
+        self.assertFalse(await self.make_worker().run_once())
+
+    async def test_failed_initialization_without_attempt_keeps_failed_run_after_analysis(self):
+        worker, task, _, _, _ = await self.queue_blocked_execution()
+        model = Model(("assess_failure", dict(action="stop", reason="Restart Docker.")))
+        self.workflow.research = ResearchAgent(model, AsyncMock(), self.artifacts)
+        self.workflow.verification.run_baseline = AsyncMock(side_effect=OSError("password=private-marker"))
+        with self.assertLogs("reproagent.worker.service", level="ERROR"):
+            await worker.run_once()
+        self.assertEqual(self.tasks.get_task(task.task_id).status, TaskStatus.RESEARCHING)
+        status, raw = self.query("SELECT status,result_json FROM runs")[0]
+        self.assertEqual(status, "FAILED")
+        self.assertIsNone(json.loads(raw)["blocker_research"]["source"]["attempt_id"])
+        self.assertTrue(await self.make_worker().run_once())
+        self.assertFalse(await worker.run_once())
+        self.assertIn("OSError", str(model.history))
+        self.assertNotIn("private-marker", str(model.history))
+        self.assertEqual(self.tasks.get_task(task.task_id).status, TaskStatus.FAILED)
+        self.assertEqual(self.query("SELECT status,result_json FROM runs"), [(status, raw)])
 
     async def test_blocked_run_keeps_report_and_frozen_oracle_while_research_reopens_review(self):
         worker, task, package, original, blockers = await self.queue_blocked_execution()

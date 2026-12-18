@@ -30,6 +30,8 @@ class ResearchReceipt(BaseModel):
 class ReviewedDraft(BaseModel):
     draft: PlanDraft
     confirmable: bool
+    base_version: int | None = None
+    source_run_id: str | None = None
 
 
 class FrozenPackage(BaseModel):
@@ -60,7 +62,7 @@ async def message(id: str, body: research_chat.ResearchMessage, services: Writab
         if not services.importer:
             raise _error(403, "outbound_denied", "离线模式请粘贴讨论内容。")
         if services.outbound:
-            services.outbound.reserve(id)
+            services.outbound.reserve(id, import_url=body.url)
         try:
             source, imported = await services.importer.load(body.url)
         except UnsupportedSource as exc:
@@ -109,6 +111,7 @@ def research_versions(id: str, services: Services) -> ResearchVersions:
         """, (id,)):
             item = StoredPlan.model_validate_json(raw)
             drafts.append(ReviewedDraft(
+                **(setting(db, f"plan-origin:{id}:{item.version}") or {}),
                 draft=PlanDraft(reference=item.reference(), **item.model_dump(exclude={"content_hash"})),
                 confirmable=active is not None and task.waiting_reason == "confirm_package"
                             and item.goal_version == task.goal_version,

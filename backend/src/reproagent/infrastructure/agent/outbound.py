@@ -12,7 +12,8 @@ from time import perf_counter_ns, time_ns
 
 from reproagent.domain.models import canonical_json_sha256
 from reproagent.domain.ports import RunnerError
-from reproagent.infrastructure.search.public import CommunityResearch
+from reproagent.infrastructure.search.public import CommunityResearch, providers
+from reproagent.infrastructure.search.importer import uses_legacy_import_api
 from reproagent.infrastructure.storage.database import connect
 
 from .adapters import AgentBackendAdapter, AgentBackendError, AgentTurn, JSON, ModelAdapter
@@ -23,9 +24,15 @@ from .settings import RoleSettings, runtime_roles
 
 # A grant made before general HTTPS reads contains its original disclosure.
 _LEGACY_DOCUMENTS = re.compile(r"公开资料 · [^\n]+并可能读取 [^\n]+官方文档。")
-_PUBLIC_NOTICE = (
+_PREVIOUS_NOTICE = (
     "公开资料 · 导入链接时向 GitHub 或 Stack Exchange 提交资源标识。"
     "检索时向两者发送公开技术关键词，并可能访问检索结果中链接的公开 HTTPS 网页。"
+)
+
+
+_PUBLIC_NOTICE = (
+    "公开资料 · 导入公开 HTTPS 网页或向 GitHub、Stack Exchange 提交资源标识。"
+    "检索时向 GitHub、Stack Exchange、PyPI 发送公开技术关键词，证据不足时可补充 Brave Search，并可能读取公开 HTTPS 网页。"
 )
 
 
@@ -90,6 +97,8 @@ class OutboundPolicy:
         # destinations, model identities, request ceiling and catalog fingerprints.
         if legacy := _LEGACY_DOCUMENTS.search(prior_notice):
             notice = notice.replace(_PUBLIC_NOTICE, legacy[0])
+        elif _PREVIOUS_NOTICE in prior_notice:
+            notice = notice.replace(_PUBLIC_NOTICE, _PREVIOUS_NOTICE)
         legacy_notice = notice + "是否允许本任务按以上范围发送数据？"
         scope = canonical_json_sha256([legacy_notice, research.public_scope, execution.public_scope])
         return cls(database, scope, notice, limit, (roles[0].revision, roles[1].revision))
@@ -178,10 +187,13 @@ class OutboundPolicy:
         except Unavailable:
             raise denied from None
 
-    def reserve(self, task_id: str, count: int = 1, *, leave_for_model: bool = False, public_page: bool = False) -> None:
+    def reserve(self, task_id: str, count: int = 1, *, leave_for_model: bool = False, public_page: bool = False,
+                extended: bool = False, import_url: str | None = None) -> None:
         with closing(connect(self.database)) as db:
             db.execute("BEGIN IMMEDIATE")
             self.check_current(db, task_id)
+            if (extended or (import_url and not uses_legacy_import_api(import_url))) and _PUBLIC_NOTICE not in self.notice:
+                raise OutboundDenied("原任务未授权新增公开来源，可在当前对话重新选择模型。")
             if public_page and _LEGACY_DOCUMENTS.search(self.notice):
                 raise OutboundDenied("原任务未授权通用网页读取，可在当前对话重新选择模型。")
             updated = db.execute("""
@@ -209,6 +221,10 @@ class TaskModel:
     backend: AgentBackendAdapter
     policy: OutboundPolicy
     task_id: str
+
+    @property
+    def supports_tools(self):
+        return isinstance(self.backend, ModelAdapter)
 
     async def run(self, prompt: str) -> AgentTurn:
         return await self._request(lambda: self.backend.run(prompt))
@@ -238,10 +254,13 @@ class TaskSearch:
     policy: OutboundPolicy
     task_id: str
 
-    async def search(self, query: str, *, limit: int) -> list[dict[str, str]]:
-        # CommunityResearch dispatches one request to each of two providers.
-        self.policy.reserve(self.task_id, 2, leave_for_model=True)
-        return await self.source.search(query, limit=limit)
+    async def search(self, query: str, *, limit: int, sources=None) -> list[dict[str, str]]:
+        selected = providers(query, sources)
+        if not selected:
+            return [{"warning": "source_unavailable_or_invalid_package"}]
+        self.policy.reserve(self.task_id, len(selected), leave_for_model=True,
+                            extended=bool({"brave", "pypi"}.intersection(selected)))
+        return await self.source.search(query, limit=limit, **({"sources": selected} if sources else {}))
 
     async def fetch(self, url: str, **page) -> dict[str, str]:
         self.policy.reserve(self.task_id, leave_for_model=True, public_page=True)

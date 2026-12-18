@@ -1650,16 +1650,26 @@
       "ExecutionBlockerKind": {
         "enum": [
           "candidate_blocked",
-          "verification_failed"
+          "verification_failed",
+          "environment_setup",
+          "baseline_reproduction",
+          "infrastructure"
         ],
         "type": "string"
       },
       "ExecutionResearchSource": {
         "properties": {
           "attempt_id": {
-            "minLength": 1,
-            "title": "Attempt Id",
-            "type": "string"
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Attempt Id"
           },
           "kind": {
             "$ref": "#/components/schemas/ExecutionBlockerKind",
@@ -1672,8 +1682,7 @@
           }
         },
         "required": [
-          "run_id",
-          "attempt_id"
+          "run_id"
         ],
         "title": "ExecutionResearchSource",
         "type": "object"
@@ -2228,7 +2237,10 @@
               "issue",
               "comment",
               "question",
-              "answer"
+              "answer",
+              "pull_request",
+              "discussion",
+              "page"
             ],
             "title": "Kind",
             "type": "string"
@@ -2236,7 +2248,8 @@
           "platform": {
             "enum": [
               "github",
-              "stackoverflow"
+              "stackoverflow",
+              "web"
             ],
             "title": "Platform",
             "type": "string"
@@ -3980,6 +3993,8 @@
                   "fetch_public",
                   "inspect_environment",
                   "read_artifact_slice",
+                  "list_task_inputs",
+                  "validate_plan_environment",
                   "unknown"
                 ],
                 "type": "string"
@@ -4053,7 +4068,8 @@
           "not_found",
           "needs_input",
           "budget_exhausted",
-          "failed"
+          "failed",
+          "analyzed"
         ],
         "type": "string"
       },
@@ -4199,12 +4215,34 @@
       },
       "ReviewedDraft": {
         "properties": {
+          "base_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Base Version"
+          },
           "confirmable": {
             "title": "Confirmable",
             "type": "boolean"
           },
           "draft": {
             "$ref": "#/components/schemas/PlanDraft"
+          },
+          "source_run_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Run Id"
           }
         },
         "required": [
@@ -5940,6 +5978,29 @@
               }
             ],
             "title": "Detail"
+          },
+          "error_type": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Type"
+          },
+          "exit_code": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Exit Code"
           },
           "status": {
             "$ref": "#/components/schemas/VerificationStageStatus"

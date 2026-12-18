@@ -79,7 +79,7 @@ API 启动后可在 FastAPI 的交互式文档中查看接口结构并发起请�
 
 批量发送前用 `POST /api/tasks/{id}/uploads` 逐个暂存文件，返回 `upload_id`，有效期 24 小时，后续上传清理过期数据。用 `POST /messages` 的 `attachment_ids` 一次提交同任务的暂存项。暂存不打断当前对话，整组保存后才开始新一轮。原 `/attachments` 仍可单文件发送。跨消息同名只计最新版本。每个任务的实验输入合计最多 16 MiB、126 个文件，上传超出剩余字节数返回 `413 attachment_too_large`。保留名称（如 `verification.json`）等非法文件名返回 `400 invalid_workspace_input`，文件数量超限或确认时发现历史输入超限返回 `413 invalid_workspace_input`。每个 `TaskMessage` 包含 `attachments` 数组，每个附件包含工件引用和原始文件名。附件下载使用任务及工件编号。
 
-URL 导入接受公开的 GitHub Issue（含 `#issuecomment-...`）和 Stack Overflow 问题或指定回答（支持 `/a/<id>` 与问题页上的回答链接）。`TaskMessage.text` 保存平台返回的正文，Stack Overflow 返回 HTML，客户端渲染时按不可信内容处理。`source` 包含原始链接、平台和资源类型，以及平台提供的作者、标题。链接格式或所属讨论不匹配时返回 `400 unsupported_url`，平台内容无法读取时返回 `502 import_failed`。
+URL 导入支持公开 HTTPS 页面（`web/page`）、GitHub PR 和 Discussion（`github/pull_request` 和 `github/discussion`），继续支持 GitHub Issue（含 `#issuecomment-...`）和 Stack Overflow 问题或指定回答（支持 `/a/<id>` 与问题页上的回答链接）。`TaskMessage.text` 保存平台返回的正文，Stack Overflow 返回 HTML，客户端渲染时按不可信内容处理。`source` 包含原始链接、平台和资源类型，以及平台提供的作者、标题。链接格式或所属讨论不匹配时返回 `400 unsupported_url`，平台内容无法读取时返回 `502 import_failed`。
 
 ### 暂停、恢复与取消任务
 
@@ -147,13 +147,15 @@ URL 导入接受公开的 GitHub Issue（含 `#issuecomment-...`）和 Stack Ove
 
 ### 确认和错误响应
 
-研究结果区分 `reviewable`（可审阅）、`not_found`（本轮无解）、`needs_input`（待补充）、`budget_exhausted`（待预算授权）和 `failed`（技术失败）。任务摘要提供最近状态 `research_status`。自动发现模式未找到来源或研究明确无解时返回 `not_found`。无解与待补充使用 `WAITING_USER(research_followup)`。无法取得有效模型结果或全部候选引用无效时，任务进入 `FAILED`。
+研究结果区分 `reviewable`（可审阅）、`not_found`（本轮无解）、`needs_input`（待补充）、`budget_exhausted`（待预算授权）、`analyzed`（完成分析，无需补研）和 `failed`（技术失败）。任务摘要提供最近状态 `research_status`。研究明确无解时返回 `not_found`。无解与待补充使用 `WAITING_USER(research_followup)`。无法取得有效模型结果或全部候选引用无效时，任务进入 `FAILED`。
 
-执行候选受阻或独立验证未通过时，Worker 保留原 Run 及报告，在同一任务发起一次补研。`/research-outcome` 的 `source_execution` 提供原 `run_id`、`attempt_id` 和阻塞类型。即使两个角色共用模型，自动补研也只向研究模型传递阻塞类型、来源编号和固定摘要，原始诊断和日志留在执行记录中。补研产生的新方案继续使用原环境、复现命令、权限和判据，需重新确认后才能创建新 Run。
+使用 OpenAI 兼容研究模型时，Worker 按 Run 汇总环境准备、基线、候选、独立验证及基础设施失败。部分候选成功时保留原裁决。研究模型接收脱敏的阶段、错误类型、可用退出码、断言差异及尝试摘要。原始执行日志留在运行记录中。`/research-outcome` 的 `source_execution` 给出 `run_id`、首个失败的类型和可选 `attempt_id`，尚无尝试时该字段为空。
+
+模型选择停止时，`analyzed` 的 `warnings` 提供原因及建议，任务返回原运行对应的完成或失败状态。需要补充信息时读取 `questions`。补研可完整修订方案，所有修订均需在 `WAITING_USER(confirm_package)` 重新确认。变更目标、验收标准或指定方法仍需确认新版目标。Codex CLI 沿用候选受阻后的原有处理。
 
 补研共用任务预算。启动前或调用中额度不足时，本轮研究结果更新为 `budget_exhausted`，保留本轮作业编号和执行来源。若用户主动提交的反馈正在等待追加预算，批准后继续处理这次反馈。
 
-研究预算为零时不调用研究服务，指定方案也需要先授权预算。部分来源失败但仍有可执行方案时保留审阅。审阅页同时展示研究结果中的追问与警告。无可读草稿时 `/plan` 返回 404，具体原因以研究结果为准。使用下文的补研命令追加条件。
+初次研究预算为零时不调用研究服务，指定方案也需要先授权预算。检索轮次用尽后，如模型预算和授权仍有效，可基于已有证据分析运行失败。部分来源失败但仍有可执行方案时保留审阅。审阅页同时展示研究结果中的追问与警告。无可读草稿时 `/plan` 返回 404，具体原因以研究结果为准。使用下文的补研命令追加条件。
 
 真实研究通过 `research.progress` 的 `round` 通知环境预检和重新规划。只读环境探测会产生 `kind=tool`、`tool=inspect_environment` 的审计事件，事件不含镜像和包清单。预检未通过且重新规划仍有冲突时，研究结果为 `needs_input`，原因见 `questions`，不生成可执行草稿。需要下载官方 Python 镜像时，`warnings` 提示待拉取的镜像，`execution_scope.setup_network_hosts` 列出 `docker.io`。原有方案确认同时确认这项权限，执行时仅在缓存未命中时拉取，容器本身保持断网。
 
@@ -192,7 +194,7 @@ URL 导入接受公开的 GitHub Issue（含 `#issuecomment-...`）和 Stack Ove
 - 审阅中传 `draft_version`，无稿追问时改传最近 `research-outcome.job_id` 作为 `research_job_id`。200 回执示例为 `{"task_id":"a","revision":5,"status":"RESEARCHING","waiting_reason":null,"job_id":"job-1"}`。不够预算时进入 `WAITING_USER(budget_exhausted)` 并保留补研意图，批准追加后再入队。
 - 受理时把本次反馈原文作为用户消息写入任务对话，可通过 `/messages` 回读，并发出 `message.added`。等待追加预算时也会记录。受理后旧稿失去确认资格，发布前 `/plan` 返回 404。同一命令重试返回原回执，只保存一次反馈，异参重试返回 409 `idempotency_conflict`。过期修订返回 409，例如 `{"detail":{"code":"stale_revision","message":"任务已变化，请刷新后重新核对。"}}`。外发范围变化返回 403。保留候选不等于授权执行。
 - 要修改目标、指定方法或验收语义，使用同一命令并传 `"action":"revise_goal"`。创建新目标草稿并保存反馈到对话，返回 `WAITING_USER(confirm_goal)`，需编辑并重新确认。该路径不扩大预算。
-- `GET /api/tasks/{id}/research/versions` 返回当前修订、已确认的 `goals`、带 `confirmable` 的历史 `drafts` 和正式 `packages`。每项包含 `package` 的真实勾选、判据和执行权限及其关联 `run_ids`，按版本倒序。未找到任务返回 404。
+- `GET /api/tasks/{id}/research/versions` 返回当前修订、已确认的 `goals`、带 `confirmable` 的历史 `drafts` 和正式 `packages`。修订草稿的 `base_version` 指明对照版本，执行失败回流时另有 `source_run_id`，应对照该运行实际使用的资料包。每项包含 `package` 的真实勾选、判据和执行权限及其关联 `run_ids`，按版本倒序。未找到任务返回 404。
 
 ### 任务预算和账单
 

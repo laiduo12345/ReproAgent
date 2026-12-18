@@ -168,6 +168,49 @@ it("keeps viewing, citing and checking independent and drops materially changed 
   localStorage.removeItem("repro:selection:" + task.id);
 });
 
+it("clears an Oracle-only selection and compares scripts even when the next revision replaces every candidate", async () => {
+  task.research_chat = true;
+  localStorage.removeItem("repro:selection:" + task.id);
+  plan!.verification_oracle.files = [
+    {path:"aaa.py",artifact:{artifact_id:"input",sha256:"1".repeat(64),size_bytes:99}},
+    {path:"check.py",artifact:{
+    artifact_id:"old-script", sha256:"d".repeat(64), size_bytes:17,
+  }}];
+  const client = mount();
+  await screen.findByText("研究对话");
+  const [first] = await boxes();
+  await userEvent.click(first);
+  const before = plan!;
+  const file = before.verification_oracle.files[1];
+  const oracle = {...before.verification_oracle, files: [before.verification_oracle.files[0], {...file, artifact: {
+    ...file.artifact, artifact_id:"new-script", sha256:"e".repeat(64),
+  }}]};
+  plan = {...before, reference:{...before.reference, version:2, content_hash:"a".repeat(64)}, verification_oracle:oracle};
+  server.use(
+    http.get("*/api/tasks/review-18/artifacts/:id", ({params}) =>
+      HttpResponse.text(params.id === "new-script" ? "assert fixed()" : "assert previous()")),
+    http.get("*/api/tasks/review-18/research/versions", () => HttpResponse.json({
+      revision:task.revision, goals:[goal], packages:[],
+      drafts:[{draft:plan,confirmable:true,base_version:1},{draft:before,confirmable:false}],
+    })),
+  );
+  task = {...task, revision:5};
+  act(()=>{client.setQueryData(["task",task.id],task);});
+  await userEvent.click(await screen.findByText(/验证脚本内容已变更/));
+  expect((await boxes())[0].checked).toBe(false);
+  await screen.findByText("assert fixed()");
+  expect(screen.getByText("assert previous()")).toBeTruthy();
+  plan = {...plan, reference:{...before.reference,version:3,content_hash:"b".repeat(64)},
+    candidates:[{...before.candidates[0], candidate_id:"replacement"}],
+    environment_spec:{...before.environment_spec,dependencies:["new-parser==2.0"]}};
+  task = {...task, revision:6};
+  act(()=>{client.setQueryData(["task",task.id],task);});
+  await screen.findByText("new-parser==2.0");
+  expect(screen.getByText(/已移除候选/)).toBeTruthy();
+  expect(sent).toEqual([]);
+  localStorage.removeItem("repro:selection:" + task.id);
+});
+
 it("opens real research from chat and submits the displayed version once in draft order", async () => {
   mount("chat");
   await userEvent.click(await screen.findByRole("link", { name: "查看研究阶段" }));

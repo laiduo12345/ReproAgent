@@ -16,6 +16,7 @@ from uuid import uuid4
 from pydantic import TypeAdapter, ValidationError
 
 from reproagent.application.blocker_research import BlockerResearch, enqueue_blocker_research, verify_blocker_source
+from reproagent.application.failure_analysis import infrastructure_failure
 from reproagent.application import research_chat, research_recovery
 from reproagent.application.research_attempts import attempts, ResearchAttempts
 from reproagent.application.commands import change_status, put, setting
@@ -33,6 +34,8 @@ from reproagent.domain.ports import (
 )
 from reproagent.domain.research_outcome import ResearchOutcome
 from reproagent.domain.state_machine import FinishTask, TransitionError
+from reproagent.infrastructure.agent.turns import configured_for_tools
+from reproagent.infrastructure.agent.outbound import OutboundDenied
 from reproagent.infrastructure.agent.settings import CredentialUnavailable
 from reproagent.infrastructure.storage.artifacts import LocalArtifactStore
 from reproagent.infrastructure.storage.budget_ledger import (
@@ -138,13 +141,20 @@ class Worker:
             self._finish(job, task, FinishTask.FAIL, error=error.code)
         except Exception as error:
             logger.exception("Job %s (%s) failed", job.job_id, job.kind)
-            self._finish(job, task, FinishTask.FAIL, error=type(error).__name__)
+            followup = None
+            if job.kind == "execute" and job.run_id and task.package_version and not isinstance(error, OutboundDenied):
+                followup = self._failure_followup(job, task, type(error).__name__)
+            self._finish(job, task, FinishTask.EXECUTION_FOLLOWUP if followup else FinishTask.FAIL,
+                         error=type(error).__name__, failure=followup)
         else:
             if result is None:  # Parked before dispatch.
                 return
             if isinstance(result, ResearchWork):
                 change = result.draft
-                if change is None:
+                if result.status == "analyzed":
+                    source = json.loads(job.payload_json)["blocker_research"]["source"]
+                    change = FinishTask.FAIL if source["kind"] == "infrastructure" else FinishTask.ANALYSIS_COMPLETE
+                elif change is None:
                     change = (FinishTask.RESEARCH_BUDGET if result.status == "budget_exhausted"
                               else FinishTask.RESEARCH_FOLLOWUP)
                 try:
@@ -156,6 +166,21 @@ class Worker:
             else:
                 change = FinishTask.EXECUTION_FOLLOWUP if result.blocker_research else FinishTask.COMPLETE
                 self._finish(job, task, change, run_output=result)
+
+    def _failure_followup(self, job, task, error):
+        # Even a provider initialization fault can precede creation of the Workflow or the first attempt.
+        with self.jobs.active_lease(job) as (db, _):
+            if isinstance(self.workflow, Workflow):
+                if not self.workflow.analyzes_failures():
+                    return None
+            elif not configured_for_tools(db, job.task_id, "research"):
+                return None
+            row = db.execute("""
+                SELECT json_extract(payload_json, '$.stage') FROM events
+                WHERE task_id=? AND run_id=? AND type='execution.stage_changed' ORDER BY seq DESC LIMIT 1
+            """, (job.task_id, job.run_id)).fetchone()
+        package = self.tasks.get_package_version(job.task_id, task.package_version)
+        return infrastructure_failure(package, job.run_id, error, row[0] if row else "initialization")
 
     async def _dispatch(self, job: ClaimedJob, task: Task) -> ResearchWork | RunOutput | None:
         token = attempts.set(None)
@@ -265,7 +290,9 @@ class Worker:
             session = ResearchAttempts(self.jobs, job, self.tasks.path)
             attempts.set(session)
             exhausted = budget.research_exhausted_dimension
-            if exhausted and not (exhausted == "search_rounds" and (session.searches or payload.get("conversation") or payload.get("revalidate"))):
+            can_continue = (session.searches or payload.get("conversation") or payload.get("revalidate")
+                            or (blocker_research and blocker_research.blocker.diagnostics))
+            if exhausted and not (exhausted == "search_rounds" and can_continue):
                 result = ResearchResult(evidence=(), candidates=(), budget_exhausted=True)
                 return ResearchWork("budget_exhausted", result, exhausted_dimension=exhausted)
         if blocker_research:
@@ -276,7 +303,8 @@ class Worker:
         resources = self.workflow(job) if callable(self.workflow) else nullcontext(self.workflow)
         async with resources as workflow:
             if job.kind == "research":
-                context = replace(context, approved_budget=budget.limits)
+                context = replace(context, approved_budget=budget.limits, confirmed_goal=goal,
+                                  remaining_searches=budget.remaining.search_rounds + session.searches)
                 if blocker_research:
                     package = self.tasks.get_package_version(job.task_id, blocker_research.package_version)
                     return await workflow.draft_after_blocker(context, goal, package, blocker_research.blocker)
@@ -305,6 +333,7 @@ class Worker:
                 if feedback:
                     context = replace(
                         context, research_feedback=feedback["feedback"], remaining_searches=budget.remaining.search_rounds + session.searches,
+                        reference_inputs=feedback.get("references", ()),
                         previous_plan=reviewed_plan(self.tasks.path, job.task_id, feedback),
                         keep_candidate_ids=tuple(feedback["keep_candidate_ids"]),
                     )
@@ -372,6 +401,7 @@ class Worker:
             if sender := preview.get():
                 sender("replace_text", "")
             if note.attachments:
+                feedback["references"] = note.attachments
                 feedback["feedback"] = (feedback["feedback"][:2400] + "\n" + direction.reply[:1500])
             return feedback
 
@@ -394,7 +424,7 @@ class Worker:
     def _finish(
         self, job: ClaimedJob, task: Task, change: PlanDraft | FinishTask,
         *, run_output: RunOutput | None = None, error: str | None = None,
-        research: ResearchWork | None = None,
+        research: ResearchWork | None = None, failure: BlockerResearch | None = None,
     ) -> None:
         result = research or run_output
         output = TypeAdapter(type(result)).dump_python(result, mode="json") if result is not None else None
@@ -415,6 +445,14 @@ class Worker:
             )
             next_task = result.task
             if isinstance(result.draft, PlanDraft):
+                payload = json.loads(job.payload_json)
+                blocker = payload.get("blocker_research", {})
+                base = (blocker.get("package_version") or payload.get("research_feedback", {}).get("draft_version")
+                        or payload.get("conversation", {}).get("plan") or payload.get("revalidate"))
+                if base:
+                    put(db, f"plan-origin:{job.task_id}:{result.draft.version}", {
+                        "base_version": base["version"], "source_run_id": blocker.get("source", {}).get("run_id"),
+                    }, now)
                 self._append(
                     job, "plan.updated", {"version": result.draft.reference().model_dump()}, db, now,
                 )
@@ -439,8 +477,13 @@ class Worker:
                     retry_reason=retry_reason,
                 )
                 record_research_outcome(db, self.events, job.task_id, next_task.revision, outcome)
+                if status == "analyzed":
+                    research_chat.append_message(db, self.tasks.path, job.task_id, now, role="assistant",
+                                                 text="\n".join(outcome.warnings))
                 if status != "failed":
                     db.execute("DELETE FROM settings WHERE key=?", ("research-steps:" + job.job_id,))
+            if failure:
+                enqueue_blocker_research(db, next_task, failure, now)
             if run_output is not None:
                 self._append(job, "report.ready", {"report": run_output.report.model_dump()}, db, now)
                 if run_output.blocker_research:
@@ -452,6 +495,8 @@ class Worker:
             }, db, now)
 
         run_result = {"error": error} if error else None
+        if failure:
+            run_result["blocker_research"] = failure.model_dump(mode="json")
         if run_output is not None:
             run_result = run_output.payload()
         try:

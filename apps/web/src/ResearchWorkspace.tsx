@@ -1,4 +1,5 @@
 import { taskTitle } from "./display";
+import { comparisonPlan, PlanChanges } from "./PlanChanges";
 import { ResearchChat } from "./ResearchChat";
 import { ResearchReviewActions, ReviewHistory } from "./ResearchReviewActions";
 import { ResearchActivity } from "./ResearchActivity";
@@ -34,6 +35,7 @@ export function ResearchWorkspace({ task }: { task: Schema["TaskDetail"] }) {
 
 function ResearchDetails({task}: {task: Schema["TaskDetail"]}) {
   const {
+    versions,
     beforeGoal,
     researching,
     pendingReview,
@@ -208,6 +210,8 @@ function ResearchDetails({task}: {task: Schema["TaskDetail"]}) {
       <ResearchActivity />
       {pendingReview && reference.version > 1 && review.editable &&
         <p role="status" className="text-sm text-indigo-200">草稿已更新至 v{reference.version}。请重新审阅，保留的方案也需重新勾选。</p>}
+      {pendingReview && versions?.drafts[0]?.draft.reference.content_hash === reference.content_hash &&
+        <PlanChanges id={task.id} before={comparisonPlan(versions)} plan={plan.data}/>}
       {review.editable && <ResearchReviewActions key={reviewKey} feedback={feedback}
         disabled={feedbackDisabled} draft={plan.data} />}
       {checkingPlan && <p role="status">正在核对新版草稿…</p>}

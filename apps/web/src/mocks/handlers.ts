@@ -267,15 +267,17 @@ export const handlers = [
     const current = taskFor(String(params.id));
     if (!current) return notFound();
     const input = await readBody<{ url: string }>(request);
-    if (!isText(input?.url) || !/^https?:\/\//.test(input.url)) {
-      return error(400, "unsupported_url", "请输入有效的公开 GitHub 或 Stack Overflow 链接");
+    if (!isText(input?.url) || !/^https:\/\//.test(input.url)) {
+      return error(400, "unsupported_url", "请输入有效的公开 HTTPS 链接");
     }
     if (current.grant) current.grant.used++;
-    const platform = input.url.includes("stackoverflow.com") ? "stackoverflow" : "github";
+    const platform = input.url.startsWith("https://stackoverflow.com/") ? "stackoverflow" :
+      input.url.startsWith("https://github.com/") ? "github" : "web";
     const message = addMessage(current, "user", `已导入公开讨论内容（Mock 演示）：${input.url}`, {
       source: {
         platform,
-        kind: platform === "github" ? "issue" : "question",
+        kind: platform === "web" ? "page" : platform === "stackoverflow" ? "question" :
+          input.url.includes("/pull/") ? "pull_request" : input.url.includes("/discussions/") ? "discussion" : "issue",
         url: input.url,
         title: "公开讨论导入（演示）",
       },

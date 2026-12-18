@@ -13,7 +13,8 @@ from reproagent.infrastructure.search.public import is_public_documentation_url,
 
 Role = Literal["research", "execution"]
 _ROLE_TOOLS = {
-    "research": frozenset({"search_public", "fetch_public", "read_artifact_slice", "inspect_environment"}),
+    "research": frozenset({"search_public", "fetch_public", "read_artifact_slice", "inspect_environment",
+                           "list_task_inputs", "validate_plan_environment"}),
     "execution": frozenset({"exec_cmd", "read_file", "write_file", "apply_patch", "list_files", "export_diff"}),
 }
 _PATH = TypeAdapter(WorkspacePath)

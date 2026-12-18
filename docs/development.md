@@ -227,9 +227,11 @@ uv run --locked python -m reproagent.infrastructure.agent.connection_check resea
 
 第二阶段只拟定修复验收和回归判据。第三阶段取得完整触发结果后，Execution 模型用一个计费回合判断现象并选出可复核的故障特征。验证器释放首次运行的容器，在同一镜像和相同输入的新沙箱中独立重跑。核对报告中的 `baseline.trigger`、`baseline.confirm` 两份命令日志和 [故障判断](api.md#故障判断)。通过后所有候选共享同一份基线。修复后验证器执行 `fix` 脚本并重跑原触发步骤，请使用可重复执行的命令。ZIP 重演核对两份日志及其摘要，无需访问模型。离线黄金案例和有预设故障断言的旧方案仍保留 `baseline` 脚本。
 
-初次研究、反馈补研和阻塞回流先用一次模型调用拟定公开技术关键词，校验通过后再检索。社区检索同时访问 GitHub 和 Stack Overflow，合计占 2 次请求。初次研究最多跟进结果正文里的 2 个公开 HTTPS 链接，每页占 1 次请求，检索和读取时为起草保留至少 1 次请求。模型调用和重试各自按次扣减。
+OpenAI 兼容研究模型需要支持 Chat Completions 的 `tools` 和 `tool_choice=required`。每次研究循环最多 24 步，一次新检索占一轮。默认社区查询访问 GitHub Issues 和 Stack Overflow，分别占一次外发请求。可单独选择来源，用包名查询 PyPI 版本及依赖。模型调用、重试、各来源的请求和文档分页各按次计费。分页不占检索轮次，检索和阅读均预留下一次模型调用。按来源、查询、数量和分页参数复用缓存。
 
-`fetch_public` 按字符读取正文。`offset` 从 0 开始，`length` 默认及上限均为 6000。传入 `search_term` 时，从指定偏移处开始查找下一个匹配，不区分大小写，未找到返回空摘录。抓取直连已通过公网地址检查的 IP，按原域名校验证书，禁用环境代理和自动重定向。单次请求连同 DNS 解析限时 12 秒，传输和解压后各限 512000 字节。
+可选环境变量 `REPROAGENT_BRAVE_API_KEY` 仅需在 Worker 宿主进程中设置。模型查过优先来源且判断证据不足时，才可单独请求 Brave Search。未配置密钥或调用失败时仍可使用免密钥来源和公开 HTTPS 页面。密钥只发往固定的 Brave 搜索端点。旧任务保持原授权范围，重新选择模型后再使用新增来源。
+
+`fetch_public` 按字符读取正文。`offset` 从 0 开始，`length` 默认及上限均为 6000。传入 `search_term` 时，从指定偏移处开始查找下一个匹配，不区分大小写，未找到返回空摘录。抓取直连已通过公网地址检查的 IP，按原域名校验证书，禁用环境代理和自动重定向。单次请求连同 DNS 解析限时 12 秒，普通网页传输和解压后各限 512000 字节。PyPI 包元数据上限为 8 MiB。
 
 从 `backend/` 运行以下离线检查。模型、公开检索和 Docker 边界使用替身，控制平面、持久化和 Worker 工作流使用项目实际实现。
 
@@ -336,6 +338,8 @@ docker -H unix:///var/run/docker.sock ps -a --filter label=io.reproagent.sandbox
 测试检查 Docker 不可用及配额不足的错误、完整生命周期、运行中资源采样、命令输出截断、TTL 和命令超时回收、凭据隔离、离线安装、只读工件，以及独立克隆之间的文件隔离和 Git 补丁重演。真实 Worker 为每个作业建立独立的 Provider 生命周期。命令、沙箱和模型配置见上文。
 
 ### 补研与冻结记录联调
+
+在 `backend/` 执行 `uv run --locked python -m unittest discover -s tests -p test_autonomous_research.py`，检查附件切片、流式回复、检索回退、环境和证据校验。模型及搜索响应由测试控制。手动联调时，分别用反馈和执行失败触发草稿修订，在新版审阅页核对旧版来源、变更脚本和断言，确认前检查运行列表没有新增记录。
 
 数据库 v9 将当前方案草稿纳入 `plan_history`，不能还原升级前已被覆盖的草稿。在 `apps/web/` 运行 `npm test -- src/task-events.test.ts src/ResearchWorkspace.test.tsx src/ResearchReviewActions.test.tsx src/mocks/handlers.test.ts`。在 `backend/` 运行 `uv run --locked python -m unittest discover -s tests -p test_research_review.py`。用 `test_feedback_research.py` 复跑[固定材料的两轮检索](m2-e2e/part2-same-goal-feedback.md)，用 `test_research_outcomes.py` 检查追问、无解和降级。
 

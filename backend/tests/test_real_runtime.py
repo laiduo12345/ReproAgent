@@ -38,6 +38,13 @@ from test_verification import assertion_report, result
 from wait_clarification import settled
 
 
+def tool_message(*calls):
+    return {"content": None, "tool_calls": [
+        {"type": "function", "id": str(index), "function": {"name": name, "arguments": json.dumps(arguments)}}
+        for index, (name, arguments) in enumerate(calls)
+    ]}
+
+
 def model_transport(handler):
     def respond(request):
         body = handler(Request(str(request.url), request.content, dict(request.headers)), timeout=60)
@@ -182,7 +189,7 @@ class RealRuntimeTests(unittest.TestCase):
     def test_import_clarification_search_and_blocker_at_the_http_boundary(self):
         database = Path(self.enterContext(TemporaryDirectory())) / "tasks.sqlite3"
         self.enterContext(patch.dict(os.environ, {
-            **_CONFIG, "REPROAGENT_REQUEST_LIMIT": "7", "REPROAGENT_MODEL_API_KEY": "fixture-key",
+            **_CONFIG, "REPROAGENT_REQUEST_LIMIT": "8", "REPROAGENT_MODEL_API_KEY": "fixture-key",
         }, clear=True))
         public, prompts = [], []
 
@@ -204,11 +211,14 @@ class RealRuntimeTests(unittest.TestCase):
             self.assertEqual(data["model"], _CONFIG["REPROAGENT_MODEL"])
             prompt = data["messages"][0]["content"]
             self.assertNotIn("fixture-key", prompt)
-            prompts.append(json.loads(prompt.split("Input data:\n", 1)[1]))
-            return io.BytesIO(json.dumps({"choices": [{"message": {
-                "content": json.dumps({"query": "dependency resolution"} if "_PublicSearch" in prompt
-                                      else {"questions": ["Which version?"]}),
-            }}]}).encode())
+            prompts.append(json.loads(data["messages"][1]["content"]))
+            name, arguments = [
+                ("submit_clarification", {"questions": ["Which version?"]}),
+                ("assess_failure", {"action": "research", "reason": "Check dependencies."}),
+                ("search_public", {"query": "dependency resolution"}),
+                ("submit_plan", {"questions": ["Which version?"]}),
+            ][len(prompts) - 1]
+            return io.BytesIO(json.dumps({"choices": [{"message": tool_message((name, arguments))}]}).encode())
 
         # Preserve URL parsing, provider fan-out and request serialization.
         self.enterContext(patch("reproagent.infrastructure.search.public._resolve", return_value="8.8.8.8"))
@@ -244,9 +254,10 @@ class RealRuntimeTests(unittest.TestCase):
         store = AsyncMock()
         store.read_slice.return_value = b"private-log"
         agent = ResearchAgent(TaskModel(model_backend("research"), policy, task), search, store)
-        ctx = RunContext(task_id=task, run_id="run", emit_event=AsyncMock())
+        goal = make_goal(task_id=task)
+        ctx = RunContext(task_id=task, run_id="run", emit_event=AsyncMock(), confirmed_goal=goal)
         blocker = ExecutionBlocker(attempt_id="attempt", description="private-blocker", artifacts=(ARTIFACT,))
-        asyncio.run(agent.research_blocker(ctx, make_package(), blocker))
+        asyncio.run(agent.research_blocker(ctx, make_package(task_id=task, goal_version=goal.reference()), blocker))
         self.assertCountEqual([item[:2] for item in public[2:]], [
             ("api.github.com", "/search/issues"), ("api.stackexchange.com", "/2.3/search/advanced"),
         ])
@@ -255,14 +266,15 @@ class RealRuntimeTests(unittest.TestCase):
         self.assertNotIn("private", str(public))
         self.assertNotIn("discussion-excerpt", str(public))
         self.assertNotIn("private-log", str(prompts[1]))
-        self.assertEqual(prompts[2]["objective"]["untrusted_blocker"]["artifacts"][0]["excerpt"], "private-log")
+        self.assertNotIn("private-log", str(prompts[2]["diagnosis"]))
+        self.assertNotIn("private-blocker", str(prompts))
         self.assertEqual(client.get(path + "/consent").json()["state"], "exhausted")
         self.assertEqual(client.post(path + "/imports", json=link).status_code, 403)
         with self.assertRaises(OutboundDenied):
             asyncio.run(search.search("blocked", limit=1))
         with self.assertRaises(OutboundDenied):
             asyncio.run(search.fetch("https://docs.python.org/3/"))
-        self.assertEqual((len(public), len(prompts)), (4, 3))
+        self.assertEqual((len(public), len(prompts)), (4, 4))
 
     def test_shared_and_independent_roles_bind_consent_to_both_destinations(self):
         database = Path("unused.sqlite3")
@@ -285,6 +297,25 @@ class RealRuntimeTests(unittest.TestCase):
                 self.assertNotEqual(changed.scope, original.scope)
                 self.assertIn("model.example.org", changed.notice)
                 self.assertIn("repair.example.org", changed.notice)
+
+    def test_existing_public_page_grant_cannot_gain_new_providers_or_generic_imports(self):
+        from reproagent.infrastructure.agent.outbound import _PREVIOUS_NOTICE
+
+        database = Path(self.enterContext(TemporaryDirectory())) / "tasks.sqlite3"
+        self.enterContext(patch.dict(os.environ, _CONFIG, clear=True))
+        with patch("reproagent.infrastructure.agent.outbound._PUBLIC_NOTICE", _PREVIOUS_NOTICE), \
+                TestClient(create_app(database, clarify=None)) as client:
+            task_id = client.post("/api/tasks", json={}).json()["id"]
+        policy = OutboundPolicy.lookup(database, task_id)
+        self.assertIn(_PREVIOUS_NOTICE, policy.notice)
+        denied = TaskSearch(AsyncMock(), policy, task_id)
+        with self.assertRaises(OutboundDenied):
+            asyncio.run(denied.search("numpy", limit=1, sources=("pypi",)))
+        with self.assertRaises(OutboundDenied):
+            policy.reserve(task_id, import_url="https://example.org/")
+        denied.source.search.assert_not_awaited()
+        policy.reserve(task_id, import_url="https://github.com/example/example/issues/1")
+        policy.reserve(task_id, public_page=True)
 
     def test_legacy_document_notice_keeps_scope_and_counts_without_extending_page_access(self):
         database = Path(self.enterContext(TemporaryDirectory())) / "tasks.sqlite3"
@@ -624,17 +655,17 @@ class RealRuntimeTests(unittest.TestCase):
                     if "Propose bounded fixes" in prompt:
                         self.assertNotIn("failure_assertions", prompt.split("Input data:\n", 1)[0])
                         data = json.loads(prompt.split("Input data:\n", 1)[1])
-                        objective = data["objective"]
+                        objective = data["confirmed_goal"]
                         self.assertEqual(objective["environment"][0]["name"], "python")
-                        self.assertEqual(data["worker_inventory"]["images"][0]["tag"], "python:3.12-slim")
-                        self.assertEqual(data["untrusted_input_excerpts"]["reproduce.py"], "print('before')\n")
+                        self.assertIn("python:3.12-slim", data["inventory"])
+                        self.assertEqual(data["input"], "print('before')\n")
                         self.assertEqual(objective["reproduction_steps"][0]["value"], "python reproduce.py")
                         self.assertEqual(objective["constraints"][0]["value"], "Keep Python version")
                         self.assertEqual(objective["acceptance_criteria"][0]["value"], "Retain empty cells")
-                        self.assertEqual([item["path"] for item in data["workspace_inputs"]], ["reproduce.py", "sample.csv"])
+                        self.assertEqual([item["filename"] for item in data["attachments"]], ["reproduce.py", "sample.csv"])
                         return AgentTurn(json.dumps({
                             "candidates": [{"candidate_id": "fix", "title": "Preserve IDs", "steps": ["Update the parser."],
-                                            "evidence_ids": ["source-1"]}],
+                                            "evidence_ids": [data["source"]]}],
                             "environment_spec": {"base_image": "python:3.12-slim", "cpu_millicores": 1000,
                                                  "memory_bytes": 134217728},
                             "reproduction_steps": ["python reproduce.py"],
@@ -693,8 +724,38 @@ class RealRuntimeTests(unittest.TestCase):
                     self.assertEqual(request.get_header("Authorization"), f"Bearer {key}")
                     self.assertNotIn("fixture-key", prompt)
                     sleep(0.005)
+                    if role == "execution":
+                        message = {"content": respond(prompt).text}
+                    else:
+                        inputs = json.loads(data["messages"][1]["content"])
+                        self.assertEqual(data["tool_choice"], "required")
+                        if "assess_failure" in {tool["function"]["name"] for tool in data["tools"]}:
+                            failure, = inputs["failures"]
+                            self.assertEqual(failure["stage"], "baseline_reproduction")
+                            self.assertEqual(failure["verdict"], "NOT_REPRODUCED")
+                            self.assertNotIn("attempt_id", failure)
+                            message = tool_message(("assess_failure", {
+                                "action": "stop", "reason": "Review the local input first.",
+                            }))
+                        elif "Extract goal" in prompt:
+                            answer = respond(prompt + "Input data:\n" + json.dumps(inputs))
+                            message = tool_message(("submit_clarification", json.loads(answer.text)))
+                        elif len(data["messages"]) == 2:
+                            message = tool_message(
+                                ("search_public", {"query": "ID parsing errors"}),
+                                ("inspect_environment", {}),
+                                ("read_artifact_slice", {"artifact_id": inputs["attachments"][0]["artifact_id"],
+                                                        "start": 0, "stop": 100}),
+                            )
+                        else:
+                            outputs = [json.loads(m["content"])["untrusted_tool_output"]
+                                       for m in data["messages"] if m["role"] == "tool"]
+                            inputs.update(source=json.loads(outputs[0])[0]["evidence_id"],
+                                          inventory=outputs[1], input=outputs[2])
+                            answer = respond(prompt + "Input data:\n" + json.dumps(inputs))
+                            message = tool_message(("submit_plan", json.loads(answer.text)))
                     return io.BytesIO(json.dumps({
-                        "choices": [{"message": {"content": respond(prompt).text}}],
+                        "choices": [{"message": message}],
                         "usage": {"total_tokens": 23 if role == "execution" else 11},
                     }).encode())
 
@@ -774,7 +835,9 @@ class RealRuntimeTests(unittest.TestCase):
                     events = history.json()["items"]
                     self.assertEqual([event["seq"] for event in events], sorted({event["seq"] for event in events}))
                     progress = [event for event in events if event["type"] == "research.progress"]
-                    self.assertEqual([item["payload"]["kind"] for item in progress], ["tool", "source", "round", "tool"])
+                    self.assertIn("source", [item["payload"]["kind"] for item in progress])
+                    self.assertEqual([item["payload"]["tool"] for item in progress if item["payload"]["kind"] == "tool"],
+                                     ["search_public", "inspect_environment", "read_artifact_slice", "inspect_environment"])
                     self.assertIn("预检", progress[-2]["payload"]["summary"])
                     self.assertEqual(progress[-1]["payload"]["tool"], "inspect_environment")
                     self.assertTrue(all(item["run_id"] is None for item in progress))
@@ -881,6 +944,16 @@ class RealRuntimeTests(unittest.TestCase):
                             self.assertEqual(zipped.read("changes.patch"), patch_bytes)
                     self.assertTrue(all(sandbox.closed for sandbox in instances))
                     self.assertEqual(instances[-1].owner.run_id, run_id)
+                    if not verified:
+                        self.assertEqual(client.get(path).json()["status"], "RESEARCHING")
+                        self.assertTrue(asyncio.run(worker.run_once()))
+                        self.assertEqual(client.get(path).json()["status"], "COMPLETED")
+                        analyzed = client.get(path + "/research-outcome").json()
+                        self.assertEqual(analyzed["status"], "analyzed")
+                        self.assertEqual(analyzed["source_execution"]["run_id"], run_id)
+                        self.assertIsNone(analyzed["source_execution"]["attempt_id"])
+                        self.assertEqual(client.get(f"{path}/runs/{run_id}/report").json(), summary.json())
+                        self.assertFalse(asyncio.run(worker.run_once()))
                     self.assertIn("research", calls)
                     self.assertEqual(calls.count("execution"), 1 + int(verified) + failures)
                     for route in ("/events", "/budget", "/messages"):

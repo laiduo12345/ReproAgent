@@ -1,18 +1,45 @@
 from dataclasses import asdict
+from datetime import UTC, datetime
 from typing import Annotated, Literal, Protocol
 
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 from pydantic import Field
 
-from reproagent.domain.ports import ArtifactStore
+from reproagent.domain.models import EnvironmentSpec, ExecutionScope, SourceEvidence, canonical_json_sha256
+from reproagent.domain.ports import ArtifactStore, RunnerError, RunnerEvent
+from reproagent.infrastructure.search.public import is_public_documentation_url, providers
+from .inputs import TaskInputs, redact
 from reproagent.infrastructure.sandbox.planning import EnvironmentPlanner
 
 from .gateway import ToolGateway
 
 
+class EvidenceRegistry:
+    def __init__(self, prior=()):
+        self.records = {item.evidence_id: item for item in prior}
+        self.keys = {(item.source_url, item.excerpt): item.evidence_id for item in prior}
+        self.warnings = []
+        self.rounds = 0
+
+    async def register(self, context, record):
+        url, excerpt = record.get("url"), record.get("excerpt")
+        if not is_public_documentation_url(url) or not isinstance(excerpt, str) or not excerpt.strip():
+            return {"warning": "no_usable_excerpt"}
+        excerpt = redact(excerpt.strip())
+        key = (url, excerpt)
+        if key not in self.keys:
+            identifier = "source-" + canonical_json_sha256(key)[:24]
+            self.keys[key] = identifier
+            self.records[identifier] = SourceEvidence(
+                evidence_id=identifier, source_url=url, excerpt=excerpt, retrieved_at=datetime.now(UTC),
+            )
+            await context.emit_event(RunnerEvent(type="research_source", message=url))
+        return {"evidence_id": self.keys[key], "url": url, "excerpt": excerpt}
+
+
 class PublicResearch(Protocol):
-    async def search(self, query: str, *, limit: int) -> list[dict[str, str]]: ...
+    async def search(self, query: str, *, limit: int, sources=None) -> list[dict[str, str]]: ...
 
     async def fetch(
         self, url: str, *, offset: int = 0, length: int = 6000, search_term: str | None = None,
@@ -26,26 +53,85 @@ def create_research_server(
     readable_artifacts: frozenset[str],
     gateway: ToolGateway,
     planner: EnvironmentPlanner | None = None,
+    inputs: TaskInputs | None = None,
+    registry: EvidenceRegistry | None = None,
+    validate_environment=None,
+    attachments_only: bool = False,
 ) -> FastMCP:
     """Create a tool server bound to a read-only research grant."""
     server = FastMCP("research-mcp", middleware=[gateway], mask_error_details=True)
 
-    @server.tool(annotations={"readOnlyHint": True, "openWorldHint": True})
+    cache = {}
+    primary_checked = False
+    context = gateway.context
+
     async def search_public(
         query: Annotated[str, Field(min_length=1, max_length=512)],
         limit: Annotated[int, Field(ge=1, le=10)] = 5,
+        sources: list[Literal["github", "stackoverflow", "pypi", "brave"]] | None = None,
+        insufficient: bool = False,
     ) -> list[dict[str, str]]:
-        """Search configured public documentation and community sources."""
-        return await source.search(query, limit=limit)
+        """Default GitHub Issues + Stack Overflow. Use pypi for a package name alone.
+        Only request brave separately after primary searches prove insufficient, setting insufficient=true."""
+        nonlocal primary_checked
+        if registry is None:
+            return await source.search(query, limit=limit)
+        if sources and "brave" in sources and not (primary_checked and insufficient and sources == ["brave"]):
+            return [{"warning": "use_primary_sources_first"}]
+        selected = tuple(sorted(providers(query, sources)))
+        if not selected:
+            return [{"warning": "source_unavailable_or_invalid_package"}]
+        key = (query, selected, limit)
+        if key not in cache:
+            if context.remaining_searches is not None and registry.rounds >= context.remaining_searches:
+                return [{"warning": "search_round_limit"}]
+            try:
+                rows = await source.search(query, limit=limit, sources=selected)
+            except RunnerError as exc:
+                if type(exc) is not RunnerError:
+                    raise
+                rows = [{"warning": "source_unavailable"}]
+            registry.rounds += 1
+            primary_checked |= "brave" not in selected
+            cache[key] = [await registry.register(context, row) if "url" in row else row for row in rows]
+            if any("warning" in row for row in cache[key]):
+                registry.warnings.append("部分公开来源不可用，已保留其他证据。")
+                await context.emit_event(RunnerEvent(type="research_degraded", message=""))
+        return cache[key]
 
-    @server.tool(annotations={"readOnlyHint": True, "openWorldHint": True})
     async def fetch_public(
         url: str, offset: Annotated[int, Field(ge=0, le=512_000)] = 0,
         length: Annotated[int, Field(ge=1, le=6000)] = 6000,
         search_term: Annotated[str, Field(min_length=1, max_length=128)] | None = None,
     ) -> dict[str, str]:
         """Read text from a character offset or the next literal match at or after that offset."""
-        return await source.fetch(url, offset=offset, length=length, search_term=search_term)
+        key = (url, offset, length, search_term)
+        if key not in cache:
+            try:
+                row = await source.fetch(url, offset=offset, length=length, search_term=search_term)
+            except RunnerError as exc:
+                if registry is None or type(exc) is not RunnerError:
+                    raise
+                return {"warning": "page_unavailable"}
+            cache[key] = await registry.register(context, row) if registry else row
+        return cache[key]
+
+    if not attachments_only:
+        for method in (search_public, fetch_public):
+            server.tool(method, annotations={"readOnlyHint": True, "openWorldHint": True})
+
+    if inputs is not None:
+        @server.tool(annotations={"readOnlyHint": True, "openWorldHint": False})
+        async def list_task_inputs() -> list[dict]:
+            """List attachments. Only workspace inputs are mounted in experiments."""
+            return list(inputs.items.values())
+
+    if validate_environment:
+        @server.tool(annotations={"readOnlyHint": True, "openWorldHint": False})
+        async def validate_plan_environment(environment_spec: EnvironmentSpec, execution_scope: ExecutionScope) -> dict:
+            """Preflight a proposed environment and scope against confirmed constraints and the host."""
+            error = await validate_environment(environment_spec, execution_scope)
+            return {"valid": error is None, "problem": error}
 
     if planner is not None:
         @server.tool(annotations={"readOnlyHint": True, "openWorldHint": False})
@@ -66,6 +152,8 @@ def create_research_server(
         limit = 16_384 if unit == "byte" else 100
         if not 0 <= stop - start <= limit:
             raise ToolError("Artifact slice is outside the permitted range")
+        if inputs is not None:
+            return await inputs.read(artifact_id, start, stop, unit)
         data = await artifacts.read_slice(artifact_id, start=start, stop=stop, unit=unit)
         return data[:16_384].decode("utf-8", errors="replace")
 

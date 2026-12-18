@@ -50,6 +50,22 @@ class PublicFetchTests(unittest.IsolatedAsyncioTestCase):
         self.dns.assert_not_awaited()
         self.transport.assert_not_awaited()
 
+    async def test_brave_key_only_reaches_pinned_search_endpoint(self):
+        self.transport.return_value = response(b'{"web":{"results":[]}}')
+        with patch.dict("os.environ", REPROAGENT_BRAVE_API_KEY="credential-fixture"):
+            self.assertEqual(await public.CommunityResearch().search("parser", sources=("brave",), limit=1), [])
+            request, = self.transport.await_args.args
+            self.assertEqual(request.headers["X-Subscription-Token"], "credential-fixture")
+            self.assertEqual(request.headers["Host"], "api.search.brave.com")
+            self.assertEqual(request.extensions["sni_hostname"], "api.search.brave.com")
+            self.assertNotIn("credential-fixture", str(request.url))
+            with self.assertRaises(RunnerError):
+                await public.fetch_public_text("https://example.org", brave_key="credential-fixture")
+            self.transport.return_value = response(b"<main>docs</main>")
+            await public.fetch_public_text(URL)
+            request, = self.transport.await_args.args
+            self.assertNotIn("X-Subscription-Token", request.headers)
+
     async def test_all_dns_answers_must_be_public(self):
         for addresses in ((), ("10.0.0.1",), ("8.8.8.8", "127.0.0.1"), ("8.8.8.8", "fe80::1")):
             self.dns.return_value = records(*addresses)

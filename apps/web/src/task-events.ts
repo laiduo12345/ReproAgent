@@ -32,7 +32,7 @@ export function checkEvent(event: TaskEvent, taskId: string): TaskEvent {
           (event.payload.job_id === null || typeof event.payload.job_id === "string") &&
           event.payload.stage === "research" &&
           typeof event.payload.kind === "string" && Object.hasOwn(researchKinds, event.payload.kind) &&
-          (event.payload.tool == null || ["search_public", "fetch_public", "inspect_environment", "read_artifact_slice", "unknown"].includes(event.payload.tool)) &&
+          (event.payload.tool == null || ["search_public", "fetch_public", "inspect_environment", "read_artifact_slice", "list_task_inputs", "validate_plan_environment", "unknown"].includes(event.payload.tool)) &&
           (event.payload.outcome == null || ["completed", "denied", "failed"].includes(event.payload.outcome))) return event;
       break;
     case "research.outcome":

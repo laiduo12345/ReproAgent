@@ -90,6 +90,7 @@ class BaselineRunner:
         image_digest = None
         setup = VerificationStage(status=Stage.NOT_RUN)
         reproduction = VerificationStage(status=Stage.NOT_RUN)
+        exit_code = None
         setup_is_ready = False
         evidence: list[ArtifactRef] = []
         verdict: Verdict | None = None
@@ -132,6 +133,7 @@ class BaselineRunner:
             step, result, log = await _trigger(
                 self._sandbox, self._artifacts, sandbox_id, commands, deadline, evidence, "baseline.trigger",
             )
+            exit_code = result.exit_code
             if self._matcher:
                 async with asyncio.timeout(deadline.remaining_ms() / 1000):
                     assessment = await self._matcher.assess(package, step, result, log)
@@ -164,6 +166,7 @@ class BaselineRunner:
                 second_step, repeat, confirmation = await _trigger(
                     self._sandbox, self._artifacts, sandbox_id, commands, deadline, evidence, "baseline.confirm",
                 )
+                exit_code = repeat.exit_code
                 check = failure_assertion(assessment.model_dump(), second_step, repeat.exit_code,
                                           repeat.stdout, repeat.stderr)
                 assertions = (AssertionResult(
@@ -195,13 +198,14 @@ class BaselineRunner:
                 if assessment:
                     detail = ("独立故障断言未通过。" if assertions else "与目标故障不符。") + assessment.reason
                 reproduction = VerificationStage(
-                    status=Stage.FAILED, detail=detail,
+                    status=Stage.FAILED, detail=detail, exit_code=exit_code,
                     assertions=assertions, artifacts=tuple(evidence),
                 )
         except _BOUNDARY_ERRORS as error:
             verdict = error_verdict(error)
             status = Stage.FAILED if verdict is Verdict.ENVIRONMENT_UNSUPPORTED else Stage.INCONCLUSIVE
             failed = VerificationStage(
+                error_type=type(error).__name__, exit_code=exit_code,
                 status=status, detail=str(error) or "Baseline verification timed out.", artifacts=tuple(evidence),
                 assertions=assertions,
             )
@@ -304,6 +308,8 @@ class IndependentVerifier:
             assertions = await self._oracle.run(sandbox_id, frozen, "fix", deadline, evidence)
             passed = all(item.passed for item in assertions)
             detail = "All approved assertions passed." if passed else "An approved acceptance or regression assertion failed."
+            # OracleFreezer already checked exact agreement between exit status and all assertions.
+            exit_code = 0 if passed else 1
             if baseline.assessment:
                 failure = baseline.assessment
                 commands = reproduction_argv(package.reproduction_steps)[:failure.step]
@@ -312,21 +318,22 @@ class IndependentVerifier:
                 )
                 if not trigger_fixed(failure.model_dump(), step, result.exit_code, result.stdout, result.stderr):
                     passed = False
+                    exit_code = result.exit_code
                     detail = "重新执行触发命令仍出现原故障特征或命令执行失败。"
             verdict = Verdict.VERIFIED_CONDITIONAL if passed else Verdict.REPRODUCED_UNRESOLVED
             stage = VerificationStage(
-                status=Stage.PASSED if passed else Stage.FAILED,
+                status=Stage.PASSED if passed else Stage.FAILED, exit_code=exit_code,
                 detail=detail,
                 assertions=assertions, artifacts=tuple(evidence),
             )
         except _BOUNDARY_ERRORS as error:
             verdict = error_verdict(error)
             if verdict is Verdict.ENVIRONMENT_UNSUPPORTED:
-                setup = VerificationStage(status=Stage.FAILED, detail=str(error))
+                setup = VerificationStage(status=Stage.FAILED, error_type=type(error).__name__, detail=str(error))
                 stage = VerificationStage(status=Stage.NOT_RUN, artifacts=tuple(evidence))
             else:
                 stage = VerificationStage(
-                    status=Stage.INCONCLUSIVE, detail=str(error) or "Verification timed out.", artifacts=tuple(evidence),
+                    status=Stage.INCONCLUSIVE, error_type=type(error).__name__, detail=str(error) or "Verification timed out.", artifacts=tuple(evidence),
                 )
         finally:
             if sandbox_id is not None:

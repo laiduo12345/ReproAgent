@@ -7,6 +7,7 @@ from io import BytesIO
 from ipaddress import IPv6Address, ip_address, ip_network
 from itertools import zip_longest
 import json
+from os import getenv
 import re
 import socket
 from urllib.parse import unquote, urlencode, urlsplit
@@ -20,7 +21,7 @@ _MAX_BODY = 512_000
 _TIMEOUT = 12
 _SIZE_ERROR = "Public source exceeded the response size limit"
 _SENSITIVE = re.compile(
-    r"(?i)(?:\bbearer\s+\S+|(?:authorization|api[-_ ]?key|token|secret|password|passwd|signature)\s*[:=]\s*\S+"
+    r"(?i)(?:\bbearer\s+\S+|(?:authorization|api[-_ ]?key|token|secret|password|passwd|signature|cookie|credential)['\"]?\s*[:=]\s*\S+"
     r"|\b(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-)[\w-]{6,}"
     r"|AKIA[A-Z0-9]{16}|eyJ[\w-]+\.[\w-]+\.[\w-]+|-----BEGIN .*KEY)"
 )
@@ -76,7 +77,7 @@ async def _resolve(host: str, port: int) -> str:
     return addresses[0]
 
 
-async def _read_body(response: httpx.Response) -> bytes:
+async def _read_body(response: httpx.Response, limit: int = _MAX_BODY) -> bytes:
     # A blocked redirect or permanent failure must not spend the session's retry allowance.
     if response.is_redirect:
         raise RunnerError("Public source redirects are not permitted")
@@ -89,23 +90,29 @@ async def _read_body(response: httpx.Response) -> bytes:
         raise RunnerError("Unsupported public response encoding")
     data = bytearray()
     async for chunk in response.aiter_raw():
-        if len(data) + len(chunk) > _MAX_BODY:
+        if len(data) + len(chunk) > limit:
             raise RunnerError(_SIZE_ERROR)
         data.extend(chunk)
     if encoding == "gzip":
         with gzip.GzipFile(fileobj=BytesIO(data)) as decoded:
-            result = decoded.read(_MAX_BODY + 1)
-        if len(result) > _MAX_BODY:
+            result = decoded.read(limit + 1)
+        if len(result) > limit:
             raise RunnerError(_SIZE_ERROR)
         return result
     return bytes(data)
 
 
-async def fetch_public_text(url: str) -> str:
+async def fetch_public_text(url: str, *, brave_key: str | None = None) -> str:
     if not is_public_documentation_url(url):
         raise RunnerError("Expected a public HTTPS URL without credentials")
     target = httpx.URL(url)
     host = target.raw_host.decode()
+    headers = {"Host": target.netloc.decode(), "User-Agent": "ReproAgent/0.1",
+               "Accept-Encoding": "gzip, identity"}
+    if brave_key:
+        if not url.startswith(_BRAVE_ENDPOINT + "?"):
+            raise RunnerError("Invalid Brave destination")
+        headers["X-Subscription-Token"] = brave_key
     try:
         async with asyncio.timeout(_TIMEOUT):
             address = await _resolve(host, target.port or 443)
@@ -114,11 +121,12 @@ async def fetch_public_text(url: str) -> str:
             async with httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=_TIMEOUT) as client:
                 async with client.stream(
                     "GET", target.copy_with(host=address),
-                    headers={"Host": target.netloc.decode(), "User-Agent": "ReproAgent/0.1",
-                             "Accept-Encoding": "gzip, identity"},
+                    headers=headers,
                     extensions={"sni_hostname": host},
                 ) as response:
-                    data = await _read_body(response)
+                    # Large release histories often exceed the public page limit.
+                    package = host == "pypi.org" and re.fullmatch(r"/pypi/[\w.-]+/json", target.path)
+                    data = await _read_body(response, 8 * 1024**2 if package else _MAX_BODY)
     except (httpx.HTTPError, httpx.InvalidURL, OSError, EOFError, zlib.error, ValueError):
         raise RunnerError("Could not retrieve the public source") from None
     return data.decode("utf-8", errors="replace")
@@ -160,28 +168,45 @@ class _PageText(HTMLParser):
         return text[offset:offset + length]
 
 
+_BRAVE_ENDPOINT = "https://api.search.brave.com/res/v1/web/search"
+_DEFAULT = ("github", "stackoverflow")
+_PACKAGE = re.compile(r"[a-z0-9](?:[a-z0-9._-]{0,198}[a-z0-9])?", re.I | re.ASCII)
+
+
+def providers(query: str, sources=None) -> tuple[str, ...]:
+    selected = tuple(dict.fromkeys(sources or _DEFAULT))
+    if "pypi" in selected and not _PACKAGE.fullmatch(query):
+        selected = tuple(item for item in selected if item != "pypi")
+    if "brave" in selected and not getenv("REPROAGENT_BRAVE_API_KEY", "").strip():
+        selected = tuple(item for item in selected if item != "brave")
+    return selected
+
+
 class CommunityResearch:
-    async def search(self, query: str, *, limit: int) -> list[dict[str, str]]:
+    async def search(self, query: str, *, limit: int, sources: tuple[str, ...] | None = None) -> list[dict[str, str]]:
         if not is_public_query(query):
             raise RunnerError("Expected public keywords without secrets or local paths")
-        responses = await asyncio.gather(
-            self._github(query, limit),
-            self._stack_exchange(query, limit),
-            return_exceptions=True,
-        )
+        selected = providers(query, sources)
+        methods = {"github": self._github, "stackoverflow": self._stack_exchange,
+                   "pypi": self._pypi, "brave": self._brave}
+        if not selected or not set(selected) <= methods.keys():
+            return [{"warning": "source_unavailable_or_invalid_package"}]
+        responses = await asyncio.gather(*(methods[key](query, limit) for key in selected), return_exceptions=True)
         if all(isinstance(response, RunnerError) for response in responses):
+            if sources:
+                return [{"warning": "sources_unavailable"}]
             raise RunnerError("All configured community searches failed")
         for response in responses:
             if isinstance(response, BaseException) and not isinstance(response, RunnerError):
                 raise response
-        sources = [response for response in responses if isinstance(response, list)]
+        available = [response for response in responses if isinstance(response, list)]
         unique = {}
-        for row in zip_longest(*sources):
+        for row in zip_longest(*available):
             for item in row:
                 if item is not None:
                     unique.setdefault(item["url"], item)
         results = list(unique.values())[:limit]
-        if len(sources) < len(responses):
+        if len(available) < len(responses):
             results.append({"warning": "partial_community_failure"})
         return results
 
@@ -196,6 +221,26 @@ class CommunityResearch:
         page.feed(await fetch_public_text(url))
         page.close()
         return {"url": url, "excerpt": page.excerpt(offset, length, search_term)}
+
+    async def _pypi(self, query: str, limit: int) -> list[dict[str, str]]:
+        url = f"https://pypi.org/pypi/{query}/json"
+        try:
+            payload = json.loads(await fetch_public_text(url))
+            info = payload["info"]
+            metadata = {key: info.get(key) for key in ("name", "version", "requires_python", "requires_dist", "summary")}
+            metadata["versions"] = list(payload.get("releases", {}))[-60:]
+            return [{"url": url, "excerpt": json.dumps(metadata, ensure_ascii=False)[:4000]}]
+        except (ValueError, KeyError, TypeError, AttributeError):
+            raise RunnerError("Invalid package metadata") from None
+
+    async def _brave(self, query: str, limit: int) -> list[dict[str, str]]:
+        params = urlencode({"q": query, "count": limit})
+        try:
+            raw = await fetch_public_text(_BRAVE_ENDPOINT + "?" + params, brave_key=getenv("REPROAGENT_BRAVE_API_KEY"))
+            return [{"url": item["url"], "excerpt": str(item.get("description") or item["title"])[:4000]}
+                    for item in json.loads(raw)["web"]["results"] if is_public_documentation_url(item.get("url"))]
+        except (ValueError, KeyError, TypeError, AttributeError):
+            raise RunnerError("Invalid web search response") from None
 
     async def _github(self, query: str, limit: int) -> list[dict[str, str]]:
         params = urlencode({"q": query + " is:issue", "per_page": limit})

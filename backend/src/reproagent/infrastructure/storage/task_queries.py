@@ -143,8 +143,8 @@ class TaskQueries:
                 return row[0] or artifact_id
 
             if db.execute("""
-                SELECT 1 FROM review_drafts d, json_each(d.snapshot_json, '$.verification_oracle.files') f
-                 WHERE d.task_id = ? AND d.kind = 'plan' AND json_extract(f.value, '$.artifact.artifact_id') = ?
+                SELECT 1 FROM plan_history d, json_each(d.snapshot_json, '$.verification_oracle.files') f
+                 WHERE d.task_id = ? AND json_extract(f.value, '$.artifact.artifact_id') = ?
                  UNION ALL
                 SELECT 1 FROM package_versions p, json_each(p.snapshot_json, '$.verification_oracle.files') f
                  WHERE p.task_id = ? AND json_extract(f.value, '$.artifact.artifact_id') = ?

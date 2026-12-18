@@ -79,7 +79,7 @@ export function useResearchReview(task: Schema["TaskDetail"]) {
   const needsHistory = pendingReview && !!ref && absentOrOlder;
   const history = useQuery({
     queryKey: ["research-versions", id, task.revision],
-    enabled: !!task.package_version || needsHistory,
+    enabled: !!task.package_version || needsHistory || (pendingReview && (ref?.version ?? 0) > 1),
     queryFn: () => api.researchVersions(id),
     retry: false,
   });
@@ -182,6 +182,7 @@ export function useResearchReview(task: Schema["TaskDetail"]) {
       ? "方案或任务状态已变化。请重新审阅当前版本并勾选方案。"
       : error?.message;
   return {
+    versions,
     beforeGoal,
     researching,
     pendingReview,

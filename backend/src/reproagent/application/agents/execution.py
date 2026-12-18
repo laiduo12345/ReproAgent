@@ -58,6 +58,7 @@ class ExecutionAgent:
         ):
             raise RunnerError("Attempt does not belong to the approved run and candidate")
         artifacts = list(attempt.artifacts)
+        diagnostics = []
         try:
             async with asyncio.timeout(package.budget.max_execution_ms / 1000):
                 files = package.verification_oracle.files
@@ -82,17 +83,18 @@ class ExecutionAgent:
                 with SpooledTemporaryFile(max_size=65_536) as transcript:
                     return await self._repair(
                         context, package, attempt, candidate.model_dump(mode="json"), guard,
-                        gateway, artifacts, transcript, syntax,
+                        gateway, artifacts, transcript, syntax, diagnostics,
                     )
         except TimeoutError:
-            return self._blocked(attempt, artifacts, "Repair exceeded its execution time budget")
-        except (SandboxError, ToolError, AgentBackendError, ValidationError, ArtifactIntegrityError, ArtifactNotFound):
-            return self._blocked(attempt, artifacts, "Sandbox or model rejected the repair step")
+            return self._blocked(attempt, artifacts, "Repair exceeded its execution time budget", diagnostics, "TimeoutError")
+        except (SandboxError, ToolError, AgentBackendError, ValidationError, ArtifactIntegrityError, ArtifactNotFound) as error:
+            return self._blocked(attempt, artifacts, "Sandbox or model rejected the repair step",
+                                 diagnostics, type(error).__name__)
 
     async def _repair(
         self, context: RunContext, package: IssuePackageVersion, attempt: SolutionAttempt,
         candidate: dict, guard: PolicyGuard, gateway: ToolGateway, artifacts: list[ArtifactRef],
-        transcript: BinaryIO, syntax: dict[str, tuple[str, ...]],
+        transcript: BinaryIO, syntax: dict[str, tuple[str, ...]], diagnostics: list[dict],
     ) -> ExecutionOutcome:
         async def capture(output: CommandOutput) -> None:
             transcript.write(output.data)
@@ -120,21 +122,26 @@ class ExecutionAgent:
                     context, package, candidate, files, latest_check, prior.text, artifacts, round_number,
                 )
                 if isinstance(plan, _RepairPlan) and (not plan.patch or plan.blocker):
-                    return self._blocked(attempt, artifacts, plan.blocker or "Agent produced no usable patch")
+                    return self._blocked(attempt, artifacts, plan.blocker or "Agent produced no usable patch", diagnostics)
                 request = await self._review(context, package, attempt, guard, plan, round_number)
                 if isinstance(plan, SandboxProposal) and plan.argv:
                     result = (await client.call_tool("exec_cmd", {"argv": list(plan.argv)})).data
                     await self._approvals.record_result(context, request.request_id, canonical_json_sha256(result))
                     if latest_check:
                         prior_checks.append(latest_check)
+                    diagnostics.append(dict(round=round_number, operation="check", exit_code=result["exit_code"]))
                     latest_check = f"Sandbox check (exit {result['exit_code']}): {result['stdout'][:256]}"
                     continue
                 await client.call_tool("apply_patch", {"patch": plan.patch})
+                lines = plan.patch.splitlines()
+                diagnostics.append(dict(round=round_number, operation="apply_patch",
+                                        added=sum(l.startswith("+") and not l.startswith("+++") for l in lines),
+                                        removed=sum(l.startswith("-") and not l.startswith("---") for l in lines)))
                 if request:
                     await self._approvals.record_result(context, request.request_id, request.artifacts[0].sha256)
                 changed = [command for path, command in syntax.items()
                            if path in files and f"\n+++ b/{path}\n" in plan.patch]
-                passed, feedback = await self._run_checks(client, artifacts, transcript, changed)
+                passed, feedback = await self._run_checks(client, artifacts, transcript, changed, diagnostics)
                 if not passed:
                     if latest_check:
                         prior_checks.append(latest_check)
@@ -142,7 +149,7 @@ class ExecutionAgent:
                     continue
                 diff = str((await client.call_tool("export_diff")).data or "").encode()
                 if not diff:
-                    return self._blocked(attempt, artifacts, "Approved repair produced no diff")
+                    return self._blocked(attempt, artifacts, "Approved repair produced no diff", diagnostics)
                 patch = await self._context.retain(diff, media_type="text/x-diff", always_publish=True)
                 snapshot = await self._provider.snapshot(attempt.sandbox_id)
                 await context.emit_event(RunnerEvent(
@@ -153,7 +160,7 @@ class ExecutionAgent:
                     "status": RunStatus.FINISHED, "snapshot_id": snapshot,
                     "patch": patch.artifact, "artifacts": tuple(artifacts),
                 }))
-        return self._blocked(attempt, artifacts, "Repair exhausted its iteration budget")
+        return self._blocked(attempt, artifacts, "Repair exhausted its iteration budget", diagnostics)
 
     async def _review(
         self, context: RunContext, package: IssuePackageVersion, attempt: SolutionAttempt,
@@ -252,12 +259,14 @@ class ExecutionAgent:
 
     async def _run_checks(
         self, client: Client, artifacts: list[ArtifactRef], transcript: BinaryIO,
-        syntax_checks: list[tuple[str, ...]],
+        syntax_checks: list[tuple[str, ...]], diagnostics: list[dict],
     ) -> tuple[bool, str]:
         for command in (*syntax_checks, *self._checks):
             transcript.seek(0)
             transcript.truncate()
             result = (await client.call_tool("exec_cmd", {"argv": list(command)})).data
+            diagnostics.append(dict(operation="syntax_check" if command in syntax_checks else "check",
+                                    exit_code=result["exit_code"]))
             if command in syntax_checks and result["exit_code"] == 0:
                 continue  # Successful AST dumps are neither evidence nor model input.
             if transcript.tell() == 0:
@@ -271,9 +280,13 @@ class ExecutionAgent:
 
     def _blocked(
         self, attempt: SolutionAttempt, artifacts: list[ArtifactRef], reason: str,
+        diagnostics: list[dict], error_type: str | None = None,
     ) -> ExecutionOutcome:
+        if error_type:
+            diagnostics.append(dict(error_type=error_type))
         refs = tuple(artifacts)
         return ExecutionOutcome(
             attempt=attempt.model_copy(update={"status": RunStatus.FAILED, "artifacts": refs}),
-            blocker=ExecutionBlocker(attempt_id=attempt.attempt_id, description=reason, artifacts=refs),
+            blocker=ExecutionBlocker(attempt_id=attempt.attempt_id, description=reason, artifacts=refs,
+                                     diagnostics=tuple(diagnostics[-12:])),
         )

@@ -5,6 +5,7 @@ from dataclasses import dataclass, replace
 from uuid import uuid4
 
 from reproagent.application.blocker_research import BlockerResearch
+from reproagent.application.failure_analysis import failed_stages
 from reproagent.domain.enums import ExecutionStage, RunStatus, VerificationStageStatus, VerificationVerdict
 from reproagent.domain.models import (
     ArtifactRef,
@@ -83,6 +84,9 @@ class Workflow:
         self.reports = reports
         self.packager = packager
 
+    def analyzes_failures(self) -> bool:
+        return hasattr(self.research, "autonomous") and self.research.autonomous(bind=False) is True
+
     async def draft_plan(self, context: RunContext, goal: GoalCardVersion) -> ResearchWork:
         limits = context.approved_budget or goal.budget
         if not limits.research_round_limit:
@@ -122,7 +126,8 @@ class Workflow:
     async def draft_after_blocker(
         self, context: RunContext, goal: GoalCardVersion, package: IssuePackageVersion, blocker: ExecutionBlocker,
     ) -> ResearchWork:
-        if goal.specified_solution is not None:
+        autonomous = self.analyzes_failures()
+        if goal.specified_solution is not None and not autonomous:
             return ResearchWork("needs_input", ResearchResult(evidence=(), candidates=(), questions=(
                 "指定方法执行受阻。请补充实现条件，或重新确认其他方法。",
             )))
@@ -130,18 +135,28 @@ class Workflow:
         summary = ("Independent verification failed." if blocker.kind == "verification_failed"
                    else "The approved candidate was blocked during execution.")
         blocker = replace(blocker, description=summary, artifacts=())
-        result = await self.research.research_blocker(context, package, blocker)
+        result = await self.research.research_blocker(replace(context, confirmed_goal=goal), package, blocker)
+        if result.analysis_only:
+            return ResearchWork("analyzed", result)
         if result.budget_exhausted:
             return ResearchWork("budget_exhausted", result, exhausted_dimension="search_rounds")
         if not result.candidates:
             return ResearchWork("not_found" if result.no_solution else "needs_input", result)
-        oracle = OracleSpec.model_validate(package.verification_oracle.model_dump(include=set(OracleSpec.model_fields)))
+        if autonomous:
+            if not (result.oracle_draft and result.environment_spec and result.reproduction_steps and result.proposed_scope):
+                raise RunnerError("A complete revised draft is required.")
+            oracle = result.oracle_draft
+        else:
+            oracle = OracleSpec.model_validate(package.verification_oracle.model_dump(include=set(OracleSpec.model_fields)))
         draft = PlanDraft.freeze(
             draft_id=package.package_id, task_id=package.task_id, version=package.version + 1,
             goal_version=package.goal_version, observed_behavior=package.observed_behavior,
-            expected_behavior=package.expected_behavior, reproduction_steps=package.reproduction_steps,
-            environment_spec=package.environment_spec, source_evidence=result.evidence, candidates=result.candidates,
-            execution_scope=package.execution_scope, budget=context.approved_budget or package.budget,
+            expected_behavior=package.expected_behavior,
+            reproduction_steps=result.reproduction_steps if autonomous else package.reproduction_steps,
+            environment_spec=result.environment_spec if autonomous else package.environment_spec,
+            source_evidence=result.evidence, candidates=result.candidates,
+            execution_scope=result.proposed_scope if autonomous else package.execution_scope,
+            budget=context.approved_budget or package.budget,
             verification_oracle=oracle,
         )
         return ResearchWork("reviewable", result, draft)
@@ -248,7 +263,9 @@ class Workflow:
         )
         reproduction_package = await self.packager.build_package(manifest, report)
         followup = None
-        if primary.verdict != VerificationVerdict.VERIFIED_CONDITIONAL and blockers:
+        if any(r.verdict != VerificationVerdict.VERIFIED_CONDITIONAL for r in results) and self.analyzes_failures():
+            followup = failed_stages(package, context.run_id, results, attempts, blockers)
+        elif primary.verdict != VerificationVerdict.VERIFIED_CONDITIONAL and blockers:
             blocker = replace(blockers[0], source_run_id=context.run_id)
             followup = BlockerResearch(package_version=package.reference(), blocker=blocker,
                                        source=ExecutionResearchSource(run_id=context.run_id, attempt_id=blocker.attempt_id,

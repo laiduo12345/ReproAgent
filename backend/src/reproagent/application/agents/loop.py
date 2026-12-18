@@ -17,6 +17,7 @@ from reproagent.infrastructure.agent.adapters import (
     AgentTurn, JSON, ModelAdapter, ToolCall, TurnBackend, begin_turn, model_stream,
 )
 from reproagent.infrastructure.research_live import current as research_preview
+from reproagent.application.research_attempts import attempts
 from .context import ContextBuilder
 from .terminals import TerminalTool
 
@@ -66,10 +67,12 @@ class AgentLoop:
 
     def __init__(
         self, backend: ModelAdapter, builder: ContextBuilder, *, max_steps: int = 12,
-        max_context_bytes: int = 128 * 1024,
+        max_context_bytes: int = 128 * 1024, bound: bool = False, reply_stream=None,
     ) -> None:
         if max_steps < 1 or max_context_bytes < 1:
             raise ValueError("Agent limits must be positive")
+        self._bound = bound
+        self._reply_stream = reply_stream
         self._backend = backend
         self._builder = builder
         self._max_steps = max_steps
@@ -93,7 +96,8 @@ class AgentLoop:
         available = self._max_context_bytes - len(json.dumps(tools, ensure_ascii=False).encode())
         artifacts: list[ArtifactRef] = []
         remaining = self._max_steps
-        begin_turn(self._backend)
+        if not self._bound:
+            begin_turn(self._backend)
         while remaining:
             _active(context)
             archived = await self._builder.fit_history(history, prefix=prefix, max_bytes=available)
@@ -131,6 +135,8 @@ class AgentLoop:
                         type="tool_start", message=TOOL_SUMMARIES.get(call.name, "正在调用工具。"),
                     ))
                     _active(context)
+                    if self._reply_stream and context.on_delta and call.name in TOOL_SUMMARIES:
+                        context.on_delta("stage", TOOL_SUMMARIES[call.name])
                     if terminal := final.get(call.name):
                         value = await terminal.validate(call.arguments_json)
                         _active(context)
@@ -150,11 +156,19 @@ class AgentLoop:
         def stream(kind: str, value: str) -> None:
             if kind == "reasoning":
                 preview(kind, value)
+            elif kind == "clarification" and self._reply_stream:
+                self._reply_stream("content", value)
 
         token = model_stream.set(stream if preview else None)
         try:
-            _active(context)
-            return await self._backend.complete(tuple(history), tools=tools, tool_choice="required")
+            async def request():
+                _active(context)
+                if self._reply_stream and self._reply_stream.raw:
+                    self._reply_stream.restart()
+                return await self._backend.complete(tuple(history), tools=tools, tool_choice="required")
+
+            session = attempts.get()
+            return await session.run(request) if session else await request()
         finally:
             model_stream.reset(token)
 

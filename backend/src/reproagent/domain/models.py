@@ -129,8 +129,8 @@ class MessageAttachment(ArtifactRef):
 
 class ImportedSource(_FrozenModel):
     url: NonEmptyStr
-    platform: Literal["github", "stackoverflow"]
-    kind: Literal["issue", "comment", "question", "answer"]
+    platform: Literal["github", "stackoverflow", "web"]
+    kind: Literal["issue", "comment", "question", "answer", "pull_request", "discussion", "page"]
     title: NonEmptyStr | None = None
     author: NonEmptyStr | None = None
 
@@ -461,6 +461,8 @@ class AssertionResult(_FrozenModel):
 
 
 class VerificationStage(_FrozenModel):
+    exit_code: int | None = None
+    error_type: NonEmptyStr | None = None
     status: VerificationStageStatus
     detail: NonEmptyStr | None = None
     assertions: tuple[AssertionResult, ...] = ()
