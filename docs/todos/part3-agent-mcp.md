@@ -7,6 +7,19 @@
 
 ---
 
+## Agent 自主性重构 TODO
+
+以下 Phase 对应[多轮工具调用](../architecture.md#多轮工具调用)的重构顺序，与下方 M0–M3 课程里程碑分开跟踪。
+
+- [x] **Phase 1 · OpenAI 兼容 API 优先**。通用 `AgentLoop`、流式工具调用、逐轮计量与双角色集成测试已完成。Codex CLI 保留现有流程。
+- [ ] **Phase 2 · 优先使用免 Key 来源**。研究流程接入 `AgentLoop`，保留 GitHub Issues 和 Stack Exchange（Stack Overflow），新增 PyPI JSON API 查询包版本与依赖。
+- [ ] **Phase 2 · 接入通用网页搜索引擎**。通过环境变量配置，优先来源证据不足时才补充搜索。验证证据充足时不发出额外请求，未配置或服务失败时仍能使用前三种来源和公开 HTTPS 链接抓取。各来源共用隐私检查和请求预算。
+- [ ] **Phase 3 · 放宽修复沙箱的 `exec_cmd`**。执行流程接入 `AgentLoop`，在断网、无凭据、无 Oracle 的修复容器内默认放行非黑名单命令，包括 `python -c`。同步调整网关与逐条审批逻辑，保留越界扩权审批。
+- [ ] **Phase 3 · 验证隔离边界**。拒绝提权、联网、环境探测和容器控制命令。验证解释器与子进程同样受只读根文件系统、`writable_paths`、测试目录保护、资源限额和硬超时约束。
+- [ ] **后续独立任务 · Codex 原生 MCP 桥接**。复用任务内线程，替换单文件新增限制，保持宿主隔离和沙箱审批。API 路径可独立验收。
+
+---
+
 ## M0｜Codex / LLM 接入 PoC 与 MCP 骨架
 
 ### 阶段目标
@@ -14,7 +27,7 @@
 
 ### 实施清单
 - [ ] **Codex App Server PoC（`codex`）**：实现 `CodexAppServerClient` 最小原型，验证 `stdio` JSON-RPC 2.0 建连、`thread/start`、`turn/start`、`item/*` 事件监听与 `requestApproval` 回调挂接。
-- [ ] **双引擎模型适配抽象（`agent`）**：在 `infrastructure/agent/` 设计 `AgentBackendAdapter` 与 `ModelAdapter`，主路径对接 Codex App Server，同时提供 OpenAI-compatible Function Calling 适配层（支撑双 Agent 独立配置与无 Codex 环境联调 FR-26），凭据严格留存宿主机控制平面（FR-33）。
+- [ ] **双引擎模型适配抽象（`agent`）**。在 `infrastructure/agent/` 设计 `AgentBackendAdapter` 与 `ModelAdapter`，优先使用 OpenAI 兼容 API 的 Function Calling，保留 Codex App Server 适配层，支持双 Agent 独立配置（FR-26）。凭据严格留存宿主机控制平面（FR-33）。
 - [ ] **FastMCP 双工具服务骨架（`mcp`）**：拆分搭建物理隔离的两个 MCP 服务定义——`research-mcp`（仅只读网络与工件读取）与 `execution-mcp`（仅受控沙箱读写与命令执行）。
 - [ ] **契约评审与本地测试夹具（`agent`）**：评审 Part 2 的 `domain/ports.py`（`ResearchRunner`、`ExecutionRunner`、`BudgetLedger`、`ArtifactStore`、`ApprovalBridge`）与 Part 4 的 `SandboxProvider` 原语；搭建本地目录 `FakeSandbox` 供无 Docker 单测。
 
