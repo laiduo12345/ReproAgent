@@ -13,6 +13,8 @@ from zipfile import ZipFile
 
 from api_client import TestClient
 
+from wait_clarification import settled
+
 from reproagent.api.main import create_app
 from reproagent.application.agents.execution import ExecutionAgent
 from reproagent.application.verification.oracle import MANIFEST
@@ -89,6 +91,7 @@ class AttemptArtifactsTests(unittest.TestCase):
         task = client.post("/api/tasks", json={"prompt": "目标：保留整数\n实际：浮点\n预期：整数"}).json()
         other = client.post("/api/tasks", json={}).json()
         path = f"/api/tasks/{task['id']}"
+        task = settled(client, path)
         goal = client.get(path + "/goal").json()
         confirm = client.post(path + "/goal/confirm", json={
             "reviewed": {"object_id": goal["goal_id"], "version": goal["version"], "content_hash": goal["content_hash"]},

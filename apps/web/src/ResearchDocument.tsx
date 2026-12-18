@@ -119,7 +119,7 @@ export function ResearchDocument({
           <div hidden={browsing} className="divide-y divide-border">
             {draft.candidates.length === 0 && (
               <div className="mt-4">
-                <EmptyState title="未找到可用方案（Not found）">
+                <EmptyState title="未找到可用方案">
                   当前无法启动实验，可查看已有材料并补充问题信息。
                 </EmptyState>
               </div>

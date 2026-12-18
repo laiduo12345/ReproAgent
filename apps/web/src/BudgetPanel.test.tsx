@@ -15,16 +15,23 @@ function change(label: string, value: string) {
 
 it("freezes the task defaults at creation and distinguishes zero from no cost ceiling", async () => {
   const before = await settings.defaults();
+  expect(before.budget).toEqual({
+    max_search_rounds: 20, max_iterations: 20, max_execution_ms: 3_600_000,
+    sandbox_ttl_ms: 3_600_000, max_tokens: 100_000_000, max_cost_usd_micros: null,
+  });
   const task = await api.createTask({});
   const user = userEvent.setup();
   mountResource(<BudgetPanel />);
   await screen.findByText("保存默认配额");
+  expect((screen.getByLabelText("执行时限（秒）") as HTMLInputElement).value).toBe("3600");
+  expect((screen.getByLabelText("沙箱保留时长（秒）") as HTMLInputElement).value).toBe("3600");
+  expect((screen.getByLabelText("费用上限（美元）") as HTMLInputElement).value).toBe("");
   change("执行时限（秒）", "1.009");
   change("费用上限（美元）", "0");
   change("Token 上限", "0");
   change("搜索轮次", "4");
   await user.click(screen.getByText("保存默认配额"));
-  await screen.findByText(/已保存/);
+  expect((await screen.findByRole("status")).textContent).toBe("已保存");
   const next = await api.createTask({});
   for (const id of [task.id, next.id]) await api.advanceDemo(id, "prepare_goal", 0);
   expect((await api.goal(task.id)).budget).toEqual(before.budget);
@@ -34,7 +41,7 @@ it("freezes the task defaults at creation and distinguishes zero from no cost ce
   change("费用上限（美元）", "0.000001");
   await user.click(screen.getByText("保存默认配额"));
   await waitFor(async () => expect((await settings.defaults()).budget.max_cost_usd_micros).toBe(1));
-  await screen.findByText(/已保存/);
+  expect((await screen.findByRole("status")).textContent).toBe("已保存");
   change("费用上限（美元）", "");
   await user.click(screen.getByText("保存默认配额"));
   await waitFor(async () => expect((await settings.defaults()).budget.max_cost_usd_micros).toBeNull());
@@ -42,7 +49,7 @@ it("freezes the task defaults at creation and distinguishes zero from no cost ce
 
 it.each([
   ["迭代次数", "-1"], ["Token 上限", "1.5"], ["执行时限（秒）", "0"],
-  ["沙箱 TTL（秒）", "0.0001"], ["费用上限（美元）", "0.0000001"],
+  ["沙箱保留时长（秒）", "0.0001"], ["费用上限（美元）", "0.0000001"],
 ])("rejects invalid %s without saving", async (field, value) => {
   const save = vi.spyOn(settings, "saveDefaults");
   mountResource(<BudgetPanel />);

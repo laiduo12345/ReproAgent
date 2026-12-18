@@ -13,7 +13,9 @@ from threading import Thread
 from unittest.mock import patch
 from urllib.error import HTTPError
 
-from reproagent.infrastructure.agent.adapters import AgentBackendError, ModelAgentBackend
+import httpx
+
+from reproagent.infrastructure.agent.adapters import AgentBackendError, ModelAgentBackend, TransientModelError, model_stream
 from reproagent.infrastructure.agent.codex import CodexAppServerClient, LoginRequired, _windows_codex_executable
 from reproagent.infrastructure.agent.connection_check import check_connection
 from reproagent.infrastructure.agent.openai_compatible import OpenAICompatibleModel
@@ -64,6 +66,25 @@ def fake_codex_server():
     notify("item/started", **ids, item={"type": "agentMessage"})
     respond(request, turn={"id": "turn-1"})
 
+    if prompt in {"stream", "stream stop"}:
+        notify("item/started", **ids, item={"id": "c", "type": "agentMessage", "phase": "commentary"})
+        notify("item/agentMessage/delta", **ids, itemId="c", delta="checking")
+        notify("item/completed", **ids, item={"id": "c", "type": "agentMessage",
+                                               "phase": "commentary", "text": "checking"})
+        notify("item/reasoning/summaryTextDelta", **ids, itemId="s", delta="summary")
+        notify("item/reasoning/textDelta", **ids, itemId="s", delta="hidden")
+        notify("item/agentMessage/delta", **{**ids, "turnId": "other"}, itemId="a", delta="wrong")
+        notify("item/agentMessage/delta", **ids, itemId="a", delta="one")
+        if prompt == "stream stop":
+            stop = receive()
+            assert stop["method"] == "turn/interrupt" and stop["params"] == ids
+            return
+        notify("item/agentMessage/delta", **ids, itemId="a", delta=" two")
+        notify("item/completed", **ids, item={"id": "a", "type": "agentMessage",
+                                               "phase": "final_answer", "text": "one two"})
+        notify("turn/completed", threadId="thread-1", turn={"id": "turn-1", "status": "completed"})
+        return
+
     if proposals:
         file = prompt.startswith("file")
         kind = "fileChange" if file else "commandExecution"
@@ -88,6 +109,14 @@ def fake_codex_server():
         send(id=9, method=f"item/{kind}/requestApproval", params=params)
         assert receive() == {"id": 9, "result": {"decision": "cancel"}}
         notify("turn/completed", threadId="thread-1", turn={"id": "turn-1", "status": "interrupted"})
+        return
+
+    if prompt in ("overload", "forbidden"):
+        status = 503 if prompt == "overload" else 403
+        notify("turn/completed", threadId="thread-1", turn={
+            "id": "turn-1", "status": "failed",
+            "error": {"codexErrorInfo": {"responseStreamDisconnected": {"httpStatusCode": status}}},
+        })
         return
 
     if prompt == "expired":
@@ -125,6 +154,84 @@ def fake_codex_server():
     assert sys.stdin.readline() == ""
     if prompt == "stuck exit":
         time.sleep(30)
+
+
+class StreamingChatTests(unittest.IsolatedAsyncioTestCase):
+    async def test_slow_healthy_stream_outlives_idle_timeout_and_only_transient_failures_can_retry(self):
+        class SlowStream(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                for chunk in ("a", "b", "c", "d"):
+                    await asyncio.sleep(0.08)
+                    yield b'data: ' + json.dumps({"choices": [{"delta": {"content": chunk}}]}).encode() + b'\n\n'
+                yield b'data: [DONE]\n\n'
+
+        model = OpenAICompatibleModel(base_url="http://127.0.0.1/v1", model="local", timeout=0.24)
+        token = model_stream.set(lambda *_: None)
+        self.addCleanup(model_stream.reset, token)
+        with patch("httpx.AsyncHTTPTransport.handle_async_request") as transport:
+            transport.return_value = httpx.Response(200, headers={"Content-Type": "text/event-stream"},
+                                                    stream=SlowStream())
+            self.assertEqual((await model.complete([])).text, "abcd")
+            for status in (401, 403, 400, 408, 429, 502, 503, 504):
+                transport.return_value = httpx.Response(status, headers={"Retry-After": "4"})
+                with self.assertRaises(AgentBackendError) as caught:
+                    await model.complete([])
+                self.assertEqual(isinstance(caught.exception, TransientModelError), status >= 408)
+                if status == 429:
+                    self.assertEqual(caught.exception.retry_after, 4)
+            transport.side_effect = httpx.ReadTimeout("stalled")
+            with self.assertRaises(TransientModelError):
+                await model.complete([])
+
+    async def test_compatible_deltas_usage_and_cancel_during_wait(self):
+        sent, events = [], []
+        waiting, disconnected = asyncio.Event(), asyncio.Event()
+
+        async def endpoint(reader, writer):
+            try:
+                head = await reader.readuntil(b"\r\n\r\n")
+                length = next(int(h.split(b":")[1]) for h in head.lower().splitlines()
+                              if h.startswith(b"content-length:"))
+                body = json.loads(await reader.readexactly(length))
+                sent.append(body)
+                writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n")
+                for field, value in (("reasoning_content", "概要"), ("reasoning", "补充"), ("content", "回"),
+                                     ("content", "答")):
+                    chunk = {"choices": [{"delta": {field: value}}]}
+                    data = ("data: " + json.dumps(chunk, ensure_ascii=False) + "\n\n").encode()
+                    split = data.index(value.encode()) + 1
+                    writer.write(data[:split])
+                    await writer.drain()
+                    writer.write(data[split:])
+                if len(sent) == 2:
+                    waiting.set()
+                    await reader.read()
+                    disconnected.set()
+                    return
+                writer.write(b'data: {"choices":[],"usage":{"total_tokens":42}}\n\ndata: [DONE]\n\n')
+                await writer.drain()
+            finally:
+                writer.close()
+
+        server = await asyncio.start_server(endpoint, "127.0.0.1", 0)
+        url = f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}"
+        model = OpenAICompatibleModel(base_url=url, model="fixture")
+        token = model_stream.set(lambda key, value: events.append((key, value)))
+        try:
+            async with server:
+                turn = await model.complete([])
+                self.assertTrue(sent[0]["stream"])
+                self.assertEqual((turn.text, turn.total_tokens), ("回答", 42))
+                self.assertEqual(events, [("reasoning", "概要"), ("reasoning", "补充"),
+                                          ("content", "回"), ("content", "答")])
+                pending = asyncio.create_task(model.complete([]))
+                await asyncio.wait_for(waiting.wait(), 5)
+                pending.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await pending
+                await asyncio.wait_for(disconnected.wait(), 5)
+        finally:
+            model_stream.reset(token)
 
 
 class WindowsCodexExecutableTests(unittest.TestCase):
@@ -173,6 +280,31 @@ class CodexAdapterTests(unittest.IsolatedAsyncioTestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
+    async def test_public_delta_routing_deduplicates_completed_items_and_interrupts(self):
+        client = CodexAppServerClient(executable=sys.executable, model="test-model")
+        events = []
+        first = asyncio.Event()
+
+        def emit(kind, value):
+            events.append((kind, value))
+            if kind == "content":
+                first.set()
+
+        token = model_stream.set(emit)
+        try:
+            self.assertEqual((await client.run("stream")).text, "one two")
+            self.assertEqual(events, [("reasoning", "checking"), ("reasoning", "summary"),
+                                      ("content", "one"), ("content", " two")])
+            first.clear()
+            pending = asyncio.create_task(client.run("stream stop"))
+            await asyncio.wait_for(first.wait(), 5)
+            pending.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await pending
+            self.assertEqual(self.process.returncode, 0)
+        finally:
+            model_stream.reset(token)
+
     async def test_reports_one_turn_cumulative_usage_and_preserves_it_on_failure(self):
         client = CodexAppServerClient(executable=sys.executable, model="test-model")
         self.assertEqual((await client.run("usage")).total_tokens, 19)
@@ -193,6 +325,14 @@ class CodexAdapterTests(unittest.IsolatedAsyncioTestCase):
         for case in ("file escape", "file grant", "network", "mismatch", "missing"):
             with self.subTest(case=case), self.assertRaisesRegex(AgentBackendError, "Unsupported Codex"):
                 await client.run(case)
+
+    async def test_codex_retry_classification_uses_structured_failure_codes(self):
+        client = CodexAppServerClient(executable=sys.executable, model="test-model")
+        with self.assertRaises(TransientModelError):
+            await client.run("overload")
+        with self.assertRaises(AgentBackendError) as denied:
+            await client.run("forbidden")
+        self.assertNotIsInstance(denied.exception, TransientModelError)
 
     async def test_signed_in_account_can_still_fail_auth_during_turn(self):
         client = CodexAppServerClient(executable=sys.executable, model="test-model", check_login=True)

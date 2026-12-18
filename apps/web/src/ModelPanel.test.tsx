@@ -39,6 +39,7 @@ it("simulates rotation without forwarding the key, and preserves the other role'
   await user.click(research.getByText("保存配置"));
   await screen.findByText("配置已保存");
   const updated = await form();
+  expect(screen.queryAllByText(/^v\d+$/)).toHaveLength(0);
   expect(await settings.model(role)).toMatchObject({ endpoint: next, masked_key: "••••••••" });
   expect(execution.getByDisplayValue("keep-this-draft")).toBeTruthy();
   expect((updated.getByLabelText("API Key") as HTMLInputElement).value).toBe("");

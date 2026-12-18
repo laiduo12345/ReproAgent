@@ -36,6 +36,7 @@ import {
 import { reproductionZip } from "./pandas";
 
 const tasks = "*/api/tasks";
+const uploads = new Map<string, File>();
 const task = `${tasks}/:id`;
 
 function error(status: number, code: Schema["ApiErrorDetail"]["code"], message: string): Response {
@@ -84,7 +85,7 @@ function confirmRoute(kind: "goal" | "plan") {
         !reviewed || !isText(reviewed.object_id) || !isInteger(reviewed.version, 1) ||
         typeof reviewed.content_hash !== "string" || !/^[0-9a-f]{64}$/.test(reviewed.content_hash) ||
         !isInteger(input.expected_revision, 0)) {
-      return invalid("body", "reviewed", "需要对象编号、版本、内容摘要及任务修订号");
+      return invalid("body", "reviewed", "确认信息不完整，请重新打开审阅卡。");
     }
     const body = { reviewed, expected_revision: input.expected_revision };
     const selected = input.selected_candidate_ids;
@@ -185,7 +186,8 @@ export const handlers = [
       ...current, at: new Date().toISOString(), used: input.prompt ? 1 : 0,
     });
     initSelection(created.id, input.model_selection);
-    return HttpResponse.json(created, { status: 201 });
+    return HttpResponse.json({ ...created, initial_message: taskFor(created.id)?.messages[0] ?? null,
+      clarification_id: null }, { status: 201 });
   }),
   http.get("*/api/tasks/:id/consent", ({ params }) => {
     const current = taskFor(String(params.id));
@@ -217,6 +219,13 @@ export const handlers = [
     const current = taskFor(String(params.id));
     return current ? HttpResponse.json(current.messages) : notFound();
   }),
+  http.post(`${task}/uploads`, async ({ params, request }) => {
+    const file = (await request.formData()).get("file");
+    if (!(file instanceof File)) return invalid("body", "file", "请提供上传文件");
+    const upload_id = crypto.randomUUID();
+    uploads.set(params.id + "/" + upload_id, file);
+    return HttpResponse.json({upload_id}, {status:201});
+  }),
   http.post(`${task}/messages`, async ({ params, request }) => {
     const current = taskFor(String(params.id));
     if (!current) return notFound();
@@ -228,7 +237,11 @@ export const handlers = [
       if (result === "confirmation_conflict") return error(409, result, "当前阶段无法确认目标");
     }
     if (current.grant) current.grant.used++;
-    return HttpResponse.json(addMessage(current, "user", input.text), { status: 201 });
+    const attachments = input.attachment_ids?.map(artifact_id => {
+      const file = uploads.get(params.id + "/" + artifact_id)!;
+      return { artifact_id, filename:file.name, size_bytes:file.size, sha256:"0".repeat(64) };
+    });
+    return HttpResponse.json(addMessage(current, "user", input.text, {attachments:attachments ?? []}), { status: 201 });
   }),
   http.post(`${task}/attachments`, async ({ params, request }) => {
     const current = taskFor(String(params.id));
@@ -247,6 +260,7 @@ export const handlers = [
         sha256: "0".repeat(64),
       }],
     });
+    uploads.set(params.id + "/" + message.attachments[0].artifact_id, file);
     return HttpResponse.json(message, { status: 201 });
   }),
   http.post(`${task}/imports`, async ({ params, request }) => {
@@ -377,6 +391,8 @@ export const handlers = [
   http.get(`${task}/artifacts/:artifactId`, async ({ params }) => {
     const current = taskFor(String(params.id));
     const id = String(params.artifactId);
+    const upload = uploads.get(params.id + "/" + id);
+    if (upload) return download(upload, "application/octet-stream", upload.name);
     const bundles = current ? await Promise.all([current, ...current.earlier ?? []].map(reportFor)) : [];
     const bundle = bundles.find(b => b?.files.has(id) || b?.response.reproduction_package?.artifact_id === id);
     const report = bundle?.response;
@@ -400,7 +416,7 @@ export const handlers = [
     if (!current) return notFound();
     const input = await readBody<{ action: DemoAction; expected_revision: number }>(request);
     if (!input?.action || !Object.hasOwn(demoActions, input.action) || !isInteger(input.expected_revision, 0)) {
-      return invalid("body", "action", "需要演示动作和任务修订号");
+      return invalid("body", "action", "请刷新页面后重新操作。");
     }
     if (input.expected_revision !== current.detail.revision) {
       return error(409, "stale_confirmation", "演示步骤已改变，请重新审阅");

@@ -109,6 +109,8 @@ it("loads real-contract totals and routes review and progress actions by task st
     "pathname",
     "/tasks/task-17/chat",
   );
+  expect(screen.queryByRole("columnheader", { name: "编号" })).toBeNull();
+  expect(screen.queryByText("task-17")).toBeNull();
   expect(screen.getByRole("link", { name: "审阅方案" })).toHaveProperty(
     "pathname",
     "/tasks/task-18/research",

@@ -1,3 +1,4 @@
+import { taskTitle } from "./display";
 import { ModelCatalog } from "./ModelCatalog";
 import { SettingsWorkspace } from "./SettingsWorkspace";
 import { ConsentHistory } from "./OutboundConsent";
@@ -288,18 +289,18 @@ function SidebarContent({
                         <Link
                           to={taskPath(task)}
                           onClick={onNavigateItem}
-                          title={task.title}
+                          title={taskTitle(task)}
                           className="flex min-w-0 flex-1 items-center gap-2 px-2 py-1.5 text-[12.5px]"
                         >
                           <span
                             className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusDotColor(task.status)}`}
                           />
-                          <span className="truncate">{task.title}</span>
+                          <span className="truncate">{taskTitle(task)}</span>
                         </Link>
                         {deletable && (
                           <button
                             type="button"
-                            aria-label={`删除草稿 ${task.title}`}
+                            aria-label={`删除草稿 ${taskTitle(task)}`}
                             title="删除未确认草稿"
                             disabled={deleteDraft.isPending}
                             onClick={() => deleteDraft.mutate(task.id)}
@@ -318,46 +319,11 @@ function SidebarContent({
         )}
       </div>
 
-      {/* Minimal Status Footer */}
-      <div className="shrink-0 border-t border-[#181E2B] px-3.5 py-2.5">
-        <div
-          role="status"
-          className="flex items-center justify-between gap-2 text-[11px] text-[#8B94A8]"
-        >
-          <span className="inline-flex items-center gap-2">
-            <span className="relative flex h-2 w-2 shrink-0">
-              {(isMock || apiOnline) && (
-                <span
-                  className={`absolute inline-flex h-full w-full animate-ping rounded-full opacity-55 ${
-                    isMock ? "bg-indigo-400" : "bg-emerald-400"
-                  }`}
-                />
-              )}
-              <span
-                className={`relative inline-flex h-2 w-2 rounded-full ${
-                  isMock
-                    ? "bg-indigo-400"
-                    : healthPending
-                      ? "bg-amber-400"
-                      : apiOnline
-                        ? "bg-emerald-400"
-                        : "bg-rose-400"
-                }`}
-              />
-            </span>
-            <span>
-              {isMock
-                ? "Mock 演示"
-                : healthPending
-                  ? "连接中…"
-                  : apiOnline
-                    ? "本地 API 已连接"
-                    : "API 不可达"}
-            </span>
-          </span>
-          <span className="font-mono text-[10px] text-[#667085]">LOCAL</span>
+      {(isMock || (!healthPending && !apiOnline)) && (
+        <div role="status" className={`shrink-0 border-t border-border px-3.5 py-2.5 text-xs ${isMock ? "text-indigo-300" : "text-rose-300"}`}>
+          {isMock ? "Mock 演示" : "API 不可达"}
         </div>
-      </div>
+      )}
     </div>
   );
 }
@@ -628,7 +594,7 @@ function TaskLayout() {
     <div className="@container/task group/task flex min-h-0 flex-1 flex-col overflow-hidden">
       {/* Compact Unified Single-Bar Task Header with 4-Stage Segmented Control */}
       <header className="shrink-0 border-b border-[#1A202D] bg-[#0B0E15]/95 px-3 py-2 backdrop-blur sm:px-4">
-        <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div className={`flex flex-wrap items-center justify-between gap-2.5 ${isChatRoute ? "@min-[1040px]/task:flex-nowrap" : ""}`}>
           {/* Left: Sidebar Toggle + Task Title + Status */}
           <div className="flex min-w-0 items-center gap-2">
             {!sidebarOpen && (
@@ -643,10 +609,10 @@ function TaskLayout() {
               </button>
             )}
             <h1
-              title={task.title}
+              title={taskTitle(task)}
               className="max-w-[180px] truncate text-[13.5px] font-semibold tracking-[-0.01em] text-[#F3F4F6] sm:max-w-[260px] lg:max-w-[320px]"
             >
-              {task.title}
+              {taskTitle(task)}
             </h1>
             <StatusBadge status={task.status} />
           </div>
@@ -654,7 +620,7 @@ function TaskLayout() {
           {/* Center: Compact 4-Stage Segmented Switcher */}
           <nav
             aria-label="任务阶段"
-            className="order-3 flex w-full items-center justify-center overflow-x-auto sm:order-none sm:w-auto"
+            className="order-3 flex w-full items-center justify-center overflow-x-auto sm:order-none sm:w-auto @min-[1040px]/task:shrink-0"
           >
             <div className="inline-flex items-center rounded-lg border border-[#1E2535] bg-[#10141E] p-0.5">
               {stages.map(({ key, num, label, Icon }) => {
@@ -803,6 +769,10 @@ function Execution() {
 }
 
 export function App() {
+  const location = useLocation();
+  // Keep the composing component mounted while the first POST is in flight.
+  // A reload opens the persisted task normally, never an orphaned preview.
+  const startingChat = location.state?.startingChat === performance.timeOrigin;
   const [chatSessionKey, setChatSessionKey] = useState(0);
   const [manualCreateOpen, setManualCreateOpen] = useState(false);
 
@@ -819,7 +789,7 @@ export function App() {
           />
         }
       >
-        <Route index element={<HomeChat key={chatSessionKey} />} />
+        <Route path={startingChat ? "tasks/:id/chat" : "/"} element={<HomeChat key={chatSessionKey} />} />
         <Route
           path="tasks"
           element={

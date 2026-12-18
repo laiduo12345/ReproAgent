@@ -25,9 +25,11 @@ it("shows the acknowledgement before stop, freezes runtime and refreshes occupan
   const { client } = mountResource(<SandboxPanel />);
   client.setQueryDefaults(["dashboard"], { gcTime: Infinity });
   client.setQueryData(["dashboard"], await api.dashboard());
-  const row = within((await screen.findByText(id)).closest("tr")!);
+  const row = within((await screen.findByText("活动实验")).closest("tr")!);
   expect(row.getByRole("link").getAttribute("href")).toBe("/tasks/demo-4");
-  expect(row.getByText(/146 \/ 512 MiB/)).toBeTruthy();
+  expect(row.getByText("内存 146 MiB / 512 MiB")).toBeTruthy();
+  expect(row.getByText("CPU 0.32 / 1 核")).toBeTruthy();
+  expect(screen.queryByText(id)).toBeNull();
   expect(screen.getByText("已过期")).toBeTruthy();
   await user.click(row.getByRole("button", { name: "停止" }));
   await user.click(screen.getByLabelText(/保留已停止/));
@@ -61,7 +63,7 @@ it("destroys on default stop and forces cleanup after TTL even if retained", asy
 it("keeps the last status on read failure and blocks actions until refresh", async () => {
   const user = userEvent.setup();
   mountResource(<SandboxPanel />);
-  const row = within((await screen.findByText(id)).closest("tr")!);
+  const row = within((await screen.findByText("活动实验")).closest("tr")!);
   server.use(http.get("*/api/sandboxes", () => HttpResponse.error(), { once: true }));
   await user.click(screen.getByRole("button", { name: "刷新" }));
   await screen.findByRole("alert");
@@ -82,7 +84,7 @@ it("reads the competing action on 409 and never reports a cleanup retry as a rel
     return HttpResponse.json({ detail: { code: "sandbox_conflict", message: "已提交释放" } }, { status: 409 });
   }));
   mountResource(<SandboxPanel />);
-  const row = within((await screen.findByText(id)).closest("tr")!);
+  const row = within((await screen.findByText("活动实验")).closest("tr")!);
   await user.click(row.getByText("停止"));
   await user.click(screen.getByText("确认停止"));
   await row.findByText("等待释放");

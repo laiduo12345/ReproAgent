@@ -1,4 +1,4 @@
-import { Activity, Check, Cpu, FileDiff, PanelRightClose, X } from "lucide-react";
+import { Activity, Check, FileDiff, PanelRightClose, X } from "lucide-react";
 import type { Schema } from "./api/contracts";
 import { TaskControls } from "./TaskControls";
 import type { ExecutionRun } from "./useExecutionRun";
@@ -99,7 +99,6 @@ export function RunDetailsPanel({ task, run, close }: Props) {
   const latest = run.stream.events.at(-1);
   const stage = currentStage(run);
   const facts = [
-    ["运行编号", task.latest_run_id],
     [
       "实验资料包",
       task.package_version ? "v" + task.package_version.version + " · 已冻结" : "暂无版本",
@@ -110,19 +109,14 @@ export function RunDetailsPanel({ task, run, close }: Props) {
       run.progress
         ? runLabels[run.progress.status]
         : run.mismatch
-          ? "正在核对运行编号"
+          ? "正在核对运行记录"
           : "暂无进度记录",
     ],
     [
       run.terminal ? "最后阶段" : "当前阶段",
       stages.find(([id]) => id === stage)?.[1] ?? "尚无记录",
     ],
-    [
-      "最近事件",
-      latest
-        ? "#" + latest.seq + " · " + new Date(latest.timestamp).toLocaleTimeString()
-        : "暂无记录",
-    ],
+    ["最近更新", latest ? new Date(latest.timestamp).toLocaleTimeString() : "暂无记录"],
   ];
   return (
     <aside
@@ -149,13 +143,6 @@ export function RunDetailsPanel({ task, run, close }: Props) {
           </div>
         ))}
       </dl>
-      <section className="space-y-2 border-t border-border py-4 leading-5">
-        <h3 className="flex items-center gap-2 font-medium text-ink">
-          <Cpu className="size-4 text-indigo-300" />
-          资源与租约
-        </h3>
-        <p>CPU、内存、Token、剩余时限、Worker 心跳和租约到期时间暂未接入。</p>
-      </section>
       <section className="space-y-2 border-t border-border py-4 leading-5">
         <h3 className="flex items-center gap-2 font-medium text-ink">
           <FileDiff className="size-4 text-indigo-300" />

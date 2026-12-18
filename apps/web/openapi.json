@@ -489,6 +489,21 @@
         "title": "AttemptEvidence",
         "type": "object"
       },
+      "Body_stage_file_api_tasks__id__uploads_post": {
+        "properties": {
+          "file": {
+            "contentMediaType": "application/octet-stream",
+            "format": "binary",
+            "title": "File",
+            "type": "string"
+          }
+        },
+        "required": [
+          "file"
+        ],
+        "title": "Body_stage_file_api_tasks__id__uploads_post",
+        "type": "object"
+      },
       "Body_upload_attachment_api_tasks__id__attachments_post": {
         "properties": {
           "file": {
@@ -2560,6 +2575,22 @@
       "MessageCreateRequest": {
         "additionalProperties": false,
         "properties": {
+          "attachment_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 126,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Attachment Ids"
+          },
           "reviewed_goal": {
             "anyOf": [
               {
@@ -3018,7 +3049,6 @@
               "minLength": 1,
               "type": "string"
             },
-            "minItems": 1,
             "title": "Failure Assertions",
             "type": "array"
           },
@@ -3112,6 +3142,23 @@
           "notice"
         ],
         "title": "PastGrant",
+        "type": "object"
+      },
+      "PlanCitation": {
+        "properties": {
+          "candidate_id": {
+            "title": "Candidate Id",
+            "type": "string"
+          },
+          "version": {
+            "$ref": "#/components/schemas/VersionRef"
+          }
+        },
+        "required": [
+          "version",
+          "candidate_id"
+        ],
+        "title": "PlanCitation",
         "type": "object"
       },
       "PlanConfirmationRequest": {
@@ -3619,6 +3666,81 @@
         "title": "ResearchFeedback",
         "type": "object"
       },
+      "ResearchMessage": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "default": "auto",
+            "enum": [
+              "auto",
+              "answer",
+              "research",
+              "goal"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "attachment_ids": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 126,
+            "title": "Attachment Ids",
+            "type": "array"
+          },
+          "citation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PlanCitation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "command_id": {
+            "pattern": "^[a-zA-Z0-9_-]{1,96}$",
+            "title": "Command Id",
+            "type": "string"
+          },
+          "expected_revision": {
+            "minimum": 0.0,
+            "title": "Expected Revision",
+            "type": "integer"
+          },
+          "goal_version": {
+            "$ref": "#/components/schemas/VersionRef"
+          },
+          "text": {
+            "maxLength": 4000,
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "Text",
+            "type": "string"
+          },
+          "url": {
+            "anyOf": [
+              {
+                "maxLength": 2048,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Url"
+          }
+        },
+        "required": [
+          "command_id",
+          "expected_revision",
+          "goal_version",
+          "text"
+        ],
+        "title": "ResearchMessage",
+        "type": "object"
+      },
       "ResearchMode": {
         "enum": [
           "specified",
@@ -3952,12 +4074,34 @@
       },
       "ResearchVersions": {
         "properties": {
+          "active_job_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Active Job Id"
+          },
           "drafts": {
             "items": {
               "$ref": "#/components/schemas/ReviewedDraft"
             },
             "title": "Drafts",
             "type": "array"
+          },
+          "failed_job_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Failed Job Id"
           },
           "goals": {
             "items": {
@@ -3966,12 +4110,34 @@
             "title": "Goals",
             "type": "array"
           },
+          "options": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Options"
+          },
           "packages": {
             "items": {
               "$ref": "#/components/schemas/FrozenPackage"
             },
             "title": "Packages",
             "type": "array"
+          },
+          "recoverable": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recoverable"
           },
           "revision": {
             "title": "Revision",
@@ -3985,6 +4151,65 @@
           "packages"
         ],
         "title": "ResearchVersions",
+        "type": "object"
+      },
+      "RetryResearch": {
+        "additionalProperties": false,
+        "properties": {
+          "command_id": {
+            "pattern": "^[a-zA-Z0-9_-]{1,96}$",
+            "title": "Command Id",
+            "type": "string"
+          },
+          "expected_revision": {
+            "minimum": 0.0,
+            "title": "Expected Revision",
+            "type": "integer"
+          },
+          "goal_version": {
+            "$ref": "#/components/schemas/VersionRef"
+          }
+        },
+        "required": [
+          "command_id",
+          "expected_revision",
+          "goal_version"
+        ],
+        "title": "RetryResearch",
+        "type": "object"
+      },
+      "RevalidateResearch": {
+        "additionalProperties": false,
+        "properties": {
+          "command_id": {
+            "pattern": "^[a-zA-Z0-9_-]{1,96}$",
+            "title": "Command Id",
+            "type": "string"
+          },
+          "draft_version": {
+            "$ref": "#/components/schemas/VersionRef"
+          },
+          "expected_revision": {
+            "minimum": 0.0,
+            "title": "Expected Revision",
+            "type": "integer"
+          },
+          "failed_job_id": {
+            "title": "Failed Job Id",
+            "type": "string"
+          },
+          "goal_version": {
+            "$ref": "#/components/schemas/VersionRef"
+          }
+        },
+        "required": [
+          "command_id",
+          "expected_revision",
+          "goal_version",
+          "failed_job_id",
+          "draft_version"
+        ],
+        "title": "RevalidateResearch",
         "type": "object"
       },
       "ReviewedDraft": {
@@ -5075,6 +5300,18 @@
       },
       "TaskDetail": {
         "properties": {
+          "clarification_id": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Clarification Id"
+          },
           "controls": {
             "anyOf": [
               {
@@ -5104,6 +5341,16 @@
             "minLength": 1,
             "title": "Id",
             "type": "string"
+          },
+          "initial_message": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TaskMessage"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "latest_run_id": {
             "anyOf": [
@@ -5136,6 +5383,17 @@
                 "type": "null"
               }
             ]
+          },
+          "research_chat": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Research Chat"
           },
           "research_status": {
             "anyOf": [
@@ -5254,10 +5512,50 @@
             "title": "Created At",
             "type": "string"
           },
+          "generation_status": {
+            "anyOf": [
+              {
+                "enum": [
+                  "stopped",
+                  "failed"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Generation Status"
+          },
+          "generation_steps": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Generation Steps"
+          },
           "message_id": {
             "minLength": 1,
             "title": "Message Id",
             "type": "string"
+          },
+          "retry_of": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Retry Of"
           },
           "role": {
             "enum": [
@@ -5518,7 +5816,6 @@
               "minLength": 1,
               "type": "string"
             },
-            "minItems": 1,
             "title": "Failure Assertions",
             "type": "array"
           },
@@ -6994,6 +7291,23 @@
         "parameters": [
           {
             "in": "header",
+            "name": "X-Submission-ID",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Submission-Id"
+            }
+          },
+          {
+            "in": "header",
             "name": "X-ReproAgent-Consent",
             "required": false,
             "schema": {
@@ -7494,6 +7808,39 @@
               "title": "Id",
               "type": "string"
             }
+          },
+          {
+            "in": "header",
+            "name": "X-Submission-ID",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Submission-Id"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Previous-Input",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Previous-Input"
+            }
           }
         ],
         "requestBody": {
@@ -7556,6 +7903,16 @@
               }
             },
             "description": "Task or requested resource not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Reviewed revision or task state conflicts"
           },
           "413": {
             "content": {
@@ -7874,6 +8231,101 @@
           }
         },
         "summary": "Cancel Task"
+      }
+    },
+    "/api/tasks/{id}/clarifications/{turn_id}/stop": {
+      "post": {
+        "operationId": "stop_clarification_api_tasks__id__clarifications__turn_id__stop_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "turn_id",
+            "required": true,
+            "schema": {
+              "title": "Turn Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "title": "Response Stop Clarification Api Tasks  Id  Clarifications  Turn Id  Stop Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Missing or invalid service Bearer token"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Client access or operation denied"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Task or requested resource not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Reviewed revision or task state conflicts"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Stop Clarification",
+        "tags": [
+          "Task lifecycle"
+        ]
       }
     },
     "/api/tasks/{id}/clone": {
@@ -8206,6 +8658,16 @@
             }
           },
           {
+            "in": "query",
+            "name": "clarifications",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Clarifications",
+              "type": "boolean"
+            }
+          },
+          {
             "in": "header",
             "name": "Last-Event-ID",
             "required": false,
@@ -8235,7 +8697,7 @@
                 }
               }
             },
-            "description": "SSE stream. Each data field is one JSON TaskEvent."
+            "description": "Default events are TaskEvent. With clarifications=true, named clarification frames use a separate sequence."
           },
           "400": {
             "content": {
@@ -8580,6 +9042,39 @@
               "title": "Id",
               "type": "string"
             }
+          },
+          {
+            "in": "header",
+            "name": "X-Submission-ID",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Submission-Id"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Previous-Input",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Previous-Input"
+            }
           }
         ],
         "requestBody": {
@@ -8642,6 +9137,16 @@
               }
             },
             "description": "Task or requested resource not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Reviewed revision or task state conflicts"
           },
           "422": {
             "content": {
@@ -8766,6 +9271,39 @@
               "title": "Id",
               "type": "string"
             }
+          },
+          {
+            "in": "header",
+            "name": "X-Previous-Input",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Previous-Input"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Submission-ID",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "uuid",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Submission-Id"
+            }
           }
         ],
         "requestBody": {
@@ -8871,6 +9409,97 @@
           }
         },
         "summary": "Add Message",
+        "tags": [
+          "Task lifecycle"
+        ]
+      }
+    },
+    "/api/tasks/{id}/messages/{reply_id}/retry": {
+      "post": {
+        "operationId": "retry_clarification_api_tasks__id__messages__reply_id__retry_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "reply_id",
+            "required": true,
+            "schema": {
+              "title": "Reply Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskDetail"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Missing or invalid service Bearer token"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Missing authorization or insufficient request allowance"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Task or requested resource not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Reviewed revision or task state conflicts"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Retry Clarification",
         "tags": [
           "Task lifecycle"
         ]
@@ -9530,6 +10159,193 @@
         "summary": "Research Feedback"
       }
     },
+    "/api/tasks/{id}/research/jobs/{job_id}/retry": {
+      "post": {
+        "operationId": "retry_api_tasks__id__research_jobs__job_id__retry_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "job_id",
+            "required": true,
+            "schema": {
+              "title": "Job Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RetryResearch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchReceipt"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Missing or invalid service Bearer token"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Missing authorization or insufficient request allowance"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Task or requested resource not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Reviewed revision or task state conflicts"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Retry"
+      }
+    },
+    "/api/tasks/{id}/research/messages": {
+      "post": {
+        "operationId": "message_api_tasks__id__research_messages_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResearchMessage"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchReceipt"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Missing or invalid service Bearer token"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Missing authorization or insufficient request allowance"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Task or requested resource not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Reviewed revision or task state conflicts"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Message"
+      }
+    },
     "/api/tasks/{id}/research/versions": {
       "get": {
         "operationId": "research_versions_api_tasks__id__research_versions_get",
@@ -9597,6 +10413,104 @@
           }
         },
         "summary": "Research Versions"
+      }
+    },
+    "/api/tasks/{id}/research/versions/{version}/revalidate": {
+      "post": {
+        "operationId": "revalidate_api_tasks__id__research_versions__version__revalidate_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "version",
+            "required": true,
+            "schema": {
+              "title": "Version",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RevalidateResearch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResearchReceipt"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Missing or invalid service Bearer token"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Missing authorization or insufficient request allowance"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Task or requested resource not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Reviewed revision or task state conflicts"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Revalidate"
       }
     },
     "/api/tasks/{id}/resume": {
@@ -10105,6 +11019,82 @@
           }
         },
         "summary": "Rerun Task"
+      }
+    },
+    "/api/tasks/{id}/uploads": {
+      "post": {
+        "operationId": "stage_file_api_tasks__id__uploads_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_stage_file_api_tasks__id__uploads_post"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "title": "Response Stage File Api Tasks  Id  Uploads Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Missing or invalid service Bearer token"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Client access or operation denied"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Stage File",
+        "tags": [
+          "Task lifecycle"
+        ]
       }
     }
   },

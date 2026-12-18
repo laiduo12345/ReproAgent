@@ -4,7 +4,7 @@
 
 连接参数为服务根地址和独立的服务令牌。默认本机模式使用 `http://127.0.0.1:8010`，仅接受来自 `127.0.0.1` 或 `::1` 的请求，原 Web 继续通过 Vite 转发。远程模式使用 `https://<服务域名>`。包括健康检查、事件流、下载和 OpenAPI 在内的每次请求均携带 `Authorization: Bearer <服务令牌>`，仅 CORS 预检免令牌。详见[启用远程访问](development.md#启用远程访问)。
 
-- 按平台配置完整的 `Origin`，包括协议和非默认端口。带来源的请求必须精确匹配，未列入的来源在业务处理前被拒绝。无 `Origin` 的原生请求仍受访问模式和令牌检查。预检允许 GET、POST、PUT、PATCH、DELETE 以及 `Authorization`、`Content-Type`、`X-ReproAgent-Consent`、`Last-Event-ID`。未允许的方法或请求头预检返回 400。
+- 按平台配置完整的 `Origin`，包括协议和非默认端口。带来源的请求必须精确匹配，未列入的来源在业务处理前被拒绝。无 `Origin` 的原生请求仍受访问模式和令牌检查。预检允许 GET、POST、PUT、PATCH、DELETE 以及 `Authorization`、`Content-Type`、`X-ReproAgent-Consent`、`X-Submission-ID`、`X-Previous-Input`、`Last-Event-ID`。未允许的方法或请求头预检返回 400。
 - 远程客户端用携带请求头的流式 `fetch` 读取 SSE。断线后带上当前令牌与最后一个已处理事件的 `Last-Event-ID`，或带 `after_seq` 续读，按任务和事件 ID 去重。下载同样用带鉴权头的请求，跨域可读 `Content-Disposition`。禁止把令牌拼进 URL、页面跳转链接或日志。
 - 远程真实模式建单或首次克隆时，先只带服务令牌提交。收到 403 `outbound_consent_required` 后展示 `detail.message`，用户同意才带 `X-ReproAgent-Consent: <detail.scope>` 重试原请求。范围失效时停止提交并重新获取告知。已完成克隆的同一命令可回读原回执。
 - 服务令牌授权访问同一工作台的任务，持有者共享数据和控制权限。模型凭据与供应商管理仍限本机模式。首次外发、模型范围变更后的重新授权、确认目标及确认执行方案沿用各自的流程。服务令牌不能填入 `X-ReproAgent-Consent` 代替用户同意。
@@ -38,6 +38,8 @@ API 启动后可在 FastAPI 的交互式文档中查看接口结构并发起请�
 | `DELETE /api/tasks/{id}` | `204` | 删除尚未确认目标的任务草稿。 |
 | `GET /api/tasks/{id}/messages` | `200 TaskMessage[]` | 读取当前对话消息。 |
 | `POST /api/tasks/{id}/messages` | `201 TaskMessage` | 提交文本消息，JSON 请求体包含 `text`，对话确认另带审阅上下文。 |
+| `POST /api/tasks/{id}/messages/{reply_id}/retry` | `202 TaskDetail` | 对指定失败的助手回复重新发起澄清，返回新的 `clarification_id`。 |
+| `POST /api/tasks/{id}/clarifications/{turn_id}/stop` | `200` | 停止指定澄清，返回 `status`。重复请求返回已有终态，不会停止新一轮。 |
 | `POST /api/tasks/{id}/attachments` | `201 TaskMessage` | 上传一份文件并保存为任务消息，采用 multipart 的 `file` 和可选的 `text`。 |
 | `POST /api/tasks/{id}/imports` | `201 TaskMessage` | 导入公开讨论正文，JSON 请求体包含 `url`。 |
 | `GET /api/tasks/{id}/goal` | `200 GoalCardVersion` | 读取最新的目标卡片快照。 |
@@ -81,11 +83,19 @@ API 启动后可在 FastAPI 的交互式文档中查看接口结构并发起请�
 {"prompt":"目标：复现 pandas CSV 类型推断\n实际：id 列读成 float64\n预期：id 列读成 Int64"}
 ```
 
-建单后首次澄清失败仍返回 `201` 和已保存的任务，助手会在对话中提示继续。请沿用返回的任务编号。已有任务的澄清服务不可用时返回 `503 adapter_unavailable`，额度不足时返回 `403 outbound_denied`。消息可能已保存，请读取对话后再决定是否重试。
+建单、发消息、上传和导入在用户输入保存后返回 `201`。建单回执用 `initial_message` 返回首条消息，空白任务无首条消息。任务详情的 `clarification_id` 为当前轮次编号。首次尝试沿用用户消息编号，手动重试分配独立编号，空闲时为 `null`。其余三个端点直接返回已保存的用户消息。需要最新目标的调用方应等本轮结束，再读取任务修订号和目标卡片。
+
+客户端可发送 UUID 请求头 `X-Submission-ID`。建单将它用作任务编号，其他输入将它用作消息编号，存储时去掉连字符。重复提交返回 `409`，回执丢失时按编号回读即可。上传和导入可用 `X-Previous-Input` 指定此前最后一条用户消息编号，空串表示尚无输入。准备期间若有更新的输入，提交返回 `409`。文件校验、存储或链接抓取失败不会打断当前轮。
+
+新输入提交成功时，服务端在同一事务中停止旧轮并登记新轮。手动停止和被新消息打断都会保留已输出的部分正文，消息带 `generation_status=stopped`，尚无正文时不增加空消息。模型失败会保留正文或给出提示，标记 `failed`。这些消息不进入后续模型上下文。目标数据校验失败时只重试一次结构化字段，仍失败则保留原目标。提交前的授权和参数错误仍由原端点返回。
+
+澄清时遇到连接失败、传输中断、超时、HTTP 408、429 或 5xx 等临时错误，首次请求后最多自动重试 5 次，依次等待 1、2、4、8、16 秒。服务返回更长的 `Retry-After` 秒数时按该值等待。每次模型调用照常检查外发额度和预算并单独计量。鉴权和配置错误、额度不足、主动停止均不会自动重试。目标字段修复沿用同一轮的网络重试次数。等待期间可停止，也可保存新输入打断。
+
+手动重试路径中的 `reply_id` 是失败助手消息的 `message_id`，无需重传正文或文件。服务端使用当前模型与目标，把原用户输入作为最新一条交给模型，保留原附件和已导入内容。历史失败记录保留，新助手消息用 `retry_of` 指向对应失败回复。重复重试、正在生成、非失败回复或目标已冻结返回 `409`，跨任务引用返回 `404`。再次失败可对新的失败回复重试。已停止的重试不占用原入口。
 
 目标卡片缺少实际现象或预期时，API 保存当前草稿，任务处于 `CREATED`，并通过助手消息提示补充。目标信息齐全时任务进入 `WAITING_USER(confirm_goal)`。删除仅适用于目标未确认的草稿，目标一经确认，删除请求返回 `409 confirmation_conflict`。草稿删除移除任务及其消息、版本草稿和事件，附件随之失去任务下载入口。
 
-每次上传一个附件，同名只计最新版本。每个任务的实验输入合计最多 16 MiB、126 个文件，上传超出剩余字节数返回 `413 attachment_too_large`。保留名称（如 `verification.json`）等非法文件名返回 `400 invalid_workspace_input`，文件数量超限或确认时发现历史输入超限返回 `413 invalid_workspace_input`。每个 `TaskMessage` 包含 `attachments` 数组，上传时每条消息返回一份附件的工件引用和原始文件名。附件下载使用任务及工件编号。
+批量发送前用 `POST /api/tasks/{id}/uploads` 逐个暂存文件，返回 `upload_id`，有效期 24 小时，后续上传清理过期数据。用 `POST /messages` 的 `attachment_ids` 一次提交同任务的暂存项。暂存不打断当前对话，整组保存后才开始新一轮。原 `/attachments` 仍可单文件发送。跨消息同名只计最新版本。每个任务的实验输入合计最多 16 MiB、126 个文件，上传超出剩余字节数返回 `413 attachment_too_large`。保留名称（如 `verification.json`）等非法文件名返回 `400 invalid_workspace_input`，文件数量超限或确认时发现历史输入超限返回 `413 invalid_workspace_input`。每个 `TaskMessage` 包含 `attachments` 数组，每个附件包含工件引用和原始文件名。附件下载使用任务及工件编号。
 
 URL 导入接受公开的 GitHub Issue（含 `#issuecomment-...`）和 Stack Overflow 问题或指定回答（支持 `/a/<id>` 与问题页上的回答链接）。`TaskMessage.text` 保存平台返回的正文，Stack Overflow 返回 HTML，客户端渲染时按不可信内容处理。`source` 包含原始链接、平台和资源类型，以及平台提供的作者、标题。链接格式或所属讨论不匹配时返回 `400 unsupported_url`，平台内容无法读取时返回 `502 import_failed`。
 
@@ -107,6 +117,15 @@ URL 导入接受公开的 GitHub Issue（含 `#issuecomment-...`）和 Stack Ove
 - Worker 租约过期后，恢复继续沿用原作业和运行编号。已有发布标记时请求暂停返回 202，待沙箱回收和检查点核验后进入暂停。完整检查点只补做发布并校验工件摘要。已有结果但标记缺失或摘要不符时，即使重新入队或再次暂停也转入恢复审批，显示原因及 `job_id`、`operation_id`。
 - 取消可另传 `"retention_policy":"retain_until_ttl"`，默认 `destroy_on_stop`。无活动作业及资源时返回 200 和 `CANCELLED`。正在等待 Worker 退出、租约失效或 Supervisor 回写时返回 202 和 `CANCELLING`。失联和超时强制销毁。历史报告和证据保留。
 - 同任务、同动作、同编号和内容的重试返回原响应，包含最初的 202。改内容复用编号返回 409 `idempotency_conflict`，终态操作返回 409 `invalid_transition`。旧修订返回 409，例如 `{"detail":{"code":"stale_revision","message":"任务已变化，请刷新后重新核对。"}}`。
+
+### 研究失败与恢复
+
+临时连接或模型服务故障在本轮内最多自动重试 5 次，默认等待 1、2、4、8、16 秒，服务商要求等待更久时按其要求执行。检索无结果、需要补充信息、待审批或预算不足各有对应状态。技术失败后读取 `GET /api/tasks/{id}/research/versions` 返回的 `failed_job_id` 和 `recoverable`。
+
+- `POST /api/tasks/{id}/research/jobs/{job_id}/retry` 提交 `command_id`、`expected_revision` 和 `goal_version`。回执为 202，带新作业编号。服务端复用原输入及有效阶段结果，保留原账本。
+- `POST /api/tasks/{id}/research/versions/{version}/revalidate` 额外提交 `failed_job_id` 和 `draft_version`。只有失败轮引用的同目标旧稿可重新校验。校验通过的候选生成新草稿，必须再次确认执行。
+
+两个操作都检查任务修订和原外发范围。相同命令重放得到原回执，过期请求返回 409。作业恢复不会自动追加预算。
 
 ### 目标草稿编辑
 
@@ -154,15 +173,35 @@ URL 导入接受公开的 GitHub Issue（含 `#issuecomment-...`）和 Stack Ove
 
 研究预算为零时不调用研究服务，指定方案也需要先授权预算。部分来源失败但仍有可执行方案时保留审阅。审阅页同时展示研究结果中的追问与警告。无可读草稿时 `/plan` 返回 404，具体原因以研究结果为准。使用下文的补研命令追加条件。
 
-两阶段确认均提交 `reviewed`（含 `object_id`、`version`、`content_hash`）和读取任务时取得的 `expected_revision`。目标确认的 `object_id` 来自目标卡片的 `goal_id`，方案确认的 `reviewed` 对应 `PlanDraft.reference`，还需提交非空的 `selected_candidate_ids`。后端根据已审阅内容校验并固化正式方案包，返回任务详情和绑定正式版本的 `Confirmation`。按钮与明确的对话确认遵守同一版本校验，确认渠道由服务端记录。对话确认将 `reviewed` 和 `expected_revision` 放在消息端点的 `reviewed_goal` 中，并提交明确的 `text`，例如「确认目标」。消息端点仍返回 `TaskMessage`，客户端读任务详情或监听 `task.status_changed` 获取确认结果。缺少审阅上下文的确认文字会作为普通消息保存，并提示审阅当前版本。
+真实研究通过 `research.progress` 的 `round` 通知环境预检和重新规划。预检未通过且重新规划仍有冲突时，研究结果为 `needs_input`，原因见 `questions`，不生成可执行草稿。需要下载官方 Python 镜像时，`warnings` 提示待拉取的镜像，`execution_scope.setup_network_hosts` 列出 `docker.io`。原有方案确认同时确认这项权限，执行时仅在缓存未命中时拉取，容器本身保持断网。
+
+两阶段确认均提交 `reviewed`（含 `object_id`、`version`、`content_hash`）和读取任务时取得的 `expected_revision`。目标确认的 `object_id` 来自目标卡片的 `goal_id`，方案确认的 `reviewed` 对应 `PlanDraft.reference`，还需提交非空的 `selected_candidate_ids`。后端根据已审阅内容校验并固化正式方案包，返回任务详情和绑定正式版本的 `Confirmation`。按钮与明确的对话确认遵守同一版本校验，确认渠道由服务端记录。对话确认将 `reviewed` 和 `expected_revision` 放在消息端点的 `reviewed_goal` 中，并提交明确的 `text`，例如「确认目标」。消息端点仍返回 `TaskMessage`，客户端读任务详情或监听 `task.status_changed` 获取确认结果。缺少审阅上下文的确认文字会作为普通消息保存，并提示审阅当前版本。澄清或目标修复期间，目标编辑和确认均返回 `409`。客户端应在更新完成后重新展示最新版本，等待用户重新确认。附带新条件的消息按补充信息处理。
 
 任务或所需资源不存在时，返回 HTTP 404 和 `detail.code = "not_found"`。例如，在报告发布前读取报告。确认的版本、摘要或修订号已变化时返回 HTTP 409 和 `stale_confirmation`，前端重新读取详情并请用户审阅。当前状态或选择无法完成确认时返回 HTTP 409 和 `confirmation_conflict`。业务错误采用 `{"detail":{"code":"…","message":"…"}}`。字段验证失败保留 FastAPI HTTP 422 的 `detail` 数组。
 
 下载响应通过 `Content-Disposition` 提供文件名。使用 API 返回的资源编号下载。单工件必须属于请求中的任务，复现包必须属于请求中的任务及运行。Worker 发布报告后可通过 `report.ready` 中的运行编号读取报告，再发现工件与复现包。报告 JSON 的 `attempts[].patch`、`attempts[].artifacts` 和各候选的验证证据都能按引用下载，包括未成为主裁决的候选。报告未发布、工件不属于当前任务或工件已缺失时返回 404。
 
+### 故障判断
+
+目标卡的 `observed_behavior` 可以填写自然语言现象。真实 Worker 将触发命令、退出码、环境、问题现象、预期行为及 stdout、stderr 各自末尾至多 4096 个字符交给 Execution 模型。命令输出被沙箱截断时直接记为 `INCONCLUSIVE`。每个新 Run 独立判断，沿用任务请求额度和账单。
+
+第二阶段生成的新方案在 `verification_oracle.failure_assertions` 中返回空数组，表示故障断言将在第三阶段根据实际复现结果生成。研究脚本只负责修复后的验收和回归。已确认的历史方案和离线案例若含有非空的故障断言，仍按原约定执行。
+
+报告 JSON 在 `replay.observed_behavior` 中保留原描述。`replay.failure_assessment` 记录 `decision`、`reason`、从 1 开始的 `step`、`exit_code`、`stream`、原文片段 `excerpt` 和首次日志引用 `evidence`。新方案的故障特征通过复核后还包含第二份日志引用 `confirmation`。独立断言 `observed_failure` 的结果和证据见 `baseline_reproduction.assertions`。复核失败时保留日志和阶段说明，未冻结的候选特征不会传给修复模型。
+
+| 判断 | 运行结果 |
+| --- | --- |
+| `same` | 新方案在全新沙箱中复核。触发步骤、退出码、输出流及选定片段均匹配后才冻结基线并开始修复。两次结果冲突时返回 `INCONCLUSIVE`。 |
+| `different` | 有证据表明实际结果与目标不同，返回 `NOT_REPRODUCED`，不尝试修复。 |
+| `uncertain` | 无法判断、模型回复无效或所引片段无法核对，返回 `INCONCLUSIVE`，保留证据，不冻结基线。 |
+
 ### 主动补研与版本回读
 
-`POST /api/tasks/{id}/research/feedback` 是用户主动补研的唯一入口。普通消息不会启动作业，执行阻塞回流由 #49 单独处理。下例中的版本引用需原样取自当前任务和草稿。
+研究页发送 `POST /api/tasks/{id}/research/messages`，提交 `command_id`、`expected_revision`、`goal_version`、`text` 及可选的 `citation`、`attachment_ids`、`url`。返回 202 和作业号。保存消息与撤销原研究租约在同一事务完成。Worker 判断追问、补研和目标修改，存在歧义时先答复，再由用户点选方向。目标版本与实验输入须经审阅后生效。原执行受阻回流保留专用流程。
+
+`GET /research/versions` 包含 `active_job_id` 和本轮的 `options`。启用 `clarifications=true` 的 SSE 连接还接收临时 `research_live` 帧，按任务修订和作业号匹配。公开步骤和终态可回放，临时摘要和流式答复不进入事件库。
+
+明确要求补研时仍可用 `POST /api/tasks/{id}/research/feedback`。下例中的版本引用需原样取自当前任务和草稿。
 
 ```json
 {"command_id":"feedback-1","expected_revision":4,"goal_version":{"object_id":"goal-a","version":1,"content_hash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"draft_version":{"object_id":"plan-goal-a","version":1,"content_hash":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},"feedback":"保留第一项，再找兼容 pandas 1.5 的方案","keep_candidate_ids":["a"]}
@@ -223,7 +262,7 @@ URL 导入接受公开的 GitHub Issue（含 `#issuecomment-...`）和 Stack Ove
 
 历史查询的 `limit` 为 1 到 100，默认 50。首页可省略 `cursor`，按 `seq` 升序返回。后续请求原样传回 `next_cursor`，该字段为 `null` 时已到末页。`cursor` 是任务内的不透明字符串。
 
-历史 `items` 与 SSE 的 `data` 使用同一 `TaskEvent` 联合类型。信封字段为 `event_id`、`seq`、`task_id`、可选的 `run_id`、`type`、`timestamp` 和 `payload`。时间使用带时区的 ISO 8601 字符串，服务端统一为 UTC。任务级事件可省略 `run_id` 或返回 `null`，运行级事件必须提供 `run_id`。
+历史 `items` 与 SSE 默认 `message` 事件的 `data` 使用同一 `TaskEvent` 联合类型。信封字段为 `event_id`、`seq`、`task_id`、可选的 `run_id`、`type`、`timestamp` 和 `payload`。时间使用带时区的 ISO 8601 字符串，服务端统一为 UTC。任务级事件可省略 `run_id` 或返回 `null`，运行级事件必须提供 `run_id`。
 
 | `type` | `payload` | 客户端行为 |
 | --- | --- | --- |
@@ -248,17 +287,28 @@ data: {"event_id":"evt-101","seq":101,"task_id":"task-1","type":"plan.updated","
 
 SSE 的 `id` 等于 `event_id`，客户端可通过标准 `message` 事件接收 JSON。自动重连时优先采用 `Last-Event-ID`，也可用 `after_seq` 请求同一任务内 `seq` 严格大于给定值的事件。游标无法在该任务下解析时返回 HTTP 400 和 `invalid_cursor`。无游标时从该任务最早的事件开始。服务端空闲约 15 秒发送 SSE 注释心跳。历史分页与 SSE 可覆盖同一事件，客户端合并后按 `seq` 排序，按 `event_id` 去重。`seq` 在单个任务内可能跳号。
 
+在同一连接增加查询参数 `clarifications=true` 可接收名为 `clarification` 的 SSE 事件。它们没有 SSE `id`，不进入历史，也不推进持久事件游标。每次订阅先发送当前轮的完整快照或空闲通知。
+
+| `kind` | 处理方式 |
+| --- | --- |
+| `idle` | 仅含任务编号和类型。若本地仍显示生成中，回读消息和目标。 |
+| `snapshot` | 用 `text`、`reasoning`、`stage` 和 `steps` 替换本地进度。慢客户端也可能收到新快照。 |
+| `stage`、`text`、`reasoning` | `value` 分别为阶段名称、正文增量和模型提供的可展示摘要增量。 |
+| `end` | 按 `status`（`completed`、`stopped`、`failed`）收尾，使用 `reply` 中的已保存消息替换临时回复，无正文时可为空。更新目标时附带新卡片引用 `goal_version`，便于及时重新审阅。 |
+
+除 `idle` 外，每帧都带 `task_id`、`turn_id`、`reply_id`、`revision` 和轮内 `seq`。用轮次和序号去重，序号不连续时重新订阅以获取快照。自动重试期间通过 `stage` 提示等待时长和次数。若传输中断前只生成了部分正文，收到新内容时用同轮 `snapshot` 替换旧片段。已完整展示的正文保留，后续只请求目标字段。正文最终通过消息接口回读，模型摘要只在实时通道提供。新回复的 `generation_steps` 可回读处理步骤，在未收到摘要或刷新后展示。
+
 ## 新任务默认配额
 
 `GET /api/settings/defaults` 返回 `revision`（初始为 1）和完整的 `budget`。用当前修订号提交 `PUT /api/settings/defaults`，成功返回 200 和递增后的版本。例如
 
 ```json
-{"expected_revision":1,"budget":{"max_search_rounds":3,"max_iterations":2,"max_execution_ms":120000,"sandbox_ttl_ms":300000,"max_tokens":20000,"max_cost_usd_micros":null}}
+{"expected_revision":1,"budget":{"max_search_rounds":20,"max_iterations":20,"max_execution_ms":3600000,"sandbox_ttl_ms":3600000,"max_tokens":100000000,"max_cost_usd_micros":null}}
 ```
 
 执行时限和 TTL 为正整数毫秒，搜索轮次、迭代和 Token 上限允许为零。费用用非负整数微美元，`null` 表示未设置，0 表示没有额度。超出 Web 安全整数范围或非法值返回 422。并发写入旧版本返回 `409 budget_revision_conflict`，请重新读取后再编辑。
 
-创建任务时保存当时的默认值，包括空白任务。后续自动澄清或手工首次建卡均沿用该值，升级前没有快照的空任务保留原默认值。修改默认配额不改变既有任务、冻结版本、外发次数或已发生的消耗。
+未手动设置时，新任务默认允许搜索 20 轮、迭代 20 次，执行时限和沙箱 TTL 各为 1 小时，Token 上限为 1 亿，费用未设上限。已保存的自定义配额优先。创建任务时保存当时的默认值，包括空白任务。后续自动澄清或手工首次建卡均沿用该值，升级前没有快照的空任务保留原默认值。修改默认配额不改变既有任务、冻结版本、外发次数或已发生的消耗。
 
 ## 本地沙箱
 

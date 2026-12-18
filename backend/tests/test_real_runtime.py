@@ -3,6 +3,7 @@ import io
 import json
 import os
 import unittest
+from threading import Event
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -10,8 +11,10 @@ from time import sleep
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from urllib.parse import parse_qs, urlsplit
+from urllib.request import Request
 from zipfile import ZipFile
 
+import httpx
 from api_client import TestClient
 
 from reproagent.api.main import create_app
@@ -19,10 +22,11 @@ from reproagent.application.agents.research import ResearchAgent
 from reproagent.domain.enums import FactLevel
 from reproagent.domain.models import GoalFact, canonical_json_sha256
 from reproagent.domain.ports import ExecutionBlocker, RunContext
-from reproagent.infrastructure.agent.adapters import AgentBackendError, AgentTurn
+from reproagent.infrastructure.agent.adapters import AgentBackendError, AgentTurn, TransientModelError
 from reproagent.infrastructure.agent.outbound import OutboundDenied, OutboundPolicy, TaskModel, TaskSearch
 from reproagent.infrastructure.agent.runtime import RuntimeConfigurationError, model_backend, model_configuration
 from reproagent.infrastructure.search.public import CommunityResearch
+from reproagent.infrastructure.sandbox.planning import Image, Inventory
 from reproagent.infrastructure.storage import EventRepository
 from reproagent.infrastructure.storage.jobs import JobRepository
 from reproagent.infrastructure.storage.quota import HostResources
@@ -31,6 +35,15 @@ from reproagent.worker.stubs import FakeSandbox
 
 from test_domain_contracts import ARTIFACT, make_goal, make_package
 from test_verification import assertion_report, result
+from wait_clarification import settled
+
+
+def model_transport(handler):
+    def respond(request):
+        body = handler(Request(str(request.url), request.content, dict(request.headers)), timeout=60)
+        return httpx.Response(200, content=body.read())
+    return patch("httpx.AsyncHTTPTransport.handle_async_request",
+                 side_effect=httpx.MockTransport(respond).handle_async_request)
 
 
 _PATCH = """diff --git a/reproduce.py b/reproduce.py
@@ -57,6 +70,11 @@ class FixtureSandbox(FakeSandbox):
 
     def image_digest(self, sandbox_id):
         return "b" * 64
+
+    def environment_planner(self):
+        planner = AsyncMock()
+        planner.inventory.return_value = Inventory((Image("python:3.12-slim", "3.12.10"),), ())
+        return planner
 
     async def __aenter__(self):
         return self
@@ -93,11 +111,13 @@ class FixtureSandbox(FakeSandbox):
                 return result(code=1, stderr=failure)
             return result(b"Module")
         if argv[-1] == "baseline":
-            return assertion_report(("reproduced", True))
+            raise AssertionError("A research script cannot decide whether a new baseline reproduced.")
         if argv[-1] == "fix":
             return assertion_report(("fixed", files["reproduce.py"] == b"print('after')\n"))
         if argv != ("python", "reproduce.py"):
             raise AssertionError("Unexpected reproduction command")
+        if files["reproduce.py"] == b"print('after')\n":
+            return result(b"after")
         return result(code=1, stderr=self.expected)
 
 
@@ -130,8 +150,12 @@ class RealRuntimeTests(unittest.TestCase):
             })
             self.assertNotIn("private-key", str(grant))
             model.run.assert_not_awaited()
-            self.assertEqual(client.post(first + "/messages", json={"text": "private"}).status_code, 503)
-            self.assertEqual(client.post(first + "/messages", json={"text": "retry"}).status_code, 403)
+            self.assertEqual(client.post(first + "/messages", json={"text": "private"}).status_code, 201)
+            settled(client, first)
+            self.assertEqual(client.get(first + "/messages").json()[-1]["generation_status"], "failed")
+            self.assertEqual(client.post(first + "/messages", json={"text": "retry"}).status_code, 201)
+            settled(client, first)
+            self.assertEqual(client.get(first + "/messages").json()[-1]["generation_status"], "failed")
             self.assertEqual(client.get(second + "/consent").json()["used"], 0)
             self.assertEqual(client.delete(second).status_code, 204)
             self.assertEqual(client.get(second + "/consent").status_code, 404)
@@ -192,6 +216,7 @@ class RealRuntimeTests(unittest.TestCase):
                                 return_value=SimpleNamespace(open=receive_public)))
         self.enterContext(patch("reproagent.infrastructure.agent.openai_compatible.build_opener",
                                 return_value=SimpleNamespace(open=receive_model)))
+        self.enterContext(model_transport(receive_model))
         client = self.enterContext(TestClient(create_app(database, clarify=None)))
         self.assertEqual((public, prompts), ([], []))
         task = client.post("/api/tasks", json={}).json()["id"]
@@ -204,6 +229,7 @@ class RealRuntimeTests(unittest.TestCase):
             self.assertEqual(client.post(path + "/imports", json=link).status_code, 403)
         self.assertEqual((public, prompts), ([], []))
         self.assertEqual(client.post(path + "/imports", json=link).status_code, 201)
+        settled(client, path)
         self.assertEqual(public, [("api.github.com", "/repos/example/test/issues/1", {})])
         self.assertIn("discussion-excerpt", prompts[0]["conversation"][0]["text"])
 
@@ -265,6 +291,7 @@ class RealRuntimeTests(unittest.TestCase):
               TestClient(create_app(database, clarify=None)) as client):
             model.return_value.run = AsyncMock(side_effect=AgentBackendError("unavailable"))
             task = client.post("/api/tasks", json={"prompt": "原始输入"}).json()
+            settled(client, "/api/tasks/" + task["id"])
             path = "/api/tasks/" + task["id"]
             saved = client.get(path + "/consent").json()
             self.assertEqual(saved["used"], 1)
@@ -275,6 +302,50 @@ class RealRuntimeTests(unittest.TestCase):
             self.assertNotEqual(current.scope, saved["scope"])
             with self.assertRaises(OutboundDenied):
                 current.reserve(task["id"])
+
+    def test_network_retries_stop_at_task_allowance_and_meter_each_call(self):
+        database = Path(self.enterContext(TemporaryDirectory())) / "tasks.sqlite3"
+        model = AsyncMock()
+        model.run.side_effect = TransientModelError("connection reset")
+        env = {**_CONFIG, "REPROAGENT_REQUEST_LIMIT": "2"}
+        with (patch.dict(os.environ, env), patch("reproagent.api.main.model_backend", return_value=model),
+              patch("reproagent.application.agents.research.retry_sleep", new_callable=AsyncMock),
+              TestClient(create_app(database, clarify=None)) as client):
+            created = client.post("/api/tasks", json={"prompt": "hello"}).json()
+            path = "/api/tasks/" + created["id"]
+            settled(client, path)
+            self.assertEqual(model.run.await_count, 2)
+            rows = client.get(path + "/messages").json()
+            self.assertEqual([m["role"] for m in rows], ["user", "assistant"])
+            self.assertEqual(rows[-1]["generation_status"], "failed")
+            self.assertIn("额度", rows[-1]["text"])
+            self.assertNotIn("connection reset", rows[-1]["text"])
+
+    def test_stop_cancels_real_backoff_before_another_billable_request(self):
+        database = Path(self.enterContext(TemporaryDirectory())) / "tasks.sqlite3"
+        entered, cancelled = Event(), Event()
+
+        async def backoff(delay):
+            self.assertEqual(delay, 1)
+            entered.set()
+            try:
+                await asyncio.Future()
+            finally:
+                cancelled.set()
+
+        model = AsyncMock()
+        model.run.side_effect = TransientModelError("connection reset")
+        with (patch.dict(os.environ, _CONFIG), patch("reproagent.api.main.model_backend", return_value=model),
+              patch("reproagent.application.agents.research.retry_sleep", backoff),
+              TestClient(create_app(database, clarify=None)) as client):
+            task = client.post("/api/tasks", json={"prompt": "test"}).json()
+            self.assertTrue(entered.wait(5))
+            path = "/api/tasks/" + task["id"]
+            turn = task["clarification_id"]
+            self.assertEqual(client.post(f"{path}/clarifications/{turn}/stop").json()["status"], "stopped")
+            self.assertTrue(cancelled.wait(2))
+            self.assertEqual(model.run.await_count, 1)
+            self.assertEqual(len(client.get(path + "/messages").json()), 1)
 
     def test_direct_task_rejects_stale_scope_and_failed_clarification_keeps_the_task_id(self):
         database = Path(self.enterContext(TemporaryDirectory())) / "tasks.sqlite3"
@@ -290,6 +361,7 @@ class RealRuntimeTests(unittest.TestCase):
             created = client.post("/api/tasks", json=body)
             self.assertEqual(created.status_code, 201)
             path = "/api/tasks/" + created.json()["id"]
+            settled(client, path)
             messages = client.get(path + "/messages").json()
             self.assertEqual(messages[0]["text"], body["prompt"])
             self.assertIn("已保存", messages[1]["text"])
@@ -297,6 +369,7 @@ class RealRuntimeTests(unittest.TestCase):
             model.run.side_effect = None
             model.run.return_value = AgentTurn('{"questions":["Which version?"]}')
             self.assertEqual(client.post(path + "/messages", json={"text": "continue"}).status_code, 201)
+            settled(client, path)
             self.assertEqual(len(client.get("/api/tasks").json()), 1)
             model.run.assert_awaited()
 
@@ -330,6 +403,7 @@ class RealRuntimeTests(unittest.TestCase):
                 "text": "确认目标，但必须保留 Python 3.12", "reviewed_goal": review,
             })
             self.assertEqual(response.status_code, 201, response.text)
+            settled(client, path)
             updated = client.get(path + "/goal").json()
             self.assertGreater(updated["version"], goal["version"])
             self.assertEqual(updated["constraints"][0]["value"], "Keep Python 3.12")
@@ -382,6 +456,7 @@ class RealRuntimeTests(unittest.TestCase):
               patch("reproagent.api.main.model_backend", return_value=model),
               TestClient(create_app(database, clarify=None)) as client):
             created = client.post("/api/tasks", json={"prompt": "start"}).json()
+            created = settled(client, "/api/tasks/" + created["id"])
             policy = OutboundPolicy.configured(database)
             source = AsyncMock()
             search = TaskSearch(source, policy, created["id"])
@@ -390,7 +465,10 @@ class RealRuntimeTests(unittest.TestCase):
             source.search.assert_not_awaited()
             messages = f"/api/tasks/{created['id']}/messages"
             self.assertEqual(client.post(messages, json={"text": "second"}).status_code, 201)
-            self.assertEqual(client.post(messages, json={"text": "third"}).status_code, 403)
+            settled(client, messages.removesuffix("/messages"))
+            self.assertEqual(client.post(messages, json={"text": "third"}).status_code, 201)
+            settled(client, messages.removesuffix("/messages"))
+            self.assertEqual(client.get(messages).json()[-1]["generation_status"], "failed")
             self.assertEqual(model.run.await_count, 2)
             with self.assertRaises(OutboundDenied):
                 OutboundPolicy.configured(database).reserve(created["id"])
@@ -433,6 +511,7 @@ class RealRuntimeTests(unittest.TestCase):
         database = Path(self.enterContext(TemporaryDirectory())) / "tasks.sqlite3"
         with TestClient(create_app(database)) as client:
             task = client.post("/api/tasks", json={"prompt": "目标：private\n实际：a\n预期：b"}).json()
+            task = settled(client, "/api/tasks/" + task["id"])
             path = "/api/tasks/" + task["id"]
             goal = client.get(path + "/goal").json()
             response = client.post(path + "/goal/confirm", json={
@@ -499,16 +578,19 @@ class RealRuntimeTests(unittest.TestCase):
                         message_id = data["conversation"][-1]["id"]
                         return AgentTurn(json.dumps({"facts": [
                             {"field_path": name, "fact": {"value": value, "level": "confirmed", "source_refs": [message_id]}}
-                            for name, value in (("goal", "Preserve uploaded IDs"), ("observed_behavior", "approved failure"),
+                            for name, value in (("goal", "Preserve uploaded IDs"), ("observed_behavior", "ID parsing breaks"),
                                                 ("expected_behavior", "fixed"), ("environment.python", "3.12"),
                                                 ("reproduction_steps", "python reproduce.py"),
                                                 ("constraints", "Keep Python version"),
                                                 ("acceptance_criteria", "Retain empty cells"))
                         ]}))
                     if "Propose bounded fixes" in prompt:
+                        self.assertNotIn("failure_assertions", prompt.split("Input data:\n", 1)[0])
                         data = json.loads(prompt.split("Input data:\n", 1)[1])
                         objective = data["objective"]
                         self.assertEqual(objective["environment"][0]["name"], "python")
+                        self.assertEqual(data["worker_inventory"]["images"][0]["tag"], "python:3.12-slim")
+                        self.assertEqual(data["untrusted_input_excerpts"]["reproduce.py"], "print('before')\n")
                         self.assertEqual(objective["reproduction_steps"][0]["value"], "python reproduce.py")
                         self.assertEqual(objective["constraints"][0]["value"], "Keep Python version")
                         self.assertEqual(objective["acceptance_criteria"][0]["value"], "Retain empty cells")
@@ -521,9 +603,19 @@ class RealRuntimeTests(unittest.TestCase):
                             "reproduction_steps": ["python reproduce.py"],
                             "proposed_scope": {"writable_paths": ["reproduce.py"]},
                             "oracle": {"path": "oracle.py", "script": "raise SystemExit(1)",
-                                       "failure_assertions": ["reproduced"], "acceptance_assertions": ["fixed"]},
+                                       "acceptance_assertions": ["fixed"]},
+                        }))
+                    if prompt.startswith("Classify the observed sandbox result"):
+                        observation = json.loads(prompt.split("\n", 1)[1])
+                        self.assertEqual(observation["observed_behavior"], "ID parsing breaks")
+                        error = observation["untrusted_output_tail"]["stderr"]
+                        self.assertEqual(error, "approved failure" if verified else "different failure")
+                        return AgentTurn(json.dumps({
+                            "decision": "same" if verified else "different", "reason": "fixture",
+                            "stream": "stderr", "excerpt": error,
                         }))
                     repair = json.loads(prompt.split("\n", 1)[1])
+                    self.assertEqual(repair["untrusted_baseline_failure"]["excerpt"], "approved failure")
                     self.assertEqual(repair["approved_candidate"]["candidate_id"], "fix")
                     self.assertIn("acceptance_assertions", repair["approved_objective"])
                     self.assertIn("untrusted_recent_check_output", repair)
@@ -539,14 +631,14 @@ class RealRuntimeTests(unittest.TestCase):
                 def complete(request, *, timeout):
                     data = json.loads(request.data)
                     prompt = data["messages"][0]["content"]
-                    role = "execution" if "approved_candidate" in prompt else "research"
+                    role = "execution" if "approved_candidate" in prompt or "untrusted_output_tail" in prompt else "research"
                     calls.append(role)
                     endpoint, model, key = {
                         "research": ("https://model.example.org/v1", "offline-fixture", "research-fixture-key"),
                         "execution": ("https://repair.example.org/v2", "execution-fixture", "execution-fixture-key"),
                     }[role]
                     self.assertEqual(request.full_url, f"{endpoint}/chat/completions")
-                    if failures and role == "execution":
+                    if failures and "approved_candidate" in prompt:
                         if not repairs:
                             # Switch before the first repair response returns. The same worker/job
                             # must use the new model only when the next repair round begins.
@@ -570,6 +662,7 @@ class RealRuntimeTests(unittest.TestCase):
                     }).encode())
 
                 with (patch.dict(os.environ, configured, clear=True),
+                      model_transport(complete),
                       patch("reproagent.infrastructure.agent.openai_compatible.build_opener",
                             return_value=SimpleNamespace(open=complete)),
                       patch("reproagent.worker.runtime.sys", SimpleNamespace(platform="linux")),
@@ -612,11 +705,14 @@ class RealRuntimeTests(unittest.TestCase):
                     task = client.post("/api/tasks", json={}).json()
                     path = "/api/tasks/" + task["id"]
                     self.assertEqual(client.post(path + "/attachments", files={"file": ("sample.csv", b"id\n1\n")}).status_code, 201)
+                    settled(client, path)
                     upload = client.post(path + "/attachments", files={"file": ("sample.csv", _SAMPLE)})
                     self.assertEqual(upload.status_code, 201, upload.text)
+                    settled(client, path)
                     attachment = upload.json()["attachments"][0]
                     self.assertEqual(client.post(path + "/attachments",
                         files={"file": ("reproduce.py", b"print('before')\n")}).status_code, 201)
+                    settled(client, path)
                     goal = client.get(path + "/goal").json()
                     if failures:
                         update = client.patch(path + "/goal", json={
@@ -635,12 +731,14 @@ class RealRuntimeTests(unittest.TestCase):
                     before_research = client.get(path + "/events").json()["items"][-1]
                     self.assertTrue(asyncio.run(worker.run_once()))
                     plan = client.get(path + "/plan").json()
+                    self.assertEqual(plan["verification_oracle"]["failure_assertions"], [])
                     history = client.get(path + "/events", params={"cursor": before_research["event_id"]})
                     self.assertEqual(history.status_code, 200, history.text)
                     events = history.json()["items"]
                     self.assertEqual([event["seq"] for event in events], sorted({event["seq"] for event in events}))
                     progress = [event for event in events if event["type"] == "research.progress"]
-                    self.assertEqual([item["payload"]["kind"] for item in progress], ["tool", "source"])
+                    self.assertEqual([item["payload"]["kind"] for item in progress], ["tool", "source", "round"])
+                    self.assertIn("预检", progress[-1]["payload"]["summary"])
                     self.assertTrue(all(item["run_id"] is None for item in progress))
                     self.assertNotIn("Use an integer parser", history.text)
                     self.assertEqual(events[-2]["type"], "plan.updated")
@@ -666,7 +764,7 @@ class RealRuntimeTests(unittest.TestCase):
                     if failures:
                         self.assertEqual([c["model_info"]["model"] for c in model_charges
                                           if c["model_info"]["role"] == "execution"],
-                                         ["execution-fixture", "repair-after-switch", "repair-after-switch"])
+                                         ["execution-fixture", "execution-fixture", "repair-after-switch", "repair-after-switch"])
                     expected_tokens = sorted(23 if role == "execution" else 11 for role in calls)
                     self.assertEqual(sorted(charge["amounts"]["tokens"] for charge in model_charges), expected_tokens)
                     self.assertEqual(budget["used"]["tokens"], sum(expected_tokens))
@@ -675,7 +773,7 @@ class RealRuntimeTests(unittest.TestCase):
                         self.assertEqual((charge["status"], charge["measurement"]), ("settled", "actual"))
                         self.assertGreaterEqual(charge["elapsed_ms"], 5)
                     self.assertEqual([charge["run_id"] for charge in model_charges if charge["amounts"]["tokens"] == 23],
-                                     [run_id] * len(repairs))
+                                     [run_id] * (1 + len(repairs)))
                     charges = budget["charges"]
                     self.assertEqual(len({c["reservation_id"] for c in charges}), len(charges))
                     self.assertEqual(len({c["operation_id"] for c in charges}), len(charges))
@@ -724,6 +822,20 @@ class RealRuntimeTests(unittest.TestCase):
                     archive = client.get(f"{path}/runs/{run_id}/reproduction-package")
                     self.assertEqual(archive.status_code, 200, archive.text)
                     with ZipFile(io.BytesIO(archive.content)) as zipped:
+                        replay = json.loads(zipped.read("replay-plan.json"))
+                        assessment = replay["failure_assessment"]
+                        self.assertEqual(assessment, report["replay"]["failure_assessment"])
+                        self.assertNotIn("original_failure", replay)
+                        self.assertEqual(assessment["decision"], "same" if verified else "different")
+                        self.assertEqual(assessment["evidence"], report["baseline_logs"][0])
+                        if verified:
+                            self.assertEqual(assessment["confirmation"], report["baseline_logs"][1])
+                            self.assertEqual(replay["expected"]["baseline_reproduction"]["assertions"][0]["id"],
+                                             "observed_failure")
+                        else:
+                            self.assertNotIn("confirmation", assessment)
+                            self.assertEqual(len(report["baseline_logs"]), 1)
+                        self.assertEqual(report["replay"]["observed_behavior"], "ID parsing breaks")
                         self.assertEqual(json.loads(zipped.read("run-manifest.json"))["image_digest"], "b" * 64)
                         self.assertEqual(zipped.read("artifacts/" + sample["sha256"]), _SAMPLE)
                         self.assertEqual("changes.patch" in zipped.namelist(), verified)
@@ -732,7 +844,7 @@ class RealRuntimeTests(unittest.TestCase):
                     self.assertTrue(all(sandbox.closed for sandbox in instances))
                     self.assertEqual(instances[-1].owner.run_id, run_id)
                     self.assertIn("research", calls)
-                    self.assertEqual(calls.count("execution"), int(verified) + failures)
+                    self.assertEqual(calls.count("execution"), 1 + int(verified) + failures)
                     for route in ("/events", "/budget", "/messages"):
                         public = client.get(path + route)
                         self.assertEqual(public.status_code, 200)

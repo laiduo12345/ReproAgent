@@ -50,7 +50,8 @@ it("keeps a live sandbox in CANCELLING until the supervisor confirms retention a
   const original = snapshot().find(row => row.task_id === "demo-4")!.ttl_expires_at;
   const first = mountResource(<LiveControls id="demo-4" />);
   await user.click(await screen.findByLabelText("任务控制"));
-  await screen.findByText(/sb-demo-4 · 活动中/);
+  await screen.findByText(/活动中/);
+  expect(screen.queryByText(/修订 \d+/)).toBeNull();
   expect(screen.queryByText(/sb-demo-8/)).toBeNull();
   await user.click(screen.getByLabelText(/允许保留/));
   await user.click(screen.getByText("确认取消任务"));
@@ -65,8 +66,8 @@ it("keeps a live sandbox in CANCELLING until the supervisor confirms retention a
   await client.invalidateQueries({ queryKey: ["task", "demo-4"] });
   await client.invalidateQueries({ queryKey: ["sandboxes"] });
   await screen.findByText("CANCELLED");
-  await screen.findByText(/sb-demo-4 · 已停止/);
-  expect(screen.getByText(/原定 TTL 截止/).textContent).toContain(new Date(original).toLocaleString());
+  await screen.findByText(/已停止/);
+  expect(screen.getByText(/原定到期时间/).textContent).toContain(new Date(original).toLocaleString());
 });
 
 it("shows a pending pause without changing the running status and restores checkpoint details", async () => {
@@ -88,6 +89,7 @@ it("shows a pending pause without changing the running status and restores check
   await open();
   expect(screen.getByText(/发布已保存的阶段结果/)).toBeTruthy();
   expect(screen.getByText(/断点有效至/)).toBeTruthy();
+  expect(screen.queryByText(/断点证据|SHA-256|作业 job/)).toBeNull();
   screen.getByText("恢复任务").focus();
   await user.keyboard("{Enter}");
   await waitFor(() => expect(post).toHaveBeenCalledWith(task.id, "resume", {

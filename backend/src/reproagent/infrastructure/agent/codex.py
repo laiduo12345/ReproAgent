@@ -11,7 +11,9 @@ from platform import machine
 from tempfile import TemporaryDirectory
 from typing import Literal
 
-from .adapters import AgentBackendError, AgentTurn, JSON, reported_token_count
+from .adapters import (
+    AgentBackendError, AgentTurn, JSON, TransientModelError, model_stream, reported_token_count, transient_http_status,
+)
 from .codex_approval import ProposalCapture
 
 ApprovalDecision = Literal["accept", "decline", "cancel"]
@@ -54,11 +56,25 @@ def _windows_codex_executable(executable: str) -> str:
     raise CodexLaunchError("Could not find a native Codex executable on Windows; pass the path to codex.exe")
 
 
+def _transient_error(info) -> bool:
+    if isinstance(info, str):
+        return info in {"serverOverloaded", "internalServerError", "responseStreamDisconnected",
+                        "responseStreamConnectionFailed", "responseTooManyFailedAttempts"}
+    if isinstance(info, dict):
+        for name in ("responseStreamDisconnected", "responseStreamConnectionFailed",
+                     "responseTooManyFailedAttempts", "httpConnectionFailed"):
+            details = info.get(name)
+            if isinstance(details, dict):
+                status = details.get("httpStatusCode")
+                return status is None or transient_http_status(status)
+    return False
+
+
 class CodexLaunchError(AgentBackendError):
     pass
 
 
-class CodexTimeout(AgentBackendError):
+class CodexTimeout(TransientModelError):
     pass
 
 
@@ -123,6 +139,12 @@ class CodexAppServerClient:
                 return await self._run_turn(connection, prompt)
         except asyncio.CancelledError as error:
             # Keep the original cancellation for asyncio.timeout and lease-loss handling.
+            if connection.turn_id and model_stream.get():
+                with suppress(OSError, TimeoutError):
+                    async with asyncio.timeout(0.5):
+                        await connection.send({"id": "stop", "method": "turn/interrupt", "params": {
+                            "threadId": connection.thread_id, "turnId": connection.turn_id,
+                        }})
             error.codex_total_tokens = connection.total_tokens
             raise
         except AgentBackendError as error:
@@ -134,7 +156,7 @@ class CodexAppServerClient:
             raise CodexTimeout("Codex App Server turn timed out", total_tokens=connection.total_tokens,
                                partial_usage=True) from None
         except (BrokenPipeError, ConnectionResetError):
-            raise AgentBackendError("Codex App Server closed its input", total_tokens=connection.total_tokens,
+            raise TransientModelError("Codex App Server closed its input", total_tokens=connection.total_tokens,
                                     partial_usage=True) from None
         except (KeyError, TypeError, AttributeError):
             raise AgentBackendError("Malformed Codex App Server response", total_tokens=connection.total_tokens,
@@ -213,13 +235,18 @@ class CodexAppServerClient:
                 raise AgentBackendError("Unsupported Codex approval request", total_tokens=connection.total_tokens)
             if status != "completed":
                 error = params["turn"].get("error")
-                if isinstance(error, dict) and error.get("codexErrorInfo") == "unauthorized":
+                info = error.get("codexErrorInfo") if isinstance(error, dict) else None
+                if info == "unauthorized":
                     raise LoginRequired("Codex CLI login required", total_tokens=connection.total_tokens)
+                if status == "failed" and _transient_error(info):
+                    raise TransientModelError("Codex stream unavailable", total_tokens=connection.total_tokens)
                 raise AgentBackendError(f"Codex turn ended with status {status}", total_tokens=connection.total_tokens)
             return AgentTurn("\n".join(final_messages or messages), total_tokens=connection.total_tokens)
         if method.startswith("item/") and params.get("turnId") == connection.turn_id:
             if connection.capture and method in ("item/started", "item/completed"):
                 connection.capture.observe(method, params["item"])
+            if emit := model_stream.get():
+                connection.stream_item(method, params, emit)
             if self._on_item:
                 self._on_item(method, params)
             if method == "item/completed" and params["item"]["type"] == "agentMessage":
@@ -245,6 +272,25 @@ class _Connection:
         self.thread_id: str | None = None
         self.turn_id: str | None = None
         self.total_tokens: int | None = None
+        self.commentary: set[str] = set()
+        self.streamed: set[str] = set()
+
+    def stream_item(self, method: str, params: JSON, emit) -> None:
+        item = params.get("item") or {}
+        item_id = params.get("itemId") or item.get("id")
+        if item.get("type") == "agentMessage":
+            if item.get("phase") == "commentary":
+                self.commentary.add(item_id)
+            elif item.get("phase") == "final_answer":
+                self.commentary.discard(item_id)
+        delta = params.get("delta")
+        if method == "item/reasoning/summaryTextDelta" and isinstance(delta, str):
+            emit("reasoning", delta)
+        elif method == "item/agentMessage/delta" and isinstance(delta, str):
+            self.streamed.add(item_id)
+            emit("reasoning" if item_id in self.commentary else "content", delta)
+        elif method == "item/completed" and item.get("type") == "agentMessage" and item_id not in self.streamed:
+            emit("reasoning" if item_id in self.commentary else "content", item["text"])
 
     async def send(self, message: JSON) -> None:
         self._writer.write(json.dumps(message).encode() + b"\n")
@@ -255,7 +301,7 @@ class _Connection:
             try:
                 line = await self._reader.readline()
                 if not line:
-                    raise AgentBackendError("Codex App Server exited before completing the turn")
+                    raise TransientModelError("Codex App Server exited before completing the turn")
                 message = json.loads(line)
             except ValueError:
                 raise AgentBackendError("Invalid Codex App Server JSONL message") from None

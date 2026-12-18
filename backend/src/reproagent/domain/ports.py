@@ -14,6 +14,7 @@ from .models import (
     CandidateSolution,
     EnvironmentSpec,
     ExecutionScope,
+    FailureAssessment,
     GoalCardVersion,
     GoalFact,
     IssuePackageVersion,
@@ -33,6 +34,10 @@ class PortError(Exception):
 
 class RunnerError(PortError):
     """An agent runtime cannot complete the requested operation."""
+
+
+class ClarificationRetriesExhausted(RunnerError):
+    """The model remained unavailable after all allowed network retries."""
 
 
 BudgetDimension = Literal["search_rounds", "iterations", "execution_ms", "tokens", "cost_usd_micros"]
@@ -84,6 +89,7 @@ class RunContext:
     task_id: str
     run_id: str
     emit_event: Callable[[RunnerEvent], Awaitable[None]]
+    on_delta: Callable[[str, str], None] | None = None
     tool_call_allowed: Callable[[], bool] | None = None
     job_id: str | None = None
     revision: int | None = None
@@ -93,6 +99,7 @@ class RunContext:
     keep_candidate_ids: tuple[str, ...] = ()
     remaining_searches: int | None = None
     charge_iteration: Callable[[str, int], Awaitable[None]] | None = None
+    baseline_failure: FailureAssessment | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -324,6 +331,7 @@ class BaselineOutcome:
     baseline_reproduction: VerificationStage
     terminal_result: VerificationResult | None = None
     image_digest: str | None = None
+    assessment: FailureAssessment | None = None
 
 
 class VerificationRunner(Protocol):

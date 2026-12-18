@@ -13,6 +13,8 @@ from unittest.mock import Mock, patch
 from api_client import TestClient
 from pydantic import TypeAdapter
 
+from wait_clarification import settled
+
 from reproagent.api.main import create_app
 from reproagent.domain.models import BudgetUsage, GoalCardVersion
 from reproagent.infrastructure.storage.budget_ledger import SQLiteBudgetLedger, job_operation
@@ -27,6 +29,7 @@ class ControlTests(TestCase):
         self.database = Path(self.enterContext(TemporaryDirectory())) / "tasks.db"
         self.client = self.enterContext(TestClient(create_app(self.database)))
         task = self.client.post("/api/tasks", json={"prompt": "目标：保留整数\n实际：浮点\n预期：整数"}).json()
+        task = settled(self.client, "/api/tasks/" + task["id"])
         self.task = task["id"]
         self.url = "/api/tasks/" + self.task
         goal = GoalCardVersion.model_validate(self.client.get(self.url + "/goal").json())

@@ -10,6 +10,8 @@ from unittest.mock import AsyncMock
 
 from api_client import TestClient
 
+from wait_clarification import settled
+
 from reproagent.api.main import create_app
 from reproagent.application.agents.research import ResearchAgent
 from reproagent.domain.enums import ResearchMode
@@ -51,6 +53,7 @@ class ResearchOutcomesTests(unittest.TestCase):
             with self.subTest(response=response):
                 model.run.return_value = AgentTurn(json.dumps(response))
                 task = client.post("/api/tasks", json={"prompt": "目标：转换 CSV\n实际：浮点\n预期：整数"}).json()
+                task = settled(client, "/api/tasks/" + task["id"])
                 path = f"/api/tasks/{task['id']}"
                 goal = GoalCardVersion.model_validate(client.get(path + "/goal").json())
                 self.assertEqual(client.post(path + "/goal/confirm", json={
@@ -114,6 +117,7 @@ class ResearchOutcomesTests(unittest.TestCase):
                     research=research, execution=None, sandbox=sandbox, verification=None, reports=None, packager=None,
                 ))
                 task = client.post("/api/tasks", json={"prompt": "目标：转换 CSV\n实际：浮点\n预期：整数"}).json()
+                task = settled(client, "/api/tasks/" + task["id"])
                 path = f"/api/tasks/{task['id']}"
                 self.assertIsNone(client.get(path + "/research-outcome").json())
                 goal = GoalCardVersion.model_validate(client.get(path + "/goal").json())

@@ -23,8 +23,7 @@ export function ModelPanel({ role }: { role: Role }) {
   return (
     <Panel title={research ? "Research Agent" : "Execution Agent"}
       subtitle={research ? "澄清问题、检索资料与推导方案" : "复现故障、执行修复与检查结果"}
-      icon={<Bot className="size-4" />} accentBar
-      headerRight={query.data && <span className="font-mono text-[11px] text-ink-muted">v{query.data.revision}</span>}>
+      icon={<Bot className="size-4" />} accentBar>
       {query.isError && !query.data ? <ErrorNotice message="模型设置读取失败。" retry={() => void query.refetch()} />
         : query.data ? <ModelForm key={query.data.revision} role={role} saved={query.data} written={written} onSave={setWritten} />
         : <Skeleton />}

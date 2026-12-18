@@ -20,6 +20,10 @@ _LABELS = {
 _LABEL = re.compile(r"(?<!\w)(goal|observed|actual|expected|目标|实际现象|实际|预期结果|预期)\s*[:：]\s*", re.I)
 
 
+def is_confirmation(text: str) -> bool:
+    return text.strip().rstrip(".。!！").casefold() in _CONFIRMATIONS
+
+
 async def clarify_offline(
     context: RunContext, messages: tuple[ConversationMessage, ...], *, goal=None,
 ) -> ClarificationResult:
@@ -27,7 +31,7 @@ async def clarify_offline(
     if not user_messages:
         return ClarificationResult()
     latest = user_messages[-1]
-    if latest.text.strip().rstrip(".。!！").casefold() in _CONFIRMATIONS:
+    if is_confirmation(latest.text):
         return ClarificationResult(confirms_goal=True)
 
     facts = {}

@@ -49,7 +49,7 @@ it("retries the original command even if the new run becomes latest before its r
   const user = mountReport();
   await user.click(await screen.findByText("重跑此版本"));
   await screen.findByText("回执丢失");
-  await screen.findByRole("option", { name: /跟随最新运行 · demo-8-run-2/ });
+  await screen.findByRole("option", { name: /跟随最新运行 · 第 2 次运行/ });
   await user.click(screen.getByText("重试本次重跑"));
   await screen.findByText("已进入执行页");
   expect(send.mock.calls[1]).toEqual(send.mock.calls[0]);
@@ -74,11 +74,14 @@ it("compares stages and attempts independently with each run's own patch, ZIP, b
   await user.selectOptions(region.getByLabelText("对比运行的方案与尝试"), first + "-attempt-2");
   expect(diff.getAllByText("仅左侧")).toHaveLength(2);
   expect(region.getByText(/2 项有差异/)).toBeTruthy();
-  await waitFor(() => expect(region.getAllByText(/冻结判据 · sample/)).toHaveLength(2));
-  const oldBill = region.getByLabelText("运行账单 " + first);
-  const newBill = region.getByLabelText("运行账单 " + next.run_id);
-  await waitFor(() => expect(oldBill.textContent).toContain("环境下载 " + (2000).toLocaleString() + " ms"));
-  await waitFor(() => expect(newBill.textContent).toContain("环境下载 0 ms"));
+  await waitFor(() => expect(region.getAllByText("冻结验证判据")).toHaveLength(2));
+  const oldBill = region.getByText("对比运行账单").closest("details")!;
+  const newBill = region.getByText("所选运行账单").closest("details")!;
+  expect(oldBill.open || newBill.open).toBe(false);
+  await user.click(region.getByText("对比运行账单"));
+  await user.click(region.getByText("所选运行账单"));
+  await waitFor(() => expect(oldBill.textContent).toContain("环境下载 2 秒"));
+  await waitFor(() => expect(newBill.textContent).toContain("环境下载 0 秒"));
   expect(oldBill.textContent).toContain("2 次迭代");
   expect(oldBill.textContent).not.toContain("4 次迭代");
   await user.click(region.getAllByRole("button", { name: "下载方案补丁" })[1]);
@@ -87,9 +90,11 @@ it("compares stages and attempts independently with each run's own patch, ZIP, b
   expect(zip).toHaveBeenCalledWith(id, next.run_id);
   await user.selectOptions(screen.getByLabelText("并排对比"), "");
   await screen.findByText("读取 CSV 时指定 nullable Int64");
+  const bill = screen.getByText("运行账单");
+  await user.click(bill);
   await user.click(screen.getByLabelText("查看整个任务"));
   await screen.findByText(/4 次迭代/);
-  expect(screen.getByLabelText("运行账单 " + next.run_id).textContent).toContain("1 轮检索");
+  expect(bill.closest("details")?.textContent).toContain("1 轮检索");
 });
 
 it("does not substitute another task, package hash or run for an archived oracle", async () => {
@@ -113,7 +118,7 @@ it("refuses a comparison response whose frozen version disagrees with the select
   await user.selectOptions(await screen.findByLabelText("并排对比"), "other");
   await screen.findByText(/无法核对这两次运行/);
   expect(screen.queryByLabelText("运行对比")).toBeNull();
-  expect(screen.queryByLabelText("运行账单 other")).toBeNull();
+  expect(screen.queryByText("对比运行账单")).toBeNull();
 });
 
 it("keeps archived verification and metadata without requesting missing or corrupt files", async () => {
@@ -140,6 +145,12 @@ it("keeps archived verification and metadata without requesting missing or corru
 it("separates estimates, reservations, missing timings and unknown prices from task totals", async () => {
   const bill = await api.budget(id);
   const model = bill.charges.find(c => c.category === "model")!;
+  model.estimate_basis = "宿主费率 100 微美元/千 Token";
+  bill.limits.max_cost_usd_micros = 50_000;
+  bill.reserved.cost_usd_micros = 9;
+  bill.remaining.cost_usd_micros = 49_971;
+  bill.limits.max_execution_ms = 60_000;
+  bill.remaining.execution_ms = 56_800;
   bill.charges.push({ ...model, measurement: "actual", estimate_basis: null, reservation_id: "free",
     amounts: { ...model.amounts, tokens: 11, cost_usd_micros: null } });
   bill.charges.push({ ...model, status: "reserved", settled_at: null, reservation_id: "hold",
@@ -151,13 +162,18 @@ it("separates estimates, reservations, missing timings and unknown prices from t
   await user.click(screen.getByLabelText("任务预算"));
   const dialog = await screen.findByRole("dialog");
   await screen.findByText(/逐笔明细/);
+  const cells = (name: string) => [...screen.getByText(name).closest("tr")!.cells].slice(1).map(cell => cell.lastElementChild?.textContent);
+  expect(cells("费用（美元）")).toEqual(["0.05", "0.000009", "0.00002", "0.049971"]);
+  expect(cells("执行时间（秒）")).toEqual(["60", "0", "3.2", "56.8"]);
+  expect(dialog.textContent).not.toMatch(/微美元| ms/);
   expect(dialog.textContent).toContain("实际 · 11 Token · 费用未知");
-  expect(dialog.textContent).toContain("预估 · 200 Token · 20 微美元");
-  expect(dialog.textContent).toContain("预留中 · 90 Token · 9 微美元");
+  expect(dialog.textContent).toContain("预估 · 200 Token · $0.00002");
+  expect(dialog.textContent).toContain("预留中 · 90 Token · $0.000009");
   expect(dialog.textContent).toContain("本地调度 未记录");
-  expect(dialog.textContent).toContain("宿主费率 100 微美元/千 Token");
+  expect(dialog.textContent).toContain("宿主费率 0.1 美元/百万 Token");
   await user.click(screen.getByLabelText("仅看所选运行"));
-  await screen.findByText("运行 " + first);
+  await screen.findByText("第 1 次运行");
+  expect(dialog.textContent).not.toContain(first);
   expect(dialog.textContent).not.toContain("1 轮检索");
 });
 
@@ -165,7 +181,8 @@ it("rejects a bill containing charges from another run", async () => {
   const bill = await api.budget(id, first);
   bill.charges[0].run_id = "unrelated";
   vi.spyOn(api, "budget").mockResolvedValue(bill);
-  mountReport();
+  const user = mountReport();
+  await user.click(await screen.findByText("运行账单"));
   await screen.findByText("无法读取账单。");
   expect(screen.queryByText(/200 Token/)).toBeNull();
 });

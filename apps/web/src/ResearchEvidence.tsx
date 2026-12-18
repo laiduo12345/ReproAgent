@@ -7,7 +7,7 @@ export function EvidenceExcerpt({ source }: { source: Source }) {
   const url = source.source_url;
   return (
     <div className="space-y-2 text-xs leading-relaxed [overflow-wrap:anywhere]">
-      <h4 className="text-[13px] font-semibold text-ink">{source.locator || source.evidence_id}</h4>
+      <h4 className="text-[13px] font-semibold text-ink">{source.locator || "研究来源"}</h4>
       <p className="whitespace-pre-wrap text-[#CCD4E7]">{source.excerpt}</p>
       {/^https?:\/\//i.test(url) ? (
         <a

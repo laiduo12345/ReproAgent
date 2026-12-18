@@ -75,7 +75,7 @@ export function ManualOrchestratorModal({
               id="manual-create-title"
               className="text-base font-semibold text-[#F3F4F6]"
             >
-              通过 Task Orchestrator 新建任务
+              表单新建任务
             </h2>
             <p className="mt-0.5 text-xs text-[#8B94A8]">
               结构化建单入口；你也可以直接回到首页与 Research Agent 对话创建。

@@ -117,6 +117,12 @@ async def publish_runs(api, database, case, inputs):
             "\n预期：恢复 OpenCV 导入并正确转换灰度像素"
         )}).raise_for_status().json()
         path = f"/api/tasks/{task['id']}"
+        deadline = monotonic() + 10
+        while task.get("clarification_id"):
+            if monotonic() >= deadline:
+                raise TimeoutError("Initial clarification did not finish")
+            await asyncio.sleep(0.01)
+            task = api.get(path).raise_for_status().json()
         goal = api.get(path + "/goal").raise_for_status().json()
         api.post(path + "/goal/confirm", json={
             "reviewed": {"object_id": goal["goal_id"], "version": goal["version"], "content_hash": goal["content_hash"]},

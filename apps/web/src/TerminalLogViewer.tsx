@@ -65,7 +65,7 @@ export default function TerminalLogViewer({ events, visible, loading, failed }: 
   async function copy() {
     try {
       await navigator.clipboard.writeText(
-        matches.map((e) => "[" + e.seq + "] " + e.timestamp + " " + e.payload.message).join("\n"),
+        matches.map((e, index) => "[" + (index + 1) + "] " + e.timestamp + " " + e.payload.message).join("\n"),
       );
       setCopyLabel("已复制");
     } catch {
@@ -150,7 +150,7 @@ export default function TerminalLogViewer({ events, visible, loading, failed }: 
                 style={{ transform: `translateY(${row.start}px)` }}
               >
                 <span className="min-w-8 shrink-0 select-none border-r border-border pr-2 text-right text-ink-muted">
-                  {event.seq}
+                  {start + row.index + 1}
                 </span>
                 <time
                   className="hidden shrink-0 text-ink-secondary @min-[520px]/task:inline"

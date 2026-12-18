@@ -20,6 +20,7 @@ from reproagent.domain.models import (
     NonNegativeInt,
     OracleSpec,
     SourceEvidence,
+    TaskMessage,
     UtcDatetime,
     VerificationResult,
     VersionRef,
@@ -45,6 +46,9 @@ class TaskSummary(TaskState):
 
 
 class TaskDetail(TaskSummary):
+    research_chat: bool | None = None
+    initial_message: TaskMessage | None = None
+    clarification_id: NonEmptyStr | None = None
     created_at: UtcDatetime
     revision: NonNegativeInt
     goal_version: VersionRef | None = None
@@ -99,6 +103,7 @@ class MessageCreateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     text: UserText
+    attachment_ids: list[NonEmptyStr] | None = Field(None, max_length=126)
     reviewed_goal: ConfirmationRequest | None = None
 
 

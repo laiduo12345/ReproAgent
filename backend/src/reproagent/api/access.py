@@ -69,7 +69,8 @@ class ClientAccess:
         self.cors = CORSMiddleware(
             self._authenticate, allow_origins=origins,
             allow_methods=("GET", "POST", "PUT", "PATCH", "DELETE"),
-            allow_headers=("Authorization", "Content-Type", "Last-Event-ID", "X-ReproAgent-Consent"),
+            allow_headers=("Authorization", "Content-Type", "Last-Event-ID", "X-ReproAgent-Consent",
+                           "X-Submission-ID", "X-Previous-Input"),
             expose_headers=("Content-Disposition", "WWW-Authenticate"),
         )
 

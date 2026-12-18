@@ -86,13 +86,16 @@ class ClientAccessTests(TestCase):
 
     def test_preflight_and_disallowed_writes(self):
         with patch.dict(os.environ, self.config), self.client() as client:
+            # Keep preflight aligned with the custom headers used by task inputs and SSE.
+            headers = {"Authorization", "Content-Type", "X-Submission-ID", "X-Previous-Input",
+                       "X-ReproAgent-Consent", "Last-Event-ID"}
             preflight = {"Access-Control-Request-Method": "POST",
-                         "Access-Control-Request-Headers": "Authorization,Content-Type,X-ReproAgent-Consent,Last-Event-ID"}
+                         "Access-Control-Request-Headers": ", ".join(sorted(headers))}
             for origin in (TAURI, EXTENSION, "tauri://localhost", "https://tauri.localhost"):
                 response = client.options("/api/tasks", headers={**preflight, "Origin": origin})
                 self.assertEqual(response.status_code, 200)
                 self.assertEqual(response.headers["access-control-allow-origin"], origin)
-                self.assertIn("Authorization", response.headers["access-control-allow-headers"])
+                self.assertTrue(headers.issubset(response.headers["access-control-allow-headers"].split(", ")))
                 self.assertIn("Origin", response.headers["vary"])
             for origin in ("null", TAURI + ".example.org", "http://localhost:5173"):
                 headers = {"Origin": origin}

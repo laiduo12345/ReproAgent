@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { Schema } from "./api/contracts";
 import { archivedAttempts, frozenOracle } from "./api/report";
+import { attemptLabels, runLabel } from "./run-labels";
 import { RunBill } from "./Billing";
 import { Panel, StatusBadge, verdictLabels } from "./components";
 import { ArchivedFiles, ArchiveNotice, ReportFile } from "./ReportFile";
@@ -14,16 +15,19 @@ export function FrozenCriteria({ run, versions }: { run: Run; versions?: Version
   const oracle = frozenOracle(run, versions);
   return <details className="space-y-1 text-xs leading-5 text-ink-secondary">
     <summary className="cursor-pointer text-indigo-300">
-      冻结判据 · {oracle ? oracle.oracle_id : "暂无法核对"}
+      冻结验证判据{!oracle && " · 暂无法核对"}
     </summary>
-    {run.package_version && <p>资料包 v{run.package_version.version} · {run.package_version.object_id}
-      <br />SHA-256 {run.package_version.content_hash}</p>}
+    {run.package_version && <p>资料包 v{run.package_version.version}</p>}
     {oracle ? <>
-      <p>判据摘要 {oracle.bundle_hash}</p>
-      <p>故障 · {oracle.failure_assertions.join("、") || "无"}</p>
+      <p>故障 · {oracle.failure_assertions.join("、") || "执行时生成并验证"}</p>
       <p>验收 · {oracle.acceptance_assertions.join("、") || "无"}</p>
       <p>回归 · {oracle.regression_assertions.join("、") || "无"}</p>
     </> : <p>未找到与本次运行匹配的冻结判据。</p>}
+    {run.package_version && <details className="break-all">
+      <summary className="cursor-pointer">技术详情</summary>
+      <p>资料包 SHA-256 {run.package_version.content_hash}</p>
+      {oracle && <p>判据摘要 {oracle.bundle_hash}</p>}
+    </details>}
   </details>;
 }
 
@@ -77,11 +81,11 @@ function AssertionDiff({ left, right }: { left: Result; right: Result }) {
 function side(run: Run, primary: Result, choice: string) {
   const attempts = archivedAttempts(run);
   const picked = attempts.find(a => a.attemptId === (choice || primary.attempt_id));
-  return { run, attempts, picked, result: picked?.result ?? primary };
+  return { run, attempts, labels: attemptLabels(attempts, run.candidates), picked, result: picked?.result ?? primary };
 }
 
-export function RunComparison({ task, left, right, versions }: {
-  task: Schema["TaskDetail"]; left: Run; right: Run; versions?: Versions;
+export function RunComparison({ task, left, right, versions, runs }: {
+  task: Schema["TaskDetail"]; left: Run; right: Run; runs: Schema["RunSummary"][]; versions?: Versions;
 }) {
   const [choices, setChoices] = useState(["", ""]);
   if (!left.verification || !right.verification) return <p>所选运行尚无可对比的验证记录。</p>;
@@ -90,23 +94,22 @@ export function RunComparison({ task, left, right, versions }: {
   const columns = "grid grid-cols-1 gap-3 @min-[620px]/task:grid-cols-2";
   return <section aria-label="运行对比" className="space-y-4 text-xs">
     <div className={columns}>
-      {sides.map(({ run, attempts, picked, result }, i) =>
+      {sides.map(({ run, attempts, labels, picked, result }, i) =>
         <section key={run.run_id} aria-label={names[i]} className="min-w-0 space-y-2 rounded-xl border border-border bg-surface p-4 leading-5">
           <div className="flex flex-wrap items-center gap-2">
             <h3 className="font-semibold">{names[i]} · 主裁决</h3>
             <StatusBadge status={run.verification!.verdict} />
-            {run.package_version && <span>资料包 v{run.package_version.version}</span>}
           </div>
-          <p className="font-mono text-ink-secondary">{run.run_id}</p>
+          <p className="text-ink-secondary">{runLabel(run, runs)}</p>
           <FrozenCriteria run={run} versions={versions} />
           <ArchiveNotice run={run} oracle={frozenOracle(run, versions)} />
           {attempts.length > 1 ? <select className="w-full rounded-lg border border-border-strong bg-canvas p-2"
             aria-label={names[i] + "的方案与尝试"} value={picked?.attemptId ?? ""}
             onChange={event => setChoices(choices.map((v, index) => i === index ? event.target.value : v))}>
             {attempts.map(a => <option key={a.attemptId} value={a.attemptId}>
-              {a.attemptId === run.verification?.attempt_id && "主裁决 · "}{a.candidateId} · {verdictLabels[a.result.verdict]} · {a.attemptId}
+              {a.attemptId === run.verification?.attempt_id && "主裁决 · "}{labels.get(a.attemptId)} · {verdictLabels[a.result.verdict]}
             </option>)}
-          </select> : <p>{picked?.candidateId ?? result.attempt_id ?? "仅基线"}</p>}
+          </select> : <p>{picked ? labels.get(picked.attemptId) : result.attempt_id ? "方案信息暂不可用" : "仅基线"}</p>}
           {picked && picked.attemptId !== run.verification?.attempt_id &&
             <p>所选尝试 · <StatusBadge status={picked.result.verdict} /></p>}
           <p>适用条件 · {result.conditions.join("、") || "未提供"}</p>
@@ -117,14 +120,14 @@ export function RunComparison({ task, left, right, versions }: {
     <div className={columns}>
       {sides.map(({ run, picked }, i) =>
         <div key={run.run_id} className="min-w-0 space-y-3">
-          <RunBill task={task} runId={run.run_id} compare={names[i]} />
-          <Panel title={names[i] + "的文件"} subtitle={run.run_id}>
+          <Panel title={names[i] + "的文件"}>
             <ArchivedFiles value={run.artifacts}>
               {picked?.artifact && <ReportFile key={picked.attemptId} taskId={task.id} name="方案补丁" file={picked.artifact} patch />}
               {run.report && <ReportFile taskId={task.id} name="原始报告" file={run.report} />}
               {run.reproduction_package && <ReportFile taskId={task.id} name="复现包" file={run.reproduction_package} packageRun={run.run_id} />}
             </ArchivedFiles>
           </Panel>
+          <RunBill task={task} runId={run.run_id} compare={names[i]} />
         </div>)}
     </div>
   </section>;

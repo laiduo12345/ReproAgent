@@ -3,6 +3,7 @@ import { useEffect, useMemo } from "react";
 import { reportQuery, reportFileQuery } from "./api/execution-artifacts";
 import { api, ApiRequestError } from "./api/client";
 import type { Schema } from "./api/contracts";
+import { frozenPackage } from "./api/report";
 import { isTerminal } from "./task-events";
 import { useTaskEvents } from "./TaskEventProvider";
 
@@ -57,6 +58,15 @@ export function useExecutionRun(task: Schema["TaskDetail"], runId: string) {
   const noPatch =
     attempts.isSuccess && attempts.data.every((item) => !item.artifact && !item.error);
   const showReview = !!artifact && !attempts.isPending && !noPatch;
+  const versions = useQuery({
+    queryKey: ["research-versions", id, task.revision],
+    queryFn: () => api.researchVersions(id),
+    enabled: showReview && !!task.package_version,
+    retry: false,
+  });
+  const frozen = frozenPackage({
+    task_id: id, run_id: runId, package_version: task.package_version ?? null,
+  }, versions.data);
   function refresh() {
     void client.invalidateQueries({ queryKey: ["task", id] });
     void progress.refetch();
@@ -70,6 +80,7 @@ export function useExecutionRun(task: Schema["TaskDetail"], runId: string) {
     attempts,
     noPatch,
     showReview,
+    candidates: frozen?.candidates ?? [],
     unpublished,
     refresh,
     mismatch,

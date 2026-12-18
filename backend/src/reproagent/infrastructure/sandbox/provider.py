@@ -17,7 +17,6 @@ import tempfile
 from time import monotonic
 from uuid import uuid4
 
-from packaging.requirements import InvalidRequirement, Requirement
 from pydantic import TypeAdapter, ValidationError
 
 from reproagent.domain.enums import SandboxStatus
@@ -32,13 +31,13 @@ from reproagent.infrastructure.storage.sandbox_control import SandboxControl, no
 from .docker_client import DockerClient
 from .git_workspace import diff, patch_edits
 from .wheel_cache import WheelCache, wheel_fingerprint
-from .preflight import EnvironmentUnsupported, HostPreflightChecker
+from .planning import EnvironmentPlanner
+from .preflight import PYTHON, EnvironmentUnsupported, HostPreflightChecker, registry, wheel_files, wheel_requirements
 from .reclaim import LABEL, reconcile
 
 
 WORKSPACE = "/workspace"
 ORACLE = "/oracle"
-PYTHON = "/usr/local/bin/python"
 WORKSPACE_LIMIT = 16 * 1024**2
 ARCHIVE_LIMIT = 24 * 1024**2
 HELPER = Path(__file__).with_name("_workspace.py").read_text(encoding="utf-8")
@@ -99,32 +98,12 @@ def workspace_path(path: str, *, allow_root: bool = False) -> str:
     return path
 
 
-def registry(image: str) -> str:
-    if image.startswith("-") or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9./:_@-]*", image):
-        raise EnvironmentUnsupported("Invalid Docker image reference.")
-    first, separator, _ = image.partition("/")
-    return first if separator and ("." in first or ":" in first or first == "localhost") else "docker.io"
-
-
 def readonly_mount(source: Path, target: str) -> str:
     output = io.StringIO()
     csv.writer(output, lineterminator="\n").writerow(
         ("type=bind", f"source={source}", f"target={target}", "readonly", "bind-recursive=disabled")
     )
     return output.getvalue().removesuffix("\n")
-
-
-def wheel_requirements(dependencies: tuple[str, ...]) -> tuple[str, ...]:
-    requirements = []
-    for dependency in dependencies:
-        try:
-            requirement = Requirement(dependency)
-        except InvalidRequirement as error:
-            raise EnvironmentUnsupported("Expected a package requirement for offline installation.") from error
-        if requirement.url or requirement.marker:
-            raise EnvironmentUnsupported("Offline packages must use requirements without URLs or markers.")
-        requirements.append(str(requirement))
-    return tuple(requirements)
 
 
 class DockerSandboxProvider:
@@ -172,6 +151,9 @@ class DockerSandboxProvider:
 
     def release_snapshot(self, snapshot_id: str) -> None:
         self._snapshots.pop(snapshot_id, None)
+
+    def environment_planner(self) -> EnvironmentPlanner:
+        return EnvironmentPlanner(self._docker, self.preflight, self._wheelhouse)
 
     @property
     def frozen_wheelhouse(self) -> Path:
@@ -299,14 +281,7 @@ class DockerSandboxProvider:
         return await self._create(environment, scope, ttl_ms, image, b"")
 
     def _copy_wheels(self) -> Path:
-        source = self._wheelhouse
-        files = list(source.iterdir()) if source is not None and source.is_dir() else []
-        if not files or any(
-            entry.is_symlink() or not entry.is_file() or entry.suffix != ".whl" for entry in files
-        ):
-            raise EnvironmentUnsupported("Offline dependencies require a dedicated directory of wheel files.")
-        if sum(entry.stat().st_size for entry in files) > 256 * 1024**2:
-            raise EnvironmentUnsupported("The dedicated wheel directory exceeds 256 MiB.")
+        files = wheel_files(self._wheelhouse)
         target = self.frozen_wheelhouse
         target.mkdir(mode=0o755)
         try:
