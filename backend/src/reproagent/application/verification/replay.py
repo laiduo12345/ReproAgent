@@ -36,7 +36,90 @@ for name, expected in json.loads(sys.argv[1]).items():
 """
 
 
-def oracle_argv(script: str, phase: str) -> tuple[str, ...]:
+# Shared by the worker and the standalone replay. Only the control plane assembles this stream.
+INSTALL_CAPS = ("CHOWN", "SETUID", "SETGID", "FOWNER", "DAC_OVERRIDE", "FSETID")
+INSTALL = r"""
+import hashlib, importlib.metadata, json, os, pathlib, re, subprocess, sys, tempfile
+params = json.loads(sys.argv[1])
+if sys.version.split()[0] != params["version"]:
+    raise ValueError("Interpreter drift")
+def run(*cmd):
+    subprocess.run(cmd, check=True, stdin=subprocess.DEVNULL, env=dict(os.environ, DEBIAN_FRONTEND="noninteractive"))
+with tempfile.TemporaryDirectory(dir="/var/tmp") as tmp:
+    wheels, system = [], []
+    for name, size, digest in params["files"]:
+        file = pathlib.Path(tmp) / name
+        h = hashlib.sha256()
+        with file.open("xb") as output:
+            while size:
+                block = sys.stdin.buffer.read(min(size, 65536))
+                if not block:
+                    raise EOFError()
+                h.update(block)
+                output.write(block)
+                size -= len(block)
+        if h.hexdigest() != digest:
+            raise ValueError("Unexpected dependency bytes")
+        (wheels if name.endswith('.whl') else system).append(str(file))
+    if system:
+        run("/usr/bin/dpkg", "--unpack", *system)
+        run("/usr/bin/dpkg", "--configure", "-a")
+    run(sys.executable, "-I", "-m", "venv", *([] if params["experiment"] else ["--without-pip"]), "/deps")
+    if wheels:
+        run(sys.executable, "-I", "-m", "pip", "--isolated", "--disable-pip-version-check",
+            "--python", "/deps/bin/python", "install", "--no-index", "--no-cache-dir",
+            "--only-binary=:all:", "--no-deps", *wheels)
+    # Inspect metadata from the clean image without running venv startup hooks.
+    site_dir = f"/deps/lib/python{sys.version_info.major}.{sys.version_info.minor}/site-packages"
+    installed = {re.sub(r"[-_.]+", "-", d.name.lower()): d.version
+                 for d in importlib.metadata.distributions(path=[site_dir]) if d.name}
+    if system:
+        rows = subprocess.check_output(["dpkg-query", "-W", "-f=" + "$" + "{Package}\t" + "$" +
+                                      "{Version}\t" + "$" + "{db:Status-Status}\n"], text=True)
+        debs = dict(row.split("\t")[:2] for row in rows.splitlines() if row.endswith("\tinstalled"))
+    for name, version, kind in params["packages"]:
+        if (installed if kind == "whl" else debs).get(name) != version:
+            raise ValueError("Installed package differs from the lock")
+"""
+
+
+def installation(lock, directory, *, experiment=False):
+    files, blocks = [], []
+    for item in lock["files"]:
+        name = item["filename"]
+        if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.+%~-]{0,245}\.(whl|deb)", name):
+            raise ValueError("Invalid locked package name")
+        data = (directory / name).read_bytes()
+        if sha256(data).hexdigest() != item["sha256"]:
+            raise ValueError("Package content changed")
+        files.append((name, len(data), item["sha256"]))
+        blocks.append(data)
+    packages = [(item["name"], item["version"], item["filename"][-3:]) for item in lock["files"]]
+    return json.dumps(dict(files=files, packages=packages, experiment=experiment,
+                           version=lock["version"])), b"".join(blocks)
+
+
+def variable_args(pairs):
+    args = []
+    for name, value in pairs:
+        if (not re.fullmatch(r"[A-Z][A-Z0-9_]{0,63}", name) or "\0" in value or len(value) > 2048
+                or name.startswith(("LD_", "PYTHON", "PIP_", "DYLD_", "BASH", "GIT_", "GCONV", "LC_"))
+                or name in {"PATH", "HOME", "SHELL", "TMPDIR", "ENV", "LANG", "VIRTUAL_ENV", "IFS"}):
+            raise ValueError("Invalid environment variable")
+        args.extend(("--env", f"{name}={value}"))
+    return args
+
+
+def oracle_argv(script: str, phase: str, *, isolated=False) -> tuple[str, ...]:
+    if isolated:
+        # Use the image interpreter through the clean venv, skipping .pth and sitecustomize.
+        launch = (
+            "import sys,runpy\n"
+            "sys.path.append(f'/deps/lib/python{sys.version_info.major}.{sys.version_info.minor}/site-packages')\n"
+            "sys.argv=sys.argv[1:]\n"
+            "runpy.run_path(sys.argv[0], run_name='__main__')"
+        )
+        return "python", "-ISB", "-c", launch, script, phase
     # Limit OpenBLAS threads throughout the process tree sharing the container PID limit.
     launch = (
         "import os, sys\n"
@@ -144,22 +227,32 @@ def sandbox(private, image, environment, lock=None):
         "--mount", bind(private / "oracle", "/oracle"),
         "--workdir", "/workspace", "--no-healthcheck", "--entrypoint", python,
     ]
-    requirements = environment["dependencies"]
+    v2 = bool(lock and "files" in lock)
+    if v2:
+        if image != "sha256:" + lock["image_digest"]:
+            raise ValueError("Locked image differs from replay image.")
+        pending = private / name
+        pending.mkdir(mode=0o755)
+        args[args.index("--mount") + 1] = bind(pending, "/oracle")
+        args.remove("--read-only")
+        args.extend("--cap-add=" + c for c in INSTALL_CAPS)
+        args.extend(("--env", "OPENBLAS_NUM_THREADS=1", "--env", "PYTHONDONTWRITEBYTECODE=1"))
+    requirements = [] if v2 else environment["dependencies"]
     if requirements:
         args.extend((
             "--mount", bind(private / "wheels", "/wheels"),
-            "--tmpfs", "/deps:rw,exec,nosuid,nodev,size=192m,uid=10001,gid=10001,mode=0700",
+            "--tmpfs", "/deps:rw,exec,nosuid,nodev,size=320m,uid=10001,gid=10001,mode=0700",
         ))
 
     def execute(*argv, timeout=30, check=True, data=None):
-        path = ("/deps/bin:" if requirements else "") + "/usr/local/bin:/usr/bin:/bin"
+        path = ("/deps/bin:" if requirements or v2 else "") + "/usr/local/bin:/usr/bin:/bin"
         if argv[0] is PYTHON:
             argv = (python, *argv[1:])
         elif argv[0] in {"python", "python3"}:
-            argv = ("/deps/bin/python" if requirements else python, *argv[1:])
+            argv = ("/deps/bin/python" if requirements or v2 else python, *argv[1:])
         interactive = ("-i",) if data is not None else ()
         return host_command(
-            (*DOCKER, "exec", *interactive, "--env", f"PATH={path}", name, *argv),
+            (*DOCKER, "exec", *interactive, *(variable_args(lock["variables"]) if v2 else []), "--env", f"PATH={path}", name, *argv),
             timeout=timeout, check=check, data=data,
         )
 
@@ -172,6 +265,11 @@ def sandbox(private, image, environment, lock=None):
         declared = environment["python_version"]
         if declared and version != declared and not version.startswith(declared + "."):
             raise RuntimeError("The image Python version differs from the manifest.")
+        if v2:
+            params, data = installation(lock, private / "packages")
+            host_command((*DOCKER, "exec", "-i", "--user=0:0", name, python, "-ISB", "-c", INSTALL, params),
+                         data=data, timeout=180)
+            shutil.copytree(private / "oracle", pending, dirs_exist_ok=True)
         if requirements:
             execute(PYTHON, "-I", "-m", "venv", "--without-pip", "/deps")
             execute(
@@ -208,9 +306,9 @@ def oracle_configuration(root, private, manifest, plan):
     return oracle, config, json.dumps(expected)
 
 
-def run_oracle(execute, script, digests, phase, assertion_ids, remaining):
+def run_oracle(execute, script, digests, phase, assertion_ids, remaining, *, isolated=False):
     execute(PYTHON, "-I", "-B", "-c", VERIFY_MOUNT, digests, timeout=remaining())
-    result = execute(*oracle_argv(f"/oracle/{script}", phase), timeout=remaining(), check=False)
+    result = execute(*oracle_argv(f"/oracle/{script}", phase, isolated=isolated), timeout=remaining(), check=False)
     execute(PYTHON, "-I", "-B", "-c", VERIFY_MOUNT, digests, timeout=remaining())
     assertions = json.loads(result.stdout)["assertions"]
     if (
@@ -320,9 +418,25 @@ def run_trigger(execute, commands, remaining):
     raise ValueError("Missing reproduction commands.")
 
 
+def check_locks(manifest, baseline, candidate):
+    for key, selection in (("baseline_lock", baseline), ("candidate_lock", candidate)):
+        if not selection:
+            continue
+        encoded = json.dumps(selection, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+        if sha256(encoded).hexdigest() != manifest[key + "_sha256"]:
+            raise ValueError("Environment lock digest mismatch.")
+        if any(selection[k] != baseline[k] for k in ("image_digest", "interpreter", "version", "architecture", "fixed")):
+            raise ValueError("Changed locked runtime or immutable dependencies.")
+        installed = {item["name"]: item["version"] for item in selection["files"] if item["filename"].endswith(".whl")}
+        for pin in selection["fixed"]:
+            name, version = pin.split("==")
+            if installed.get(re.sub(r"[-_.]+", "-", name).lower()) != version:
+                raise ValueError("Immutable package missing or changed.")
+
+
 def replay(root):
     manifest = json_value(root / "run-manifest.json")
-    if manifest["schema_version"] != 1 or not manifest["replayable"]:
+    if manifest["schema_version"] not in (1, 2) or not manifest["replayable"]:
         raise RuntimeError("This archive contains evidence only, with no reproducible outcome.")
     plan = json_value(verified(root / "replay-plan.json", manifest["replay_plan_sha256"]))
     workspace = verified(root / "workspace.py", manifest["workspace_helper_sha256"]).read_text(encoding="utf-8")
@@ -351,10 +465,29 @@ def replay(root):
                 raise ValueError("Invalid wheel path in the manifest.")
             shutil.copyfile(verified(root / path, digest), wheels / path.name)
 
+        baseline = candidate = manifest.get("environment_lock")
+        if manifest["schema_version"] == 2:
+            baseline, candidate = plan["baseline_lock"], plan["candidate_lock"]
+            report = json_value(verified(root / "report.json", manifest["report_sha256"]))
+            if (not baseline or baseline != manifest["baseline_lock"] or candidate != manifest["candidate_lock"]
+                    or baseline != report["baseline"]["environment_lock"] or candidate and
+                    not any(a.get("environment_lock") == candidate for a in report["attempts"])):
+                raise ValueError("Environment lock mismatch.")
+            check_locks(manifest, baseline, candidate)
+            expected = {"packages/" + item["filename"]: item["sha256"]
+                        for selection in (baseline, candidate) if selection for item in selection["files"]}
+            if expected != manifest["package_sha256"]:
+                raise ValueError("Dependency manifest differs from the environment locks.")
+            (private / "packages").mkdir()
+            for name, digest in expected.items():
+                path = relative(name)
+                if path.parent != PurePosixPath("packages"):
+                    raise ValueError("Invalid package path.")
+                shutil.copyfile(verified(root / path, digest), private / path)
         script = str(relative(config["script"]))
         reproduction = []
         snapshot = None
-        with sandbox(private, image, environment, manifest.get("environment_lock")) as execute:
+        with sandbox(private, image, environment, baseline) as execute:
             remaining = deadline()
             execute(PYTHON, "-I", "-B", "-c", VERIFY_MOUNT, digests, timeout=remaining())
             for name in config.get("inputs", []):
@@ -363,6 +496,8 @@ def replay(root):
                     PYTHON, "-I", "-B", "-c", workspace, "write", str(path),
                     data=(private / "oracle" / path).read_bytes(), timeout=remaining(),
                 )
+            pristine = (execute(PYTHON, "-I", "-B", "-c", workspace, "snapshot", timeout=remaining()).stdout
+                        if manifest["schema_version"] == 2 else None)
             failure = plan.get("failure_assessment")
             step, result = run_trigger(execute, plan["reproduction_argv"], remaining)
             if failure:
@@ -380,24 +515,28 @@ def replay(root):
             elif matched:
                 reproduction = run_oracle(
                     execute, script, digests, "baseline", oracle["failure_assertions"], remaining,
+                    isolated=manifest["schema_version"] == 2,
                 )
             if reproduction and all(item["passed"] for item in reproduction):
-                snapshot = execute(PYTHON, "-I", "-B", "-c", workspace, "snapshot", timeout=remaining()).stdout
+                snapshot = pristine or execute(PYTHON, "-I", "-B", "-c", workspace, "snapshot", timeout=remaining()).stdout
 
         validation = []
         reproduced = snapshot is not None
         verdict = "NOT_REPRODUCED"
         if reproduced:
+            if manifest["schema_version"] == 2 and not candidate:
+                raise ValueError("Missing candidate environment.")
             patch = manifest["patch"]
             if patch:
                 patch_path = verified(root / "changes.patch", patch["sha256"], patch["size_bytes"])
                 snapshot = patched_snapshot(snapshot, patch_path, private / "candidate")
-            with sandbox(private, image, environment, manifest.get("environment_lock")) as execute:
+            with sandbox(private, image, environment, candidate) as execute:
                 remaining = deadline()
                 execute(PYTHON, "-I", "-B", "-c", workspace, "restore", data=snapshot, timeout=remaining())
                 validation = run_oracle(
                     execute, script, digests, "fix",
                     oracle["acceptance_assertions"] + oracle["regression_assertions"], remaining,
+                    isolated=manifest["schema_version"] == 2,
                 )
                 fixed = all(item["passed"] for item in validation)
                 if failure:

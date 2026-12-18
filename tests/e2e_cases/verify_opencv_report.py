@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager, contextmanager
 from hashlib import sha256
 from io import BytesIO
 import json
+import os
 from pathlib import Path
 import socket
 from threading import Thread
@@ -31,7 +32,7 @@ from reproagent.infrastructure.storage.task_repository import TaskRepository
 from reproagent.worker.service import Worker
 from reproagent.worker.workflow import Workflow
 
-from verify_golden import ROOT, apply_candidate, approved_package, frozen_files
+from verify_golden import ROOT, prepare_original, apply_candidate, approved_package, frozen_files
 
 
 DIRECTORY = ROOT / "case_numpy_opencv_compat"
@@ -82,13 +83,18 @@ class GoldenAdapters:
             ),
         )
 
+    async def prepare_environment(self, context, package):
+        await prepare_original(self.sandbox, self.store, package)
+
     async def run_attempt(self, context, package, attempt):
+        await self.sandbox.prepare_repair(attempt.sandbox_id, package.execution_scope, ())
         fix = self.case[attempt.candidate_id + "_fix"]
         original = await self.sandbox.read_file(attempt.sandbox_id, "requirements.txt", start=0, stop=8192)
         assert original == self.inputs["requirements.txt"]
-        patch, log = await apply_candidate(self.sandbox, self.store, attempt.sandbox_id, DIRECTORY, self.case, fix)
+        patch, log, lock = await apply_candidate(self.sandbox, self.store, attempt.sandbox_id, DIRECTORY, self.case, fix)
         return ExecutionOutcome(attempt=attempt.model_copy(update={
-            "status": RunStatus.FINISHED, "patch": patch, "artifacts": (log,),
+            "snapshot_id": await self.sandbox.snapshot(attempt.sandbox_id),
+            "status": RunStatus.FINISHED, "patch": patch, "environment_lock": lock, "artifacts": (log,),
         }))
 
 
@@ -98,11 +104,11 @@ async def publish_runs(api, database, case, inputs):
     @asynccontextmanager
     async def workflow(job):
         owner = SandboxOwner(database, job.task_id, job.run_id, job.job_id, job.worker_id)
-        async with DockerSandboxProvider(owner=owner, artifacts=store) as sandbox:
+        async with DockerSandboxProvider(owner=owner, artifacts=store, wheelhouse=Path(os.environ["REPROAGENT_WHEELHOUSE"])) as sandbox:
             adapters = GoldenAdapters(store, sandbox, case, inputs)
             yield Workflow(
                 research=adapters, execution=adapters, sandbox=sandbox, verification=IndependentVerifier(sandbox, store),
-                reports=ReportBuilder(store), packager=ReproductionPackager(store),
+                reports=ReportBuilder(store), packager=ReproductionPackager(store, wheelhouse=sandbox.frozen_wheelhouse),
             )
 
     def worker():

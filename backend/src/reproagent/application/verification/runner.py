@@ -1,6 +1,7 @@
 """Reproduce the approved failure, then judge the candidate in a fresh sandbox."""
 
 import asyncio
+import re
 import shlex
 from time import monotonic
 from uuid import uuid4
@@ -96,16 +97,20 @@ class BaselineRunner:
         verdict: Verdict | None = None
         snapshot_id = None
         assessment = None
+        missing_module = None
         assertions = ()
         try:
             if package.task_id != context.task_id:
                 raise OracleEvidenceError("The approved package belongs to a different task.")
-            if (context.confirmed_goal and package.execution_scope.setup_network_hosts and any(
+            if (context.confirmed_goal and (package.execution_scope.setup_network_hosts or
+                    package.execution_scope.experiment and package.execution_scope.experiment.sources) and any(
                 item.name.casefold() == "network" and item.value and
                 item.value.strip().casefold() in {"none", "offline", "离线", "断网"}
                 for item in context.confirmed_goal.environment
             )):
                 raise OracleEvidenceError("离线任务不能申请准备阶段联网。")
+            if package.execution_scope.experiment and getattr(self._sandbox, "preparation_error", None):
+                raise self._sandbox.preparation_error
             commands = reproduction_argv(package.reproduction_steps)
             frozen = await self._oracle.freeze(package)
             derive = not frozen.specification.failure_assertions
@@ -136,6 +141,7 @@ class BaselineRunner:
                 type=ExecutionStage.BASELINE_REPRODUCTION, message="Running the approved reproduction commands.",
             ))
 
+            pristine = await self._sandbox.snapshot(sandbox_id) if package.execution_scope.experiment else None
             step, result, log = await _trigger(
                 self._sandbox, self._artifacts, sandbox_id, commands, deadline, evidence, "baseline.trigger",
             )
@@ -146,6 +152,11 @@ class BaselineRunner:
                 if assessment.decision == "uncertain":
                     raise OracleEvidenceError(f"无法确认是否为同一故障。{assessment.reason}")
                 observed = assessment.decision == "same"
+                if not observed and package.execution_scope.experiment and result.exit_code:
+                    missing = re.search(rb"ModuleNotFoundError: No module named '([a-zA-Z0-9_.]{1,160})'",
+                                        result.stderr[-4096:])
+                    if missing:
+                        missing_module = missing[1].decode("ascii")
             else:
                 # Standalone offline fixtures supply a known literal and have no model or outbound scope.
                 signature = package.observed_behavior.strip()
@@ -187,7 +198,7 @@ class BaselineRunner:
                 observed = all(item.passed for item in assertions)
             if observed:
                 deadline.remaining_ms()
-                snapshot_id = await self._sandbox.snapshot(sandbox_id)
+                snapshot_id = pristine or await self._sandbox.snapshot(sandbox_id)
                 detail = "Original failure matched and the baseline snapshot was frozen."
                 if assessment:
                     detail = (
@@ -229,6 +240,7 @@ class BaselineRunner:
             status=RunStatus.FINISHED if verdict in (None, Verdict.NOT_REPRODUCED) else RunStatus.FAILED,
             reproduced=True if snapshot_id else False if verdict is Verdict.NOT_REPRODUCED else None,
             snapshot_id=snapshot_id, artifacts=tuple(evidence),
+            environment_lock=getattr(self._sandbox, "baseline_lock", None),
         )
         terminal = None
         if verdict is not None:
@@ -254,7 +266,7 @@ class BaselineRunner:
             assessment = None
         return BaselineOutcome(
             experiment=experiment, environment_setup=setup, baseline_reproduction=reproduction,
-            terminal_result=terminal, image_digest=image_digest, assessment=assessment,
+            terminal_result=terminal, image_digest=image_digest, assessment=assessment, missing_module=missing_module,
         )
 
 
@@ -300,6 +312,13 @@ class IndependentVerifier:
             frozen = await self._oracle.freeze(package)
             # Read the current assigned candidate workspace, not an externally supplied snapshot ID.
             snapshot_id = await self._sandbox.snapshot(attempt.sandbox_id)
+            if package.execution_scope.experiment and (
+                snapshot_id != attempt.snapshot_id or attempt.environment_lock is None
+                or attempt.environment_lock != self._sandbox.snapshot_lock(snapshot_id)
+                or experiment.environment_lock != self._sandbox.baseline_lock
+                or attempt.environment_lock.fixed != package.environment_spec.fixed_dependencies
+            ):
+                raise OracleEvidenceError("Experiment snapshot or environment lock mismatch.")
             # Hand the same quota slot to the verifier. Only workspace bytes survive.
             await self._sandbox.destroy(attempt.sandbox_id)
             fresh = await self._sandbox.clone(

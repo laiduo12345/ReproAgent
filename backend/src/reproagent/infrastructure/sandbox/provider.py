@@ -1,4 +1,4 @@
-"""Non-root Docker implementation of the shared asynchronous SandboxProvider port."""
+"""Isolated Docker implementation of the shared asynchronous SandboxProvider port."""
 
 import asyncio
 from collections.abc import Awaitable, Callable
@@ -29,6 +29,10 @@ from reproagent.infrastructure.storage.quota import can_create
 from reproagent.infrastructure.storage.database import connect
 from reproagent.infrastructure.storage.sandbox_control import SandboxControl, now_ms
 
+from reproagent.application.verification.replay import INSTALL_CAPS, variable_args
+from reproagent.domain.models import EnvironmentLock
+from .experiment import checked_archive, install, inventory, lock_environment
+from .gateway import PackageBroker
 from .docker_client import DockerClient
 from .git_workspace import diff, patch_edits
 from .wheel_cache import WheelCache, wheel_fingerprint
@@ -72,6 +76,12 @@ class Sandbox:
     wheels: Path | None
     baseline: bytes = b""
     repair: bool = False
+    broker: PackageBroker | None = None
+    channel: asyncio.Task | None = None
+    preparing: bool = False
+    initial: tuple = ()
+    lock: EnvironmentLock | None = None
+    variables: dict[str, str] = field(default_factory=dict)
     protected: tuple[str, ...] | None = None
     exported: bytes | None = None
     sealed: str | None = None
@@ -92,6 +102,7 @@ class Snapshot:
     spec: EnvironmentSpec
     image: str
     archive: bytes
+    lock: EnvironmentLock | None = None
 
 
 def workspace_path(path: str, *, allow_root: bool = False) -> str:
@@ -134,6 +145,10 @@ class DockerSandboxProvider:
         self._cache_dir = cache_dir
         self._cache: WheelCache | None = None
         self._interpreters: dict[str, tuple[str, str]] = {}
+        self._broker: PackageBroker | None = None
+        self.baseline_lock: EnvironmentLock | None = None
+        self.preparation_error: SandboxError | None = None
+        self._initial = ()
         self._selection: tuple[str, tuple[str, ...]] | None = None
         self._hashes: tuple[tuple[str, str], ...] = ()
         self._wheel_lock = asyncio.Lock()
@@ -299,11 +314,132 @@ class DockerSandboxProvider:
                  download_ms, round((monotonic() - started) * 1000))
         return image_id
 
+    async def open_experiment(self, spec, scope, archive, *, ttl_ms):
+        await asyncio.to_thread(self._check_setup_owner)
+        await self.preflight.check(spec)
+        if not scope.experiment or not OFFICIAL_PYTHON.fullmatch(spec.base_image):
+            raise EnvironmentUnsupported("An approved official Python image and experiment policy are required.")
+        image = await self._image(spec, scope)
+        info = await self._docker.json("image", "inspect", "--format", "{{json .}}", image)
+        if not self._broker:
+            self._broker = PackageBroker(
+                self._docker, image, scope.experiment, self.frozen_wheelhouse, self._wheelhouse,
+                self._check_setup_owner, info["Architecture"],
+            )
+        if self._broker.image != image or self._broker.policy != scope.experiment:
+            raise SandboxError("Experiment scope or base image changed.")
+        sid = await self._create(spec, scope, ttl_ms, image, archive, repair=True, preparing=True)
+        return sid
+
+    def snapshot_lock(self, snapshot_id: str) -> EnvironmentLock | None:
+        return self._snapshots[snapshot_id].lock
+
+    async def reset_experiment(self, sid: str) -> str:
+        box = self._sandbox(sid)
+        if not box.broker or not box.repair or box.preparing or box.sealed or box.protected is None:
+            raise SandboxError("Only active candidate experiments can be reset.")
+        await self.destroy(sid)
+        remaining = box.expires_at - now_ms()
+        replacement = await self._create(
+            box.spec, box.scope, remaining, box.image, box.baseline, repair=True, lock=self.baseline_lock,
+        )
+        try:
+            await self.prepare_repair(replacement, box.scope, box.protected)
+        except BaseException:
+            await self.destroy(replacement)
+            raise
+        return replacement
+
+    def download_usage(self):
+        return self._broker.usage if self._broker else None
+
+    def configure_variable(self, sid, name, value):
+        box = self._sandbox(sid)
+        if not box.repair or not box.broker or name not in box.broker.policy.variables or box.sealed:
+            raise WorkspaceInputError("The variable is outside the experiment policy.")
+        if value is None:
+            box.variables.pop(name, None)
+        else:
+            variable_args([(name, value)])
+            box.variables[name] = value
+
+    async def _checked_archive(self, box):
+        response = await self._docker.run("cp", box.name + ":/workspace/.", "-", limit=ARCHIVE_LIMIT)
+        return checked_archive(response.stdout, workspace_path)
+
+    async def freeze_experiment(self, sid):
+        box = self._sandbox(sid)
+        if not box.broker or not box.repair or box.protected is None or box.sealed:
+            raise SandboxError("No active experiment.")
+        await asyncio.to_thread(self._check_setup_owner)
+        state = await inventory(self._docker, box)
+        await self._docker.run("pause", box.name)
+        try:
+            archive = await self._checked_archive(box)
+            patch = await asyncio.to_thread(
+                diff, self._root, box.baseline, archive, check_path=lambda path: self._writable(box, path),
+            )
+            lock = await asyncio.to_thread(lock_environment, box, state, archive, preparing=box.preparing)
+            if box.preparing:
+                if patch:
+                    raise EnvironmentUnsupported("Preparation must preserve original inputs.")
+                self.baseline_lock = lock
+            elif not patch and lock == self.baseline_lock:
+                raise EnvironmentUnsupported("Provide a patch or a reproducible environment change.")
+            box.lock = lock
+            box.exported = archive
+            return patch, lock
+        except BaseException:
+            await self._docker.run("unpause", box.name, check=False)
+            raise
+
+    async def _start_locked(self, box):
+        config = await self._docker.json("inspect", "--format", "{{json .}}", box.name)
+        host = config["HostConfig"]
+        mounts = [item for item in config["Mounts"] if item["Type"] != "tmpfs"]
+        if box.repair and len(mounts) != int(box.preparing):
+            raise SandboxError("Unexpected experiment mount.")
+        if (host["Privileged"] or host["NetworkMode"] != "none" or host["PidMode"] == "host"
+                or host["IpcMode"] != "private" or host["UTSMode"] == "host" or host["CgroupnsMode"] == "host"
+                or host["Devices"] or host.get("DeviceRequests") or host["CapDrop"] != ["ALL"]
+                or {c.removeprefix("CAP_") for c in host["CapAdd"] or ()} - set(INSTALL_CAPS)
+                or host["Memory"] != box.spec.memory_bytes or host["PidsLimit"] != 32
+                or host["NanoCpus"] != box.spec.cpu_millicores * 1_000_000
+                or not any(o.startswith("no-new-privileges") for o in host["SecurityOpt"] or ())
+                or any("unconfined" in o for o in host["SecurityOpt"] or ())
+                or config["Config"]["User"] != ("0:0" if box.repair else "10001:10001")):
+            raise SandboxError("Experiment isolation check failed.")
+        if box.preparing:
+            volume = mounts[0]
+            if (volume["Type"] != "volume" or volume["Destination"] != WORKSPACE or volume["RW"]
+                    or volume["Driver"] != "local" or not re.fullmatch("[0-9a-f]{64}", volume["Name"])):
+                raise SandboxError("Expected one anonymous read-only input volume.")
+            # Seed only this container's new volume before it can run. No host bind or Oracle.
+            await self._docker.run(
+                "run", "--rm", "-i", "--pull=never", "--network=none", "--read-only",
+                "--cap-drop=ALL", "--security-opt=no-new-privileges", "--user=0:0",
+                "--pids-limit=8", "--memory=128m", "--cpus=0.5", "--workdir", WORKSPACE,
+                "--mount", f"type=volume,source={volume['Name']},destination={WORKSPACE},volume-nocopy",
+                "--entrypoint", box.python, box.image, "-ISB", "-c", HELPER, "restore", data=box.baseline,
+            )
+        await self._docker.run("start", box.name)
+        # Oracle directory is still empty. No uploaded files are present during installation.
+        await install(self._docker, box, self.frozen_wheelhouse)
+        if box.repair:
+            if box.preparing:
+                self._initial = await inventory(self._docker, box)
+            box.initial = self._initial
+            await box.broker.start(box)
+
     async def create(self, environment: EnvironmentSpec, scope: ExecutionScope, *, ttl_ms: int) -> str:
         wheel_requirements(environment.dependencies)
         permits_pypi(scope.setup_network_hosts, environment.dependencies)
         await asyncio.to_thread(self._check_setup_owner)
         await self.preflight.check(environment)
+        if scope.experiment:
+            if not self.baseline_lock or not self._broker or self._broker.policy != scope.experiment:
+                raise EnvironmentUnsupported("Experiment has no approved baseline lock.")
+            return await self._create(environment, scope, ttl_ms, self._broker.image, b"", lock=self.baseline_lock)
         image = await self._image(environment, scope)
         return await self._create(environment, scope, ttl_ms, image, b"")
 
@@ -313,7 +449,7 @@ class DockerSandboxProvider:
 
     async def _create(
         self, environment: EnvironmentSpec, scope: ExecutionScope, ttl_ms: int, image: str, baseline: bytes,
-        *, repair: bool = False,
+        *, repair: bool = False, preparing: bool = False, lock: EnvironmentLock | None = None,
     ) -> str:
         if ttl_ms < 1:
             raise SandboxError("Sandbox TTL must be positive.")
@@ -328,7 +464,7 @@ class DockerSandboxProvider:
             declared = environment.python_version
             if declared and version != declared and not version.startswith(declared + "."):
                 raise EnvironmentUnsupported(f"Image Python {version} does not match {declared}.")
-            if requirements:
+            if requirements and not (preparing or lock):
                 wheels = self.frozen_wheelhouse
                 if self._selection is None:
                     if baseline:
@@ -356,7 +492,8 @@ class DockerSandboxProvider:
         oracle_dir.mkdir(mode=0o755)
         sandbox = Sandbox(
             sandbox_id, environment, scope, image, python, version, now_ms() + ttl_ms,
-            oracle_dir, wheels, baseline, repair,
+            oracle_dir, wheels, baseline, repair, preparing=preparing, lock=lock,
+            broker=self._broker if preparing or lock else None,
         )
         self._sandboxes[sandbox_id] = sandbox
         recorded = False
@@ -375,16 +512,32 @@ class DockerSandboxProvider:
                 "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777",
                 "--workdir", WORKSPACE, "--restart=no", "--no-healthcheck", "--entrypoint", python,
             ]
+            if sandbox.broker:
+                args.remove("--read-only")
+                args.extend(("--log-driver=none", "--env", "PYTHONDONTWRITEBYTECODE=1",
+                             "--env", "OPENBLAS_NUM_THREADS=1", "--env", "DEBIAN_FRONTEND=noninteractive"))
+                args.extend("--cap-add=" + c for c in INSTALL_CAPS)
+                if repair:
+                    # Docker cp reads the image layer, not a tmpfs mounted over /workspace.
+                    start = args.index("--tmpfs")
+                    del args[start:start + 2]
+                    if preparing:
+                        args.extend(("--mount", "type=volume,destination=/workspace,readonly,volume-nocopy"))
+                    args[args.index("--user=10001:10001")] = "--user=0:0"
+                    args[args.index("/tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777")] = "/tmp:rw,nosuid,nodev,size=320m,mode=1777"
             if not repair:
                 args.extend(["--mount", readonly_mount(oracle_dir, ORACLE)])
             if sandbox.wheels:
                 args.extend([
                     "--mount", readonly_mount(sandbox.wheels, "/wheels"),
-                    "--tmpfs", "/deps:rw,exec,nosuid,nodev,size=192m,uid=10001,gid=10001,mode=0700",
+                    "--tmpfs", "/deps:rw,exec,nosuid,nodev,size=320m,uid=10001,gid=10001,mode=0700",
                 ])
             init = "import signal,time; signal.signal(signal.SIGCHLD,signal.SIG_IGN); time.sleep(2147483647)"
             result = await self._docker.run(*args, image, "-I", "-c", init)
             sandbox.provider_ref = result.stdout.decode().strip()
+            if sandbox.broker:
+                async with asyncio.timeout(ttl_ms / 1000):
+                    await self._start_locked(sandbox)
             await self._transition(sandbox, SandboxStatus.READY)
             sandbox.expiration = asyncio.create_task(self._expire_at_deadline(sandbox))
             return sandbox_id
@@ -480,7 +633,8 @@ class DockerSandboxProvider:
                 raise
 
     async def _prepare(self, sandbox: Sandbox) -> None:
-        await self._docker.run("start", sandbox.name)
+        if not sandbox.broker:
+            await self._docker.run("start", sandbox.name)
         if sandbox.wheels:
             try:
                 started = monotonic()
@@ -490,7 +644,7 @@ class DockerSandboxProvider:
                          round((monotonic() - started) * 1000))
             except SandboxError as error:
                 raise EnvironmentUnsupported(f"Cannot prepare the offline Python dependencies: {error}") from error
-        if sandbox.baseline:
+        if sandbox.baseline and not sandbox.preparing:
             await self._helper(sandbox, "restore", data=sandbox.baseline)
 
     async def _prepare_dependencies(self, sandbox: Sandbox) -> str:
@@ -546,27 +700,30 @@ class DockerSandboxProvider:
             if repair != (sandbox.protected is not None) or sandbox.sealed:
                 raise SandboxError("Command is not authorized for this sandbox.")
             await self._activate(sandbox)
-            if repair:
+            if repair and not sandbox.broker:
                 self._readable(sandbox, path)
                 await self._helper(sandbox, "restrict", data=json.dumps({
                     "writable": sandbox.scope.writable_paths, "protected": sandbox.protected,
                 }).encode())
-            path_env = ("/deps/bin:" if sandbox.wheels else "") + SYSTEM_PATH
+            has_deps = sandbox.wheels or sandbox.broker
+            path_env = ("/deps/bin:" if has_deps else "") + SYSTEM_PATH
             if argv[0] in {"python", "python3"}:
-                argv = ("/deps/bin/python" if sandbox.wheels else sandbox.python, *argv[1:])
+                argv = ("/deps/bin/python" if has_deps else sandbox.python, *argv[1:])
             if self._owner:
                 await asyncio.to_thread(self._step_deadline, sandbox_id, timeout_ms)
             started = monotonic()
             remaining = max(0, sandbox.expires_at - now_ms())
             try:
-                identity = ("--user", "10002:10001") if repair else ()
+                debug = repair and not sandbox.broker
+                identity = ("--user", "10002:10001") if debug else ()
+                variables = variable_args(sandbox.variables.items())
                 result = await self._docker.run(
-                    "exec", *identity, "--env", f"PATH={path_env}", sandbox.name, sandbox.python,
-                    "-I", "-B", "-c", HELPER, "debug" if repair else "exec", path, *argv,
+                    "exec", *identity, *variables, "--env", f"PATH={path_env}", sandbox.name, sandbox.python,
+                    "-I", "-B", "-c", HELPER, "debug" if debug else "exec", path, *argv,
                     timeout=min(timeout_ms, remaining) / 1000,
                     on_output=on_output, limit=self._output_limit, check=False,
                 )
-                if repair:
+                if debug:
                     await self._docker.run(
                         "exec", *identity, sandbox.name, sandbox.python, "-IB", "-c", HELPER, "reap", timeout=3,
                     )
@@ -662,6 +819,8 @@ class DockerSandboxProvider:
 
     async def _archive(self, sandbox: Sandbox) -> bytes:
         await self._activate(sandbox)
+        if sandbox.broker and sandbox.repair:
+            return sandbox.exported or await self._checked_archive(sandbox)
         return (await self._helper(sandbox, "snapshot", limit=ARCHIVE_LIMIT)).stdout
 
     async def snapshot(self, sandbox_id: str) -> str:
@@ -674,7 +833,7 @@ class DockerSandboxProvider:
             if sandbox.protected is not None and archive != sandbox.exported:
                 raise SandboxError("Repair snapshot differs from the checked Git export.")
             snapshot_id = uuid4().hex
-            self._snapshots[snapshot_id] = Snapshot(sandbox.spec, sandbox.image, archive)
+            self._snapshots[snapshot_id] = Snapshot(sandbox.spec, sandbox.image, archive, sandbox.lock)
             if sandbox.protected is not None:
                 sandbox.sealed = snapshot_id
                 sandbox.exported = None
@@ -687,7 +846,10 @@ class DockerSandboxProvider:
         if snapshot is None:
             raise SandboxError("Unknown or released sandbox snapshot.")
         await self.preflight.check(snapshot.spec)
-        return await self._create(snapshot.spec, scope, ttl_ms, snapshot.image, snapshot.archive, repair=repair)
+        if snapshot.lock and repair and (not self._broker or scope.experiment != self._broker.policy):
+            raise SandboxError("Cannot clone under different experiment permissions.")
+        return await self._create(snapshot.spec, scope, ttl_ms, snapshot.image, snapshot.archive,
+                                  repair=repair, lock=snapshot.lock)
 
     async def export_diff(self, sandbox_id: str) -> bytes:
         sandbox = self._sandbox(sandbox_id)
@@ -696,7 +858,7 @@ class DockerSandboxProvider:
             patch = await asyncio.to_thread(
                 diff, self._root, sandbox.baseline, archive, check_path=lambda path: self._writable(sandbox, path),
             )
-            if sandbox.protected is not None:
+            if sandbox.protected is not None and not sandbox.broker:
                 sandbox.exported = archive if patch else None
             return patch
 
@@ -784,6 +946,9 @@ class DockerSandboxProvider:
         async with sandbox.lifecycle:
             if sandbox_id not in self._sandboxes:
                 return
+            if sandbox.channel:
+                sandbox.channel.cancel()
+                await asyncio.gather(sandbox.channel, return_exceptions=True)
             # The owner's finally block can overlap a manual stop or a watchdog scan.
             if self._control:
                 await reconcile(self._docker, self._control, sandbox_id, owner_release=True)

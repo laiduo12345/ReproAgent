@@ -12,6 +12,7 @@ from .models import (
     BudgetLimits,
     BudgetUsage,
     CandidateSolution,
+    EnvironmentLock,
     EnvironmentSpec,
     ExecutionScope,
     FailureAssessment,
@@ -183,6 +184,10 @@ class ResearchRunner(Protocol):
 class ExecutionRunner(Protocol):
     """Runs one approved candidate in the attempt's assigned workspace."""
 
+    async def prepare_environment(
+        self, context: RunContext, package: IssuePackageVersion, *, missing: str | None = None,
+    ) -> None: ...
+
     async def run_attempt(
         self, context: RunContext, package: IssuePackageVersion, attempt: SolutionAttempt
     ) -> ExecutionOutcome: ...
@@ -274,8 +279,33 @@ class SandboxUsage:
     memory_bytes: int
 
 
+@dataclass
+class DownloadUsage:
+    requests: int = 0
+    size: int = 0
+    seconds: float = 0
+    exhausted: str | None = None
+
+
 class SandboxProvider(Protocol):
     """Tool methods are called through ToolGateway and PolicyGuard."""
+
+    baseline_lock: EnvironmentLock | None
+    preparation_error: SandboxError | None
+
+    async def open_experiment(
+        self, spec: EnvironmentSpec, scope: ExecutionScope, archive: bytes, *, ttl_ms: int,
+    ) -> str: ...
+
+    async def reset_experiment(self, sid: str) -> str: ...
+
+    async def freeze_experiment(self, sid: str) -> tuple[bytes, EnvironmentLock]: ...
+
+    def snapshot_lock(self, snapshot_id: str) -> EnvironmentLock | None: ...
+
+    def configure_variable(self, sid: str, name: str, value: str | None) -> None: ...
+
+    def download_usage(self) -> DownloadUsage | None: ...
 
     async def exec_cmd(
         self,
@@ -356,6 +386,7 @@ class BaselineOutcome:
     terminal_result: VerificationResult | None = None
     image_digest: str | None = None
     assessment: FailureAssessment | None = None
+    missing_module: str | None = None
 
 
 class VerificationRunner(Protocol):

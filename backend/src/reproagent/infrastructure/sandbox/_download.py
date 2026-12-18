@@ -32,6 +32,13 @@ class Index(BaseHTTPRequestHandler):
             size -= len(data)
 
 
+if sys.argv[1:] == ["--experiment"]:
+    with HTTPServer(("127.0.0.1", 18123), Index) as server:
+        print('"ready"', flush=True)
+        server.serve_forever()
+    sys.exit(0)
+
+
 with HTTPServer(("127.0.0.1", 0), Index) as server:
     Thread(target=server.serve_forever, daemon=True).start()
     result = subprocess.run(

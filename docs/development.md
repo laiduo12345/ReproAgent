@@ -215,22 +215,15 @@ uv run --locked python -m reproagent.infrastructure.agent.connection_check resea
 
 目标卡可以用自己的话描述现象，无需提供异常原文或指定 Docker 镜像。例如上传 [GBK 案例](../tests/e2e_cases/case_encoding_or_config/)的 `cities.csv` 和 `reproduce.py`，说明「读取中文销售记录时解码失败，希望读到北京 12、上海 7，只修改读取逻辑」。pandas 案例上传 `sample.csv` 和 `reproduce.py`，说明「编号列有空值时被读成浮点数，希望保留缺失值和 Int64 类型」。
 
-研究阶段通过只读工具 `inspect_environment` 查询 Worker 使用的本机 Docker 引擎。Worker 从两类来源合并去重后检查最多 16 个镜像标签。
+研究阶段通过只读工具 `inspect_environment` 探测本机至多 16 个官方 Python 标签。推荐准备 `python:3.10-slim-bookworm`、`python:3.11-slim-bookworm` 和 `python:3.12-slim-bookworm`。镜像 ID、解释器路径和真实版本由系统核验。缺失的镜像须在方案中单独授权 `docker.io` 拉取。用户指定的 Python 版本不能因安装失败而改变。
 
-- `REPROAGENT_IMAGE_PREFIXES` 是逗号分隔的镜像名前缀，默认值为 `python:,reproagent-`。例如 `python:,registry.example.org/team/` 允许本地 Python 官方镜像与该命名空间下的实验镜像。设为空字符串时只按标签发现。
-- 带有 `io.reproagent.image=true` 的镜像也可参与探测。若镜像另备多个独立包版本，可在 Dockerfile 中添加 `LABEL io.reproagent.capabilities='{"isolated_pins":["example==1.0","example==2.0"]}'` 声明。旧镜像需要重建才能带上标签。声明仅供规划，实际加载方式由实验输入决定。
+新方案使用 `execution_scope.experiment`。确认前检查固定依赖、可写路径、允许的变量、包源、网络风险和下载限额。研究模型只给出原始依赖和建议。ExecutionAgent 先在容器内使用 `/deps` 虚拟环境准备原始版本，候选从同一原始环境重建。原始附件在控制面保持不变，准备阶段改动输入将被拒绝。每次验证都从锁文件离线安装，独立检查原故障和回归断言。适用范围见[阶段 6 验收](phase-6-acceptance.md)。
 
-只将可信实验镜像纳入范围。Worker 在断网、只读、限资源、无宿主挂载的临时容器中按镜像 ID 运行固定探针，读取 Python 版本和全局包元数据。研究模型接收筛选后的镜像名、版本清单、离线 wheel 版本及已确认的输入片段。公开检索不接收这份清单。
+- 只允许本地依赖时保持包源为空。可设置 `REPROAGENT_WHEELHOUSE` 指向只含 wheel 的专用目录，总量不超过 256 MiB。在线模式可复用与公开索引 SHA-256 匹配的文件。
+- `pypi` 仅支持预编译 wheel。`debian-bookworm` 支持 Bookworm main 的签名索引和二进制包。Agent 可运行 pip 和 apt-get。网络由 Worker 经专用通道代理，容器本身始终没有外部网卡。禁止任意 URL、上传、源码构建及额外凭据。
+- 可持久化的范围为受控包文件、允许的配置变量和合规项目补丁。一次性系统改动不进入交付物。若重建材料不全，只发布带有局限说明的证据。旧任务继续使用原来的准备期授权。
 
-研究模型优先选择缓存镜像。镜像中已有的包可直接使用。若声明了 `dependencies`，Worker 将在新虚拟环境中统一安装，依赖及其传递依赖都要有兼容的预编译 wheel。方案确认前只检查本地能力、版本约束和权限。确认后，目标镜像中的 pip 才解析出匹配平台的文件。
-
-- 目标要求离线或未授权下载时，只使用本地镜像与本地 wheel。官方 Python 镜像缺失时，可单独申请 `docker.io`。镜像拉取由本机 Docker 引擎负责。
-- 缺包时可在方案中同时申请 `pypi.org` 和 `files.pythonhosted.org`。即使镜像已缓存也需单独确认。获批后，该次解析只使用 PyPI，避免混合来源。声明的包名、版本要求与请求域名可在执行前审阅。
-- 不接受 URL 依赖、带环境标记的直接要求或源码构建。缺少匹配 wheel 时记录环境准备失败，补研可调整版本或运行环境，变更须重新确认。实验和离线回放不下载依赖。
-
-五个案例的自动化和真实模型验收见[阶段 4、5 验收记录与复跑步骤](phase-45-acceptance.md)。
-
-回归 NumPy 2.1 案例时，使用包含 `numpy==2.1.0`、`numpy==1.26.4` 和 `opencv-python-headless==4.9.0.80` 三个独立版本目录的实验镜像，并在 `io.reproagent.capabilities` 中声明这三个版本。上传 [reproduce.py](../tests/e2e_cases/case_numpy_opencv_compat/reproduce.py) 和基线固定为 NumPy 2.1.0、OpenCV 4.9.0.80 的 `requirements.txt`，描述「升级到 NumPy 2.1 后 import cv2 就失败了，希望保留现有 OpenCV，在 Python 3.11 下导入并转换灰度图」。预期方案自动选择含基线版本的镜像，安装依赖为空。仓库中原始黄金案例的基线为 2.0.0，不能用该版本代替 2.1.0。
+回归 NumPy 2.1 案例时，上传 [reproduce.py](../tests/e2e_cases/case_numpy_opencv_compat/reproduce.py) 和 [requirements.txt](../tests/e2e_cases/case_numpy_opencv_compat/requirements.txt)，描述「升级到 NumPy 2.1 后 import cv2 就失败了，希望保留 OpenCV 4.9.0.80，在 Python 3.11 下正常导入并转换灰度图」。原始环境应安装声明的两个版本，候选只能调整 NumPy。缺少 NumPy 导致的提前退出不能作为 OpenCV 导入故障的复现证据。
 
 第二阶段只拟定修复验收和回归判据。第三阶段取得完整触发结果后，Execution 模型用一个计费回合判断现象并选出可复核的故障特征。验证器释放首次运行的容器，在同一镜像和相同输入的新沙箱中独立重跑。核对报告中的 `baseline.trigger`、`baseline.confirm` 两份命令日志和 [故障判断](api.md#故障判断)。通过后所有候选共享同一份基线。修复后验证器执行 `fix` 脚本并重跑原触发步骤，请使用可重复执行的命令。ZIP 重演核对两份日志及其摘要，无需访问模型。离线黄金案例和有预设故障断言的旧方案仍保留 `baseline` 脚本。
 
@@ -331,7 +324,7 @@ REPROAGENT_DOCKER_TESTS=1 uv run --locked python -m unittest discover -s tests -
 `DockerSandboxProvider` 实现 [SandboxProvider 端口](../backend/src/reproagent/domain/ports.py#L229)。运行需要 Linux 或 WSL 2、Python 3.12+、Git，以及可访问本地 Docker socket 的 Docker Engine。主机体检核对 cgroup v2、默认 seccomp、资源控制、可用 CPU、内存及 Docker 数据目录和实验临时目录的磁盘空间。体检不通过时抛出带具体原因的 `EnvironmentUnsupported`，其裁决值为 `ENVIRONMENT_UNSUPPORTED`。
 
 - 镜像须为 Linux Python 镜像，提供 `python3` 或 `python`，解析出的 Python 3 绝对路径须位于 `/usr/local/bin`、`/usr/bin` 或 `/bin`，且镜像不能声明额外可写卷。若镜像未缓存，控制平面仅在 `setup_network_hosts` 批准相应仓库后拉取。用镜像 ID 创建容器和克隆，容器全程使用 `--network=none`。Docker 守护进程的镜像源及传输端点由宿主机配置管理。Oracle 在验证和 ZIP 重演时以 `OPENBLAS_NUM_THREADS=1` 启动，Oracle 启动的子进程继承这个值，避免数值库的线程池触达容器的 32 个进程和线程上限。
-- 声明额外依赖时，镜像还须提供 `venv` 和支持 `--python` 的 pip。临时容器通过 `pip download --only-binary=:all:` 解析，下载目录上限 256 MiB。最终选中的文件经 SHA-256 校验后只读挂载至 `/wheels`，用 `pip install --no-index` 装入私有的 `/deps`（192 MiB）。实验可写工作区为 16 MiB tmpfs，快照保留常规文件和目录及文件可执行位。快照由同一 Provider 持有，完成使用后可调用 `release_snapshot`，退出 Provider 的异步上下文时会统一释放。
+- 旧版方案声明额外依赖时，镜像还须提供 `venv` 和支持 `--python` 的 pip。临时容器通过 `pip download --only-binary=:all:` 解析，下载目录上限 256 MiB。最终选中的文件经 SHA-256 校验后只读挂载至 `/wheels`，用 `pip install --no-index` 装入私有的 `/deps`（320 MiB）。实验可写工作区为 16 MiB tmpfs，快照保留常规文件和目录及文件可执行位。快照由同一 Provider 持有，完成使用后可调用 `release_snapshot`，退出 Provider 的异步上下文时会统一释放。
 - 在首条命令前调用 `mount_readonly(sandbox_id, path, artifact)`。Provider 从 `ArtifactStore` 核验文件摘要和大小后，将文件呈现在容器内的 `/oracle/<path>`。调用者可使用 `sample_resources` 取得活动容器的 CPU 毫核数和内存字节数。
 - 用 `SandboxOwner` 绑定任务与可选的运行、作业和租约持有者后，Provider 会同步生命周期、配额、TTL、单步截止时间和容器引用至 SQLite。退出异步上下文时按策略清理。显式保留且已确认停止的容器由 [Resource Supervisor](#启动-resource-supervisor) 到期回收。
 
@@ -420,23 +413,22 @@ uv run --locked --project backend python tests/e2e_cases/case_pandas_csv_dtype/v
 
 | 案例 | 原始故障 | 候选及预期裁决 |
 | --- | --- | --- |
-| [NumPy 与 OpenCV](../tests/e2e_cases/case_numpy_opencv_compat/case.json) | NumPy 2.0.0 与 opencv-python-headless 4.9.0.80 导入失败，出现 `_ARRAY_API not found` 和 `numpy.core.multiarray failed to import` | 固定 OpenCV，回退到 NumPy 1.26.4，得到 `VERIFIED_CONDITIONAL`。备选升级 OpenCV 至 4.10.0.84，虽能正确转换灰度像素，却违反固定版本约束，得到 `REPRODUCED_UNRESOLVED`。第二轮交换执行顺序，核对两份补丁的 SHA-256 和各自裁决。 |
+| [NumPy 与 OpenCV](../tests/e2e_cases/case_numpy_opencv_compat/case.json) | NumPy 2.1.0 与 opencv-python-headless 4.9.0.80 导入失败，出现 `_ARRAY_API not found` 和 `numpy.core.multiarray failed to import` | 固定 OpenCV，回退到 NumPy 1.26.4，得到 `VERIFIED_CONDITIONAL`。备选升级 OpenCV 至 4.10.0.84，虽能正确转换灰度像素，却违反固定版本约束，得到 `REPRODUCED_UNRESOLVED`。第二轮交换执行顺序，核对两份补丁的 SHA-256 和各自裁决。 |
 | [中文销售记录](../tests/e2e_cases/case_encoding_or_config/case.json) | 将 GBK 文件按 UTF-8 读取，触发 `UnicodeDecodeError` | 补丁只改读取编码。校验城市、金额、另一份输入和原始文件字节，得到 `VERIFIED_CONDITIONAL`。 |
 
-在 Linux x86-64 或同架构 WSL 2 上使用 [Docker 沙箱运行时](#docker-沙箱运行时)、Git、uv 和带 pip 的 Python 3。从仓库根目录准备本地镜像。NumPy 与 OpenCV 合计解包体积超过沙箱的 192 MiB 依赖目录上限，因此按 [锁文件](../tests/e2e_cases/case_numpy_opencv_compat/wheels.lock)逐个下载带 SHA-256 的 CPython 3.11 兼容 wheel，离线安装到镜像内独立只读目录。每次启动按工作区 `requirements.txt` 选择实际加载的版本。实验容器全程断网。
+在 Linux x86-64 或同架构 WSL 2 上使用 [Docker 沙箱运行时](#docker-沙箱运行时)、Git、uv 和带 pip 的 Python 3。从仓库根目录准备本地镜像。按[锁文件](../tests/e2e_cases/case_numpy_opencv_compat/wheels.lock)逐个下载 CPython 3.11 兼容 wheel。两个候选都从相同基础镜像重建。以下变量须在同一个终端内保留。
 
 ```sh
 docker image inspect python:3.11-slim-bookworm >/dev/null 2>&1 || docker pull python:3.11-slim-bookworm
 case_dir=tests/e2e_cases/case_numpy_opencv_compat
-wheels=var/golden-opencv
+wheels="$(mktemp -d)"
 mkdir -p "$wheels"
-cp "$case_dir/wheels.lock" "$wheels/"
 while read -r pin digest; do
   printf '%s %s\n' "$pin" "$digest" | python3 -m pip download --no-deps --require-hashes \
     --only-binary=:all: --platform manylinux2014_x86_64 --python-version 3.11 \
     --implementation cp --abi cp311 --abi abi3 -d "$wheels" -r /dev/stdin
-done < "$wheels/wheels.lock"
-docker build --network=none -f "$case_dir/Dockerfile" -t reproagent-golden-opencv:1 "$wheels"
+done < "$case_dir/wheels.lock"
+export REPROAGENT_WHEELHOUSE="$wheels"
 ```
 
 离线测试和 Docker 验收分别使用以下命令。可给验收脚本加 `--case case_encoding_or_config` 单跑编码案例，此时只需本地 Python 基础镜像。每次指定尚未创建的输出目录。
@@ -472,7 +464,7 @@ python3 "$replay_dir/replay.py"
 
 ### NumPy 与 OpenCV 双候选报告页联测
 
-准备好上面的 `reproagent-golden-opencv:1` 镜像后，在仓库根目录构建 Web 工作台，安装验收用的 Chromium 并运行[联测脚本](../tests/e2e_cases/verify_opencv_report.py)。Playwright 由 uv 临时加载。Linux 缺少浏览器系统库时可给安装命令加 `--with-deps`。每次使用新的输出目录。
+准备好上面的 Python 基础镜像及 wheel 目录后，在仓库根目录构建 Web 工作台，安装验收用的 Chromium 并运行[联测脚本](../tests/e2e_cases/verify_opencv_report.py)。Playwright 由 uv 临时加载。Linux 缺少浏览器系统库时可给安装命令加 `--with-deps`。每次使用新的输出目录。
 
 ```sh
 (cd apps/web && npm ci && npm run build)

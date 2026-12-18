@@ -16,7 +16,7 @@ _ROLE_TOOLS = {
     "research": frozenset({"search_public", "fetch_public", "read_artifact_slice", "inspect_environment",
                            "list_task_inputs", "validate_plan_environment"}),
     "execution": frozenset({"exec_cmd", "read_file", "write_file", "edit_file", "apply_patch",
-                            "list_files", "grep_files", "export_diff"}),
+                            "list_files", "grep_files", "export_diff", "set_variable", "reset_environment"}),
 }
 _PATH = TypeAdapter(WorkspacePath)
 _PROTECTED_ROOTS = (".git", "tests", "oracle")
@@ -65,6 +65,12 @@ class PolicyGuard:
                 raise ToolError("Expected a public HTTPS URL without credentials")
         elif tool in {"read_file", "list_files", "grep_files"}:
             self._path(arguments.get("path", None if tool == "read_file" else "."))
+        elif tool == "reset_environment":
+            if not self.autonomous or not self.scope.experiment:
+                raise ToolError("Reset requires an approved experiment")
+        elif tool == "set_variable":
+            if not self.autonomous or not self.scope.experiment or arguments.get("name") not in self.scope.experiment.variables:
+                raise ToolError("Variable outside approved experiment policy")
         elif tool == "exec_cmd":
             cwd = self._path(arguments.get("cwd", "."))
             argv = arguments.get("argv")

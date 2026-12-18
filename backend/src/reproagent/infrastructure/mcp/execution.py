@@ -21,11 +21,26 @@ def create_execution_server(
     *,
     sandbox_id: str,
     gateway: ToolGateway,
+    reset: Callable[[], Awaitable[str]] | None = None,
     on_output: Callable[[CommandOutput], Awaitable[None]] | None = None,
     on_command: Callable[[tuple[str, ...], str, CommandResult | None], Awaitable[dict[str, str | bool]]] | None = None,
 ) -> FastMCP:
     """Bind execution tools to one caller-assigned sandbox."""
     server = FastMCP("execution-mcp", middleware=[gateway], mask_error_details=True)
+
+    policy = gateway.guard.scope.experiment
+    if policy and reset and gateway.guard.autonomous:
+        @server.tool
+        async def reset_environment() -> None:
+            """Discard this candidate's files and packages. Rebuild from the original lock. Quotas are retained."""
+            nonlocal sandbox_id
+            sandbox_id = await reset()
+
+    if policy and policy.variables and gateway.guard.autonomous:
+        @server.tool
+        async def set_variable(name: str, value: Annotated[str, Field(max_length=2048)] | None) -> None:
+            """Set an approved non-secret variable for all following commands and reconstruction. Null unsets it."""
+            provider.configure_variable(sandbox_id, name, value)
 
     @server.tool
     async def exec_cmd(

@@ -161,6 +161,20 @@ URL 导入支持公开 HTTPS 页面（`web/page`）、GitHub PR 和 Discussion�
 
 真实研究通过 `research.progress` 的 `round` 通知环境预检和重新规划。只读环境探测会产生 `kind=tool`、`tool=inspect_environment` 的审计事件，事件不含镜像和包清单。预检未通过且重新规划仍有冲突时，研究结果为 `needs_input`，原因见 `questions`，不生成可执行草稿。需要下载官方 Python 镜像时，`warnings` 提示待拉取的镜像，`execution_scope.setup_network_hosts` 列出 `docker.io`。执行时仅在缓存未命中时拉取。镜像和 Python 依赖的准备权限分开处理。
 
+新方案的 `execution_scope.experiment` 为显式授权。字段缺失时沿用旧路径。新方案的 `setup_network_hosts` 只能为空或包含单个 `docker.io`。离线目标要求两个来源列表都为空。
+
+| 字段 | 含义 |
+| --- | --- |
+| `version`、`identity` | 固定为 2、`container-root`，仅限准备和候选实验 |
+| `sources` | `pypi` 与 `debian-bookworm` 的无重复子集，默认空 |
+| `variables` | 允许的非敏感变量名，最多 24 项，禁止控制解释器和凭据的名称 |
+| `max_requests`、`max_bytes`、`max_seconds` | 同一作业累计，默认 256 次、512 MiB、300 秒，硬上限 512 次、1 GiB、600 秒 |
+
+`environment_spec.dependencies` 描述原始环境。`fixed_dependencies` 保存修复也不得改动的 Python 包精确版本，解释器使用 `python_version`。授权范围内的试装无需重复确认。请求提高下载额度时返回 `plan_change`，批准后重新审阅。基线与候选可各有 `environment_lock`。纯环境修复的 `patch` 可为空。报告按尝试编号返回 `environment_changes`。ZIP v2 的 `baseline_lock`、`candidate_lock` 及对应的 SHA-256 保存两套环境。无完整重建条件时 `replayable=false`。
+
+以下准备期域名表仅适用于缺少实验策略的旧任务。
+
+
 | `execution_scope.setup_network_hosts` | 方案确认后允许的准备行为 |
 | --- | --- |
 | `[]` | 仅用本地镜像和本地 wheel |

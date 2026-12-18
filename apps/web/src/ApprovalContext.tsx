@@ -21,6 +21,13 @@ function ScopeChange({ item }: { item: Item }) {
     pkg.version === ref.version && pkg.content_hash === ref.content_hash)?.package.execution_scope;
   return <div className="space-y-2 rounded-lg bg-canvas p-3">
     <h4 className="font-medium">执行权限对照</h4>
+    {item.requested_scope?.experiment && <div>
+      <p>容器内 root · {item.requested_scope.experiment.sources.join("、") || "离线"}</p>
+      <p>申请下载上限 · {item.requested_scope.experiment.max_requests} 次，
+        {item.requested_scope.experiment.max_bytes} 字节，{item.requested_scope.experiment.max_seconds} 秒</p>
+      {original?.experiment && <p className="text-ink-secondary">原上限 · {original.experiment.max_requests} 次，
+        {original.experiment.max_bytes} 字节，{original.experiment.max_seconds} 秒</p>}
+    </div>}
     {!original && <p className="text-amber-200">{!ref ? "尚无冻结资料包" :
       history.isPending ? "正在读取原授权…" : "无法核对该版本的原授权"}</p>}
     {([["writable_paths", "可写路径"], ["setup_network_hosts", "安装阶段可访问的主机"]] as const)

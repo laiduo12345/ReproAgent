@@ -21,8 +21,8 @@ from test_task_orchestration import make_plan
 QUERY = AgentTurn('{"query":"dependency compatibility"}')
 OPENCV = "opencv-python-headless==4.9.0.80"
 PINS = ("numpy==2.1.0", OPENCV)
-DEMO = Image("reproagent-demo-opencv:2.1.0", "3.11.18", (*PINS, "numpy==1.26.4"))
-OLD = Image("reproagent-golden-opencv:1", "3.11.18", ("numpy==2.0.0", OPENCV))
+DEMO = Image("python:3.11-slim-bookworm", "3.11.18")
+OLD = Image("reproagent-golden-opencv:1", "3.11.18")
 GENERIC = "python:3.11-bookworm"
 ENV = EnvironmentSpec(base_image=GENERIC, python_version="3.11", cpu_millicores=500, memory_bytes=268435456)
 OFFLINE = ExecutionScope(writable_paths=("requirements.txt",))
@@ -48,19 +48,19 @@ class PlanningTests(unittest.IsolatedAsyncioTestCase):
         self.files.publish.return_value = ARTIFACT
 
     async def test_opencv_original_failure_replanned_before_publishing(self):
-        self.planner.inventory = AsyncMock(return_value=Inventory((OLD, DEMO), ()))
+        self.planner.inventory = AsyncMock(return_value=Inventory((DEMO,), PINS))
         inputs = tuple(OracleFile(path=name, artifact=ARTIFACT) for name in ("reproduce.py", "requirements.txt"))
         case = Path(__file__).resolve().parents[2] / "tests/e2e_cases/case_numpy_opencv_compat"
         self.files.read_slice.side_effect = [
             (case / "reproduce.py").read_bytes(), (case / "requirements.txt").read_bytes().replace(b"2.0.0", b"2.1.0"),
         ]
-        self.model.run.side_effect = [QUERY, proposal(GENERIC, (*PINS, "numpy==1.26.4")), proposal(DEMO.tag)]
+        self.model.run.side_effect = [QUERY, proposal(GENERIC, (*PINS, "numpy==1.26.4")), proposal(DEMO.tag, PINS)]
         agent = ResearchAgent(self.model, self.source, self.files, inputs=inputs, planner=self.planner)
         goal = make_goal(observed_behavior=GoalFact(value="升级到 NumPy 2.1 后 import cv2 就失败了",
                                                     level=FactLevel.CONFIRMED, source_refs=("m",)))
         result = await agent.research(self.ctx, goal)
         self.assertEqual(result.environment_spec.base_image, DEMO.tag)
-        self.assertEqual(result.environment_spec.dependencies, ())
+        self.assertEqual(result.environment_spec.dependencies, PINS)
         self.assertEqual(result.proposed_scope, OFFLINE)
         prompts = [json.loads(c.args[0].split("Input data:\n")[1]) for c in self.model.run.await_args_list[1:]]
         self.assertNotIn(DEMO.tag, str(prompts[0]["objective"]))
@@ -89,7 +89,7 @@ class PlanningTests(unittest.IsolatedAsyncioTestCase):
         result = await agent.research(self.ctx, make_goal())
         self.assertEqual(result.proposed_scope, PULL)
         self.assertIn("docker.io", result.warnings[0])
-        self.assertEqual([call.args[:2] for call in self.docker.run.await_args_list], [("image", "ls")] * 2)
+        self.assertEqual([call.args[:2] for call in self.docker.run.await_args_list], [("image", "ls")])
 
     async def test_pypi_approval_survives_registry_cache_hit_and_offline_vetoes_both(self):
         inv = Inventory((Image(GENERIC, "3.11.8"),), ())
@@ -113,7 +113,8 @@ class PlanningTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_runtime_and_wheel_constraints_do_not_assume_a_specific_package_layout(self):
         inv = Inventory((OLD, DEMO), ("numpy==1.26.4",))
-        wrong = ENV.model_copy(update={"base_image": OLD.tag})
+        self.assertIsNotNone(inv.check(ENV.model_copy(update={"base_image": OLD.tag}), OFFLINE))
+        wrong = ENV.model_copy(update={"base_image": DEMO.tag})
         self.assertIsNone(inv.check(wrong, OFFLINE))
         self.assertIn("Python", inv.check(wrong.model_copy(update={"python_version": "3.12"}), OFFLINE))
         self.assertIsNone(inv.check(wrong.model_copy(update={"dependencies": ("numpy<2",)}), OFFLINE))
@@ -166,8 +167,7 @@ class PlanningTests(unittest.IsolatedAsyncioTestCase):
             wheel.touch()
             planner = EnvironmentPlanner(self.docker, self.host, wheel.parent)
             self.docker.run.side_effect = [
-                ProcessResult(0, b"unrelated:private\n", b"", False),
-                ProcessResult(0, b"python:3.11\nreproagent-demo-local:test\n", b"", False),
+                ProcessResult(0, b"unrelated:private\npython:3.11\nreproagent-demo-local:test\npython:3.12\n", b"", False),
                 ProcessResult(0, b'["3.11.8", ["packaging==24.2"], "/usr/bin/python3"]', b"", False),
                 TimeoutError(), ProcessResult(0, b"", b"", False),
             ]
@@ -175,44 +175,20 @@ class PlanningTests(unittest.IsolatedAsyncioTestCase):
                                                  Config=dict(Env=["TOKEN=private", "PYTHON_VERSION=3.11.8"]))
             inv = await planner.inventory()
             self.assertEqual(inv, Inventory((Image("python:3.11", "3.11.8", installed=("packaging==24.2",)),), ("sample-pkg==1.1",)))
-            self.assertEqual(self.docker.json.await_count, 3)
+            self.assertEqual(self.docker.json.await_count, 2)
             probe, cleanup = self.docker.run.await_args_list[-2:]
             for flag in ("--pull=never", "--network=none", "--read-only", "--cap-drop=ALL", "--user=10001:10001"):
                 self.assertIn(flag, probe.args)
             self.assertEqual(cleanup.args, ("rm", "-f", probe.args[3]))
 
-    async def test_custom_prefix_or_label_selects_images_and_only_typed_capabilities_are_disclosed(self):
-        def result(data):
-            return ProcessResult(0, data, b"", False)
-
-        self.docker.run.side_effect = [
-            result(b"other:lab\nbroken:test\n"),
-            result(b"registry.local:5000/dev/python:fast\nother:lab\n"),
-            result(b'["3.13.2", ["httpx==0.28.0"], "/usr/bin/python3"]'), result(b'["3.12.4", [], "/usr/bin/python3"]'),
-        ]
-
-        def metadata(*args):
-            labels = {"unrelated": "secret"}
-            if args[-1] in {"other:lab", "broken:test"}:
-                labels["io.reproagent.image"] = "true"
-                labels["io.reproagent.capabilities"] = (
-                    '{"isolated_pins":["tool==1.0","tool==2.0"]}' if args[-1] == "other:lab" else '{"token":"secret"}'
-                )
-            return dict(Os="linux", Id="sha256:"+"b"*64, Config=dict(Labels=labels))
-
-        self.docker.json.side_effect = metadata
+    async def test_custom_prefix_or_label_cannot_authorize_special_images(self):
+        self.docker.run.return_value = ProcessResult(0, b"other:lab\nregistry.local:5000/dev/python:fast\n", b"", False)
         with patch.dict(os.environ, {"REPROAGENT_IMAGE_PREFIXES": "registry.local:5000/dev/"}):
             inventory = await self.planner.inventory()
-        self.assertEqual(inventory.images, (
-            Image("other:lab", "3.13.2", ("tool==1.0", "tool==2.0"), ("httpx==0.28.0",)),
-            Image("registry.local:5000/dev/python:fast", "3.12.4"),
-        ))
-        label, prefix, *_ = self.docker.run.await_args_list
-        self.assertIn("label=io.reproagent.image=true", label.args)
-        self.assertIn("reference=registry.local:5000/dev/*:*", prefix.args)
-        self.assertIsNone(inventory.check(ENV.model_copy(update={
-            "base_image": "other:lab", "python_version": "3.13",
-        }), OFFLINE))
+        self.assertEqual(inventory.images, ())
+        self.docker.json.assert_not_called()
+        self.assertIn("reference=python:*", self.docker.run.await_args.args)
+        self.assertTrue(inventory.check(ENV.model_copy(update={"base_image": "other:lab"}), OFFLINE))
 
     async def test_pull_is_still_gated_by_confirmed_scope_and_uses_digest(self):
         digest = "sha256:" + "b"*64

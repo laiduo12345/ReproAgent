@@ -1,3 +1,4 @@
+import { ExperimentDetails } from "./ExperimentDetails";
 import { formatFileSize } from "./display";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, BookOpen, FileText, MessageSquare, X } from "lucide-react";
@@ -125,7 +126,7 @@ function PlanList({id, plan, previous, current, choose, canRun, confirm, pending
             <p>基础镜像 · {plan.environment_spec.base_image}</p>
             <p>依赖 · {plan.environment_spec.dependencies.join("、") || "无需额外安装"}</p>
             <p>允许写入 · {plan.execution_scope.writable_paths.join("、") || "无"}</p>
-            {plan.execution_scope.setup_network_hosts.length ?
+            {plan.execution_scope.experiment ? <ExperimentDetails plan={plan} /> : plan.execution_scope.setup_network_hosts.length ?
               <p className="text-amber-200">确认后允许准备阶段访问 {plan.execution_scope.setup_network_hosts.join("、")}
                 {plan.execution_scope.setup_network_hosts.includes("pypi.org") && " 下载依赖及其传递依赖的 wheel"}。实验阶段断网。</p>
               : <p>准备与实验阶段均断网。</p>}

@@ -67,7 +67,7 @@ flowchart LR
   - 实现 `ContextBuilder` 分层记忆与长日志工件下沉（模型仅持摘要与 `artifact_id`，按需切片查阅）；
   - 基于 FastMCP 拆分只读 `research-mcp` 与受控 `execution-mcp`，经 `ToolGateway + PolicyGuard` 逐次鉴权并隔离外部不可信文本。
 - **Part 4（沙箱运行时、独立验证、资源守护与评测）**：
-  - 定义统一 `SandboxProvider` 抽象（FR-15）并实现非特权 `DockerSandboxProvider`（主机资源体检、`--cap-drop=ALL`、准备期受限联网/执行验证期断网、快照克隆与 Diff 提取、CPU/RAM 采样、依赖缓存）；
+  - 定义统一 `SandboxProvider` 抽象（FR-15）并实现`DockerSandboxProvider`（主机资源体检、最小安装能力、实验期受控包源与断网独立验证、快照克隆与 Diff 提取、CPU/RAM 采样、依赖缓存）；
   - 实现 `BaselineRunner`、`OracleFreezer`、`IndependentVerifier`（全新只读容器评测 + 防篡改哈希复核 + 5 态裁决）与 `ReportBuilder` / `ReproductionPackager`（输出脱敏 `RunManifest` 与一键复现包 `.zip`）；
   - 实现独立 `supervisor` 进程，带外轮询租约/取消/TTL，兜底强杀失控或过期容器；
   - 维护 [pandas CSV Int64](development.md#pandas-csv-int64-黄金案例)、[NumPy/OpenCV 依赖冲突与 GBK 文件读取](development.md#m2-依赖兼容与编码黄金案例)三类黄金案例及安全对抗/崩溃恢复 E2E 测试集。
@@ -108,14 +108,14 @@ flowchart LR
 ### 契约 C：工具网关与沙箱运行时（Part 3 ↔ Part 4）
 
 - `execution-mcp` 通过 `ToolGateway` 和 `PolicyGuard` 检查权限。`list_files` 返回 `path` 和 `writable`，`read_file` 按字节切片，`grep_files` 在容器内限时搜索文本。`edit_file` 默认要求唯一精确匹配，`replace_all` 可替换全部。`write_file`、`edit_file` 和 `apply_patch` 共用保护路径拒绝和越界换版流程。
-- `exec_cmd` 按 argv 执行。只在断网且未挂载 Oracle 的修复克隆上允许自主命令。每条命令的标准输出和错误流写入同一工件，工具返回日志编号、退出码、输出预览及截断标记。超时停止容器，单条命令的合计输出上限为 8 MiB。
+- `exec_cmd` 按 argv 执行。仅在未挂载 Oracle 的隔离实验中允许自主命令。实验策略启用时，`set_variable` 只接受审阅过的变量，`reset_environment` 回收当前候选并从基线重建，保留原有下载和时间限制。每条命令的标准输出和错误流写入同一工件，工具返回日志编号、退出码、输出预览及截断标记。超时停止容器，单条命令的合计输出上限为 8 MiB。
 - Worker、Verifier 和 Supervisor 使用同一端口的生命周期能力，包括创建、断网、快照与克隆、只读挂载、资源采样、停止与销毁。Agent 和 MCP 工具通过前述原语接入。
 
 ### 契约 D：执行调度、验证与带外守护（Part 2 ↔ Part 4）
 
 - API 启动时将单机并发上限写入 SQLite 的 `settings` 表（键名 `sandbox_capacity`，默认 1）。Worker 在领取作业的同一写事务内为 `execute` 保留名额，跨 Worker 和外发授权范围合计。无容器的预留随租约失效而释放，存活的孤儿容器继续占用名额和资源。创建容器前在同一写事务核对任务、运行、作业、当前租约持有者及剩余配额，再写入 `CREATING`。研究作业可独立领取。
-- 研究 Agent 提交依赖需求与准备期访问域名。用户确认后，Worker 按镜像与依赖授权分别准备环境。Docker Provider 只向断网解析容器提供受限包索引和二进制 wheel，控制面持有冻结文件和摘要，打包器拒绝导出不一致的文件。
-- 同批候选按确认顺序从冻结的基线快照克隆，分别记录 `attempt_id`、`sandbox_id`、补丁摘要及验证结果。`verify_attempt` 按分配的沙箱 ID 向提供方获取工作区快照，自主修复使用与真实 Git 补丁绑定的已封存快照，销毁候选容器后再启动独立验证容器。每个容器使用私有的可写工作区和依赖目录，缓存只包含执行用户代码前的离线安装产物。
+- 研究 Agent 提交依赖需求与准备期访问域名。用户确认后，Worker 按镜像与依赖授权分别准备环境。新任务显式确认 `ExperimentPolicy` 后，`open_experiment` 启动容器内 root，包网关仅接收已授权的索引与二进制包请求。执行 Agent 通过 `finish_environment` 冻结原始版本，`finish_attempt` 允许仅修改环境或项目，二者均无变化时拒绝。控制面持有文件和摘要，打包器核验后导出。
+- 同批候选按确认顺序从冻结的基线快照克隆，分别记录 `attempt_id`、`sandbox_id`、补丁摘要及验证结果。`verify_attempt` 按分配的沙箱 ID 向提供方获取工作区快照，自主修复使用与环境锁和可选 Git 补丁绑定的已封存快照，销毁候选容器后再启动独立验证容器。每个容器使用私有的可写工作区和依赖目录，缓存只包含执行用户代码前的离线安装产物。
 - `VerificationRunner.run_baseline` 在无法进入修复阶段时返回终止裁决，此时可以没有 `SolutionAttempt`。`verify_attempt` 产出环境准备、基线复现、修复验证三个阶段的结果及适用边界。
 - 方案包的 `observed_behavior` 保留用户描述。`reproduction_steps` 逐项提供命令，按 POSIX 引号规则拆分参数并直接执行。真实 Worker 在首个非零退出步骤停止。全部成功时使用最后一步，以支持退出码为零的错误结果。研究阶段保留空的 `failure_assertions`。执行阶段由 Execution 模型比较实际现象和预期，选出能表明故障存在的输出流和片段。验证器绑定触发步骤与退出码，释放首次沙箱，按镜像摘要和原始输入在新沙箱中重跑。只有同一断言再次成立才保存快照，冻结该次运行的故障特征和两份证据引用。已确认的方案包及其摘要保持不变。
 - 每个候选在新容器中执行修复断言，再重跑截至故障步骤的命令。只有断言全部通过、命令成功且对应流中不再出现冻结片段时才验证通过。复现包在离线重演时核对原始命令日志摘要、冻结特征和独立断言。模型不参与重演或修改已批准的判据。

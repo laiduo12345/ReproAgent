@@ -162,7 +162,14 @@ class Workflow:
         return ResearchWork("reviewable", result, draft)
 
     async def execute(self, context: RunContext, package: IssuePackageVersion) -> RunOutput:
+        if package.execution_scope.experiment:
+            await self.execution.prepare_environment(context, package)
         baseline = await self.verification.run_baseline(context, package)
+        if package.execution_scope.experiment and baseline.missing_module:
+            # A missing import before the target fault may be an incomplete setup. Give the
+            # agent one bounded retry with the same approved scope and cumulative budgets.
+            await self.execution.prepare_environment(context, package, missing=baseline.missing_module)
+            baseline = await self.verification.run_baseline(context, package)
         attempts: list[SolutionAttempt] = []
         results: list[VerificationResult] = []
         blockers: list[ExecutionBlocker] = []
@@ -193,6 +200,7 @@ class Workflow:
                         status=RunStatus.RUNNING,
                     )
                     outcome = await self.execution.run_attempt(context, package, attempt)
+                    sandbox_id = outcome.attempt.sandbox_id
                     attempts.append(outcome.attempt)
                     if outcome.blocker is None:
                         await context.emit_event(RunnerEvent(
@@ -243,6 +251,9 @@ class Workflow:
         chosen = next((attempt for attempt in attempts if attempt.attempt_id == primary.attempt_id), None)
         oracle = package.verification_oracle
         manifest = RunManifest(
+            schema_version=2 if package.execution_scope.experiment else 1,
+            baseline_lock=baseline.experiment.environment_lock,
+            candidate_lock=chosen.environment_lock if chosen else None,
             task_id=context.task_id,
             run_id=context.run_id,
             package_version=package.reference(),

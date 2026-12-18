@@ -182,7 +182,58 @@ class BudgetUsage(_FrozenModel):
     cost_usd_micros: NonNegativeInt = 0
 
 
+class ExperimentPolicy(_FrozenModel):
+    version: Literal[2] = 2
+    identity: Literal["container-root"] = "container-root"
+    sources: tuple[Literal["pypi", "debian-bookworm"], ...] = Field(default=(), max_length=2)
+    variables: tuple[Annotated[str, Field(pattern=r"^[A-Z][A-Z0-9_]{0,63}$")], ...] = Field(default=(), max_length=24)
+    max_requests: int = Field(default=256, ge=1, le=512)
+    max_bytes: int = Field(default=536870912, ge=1, le=1073741824)
+    max_seconds: int = Field(default=300, ge=1, le=600)
+
+    @model_validator(mode="after")
+    def safe_settings(self) -> Self:
+        if len(set(self.sources)) != len(self.sources) or len(set(self.variables)) != len(self.variables) or any(
+            name.startswith(("LD_", "PYTHON", "PIP_", "DYLD_", "BASH", "GIT_", "GCONV", "LC_"))
+            or name in {"PATH", "HOME", "SHELL", "TMPDIR", "ENV", "LANG", "VIRTUAL_ENV", "IFS"}
+            or any(part in name for part in ("SECRET", "TOKEN", "PASSWORD", "KEY", "CREDENTIAL"))
+            for name in self.variables
+        ):
+            raise ValueError("Duplicate package source or unsafe environment variable.")
+        return self
+
+
+class LockedPackage(_FrozenModel):
+    name: NonEmptyStr
+    version: NonEmptyStr
+    filename: Annotated[str, Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.+%~-]{0,245}\.(whl|deb)$")]
+    sha256: Sha256
+    source: Literal["pypi", "debian-bookworm", "local"]
+    direct: bool
+
+
+class EnvironmentLock(_FrozenModel):
+    image_digest: Sha256
+    architecture: NonEmptyStr
+    interpreter: NonEmptyStr
+    version: NonEmptyStr
+    files: tuple[LockedPackage, ...] = ()
+    variables: tuple[tuple[str, str], ...] = ()
+    fixed: tuple[str, ...] = ()
+
+    @property
+    def digest(self) -> str:
+        return canonical_json_sha256(self.model_dump(mode="json"))
+
+
+def _absent(value: object) -> bool:
+    return value is None
+
+
 class EnvironmentSpec(_FrozenModel):
+    fixed_dependencies: tuple[Annotated[str, Field(pattern=r"^[a-zA-Z0-9_.-]+==[a-zA-Z0-9.+_-]+$")], ...] = Field(
+        default_factory=tuple, max_length=128, exclude_if=lambda pins: not pins,
+    )
     base_image: NonEmptyStr
     python_version: NonEmptyStr | None = None
     dependencies: tuple[NonEmptyStr, ...] = ()
@@ -191,6 +242,7 @@ class EnvironmentSpec(_FrozenModel):
 
 
 class ExecutionScope(_FrozenModel):
+    experiment: ExperimentPolicy | None = Field(default=None, exclude_if=_absent)
     writable_paths: tuple[WorkspacePath, ...] = ()
     setup_network_hosts: tuple[NonEmptyStr, ...] = ()
 
@@ -423,6 +475,7 @@ class FailureAssessment(FailureJudgment):
 
 
 class BaselineExperiment(_FrozenModel):
+    environment_lock: EnvironmentLock | None = Field(default=None, exclude_if=_absent)
     baseline_id: NonEmptyStr
     task_id: NonEmptyStr
     run_id: NonEmptyStr
@@ -441,6 +494,7 @@ class BaselineExperiment(_FrozenModel):
 
 
 class SolutionAttempt(_FrozenModel):
+    environment_lock: EnvironmentLock | None = Field(default=None, exclude_if=_absent)
     attempt_id: NonEmptyStr
     baseline_id: NonEmptyStr
     candidate_id: NonEmptyStr
@@ -500,7 +554,9 @@ class VerificationResult(_FrozenModel):
 
 
 class RunManifest(_FrozenModel):
-    schema_version: Literal[1] = 1
+    schema_version: Literal[1, 2] = 1
+    baseline_lock: EnvironmentLock | None = Field(default=None, exclude_if=_absent)
+    candidate_lock: EnvironmentLock | None = Field(default=None, exclude_if=_absent)
     task_id: NonEmptyStr
     run_id: NonEmptyStr
     package_version: VersionRef

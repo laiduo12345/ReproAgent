@@ -3,6 +3,8 @@
 from dataclasses import dataclass
 from hashlib import sha256
 import json
+from io import BytesIO
+import tarfile
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationError
@@ -76,6 +78,7 @@ class FrozenOracle:
     specification: VerificationOracle
     script: str
     inputs: tuple[OracleFile, ...]
+    isolated: bool = False
 
 
 class OracleFreezer:
@@ -131,11 +134,22 @@ class OracleFreezer:
         inputs = tuple(files[path] for path in manifest.inputs)
         if sum(file.artifact.size_bytes for file in inputs) > MAX_INPUT_BYTES:
             raise OracleEvidenceError("Frozen workspace inputs exceed the workspace limit.")
-        return FrozenOracle(oracle, manifest.script, inputs)
+        return FrozenOracle(oracle, manifest.script, inputs, package.execution_scope.experiment is not None)
 
     async def mount(self, sandbox_id: str, frozen: FrozenOracle) -> None:
         for item in frozen.specification.files:
             await self._sandbox.mount_readonly(sandbox_id, item.path, item.artifact)
+
+    async def input_archive(self, frozen: FrozenOracle) -> bytes:
+        """Copy only approved project files. The experiment never receives the Oracle."""
+        buffer = BytesIO()
+        with tarfile.open(fileobj=buffer, mode="w:") as archive:
+            for item in frozen.inputs:
+                data = await self._bytes(item.artifact, MAX_INPUT_BYTES)
+                info = tarfile.TarInfo(item.path)
+                info.size = len(data)
+                archive.addfile(info, BytesIO(data))
+        return buffer.getvalue()
 
     async def seed_baseline(self, sandbox_id: str, frozen: FrozenOracle) -> None:
         for item in frozen.inputs:
@@ -146,7 +160,7 @@ class OracleFreezer:
         expected = {file.path: file.artifact.sha256 for file in frozen.specification.files}
         result = await self._sandbox.exec_cmd(
             sandbox_id,
-            ("python", "-I", "-B", "-c", _VERIFY_MOUNT, ORACLE_ROOT, json.dumps(list(expected))),
+            ("python", "-IS" if frozen.isolated else "-I", "-B", "-c", _VERIFY_MOUNT, ORACLE_ROOT, json.dumps(list(expected))),
             timeout_ms=deadline.remaining_ms(),
         )
         try:
@@ -161,7 +175,7 @@ class OracleFreezer:
         deadline: Deadline, evidence: list[ArtifactRef],
     ) -> tuple[AssertionResult, ...]:
         await self.check_mount(sandbox_id, frozen, deadline)
-        argv = oracle_argv(f"{ORACLE_ROOT}/{frozen.script}", phase)
+        argv = oracle_argv(f"{ORACLE_ROOT}/{frozen.script}", phase, isolated=frozen.isolated)
         result = await self._sandbox.exec_cmd(sandbox_id, argv, timeout_ms=deadline.remaining_ms())
         log = await publish_command(self._artifacts, f"oracle.{phase}", argv, result)
         evidence.append(log)

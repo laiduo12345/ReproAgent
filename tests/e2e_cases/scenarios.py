@@ -22,30 +22,38 @@ class Scenario:
     dependency: str = ""
     python: str = "3.11"
 
+    @property
+    def pins(self):
+        return self.dependency.split()
+
+    @property
+    def fixed(self):
+        return self.pins[1:] if self.data == "requirements.txt" else self.pins
+
     def goal(self):
         return dict(
             goal="复现并修复附件程序的故障，保持已有函数签名和入口，独立验证业务要求。",
             observed_behavior=self.observed, expected_behavior=self.expected,
-            environment=[dict(name="python", value=self.python), dict(name="base_image", value=self.image),
-                         dict(name="network", value="仅准备阶段允许 PyPI" if self.dependency else "offline")],
+            environment=[dict(name="python", value=self.python),
+                         dict(name="network", value="允许在实验容器内通过 PyPI 安装预编译 wheel" if self.dependency else "offline")],
             constraints=[f"只允许修改 {self.source}，不得修改或删除原有断言、测试和输入数据。",
-                         "仅给出一个可执行候选。依赖版本固定，使用现成镜像中匹配的环境。"
-                         + (f"环境必须安装 {self.dependency}，申请 pypi.org 和 files.pythonhosted.org，"
-                            "不允许改用其他版本。" if self.dependency else "准备阶段也不联网。")],
+                         "只给一个候选。保留当前 Python 版本。"
+                         + ("只允许调整 NumPy 版本，修改 requirements.txt，保留 OpenCV 原版本。" if self.data == "requirements.txt"
+                            else f"保持依赖版本 {self.dependency} 不变。" if self.dependency else "仅使用标准库，全程离线。")],
             reproduction_steps=[COMMAND], acceptance_criteria=[self.expected],
             budget=BUDGET, research_mode="auto_discover",
         )
 
 
 CASES = {
-    "pandas": Scenario("case_pandas_csv_dtype", "sample.csv", "reproagent-demo-pandas:2.2.3",
+    "pandas": Scenario("case_pandas_csv_dtype", "sample.csv", "python:3.11-slim-bookworm",
                        "pandas 2.2.3 和 NumPy 1.26.4 下 CSV 的 id 列被读成 float64，引发断言失败。",
-                       "保持 pandas 2.2.3，load_csv 返回的 id 列必须是 Int64。保留缺失位置、所有整数精度和其他列。"),
-    "opencv": Scenario("case_numpy_opencv_compat", "requirements.txt", "reproagent-golden-opencv:1",
-                       "NumPy 2.0.0 与 opencv-python-headless 4.9.0.80 下导入 cv2 时 multiarray failed to import。",
-                       "保留 OpenCV 4.9.0.80，成功导入并按原代码得到正确的 BGR 转灰度像素结果。"
-                       "程序依照 requirements.txt 从 /opt/packages 选择预装的独立版本。",
-                       source="requirements.txt"),
+                       "保持 pandas 2.2.3，load_csv 返回的 id 列必须是 Int64。保留缺失位置、所有整数精度和其他列。",
+                       dependency="pandas==2.2.3 numpy==1.26.4"),
+    "opencv": Scenario("case_numpy_opencv_compat", "requirements.txt", "python:3.11-slim-bookworm",
+                       "升级 NumPy 到 2.1.0 后，我的图片处理程序一启动就在 import cv2 时报错，提示 numpy.core.multiarray failed to import。",
+                       "还得用原来的 OpenCV 4.9.0.80，希望脚本能正常启动，灰度值和之前一样是 [[0,29],[150,76]]。",
+                       source="requirements.txt", dependency="numpy==2.1.0 opencv-python-headless==4.9.0.80"),
     "encoding": Scenario("case_encoding_or_config", "cities.csv", "python:3.11-slim-bookworm",
                          "城市销售表来自 GBK 导出，read_sales 解码时报 UnicodeDecodeError。",
                          "按原顺序读取 GBK 文件中的所有城市名称和整数金额，不改变输入文件。"),

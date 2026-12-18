@@ -1,3 +1,4 @@
+import { ExperimentDetails } from "./ExperimentDetails";
 import { formatCPU, formatDuration, formatMemory, formatUSD } from "./display";
 import { FileDetails } from "./FileDetails";
 import { candidateLabel } from "./run-labels";
@@ -114,8 +115,9 @@ function ExecutionScope({ draft }: { draft: ReviewContent }) {
         <ShieldCheck className="size-4 text-indigo-300" aria-hidden="true" />
         执行边界
       </h3>
+      <ExperimentDetails plan={draft} />
       <dl className="space-y-2.5 tabular-nums">
-        <Detail label="安装网络">{scope.setup_network_hosts.join("、") || "离线"}</Detail>
+        {!scope.experiment && <Detail label="安装网络">{scope.setup_network_hosts.join("、") || "离线"}</Detail>}
         <Detail label="可写路径">
           <code>{scope.writable_paths.join("、") || "只读"}</code>
         </Detail>

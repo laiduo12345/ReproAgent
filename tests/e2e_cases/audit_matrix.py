@@ -73,6 +73,14 @@ async def independent(key, root, manifest):
     case = CASES[key]
     spec = EnvironmentSpec.model_validate(dict(manifest["environment_spec"],
                                                base_image="sha256:" + manifest["image_digest"]))
+    if manifest["schema_version"] == 2:
+        selection = manifest["candidate_lock"]
+        pins = tuple(p["name"] + "==" + p["version"] for p in selection["files"] if p["filename"].endswith(".whl"))
+        spec = spec.model_copy(update={"dependencies": pins})
+        (root / "wheels").mkdir()
+        for item in selection["files"]:
+            name = item["filename"]
+            (root / "wheels" / name).write_bytes((root / "packages" / name).read_bytes())
     source = ROOT / case.folder
     files = ("reproduce.py", case.data)
     async with DockerSandboxProvider(wheelhouse=root / "wheels") as provider:
@@ -139,7 +147,7 @@ def audit(key, output):
         with ZipFile(output / "reproduction.zip") as archive:
             archive.extractall(root)
         manifest = json.loads((root / "run-manifest.json").read_bytes())
-        if (not manifest["patch"] or not manifest["environment_lock"] or manifest["image_archive_sha256"]
+        if (not manifest["patch"] or not manifest.get("baseline_lock") or not manifest.get("candidate_lock") or manifest["image_archive_sha256"]
                 or (root / "image.tar").exists()):
             raise ValueError("Invalid archive contents")
         if (root / "replay.py").read_bytes() != files("reproagent.application.verification").joinpath("replay.py").read_bytes():
@@ -153,8 +161,8 @@ def audit(key, output):
         details = dict(case=key, models=models, calls=calls, tools=tools, budget=read("budget")["used"],
                        outbound=read("consent")["used"], task=goal["task_id"], replay=replay,
                        patch=sha256((root / "changes.patch").read_bytes()).hexdigest(),
-                       image=manifest["image_digest"], lock=manifest["environment_lock"],
-                       wheels=manifest["wheel_sha256"], business="PASSED")
+                       image=manifest["image_digest"], lock=manifest["candidate_lock"], baseline=manifest["baseline_lock"],
+                       wheels=manifest["package_sha256"], business="PASSED")
         (output / "audit.json").write_text(json.dumps(details, ensure_ascii=False, indent=2), encoding="utf-8")
         print(key, calls, details["budget"], "PASS", flush=True)
 

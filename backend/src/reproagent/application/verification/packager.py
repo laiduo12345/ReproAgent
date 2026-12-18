@@ -135,6 +135,22 @@ class ReproductionPackager:
                 VerificationVerdict.VERIFIED_CONDITIONAL, VerificationVerdict.REPRODUCED_UNRESOLVED,
             )
         )
+        v2 = manifest.schema_version == 2
+        locks = {}
+        if v2:
+            locks = {"baseline_lock": data["baseline"].get("environment_lock"),
+                     "candidate_lock": chosen.environment_lock.model_dump(mode="json")
+                     if chosen and chosen.environment_lock else None}
+            if any(locks[key] != manifest.model_dump(mode="json").get(key) for key in locks):
+                raise RunnerError("The report and manifest describe different environment locks.")
+            if not locks["baseline_lock"] or (chosen and not locks["candidate_lock"]):
+                replayable = False
+            if replayable and any(
+                not self._wheelhouse or not (self._wheelhouse / item["filename"]).is_file()
+                or (self._wheelhouse / item["filename"]).is_symlink()
+                for lock in locks.values() if lock for item in lock["files"]
+            ):
+                replayable = False
         environment = self._environment(manifest.environment_spec, replayable=replayable)
         if replayable and self._image_archive and not manifest.image_digest:
             raise RunnerError("An archived Docker image must have its original image ID.")
@@ -166,13 +182,25 @@ class ReproductionPackager:
                     await self._copy_artifact(archive, "changes.patch", manifest.patch)
                 wheels = {
                     f"wheels/{wheel.name}": self._copy_file(archive, f"wheels/{wheel.name}", wheel)
-                    for wheel in (self._wheels() if replayable and environment["dependencies"] else ())
+                    for wheel in (self._wheels() if not v2 and replayable and environment["dependencies"] else ())
                 }
+                if v2 and replayable:
+                    for selection in locks.values():
+                        if not selection:
+                            continue
+                        for package in selection["files"]:
+                            name = package["filename"]
+                            target = "packages/" + name
+                            if target not in wheels:
+                                wheels[target] = self._copy_file(archive, target, self._wheelhouse / name)
+                            if wheels[target] != package["sha256"]:
+                                raise ArtifactIntegrityError("Frozen dependency changed before packaging.")
                 image_sha = (
                     self._copy_file(archive, "image.tar", self._image_archive)
                     if replayable and self._image_archive else None
                 )
                 replay_plan = {
+                    **locks,
                     "oracle": plan["oracle"],
                     "reproduction_argv": commands,
                     "max_execution_ms": plan["max_execution_ms"],
@@ -188,7 +216,7 @@ class ReproductionPackager:
                 workspace_helper = files("reproagent.infrastructure.sandbox").joinpath("_workspace.py").read_bytes()
                 archive.writestr("workspace.py", workspace_helper)
                 lock = None
-                if replayable and self._environment_lock and manifest.image_digest:
+                if not v2 and replayable and self._environment_lock and manifest.image_digest:
                     lock = self._environment_lock(manifest.image_digest)
                     expected = {f"wheels/{name}": digest for name, digest in lock.pop("wheels").items()}
                     if expected != wheels:
@@ -196,13 +224,19 @@ class ReproductionPackager:
                     lock["packages"] = [f"{name}=={version}" for name, version, *_ in
                                         (parse_wheel_filename(Path(path).name) for path in wheels)]
                 archive.writestr("run-manifest.json", canonical_json_bytes({
-                    "schema_version": 1,
+                    "schema_version": manifest.schema_version,
+                    **locks,
                     "package_content_hash": manifest.package_version.content_hash,
                     "environment_spec": environment,
                     "image_digest": manifest.image_digest,
                     "environment_lock": lock,
                     "image_archive_sha256": image_sha,
-                    "wheel_sha256": wheels,
+                    "wheel_sha256": {} if v2 else wheels,
+                    **({
+                        "package_sha256": wheels,
+                        "baseline_lock_sha256": manifest.baseline_lock.digest if manifest.baseline_lock else None,
+                        "candidate_lock_sha256": manifest.candidate_lock.digest if manifest.candidate_lock else None,
+                    } if v2 else {}),
                     "patch": (
                         {"sha256": manifest.patch.sha256, "size_bytes": manifest.patch.size_bytes}
                         if manifest.patch else None
@@ -213,9 +247,10 @@ class ReproductionPackager:
                     "report_sha256": report.sha256,
                     "verdict": primary.verdict.value,
                     "replay_commands": [["python3", "replay.py"]] if replayable else [],
-                    "conditions": ["Use the recorded Docker image, dependency wheels, patch and frozen Oracle."],
+                    "conditions": ["Use the recorded image, locked dependencies, optional patch and frozen Oracle."],
                     "unverified_boundaries": [
                         "Other environments and behavior beyond the frozen assertions were not verified.",
+                        *(["Evidence only. No complete replay is available."] if not replayable else []),
                     ],
                     "replayable": replayable,
                 }))

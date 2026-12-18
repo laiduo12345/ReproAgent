@@ -20,7 +20,7 @@ from verify_live import run
 EDITS = {
     "pandas": ("pd.read_csv(path)", 'pd.read_csv(path, dtype={"id": "Int64"})', "id.dtype = Int64"),
     "encoding": ('encoding="utf-8"', 'encoding="gbk"', "北京"),
-    "opencv": ("numpy==2.0.0", "numpy==1.26.4", "[[0, 29], [150, 76]]"),
+    "opencv": ("numpy==2.1.0", "numpy==1.26.4", "[[0, 29], [150, 76]]"),
     "config": ('return config.getint("sync", "retries", fallback=override or 3)',
                'return override if override is not None else config.getint("sync", "retries", fallback=3)',
                "retries=0"),
@@ -40,8 +40,8 @@ def decisions(key):
     case = CASES[key]
     old, new, expected = EDITS[key]
     environment = dict(base_image=case.image, python_version=case.python, cpu_millicores=1000,
-                       memory_bytes=384 * 1024**2, dependencies=[case.dependency] if case.dependency else [])
-    scope = dict(writable_paths=[case.source])
+                       memory_bytes=1024**3, dependencies=case.pins, fixed_dependencies=case.fixed)
+    scope = dict(writable_paths=[case.source], experiment=dict(sources=[]))
     plan = dict(
         candidates=[dict(candidate_id="fix", title="Correct the reported behavior",
                          steps=["Reproduce and edit the source"], derivation="Local input inspection")],
@@ -54,11 +54,17 @@ def decisions(key):
         ("validate_plan_environment", dict(environment_spec=environment, execution_scope=scope)),
         ("submit_plan", plan),
     ])
+    prepare = iter([
+        *(([("exec_cmd", dict(argv=["python", "-m", "pip", "install", *case.pins], timeout_ms=120000))])
+          if case.pins else []),
+        ("finish_environment", {"summary": "Prepared the supplied baseline."}),
+    ])
     execute = iter([
         ("read_file", {"path": case.data}),
         ("read_file", {"path": case.source}),
         ("exec_cmd", {"argv": shlex.split(COMMAND)}),
         ("edit_file", dict(path=case.source, old_text=old, new_text=new)),
+        *([("exec_cmd", {"argv": ["pip", "install", "-r", case.data], "timeout_ms": 120000})] if key == "opencv" else []),
         ("exec_cmd", {"argv": shlex.split(COMMAND)}),
         ("export_diff", {}),
         ("finish_attempt", {"summary": "Updated the approved source and reran the entrypoint."}),
@@ -70,6 +76,8 @@ def decisions(key):
             name, args = "submit_clarification", {"reply": "请确认环境和目标。", "facts": []}
         elif "submit_plan" in names:
             name, args = next(research)
+        elif "finish_environment" in names:
+            name, args = next(prepare)
         elif "finish_attempt" in names:
             name, args = next(execute)
         elif not names and "Classify the observed sandbox result" in messages[0]["content"]:
@@ -102,8 +110,8 @@ if __name__ == "__main__":
         for wheel in wheels:
             name, version, *_ = parse_wheel_filename(wheel.name)
             actual[f"{name}=={version}"] = sha256(wheel.read_bytes()).hexdigest()
-        if actual != expected or len(wheels) != len(expected):
-            raise ValueError("Use a dedicated directory with the exact wheels from the schema fixture lock.")
+        if not expected.items() <= actual.items():
+            raise ValueError("Include the exact wheels from the schema fixture lock.")
     for key in args.cases:
         with patch.object(OpenAICompatibleModel, "complete", decisions(key)):
             run(CASES[key], args.output / key, None, offline=True)

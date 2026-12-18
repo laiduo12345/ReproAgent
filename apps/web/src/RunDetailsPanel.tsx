@@ -4,9 +4,9 @@ import { TaskControls } from "./TaskControls";
 import type { ExecutionRun } from "./useExecutionRun";
 
 const stages = [
-  ["environment_setup", "环境准备"],
-  ["baseline_reproduction", "基线复现"],
-  ["solution_execution", "方案执行"],
+  ["environment_setup", "准备原始环境"],
+  ["baseline_reproduction", "复现原故障"],
+  ["solution_execution", "调整候选环境"],
   ["independent_verification", "独立验证"],
 ] as const;
 

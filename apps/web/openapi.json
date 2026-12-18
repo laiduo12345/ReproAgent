@@ -1563,6 +1563,75 @@
         "title": "EnvironmentFact",
         "type": "object"
       },
+      "EnvironmentLock": {
+        "additionalProperties": false,
+        "properties": {
+          "architecture": {
+            "minLength": 1,
+            "title": "Architecture",
+            "type": "string"
+          },
+          "files": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/LockedPackage"
+            },
+            "title": "Files",
+            "type": "array"
+          },
+          "fixed": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Fixed",
+            "type": "array"
+          },
+          "image_digest": {
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]+$",
+            "title": "Image Digest",
+            "type": "string"
+          },
+          "interpreter": {
+            "minLength": 1,
+            "title": "Interpreter",
+            "type": "string"
+          },
+          "variables": {
+            "default": [],
+            "items": {
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "string"
+                }
+              ],
+              "type": "array"
+            },
+            "title": "Variables",
+            "type": "array"
+          },
+          "version": {
+            "minLength": 1,
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "image_digest",
+          "architecture",
+          "interpreter",
+          "version"
+        ],
+        "title": "EnvironmentLock",
+        "type": "object"
+      },
       "EnvironmentSpec": {
         "additionalProperties": false,
         "properties": {
@@ -1583,6 +1652,15 @@
               "type": "string"
             },
             "title": "Dependencies",
+            "type": "array"
+          },
+          "fixed_dependencies": {
+            "items": {
+              "pattern": "^[a-zA-Z0-9_.-]+==[a-zA-Z0-9.+_-]+$",
+              "type": "string"
+            },
+            "maxItems": 128,
+            "title": "Fixed Dependencies",
             "type": "array"
           },
           "memory_bytes": {
@@ -1713,6 +1791,16 @@
       "ExecutionScope": {
         "additionalProperties": false,
         "properties": {
+          "experiment": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ExperimentPolicy"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "setup_network_hosts": {
             "default": [],
             "items": {
@@ -1806,6 +1894,69 @@
           "status"
         ],
         "title": "ExecutionStagePayload",
+        "type": "object"
+      },
+      "ExperimentPolicy": {
+        "additionalProperties": false,
+        "properties": {
+          "identity": {
+            "const": "container-root",
+            "default": "container-root",
+            "title": "Identity",
+            "type": "string"
+          },
+          "max_bytes": {
+            "default": 536870912,
+            "maximum": 1073741824.0,
+            "minimum": 1.0,
+            "title": "Max Bytes",
+            "type": "integer"
+          },
+          "max_requests": {
+            "default": 256,
+            "maximum": 512.0,
+            "minimum": 1.0,
+            "title": "Max Requests",
+            "type": "integer"
+          },
+          "max_seconds": {
+            "default": 300,
+            "maximum": 600.0,
+            "minimum": 1.0,
+            "title": "Max Seconds",
+            "type": "integer"
+          },
+          "sources": {
+            "default": [],
+            "items": {
+              "enum": [
+                "pypi",
+                "debian-bookworm"
+              ],
+              "type": "string"
+            },
+            "maxItems": 2,
+            "title": "Sources",
+            "type": "array"
+          },
+          "variables": {
+            "default": [],
+            "items": {
+              "pattern": "^[A-Z][A-Z0-9_]{0,63}$",
+              "type": "string"
+            },
+            "maxItems": 24,
+            "title": "Variables",
+            "type": "array"
+          },
+          "version": {
+            "const": 2,
+            "default": 2,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "title": "ExperimentPolicy",
         "type": "object"
       },
       "FactLevel": {
@@ -2417,6 +2568,56 @@
           "content_hash"
         ],
         "title": "IssuePackageVersion",
+        "type": "object"
+      },
+      "LockedPackage": {
+        "additionalProperties": false,
+        "properties": {
+          "direct": {
+            "title": "Direct",
+            "type": "boolean"
+          },
+          "filename": {
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.+%~-]{0,245}\\.(whl|deb)$",
+            "title": "Filename",
+            "type": "string"
+          },
+          "name": {
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "sha256": {
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]+$",
+            "title": "Sha256",
+            "type": "string"
+          },
+          "source": {
+            "enum": [
+              "pypi",
+              "debian-bookworm",
+              "local"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "version": {
+            "minLength": 1,
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "version",
+          "filename",
+          "sha256",
+          "source",
+          "direct"
+        ],
+        "title": "LockedPackage",
         "type": "object"
       },
       "LogEvent": {
@@ -5039,6 +5240,16 @@
             "minLength": 1,
             "title": "Candidate Id",
             "type": "string"
+          },
+          "environment_lock": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EnvironmentLock"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "patch": {
             "anyOf": [

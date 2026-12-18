@@ -23,6 +23,7 @@ let files: Map<string, string>;
 let doc: {
   task_id?: string; schema_version?: number; mode?: string; primary_verification_id?: string;
   baseline: { task_id: string; run_id: string };
+  environment_changes?: Record<string, string[]>;
   attempts: { candidate_id: string; attempt_id: string; patch: Schema["ArtifactRef"] | null }[];
   verifications: Schema["VerificationResult"][];
 };
@@ -207,6 +208,17 @@ it.each([
   expect(screen.queryByRole("combobox")).toBeNull();
   expect(api.plan).not.toHaveBeenCalled();
   expect(button("预览基线日志")).toBeTruthy();
+});
+
+it("shows an environment-only fix under the matching attempt", async () => {
+  const attempt = doc.attempts.find(a => a.attempt_id === summary.verification.attempt_id)!;
+  attempt.patch = null;
+  doc.environment_changes = { [attempt.attempt_id]: ["环境变量 APP_MODE  未设置 → fixed"] };
+  publish();
+  mount();
+  await screen.findByText("本次仅调整了环境。");
+  expect(screen.getByText(/环境变量 APP_MODE/)).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "预览方案补丁" })).toBeNull();
 });
 
 it("reads the offline envelope without inventing a patch or borrowing a stale source", async () => {

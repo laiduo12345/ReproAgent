@@ -17,21 +17,26 @@ from reproagent.api.main import create_app
 from reproagent.infrastructure.agent.settings import read_role
 from reproagent.infrastructure.storage.database import connect, migrate
 from reproagent.worker.runtime import real_worker
-from scenarios import BUDGET, CASES, COMMAND, PYPI, ROOT
+from scenarios import BUDGET, CASES, COMMAND, ROOT
 
 
 def review(case, plan, goal, offline=False):
     env = plan["environment_spec"]
     scope = plan["execution_scope"]
     image = env["base_image"].removeprefix("docker.io/").removeprefix("library/")
+    policy = scope.get("experiment") or {}
     inputs = {name: sha256((ROOT / case.folder / name).read_bytes()).hexdigest()
               for name in ("reproduce.py", case.data)}
     approved = {item["path"]: item["artifact"]["sha256"] for item in plan["verification_oracle"]["files"]}
     if (not inputs.items() <= approved.items() or len(approved) != len(inputs) + 2
             or plan["goal_version"] != goal or image != case.image
             or set(scope["writable_paths"]) != {case.source}
-            or set(scope["setup_network_hosts"]) != (PYPI if case.dependency and not offline else set())
-            or list(map(Requirement, env["dependencies"])) != ([Requirement(case.dependency)] if case.dependency else [])
+            or scope["setup_network_hosts"] or policy.get("identity") != "container-root"
+            or set(policy["sources"]) != ({"pypi"} if case.dependency and not offline else set())
+            or policy["variables"] or policy["max_requests"] > 256 or policy["max_bytes"] > 536870912
+            or policy["max_seconds"] > 300 or policy["version"] != 2
+            or set(map(Requirement, env["dependencies"])) != set(map(Requirement, case.pins))
+            or set(map(Requirement, env.get("fixed_dependencies", []))) != set(map(Requirement, case.fixed))
             or env["memory_bytes"] > 2 * 1024**3 or env["cpu_millicores"] > 2000
             or plan["budget"] != BUDGET or not plan["candidates"]
             or [shlex.split(cmd) for cmd in plan["reproduction_steps"]] != [shlex.split(COMMAND)]):
@@ -85,9 +90,9 @@ def run(case, output, settings, *, offline=False):
         fields = case.goal()
         if offline and case.dependency:
             fields["environment"][-1]["value"] = "offline"
-            fields["constraints"][-1] = f"从本地 wheel 离线安装 {case.dependency}，不允许改用其他版本。"
+            fields["constraints"][-1] += " 仅使用本机离线 wheel。"
         print(case.folder, task["id"], "clarification", flush=True)
-        post("/messages", attachment_ids=ids, text=json.dumps(fields, ensure_ascii=False))
+        post("/messages", attachment_ids=ids, text=fields["observed_behavior"] + fields["expected_behavior"] + f'现在用的是 Python {case.python}，先别换解释器。')
         deadline = time.monotonic() + 240
         while (task := get())["clarification_id"]:
             if time.monotonic() > deadline:

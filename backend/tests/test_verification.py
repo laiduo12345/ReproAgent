@@ -20,7 +20,7 @@ from reproagent.application.verification.replay import check_observation, oracle
 from reproagent.application.verification.report import chunks
 from reproagent.domain.enums import RunStatus, VerificationStageStatus, VerificationVerdict
 from reproagent.domain.models import (
-    BudgetLimits, CandidateSolution, EnvironmentFact, EnvironmentSpec, ExecutionScope, IssuePackageVersion,
+    BudgetLimits, CandidateSolution, EnvironmentFact, EnvironmentSpec, ExecutionScope, ExperimentPolicy, IssuePackageVersion,
     OracleFile, RunManifest, SolutionAttempt, VerificationOracle, VersionRef,
 )
 from reproagent.domain.ports import ArtifactIntegrityError, BudgetExceeded, CommandResult, RunContext, SandboxError, SandboxTimeout
@@ -59,7 +59,7 @@ class FakeSandbox:
 
     async def exec_cmd(self, sandbox_id, argv, *, timeout_ms):
         self.calls.append(("exec", sandbox_id, argv[-1]))
-        if argv[:4] == ("python", "-I", "-B", "-c") and argv[-2] == "/oracle":
+        if argv[0] == "python" and argv[1] in ("-I", "-IS") and argv[-2] == "/oracle":
             if self.fail_mount_after_fix and self.fix_has_run:
                 return result(code=1)
             refs = self.mounted[sandbox_id]
@@ -188,6 +188,22 @@ class VerificationTests(unittest.IsolatedAsyncioTestCase):
         spec["failure_assertions"] = ()
         fields["verification_oracle"] = VerificationOracle.freeze(**spec)
         self.package = IssuePackageVersion.freeze(**fields)
+
+    async def test_unrelated_missing_import_is_returned_for_environment_preparation(self):
+        self.derive_failure_at_runtime()
+        fields = self.package.model_dump(exclude={"content_hash"})
+        fields["execution_scope"]["experiment"] = ExperimentPolicy()
+        self.package = IssuePackageVersion.freeze(**fields)
+        diagnostic = "ModuleNotFoundError: No module named 'numpy'"
+        self.sandbox.trigger = result(code=1, stderr=diagnostic.encode())
+        self.use_matcher(decision="different", excerpt=diagnostic)
+        outcome = await self.verifier.run_baseline(self.context, self.package)
+        self.assertEqual(outcome.missing_module, "numpy")
+        self.assertFalse(outcome.experiment.reproduced)
+        self.use_matcher(decision="same", excerpt=diagnostic)
+        outcome = await self.verifier.run_baseline(self.context, self.package)
+        self.assertIsNone(outcome.missing_module)
+        self.assertTrue(outcome.experiment.reproduced)
 
     async def test_opencv_repeats_on_pristine_inputs_then_freezes_positive_failure_before_fix(self):
         self.derive_failure_at_runtime()

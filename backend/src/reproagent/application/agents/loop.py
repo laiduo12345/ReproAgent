@@ -52,6 +52,7 @@ class RepairPolicy:
 
     candidate_id: str
     check_scope: Callable[[str, JSON, int], Awaitable[None]]
+    check_downloads: Callable[[], Awaitable[None]] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -223,6 +224,9 @@ class AgentLoop:
                 return {"error": {"code": "tool_rejected", "message": str(error).removeprefix("Repair input: ")}}
             # The MCP boundary can mask a budget or lease failure. Do not continue the batch.
             raise RunnerError("Tool was denied or failed. See the gateway audit.") from None
+        finally:
+            if repair and repair.check_downloads:
+                await repair.check_downloads()
         if request and review:
             await review.bridge.record_result(context, request.request_id, canonical_json_sha256(result.data))
         _active(context)

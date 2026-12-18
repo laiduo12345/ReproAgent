@@ -28,6 +28,7 @@ class WheelIndex:
     """Expose only normalized project indexes and the exact wheels those indexes advertised."""
 
     def __init__(self, staging: Path, local: Path | None, check_owner: Callable[[], None] | None = None):
+        self.fetch = None
         self.check_owner = check_owner
         self.staging = staging
         self.remaining = _LIMIT
@@ -45,7 +46,7 @@ class WheelIndex:
     async def index(self, project: str) -> bytes:
         if self.local is not None:
             return "".join(f'<a href="/files/{n}">{n}</a>\n' for n in self.projects.get(project, [])).encode()
-        raw = await fetch_public_bytes(
+        raw = await (self.fetch or fetch_public_bytes)(
             f"https://pypi.org/simple/{project}/", limit=16 * 1024**2,
             accept="application/vnd.pypi.simple.v1+json",
         )
@@ -82,7 +83,7 @@ class WheelIndex:
             content = (self.local / name).read_bytes()
         else:
             url, digest = self.sources[name]
-            content = await fetch_public_bytes(url, limit=self.remaining)
+            content = await (self.fetch or fetch_public_bytes)(url, limit=self.remaining)
             if sha256(content).hexdigest() != digest:
                 raise EnvironmentUnsupported("PyPI wheel failed SHA-256 verification.")
         self.remaining -= len(content)

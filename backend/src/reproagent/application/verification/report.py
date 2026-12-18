@@ -13,6 +13,17 @@ async def chunks(data: bytes) -> AsyncIterator[bytes]:
     yield data
 
 
+def environment_changes(original, candidate) -> list[str]:
+    def versions(lock):
+        packages = {("Debian " if f.filename.endswith(".deb") else "Python ") + f.name: f.version
+                    for f in lock.files}
+        return {**packages, **{"环境变量 " + key: value for key, value in lock.variables}}
+
+    before, after = versions(original), versions(candidate)
+    return [f"{name}  {before.get(name, '未设置')} → {after.get(name, '未设置')}"
+            for name in sorted(before.keys() | after.keys()) if before.get(name) != after.get(name)]
+
+
 class ReportBuilder:
     def __init__(self, artifacts: ArtifactStore) -> None:
         self._artifacts = artifacts
@@ -52,4 +63,9 @@ class ReportBuilder:
                 "max_execution_ms": package.budget.max_execution_ms,
             },
         }
+        if experiment.environment_lock:
+            payload["environment_changes"] = {
+                item.attempt_id: environment_changes(experiment.environment_lock, item.environment_lock)
+                for item in attempts if item.environment_lock
+            }
         return await self._artifacts.publish(chunks(canonical_json_bytes(payload)), media_type="application/json")

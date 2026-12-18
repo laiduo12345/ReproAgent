@@ -107,7 +107,15 @@ export function reportDetails(
     byAttempt.delete(attempt.attemptId);
     return { ...attempt, result: result.verification_id === primary.verification_id ? primary : result };
   });
+  const changes = new Map<string, string[]>();
+  if (isRecord(doc.environment_changes)) {
+    for (const row of rows) {
+      const lines = doc.environment_changes[row.attemptId];
+      if (strings(lines)) changes.set(row.attemptId, lines);
+    }
+  }
   return {
+    changes,
     stub: doc.mode === "stub" && doc.schema_version == null,
     baselineLogs: artifactList(doc.baseline_logs ?? baseline.artifacts),
     rows,

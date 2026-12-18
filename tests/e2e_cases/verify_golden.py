@@ -5,6 +5,7 @@ import asyncio
 from datetime import UTC, datetime
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import shlex
 from uuid import uuid4
@@ -14,7 +15,7 @@ from reproagent.application.verification.evidence import publish_command
 from reproagent.application.verification.report import chunks
 from reproagent.domain.enums import RunStatus
 from reproagent.domain.models import (
-    BudgetLimits, CandidateSolution, EnvironmentSpec, ExecutionScope, IssuePackageVersion, OracleFile,
+    BudgetLimits, CandidateSolution, EnvironmentSpec, ExecutionScope, ExperimentPolicy, IssuePackageVersion, OracleFile,
     RunManifest, SolutionAttempt, VerificationOracle, VersionRef, canonical_json_sha256,
 )
 from reproagent.domain.ports import RunContext
@@ -64,6 +65,7 @@ async def approved_package(store, case, data, order):
         regression_assertions=tuple(spec["regression_assertions"]),
     )
     environment = case["environment"]
+    pins = tuple(data["requirements.txt"].decode().splitlines()) if "requirements.txt" in data else ()
     return IssuePackageVersion.freeze(
         package_id=case["case_id"], task_id=case["case_id"], version=1, created_at=datetime.now(UTC),
         goal_version=VersionRef(object_id="golden-goal", version=1, content_hash=sha256(data["case.json"]).hexdigest()),
@@ -72,9 +74,10 @@ async def approved_package(store, case, data, order):
         reproduction_steps=(shlex.join(case["baseline"]["command"]),),
         environment_spec=EnvironmentSpec(
             base_image=environment["base_image"], python_version=".".join(map(str, environment["python_minor"])),
-            cpu_millicores=1000, memory_bytes=384 * 1024**2,
+            cpu_millicores=1000, memory_bytes=1024**3, dependencies=pins,
         ),
-        execution_scope=ExecutionScope(writable_paths=tuple(case["reference_fix"]["allowed_files"])),
+        execution_scope=ExecutionScope(experiment=ExperimentPolicy() if pins else None,
+                                       writable_paths=tuple(case["reference_fix"]["allowed_files"])),
         candidates=tuple(CandidateSolution(
             candidate_id=name, title=case[name + "_fix"]["title"],
             steps=(f"Apply {case[name + '_fix']['patch']}",), derivation=case["case_id"],
@@ -86,6 +89,34 @@ async def approved_package(store, case, data, order):
     )
 
 
+async def prepare_original(sandbox, store, package):
+    from reproagent.application.verification import OracleFreezer
+    oracle = OracleFreezer(sandbox, store)
+    archive = await oracle.input_archive(await oracle.freeze(package))
+    scope = package.execution_scope.model_copy(update={"writable_paths": ()})
+    sid = await sandbox.open_experiment(package.environment_spec, scope, archive, ttl_ms=120000)
+    try:
+        await sandbox.prepare_repair(sid, scope, ())
+        if any(item.path == "requirements.txt" for item in package.verification_oracle.files):
+            await install_pins(sandbox, sid)
+        else:
+            installed = await sandbox.exec_cmd(
+                sid, ("pip", "install", *package.environment_spec.dependencies), repair=True, timeout_ms=120000,
+            )
+            if installed.exit_code:
+                raise RuntimeError(installed.stderr.decode())
+        await sandbox.freeze_experiment(sid)
+    finally:
+        await sandbox.destroy(sid)
+
+
+async def install_pins(sandbox, sid):
+    installed = await sandbox.exec_cmd(sid, ("python", "-m", "pip", "install", "-r", "requirements.txt"),
+                                       repair=True, timeout_ms=120000)
+    if installed.exit_code:
+        raise RuntimeError(installed.stderr.decode())
+
+
 async def apply_candidate(sandbox, store, sid, directory, case, fix):
     if await sandbox.export_diff(sid):
         raise RuntimeError("Candidate did not start from a clean baseline")
@@ -95,12 +126,19 @@ async def apply_candidate(sandbox, store, sid, directory, case, fix):
         raise RuntimeError(f"Empty patch: {fix['patch']}")
     patch = await store.publish(chunks(diff), media_type="text/x-diff")
     command = tuple(case["baseline"]["command"])
-    output = await sandbox.exec_cmd(sid, command, timeout_ms=30_000)
+    if case["input"] == "requirements.txt":
+        await install_pins(sandbox, sid)
+    output = await sandbox.exec_cmd(sid, command, timeout_ms=30_000, repair=True)
     log = await publish_command(store, "candidate.trigger", command, output)
     if (output.truncated or output.exit_code != fix["expected_exit_code"]
             or output.stdout.decode().strip() != fix["expected_stdout"]):
         raise RuntimeError(f"Unexpected patched trigger for {fix['patch']}: {output}")
-    return patch, log
+    lock = None
+    if case["input"] == "requirements.txt":
+        _, lock = await sandbox.freeze_experiment(sid)
+    elif await sandbox.export_diff(sid) != diff:
+        raise RuntimeError("Self-test changed the patch")
+    return patch, log, lock
 
 
 async def run_order(directory, output, *, reverse=False):
@@ -119,7 +157,10 @@ async def run_order(directory, output, *, reverse=False):
 
     context = RunContext(task_id=package.task_id, run_id=uuid4().hex, emit_event=emit)
     attempts, results = [], []
-    async with DockerSandboxProvider(artifacts=store) as sandbox:
+    wheels = Path(os.environ["REPROAGENT_WHEELHOUSE"]) if package.execution_scope.experiment else None
+    async with DockerSandboxProvider(artifacts=store, wheelhouse=wheels) as sandbox:
+        if package.execution_scope.experiment:
+            await prepare_original(sandbox, store, package)
         verifier = IndependentVerifier(sandbox, store)
         baseline = await verifier.run_baseline(context, package)
         if not baseline.experiment.reproduced:
@@ -127,12 +168,14 @@ async def run_order(directory, output, *, reverse=False):
         for name in package.selected_candidate_ids:
             fix = case[name + "_fix"]
             sid = await sandbox.clone(
-                baseline.experiment.snapshot_id, package.execution_scope, ttl_ms=package.budget.sandbox_ttl_ms,
+                baseline.experiment.snapshot_id, package.execution_scope, ttl_ms=package.budget.sandbox_ttl_ms, repair=True,
             )
-            patch, log = await apply_candidate(sandbox, store, sid, directory, case, fix)
+            await sandbox.prepare_repair(sid, package.execution_scope, ())
+            patch, log, lock = await apply_candidate(sandbox, store, sid, directory, case, fix)
             attempt = SolutionAttempt(
                 attempt_id=uuid4().hex, baseline_id=baseline.experiment.baseline_id, candidate_id=name,
-                run_id=context.run_id, sandbox_id=sid, status=RunStatus.FINISHED, patch=patch, artifacts=(log,),
+                run_id=context.run_id, sandbox_id=sid, status=RunStatus.FINISHED, environment_lock=lock,
+                snapshot_id=await sandbox.snapshot(sid), patch=patch, artifacts=(log,),
             )
             result = await verifier.verify_attempt(context, package, baseline, attempt)
             checks = [item.passed for item in result.fix_verification.assertions]
@@ -141,16 +184,18 @@ async def run_order(directory, output, *, reverse=False):
             print(f"{directory.name} {name}: {result.verdict.value} {checks} patch={patch.sha256}", flush=True)
             attempts.append(attempt)
             results.append(result)
+        await export_evidence(output, context, package, baseline, store, attempts, results, sandbox.frozen_wheelhouse)
     if len({a.sandbox_id for a in attempts}) != len(attempts):
         raise RuntimeError("Candidates shared a sandbox")
-    await export_evidence(output, context, package, baseline, store, attempts, results)
     return {a.candidate_id: (a.patch.sha256, r.verdict) for a, r in zip(attempts, results, strict=True)}
 
 
-async def export_evidence(output, context, package, baseline, store, attempts, results):
+async def export_evidence(output, context, package, baseline, store, attempts, results, wheelhouse):
     report = await ReportBuilder(store).build_report(context, package, baseline, tuple(attempts), tuple(results))
     primary = package.selected_candidate_ids.index("reference")
     manifest = RunManifest(
+        schema_version=2 if package.execution_scope.experiment else 1,
+        baseline_lock=baseline.experiment.environment_lock, candidate_lock=attempts[primary].environment_lock,
         task_id=context.task_id, run_id=context.run_id, package_version=package.reference(),
         baseline_id=baseline.experiment.baseline_id, attempt_id=attempts[primary].attempt_id,
         environment_spec=package.environment_spec, image_digest=baseline.image_digest,
@@ -158,7 +203,7 @@ async def export_evidence(output, context, package, baseline, store, attempts, r
         patch=attempts[primary].patch, conditions=results[primary].conditions,
         unverified_boundaries=results[primary].unverified_boundaries,
     )
-    archive = await ReproductionPackager(store).build_package(manifest, report)
+    archive = await ReproductionPackager(store, wheelhouse=wheelhouse).build_package(manifest, report)
     for name, artifact in (("report.json", report), ("reproduction.zip", archive)):
         with (output / name).open("wb") as target:
             async for block in store.iter_bytes(artifact.artifact_id):

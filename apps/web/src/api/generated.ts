@@ -1321,6 +1321,35 @@ export interface components {
             /** Value */
             value: string | null;
         };
+        /** EnvironmentLock */
+        EnvironmentLock: {
+            /** Architecture */
+            architecture: string;
+            /**
+             * Files
+             * @default []
+             */
+            files: components["schemas"]["LockedPackage"][];
+            /**
+             * Fixed
+             * @default []
+             */
+            fixed: string[];
+            /** Image Digest */
+            image_digest: string;
+            /** Interpreter */
+            interpreter: string;
+            /**
+             * Variables
+             * @default []
+             */
+            variables: [
+                string,
+                string
+            ][];
+            /** Version */
+            version: string;
+        };
         /** EnvironmentSpec */
         EnvironmentSpec: {
             /** Base Image */
@@ -1332,6 +1361,8 @@ export interface components {
              * @default []
              */
             dependencies: string[];
+            /** Fixed Dependencies */
+            fixed_dependencies?: string[];
             /** Memory Bytes */
             memory_bytes: number;
             /** Python Version */
@@ -1364,6 +1395,7 @@ export interface components {
         };
         /** ExecutionScope */
         ExecutionScope: {
+            experiment?: components["schemas"]["ExperimentPolicy"] | null;
             /**
              * Setup Network Hosts
              * @default []
@@ -1406,6 +1438,46 @@ export interface components {
         ExecutionStagePayload: {
             stage: components["schemas"]["ExecutionStage"];
             status: components["schemas"]["RunStatus"];
+        };
+        /** ExperimentPolicy */
+        ExperimentPolicy: {
+            /**
+             * Identity
+             * @default container-root
+             * @constant
+             */
+            identity: "container-root";
+            /**
+             * Max Bytes
+             * @default 536870912
+             */
+            max_bytes: number;
+            /**
+             * Max Requests
+             * @default 256
+             */
+            max_requests: number;
+            /**
+             * Max Seconds
+             * @default 300
+             */
+            max_seconds: number;
+            /**
+             * Sources
+             * @default []
+             */
+            sources: ("pypi" | "debian-bookworm")[];
+            /**
+             * Variables
+             * @default []
+             */
+            variables: string[];
+            /**
+             * Version
+             * @default 2
+             * @constant
+             */
+            version: 2;
         };
         /**
          * FactLevel
@@ -1595,6 +1667,24 @@ export interface components {
             verification_oracle: components["schemas"]["VerificationOracle"];
             /** Version */
             version: number;
+        };
+        /** LockedPackage */
+        LockedPackage: {
+            /** Direct */
+            direct: boolean;
+            /** Filename */
+            filename: string;
+            /** Name */
+            name: string;
+            /** Sha256 */
+            sha256: string;
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "pypi" | "debian-bookworm" | "local";
+            /** Version */
+            version: string;
         };
         /** LogEvent */
         LogEvent: {
@@ -2443,6 +2533,7 @@ export interface components {
             baseline_id: string;
             /** Candidate Id */
             candidate_id: string;
+            environment_lock?: components["schemas"]["EnvironmentLock"] | null;
             patch?: components["schemas"]["ArtifactRef"] | null;
             /** Run Id */
             run_id: string;

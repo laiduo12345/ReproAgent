@@ -205,6 +205,7 @@ function RunReport({ task, report, archive, versions }: {
   const main = rows.find((a) => a.attemptId === primary.attempt_id);
   const current = rows.find((a) => a.attemptId === selection) ?? main;
   const result = current?.result ?? primary;
+  const changes = current && data?.changes.get(current.attemptId);
   const labels = attemptLabels(rows, plan?.candidates ?? []);
   const candidate = plan?.candidates.find((c) => c.candidate_id === current?.candidateId);
   const runFiles = report.artifacts.filter((f) =>
@@ -285,6 +286,15 @@ function RunReport({ task, report, archive, versions }: {
               </div>
             </Panel>
           )}
+          {changes && (
+            <Panel title="环境变更">
+              {changes.length ? (
+                <ul className="space-y-1 break-all font-mono text-xs">
+                  {changes.map(line => <li key={line}>{line}</li>)}
+                </ul>
+              ) : <p className="text-xs text-ink-secondary">依赖和环境变量与原始环境一致。</p>}
+            </Panel>
+          )}
           <VerificationChecks taskId={id} result={result} />
         </div>
         <div className="min-w-0 space-y-4">
@@ -301,7 +311,7 @@ function RunReport({ task, report, archive, versions }: {
                 {current.artifact ? (
                   <ReportFile taskId={id} name="方案补丁" file={current.artifact} patch />
                 ) : current.error ? <ErrorNotice message={current.error} />
-                  : <p className="pt-1 text-xs text-ink-secondary">本次尝试未产出补丁。</p>}
+                  : <p className="pt-1 text-xs text-ink-secondary">{changes?.length ? "本次仅调整了环境。" : "本次尝试未产出补丁。"}</p>}
               </div>
             </Panel>
           )}

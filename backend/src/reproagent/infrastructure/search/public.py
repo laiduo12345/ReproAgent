@@ -104,7 +104,9 @@ async def _read_body(response: httpx.Response, limit: int = _MAX_BODY) -> bytes:
 
 async def fetch_public_bytes(
     url: str, *, limit: int, accept: str = "*/*", brave_key: str | None = None,
+    timeout: float | None = None,
 ) -> bytes:
+    timeout = _TIMEOUT if timeout is None else timeout
     if not is_public_documentation_url(url):
         raise RunnerError("Expected a public HTTPS URL without credentials")
     target = httpx.URL(url)
@@ -116,11 +118,11 @@ async def fetch_public_bytes(
             raise RunnerError("Invalid Brave destination")
         headers["X-Subscription-Token"] = brave_key
     try:
-        async with asyncio.timeout(_TIMEOUT):
+        async with asyncio.timeout(timeout):
             address = await _resolve(host, target.port or 443)
             # Pin the connection, retaining the original HTTP authority and TLS name.
             # No environment proxy, shared cookie jar or second hostname lookup.
-            async with httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=_TIMEOUT) as client:
+            async with httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=timeout) as client:
                 async with client.stream(
                     "GET", target.copy_with(host=address),
                     headers=headers,
