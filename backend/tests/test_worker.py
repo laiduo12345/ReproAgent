@@ -28,6 +28,7 @@ from reproagent.application.agents.research import ResearchAgent
 from reproagent.application.orchestrator import TaskOrchestrator
 from reproagent.domain.enums import RunStatus, TaskStatus, WaitingReason
 from reproagent.domain.models import BudgetUsage, ExecutionScope
+from reproagent.application.agents.errors import LeaseAbort
 from reproagent.domain.ports import ExecutionBlocker, ExecutionOutcome, RunnerError
 from reproagent.domain.state_machine import FinishTask, StaleConfirmation
 from reproagent.infrastructure.agent.adapters import AgentBackendAdapter, AgentTurn
@@ -250,7 +251,7 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
                 with closing(connect(self.database)) as db:
                     db.execute("UPDATE tasks SET status='RESEARCHING'")
                 source.search.reset_mock()
-                with self.assertRaisesRegex(RunnerError, "lease"):
+                with self.assertRaisesRegex(LeaseAbort, "lease"):
                     await self.make_worker()._dispatch(job, task)
                 source.search.assert_awaited_once_with("first", limit=5)
 
