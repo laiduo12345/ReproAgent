@@ -350,6 +350,10 @@ class Worker:
                 raise RunnerError("The execution job does not refer to a run and the confirmed package.")
             package = self.tasks.get_package_version(job.task_id, reference)
             budget = ledger.read(task.task_id)
+            context = replace(
+                context, approved_budget=budget.limits,
+                confirmed_goal=self.tasks.get_goal_version(job.task_id, package.goal_version),
+            )
             allowance = max(1, budget.remaining.execution_ms)
             ticket = await ledger.reserve(
                 task_id=job.task_id, run_id=job.run_id, job=job, operation_id=job_operation(job, "execution"),

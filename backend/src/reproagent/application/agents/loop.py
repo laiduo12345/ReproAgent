@@ -22,7 +22,7 @@ from .context import ContextBuilder
 from .terminals import TerminalTool
 
 
-_REVIEWED = frozenset({"write_file", "apply_patch", "exec_cmd"})
+_REVIEWED = frozenset({"write_file", "edit_file", "apply_patch", "exec_cmd"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,6 +47,14 @@ class ToolReview:
 
 
 @dataclass(frozen=True, slots=True)
+class RepairPolicy:
+    """Only a prepared repair clone may use scoped writes and autonomous commands."""
+
+    candidate_id: str
+    check_scope: Callable[[str, JSON, int], Awaitable[None]]
+
+
+@dataclass(frozen=True, slots=True)
 class LoopResult:
     terminal: str
     value: BaseModel
@@ -63,7 +71,7 @@ def _definition(name: str, description: str, parameters: JSON) -> JSON:
 
 
 class AgentLoop:
-    """One run owns one history. Every model request costs a step, as does each extra call in a batch."""
+    """One history per run. Repairs charge one decision per request, independent of batch size."""
 
     def __init__(
         self, backend: ModelAdapter, builder: ContextBuilder, *, max_steps: int = 12,
@@ -81,6 +89,7 @@ class AgentLoop:
     async def run(
         self, context: RunContext, client: Client, messages: Sequence[JSON], *,
         terminals: Sequence[TerminalTool], review: ToolReview | None = None,
+        repair: RepairPolicy | None = None,
     ) -> LoopResult:
         """Use the open client of the role's gateway-bound server. Only the host supplies terminal tools."""
         _active(context)
@@ -88,7 +97,9 @@ class AgentLoop:
         final = {tool.name: tool for tool in terminals}
         if not final or len(final) != len(terminals) or any(tool.name in final for tool in catalog):
             raise ValueError("Terminal tools must be nonempty, unique and separate from MCP tools")
-        exposed = {t.name for t in catalog if review is not None or t.name not in _REVIEWED}
+        if repair and review:
+            raise ValueError("Use only one sandbox approval policy")
+        exposed = {t.name for t in catalog if repair or review or t.name not in _REVIEWED}
         tools = [_definition(t.name, t.description or "", t.inputSchema) for t in catalog if t.name in exposed]
         tools.extend(_definition(t.name, t.description, t.schema.model_json_schema()) for t in terminals)
         history = list(messages)
@@ -103,10 +114,16 @@ class AgentLoop:
             archived = await self._builder.fit_history(history, prefix=prefix, max_bytes=available)
             if archived:
                 artifacts.append(archived)
+            decision = self._max_steps - remaining + 1
+            if repair and decision > 1:
+                # Workflow charged the first decision just before cloning this candidate.
+                if context.charge_iteration:
+                    await context.charge_iteration(repair.candidate_id, decision)
+                begin_turn(self._backend)
             turn = await self._complete(context, history, tools)
             _active(context)
             calls = turn.tool_calls
-            cost = max(1, len(calls))
+            cost = 1 if repair else max(1, len(calls))
             # A nonterminal result must have a following model step to consume it.
             if cost > remaining or (cost == remaining and not (len(calls) == 1 and calls[0].name in final)):
                 break
@@ -125,7 +142,9 @@ class AgentLoop:
             mixed = len(calls) > 1 and any(call.name in final for call in calls)
             for call in calls:
                 _active(context)
-                if mixed:
+                if repair and len(calls) > 8:
+                    data = {"error": {"code": "at_most_eight_tools_per_decision"}}
+                elif mixed:
                     # Never partly execute a batch that also claims to be finished.
                     data = {"error": {"code": "terminal_must_be_called_alone"}}
                 elif call.name not in final and call.name not in exposed:
@@ -144,10 +163,13 @@ class AgentLoop:
                             return LoopResult(call.name, value, tuple(artifacts))
                         data = {"error": value}
                     else:
-                        data = await self._dispatch(context, client, call, review, artifacts)
+                        data = await self._dispatch(context, client, call, review, artifacts, repair, decision)
                 history.append({
                     "role": "tool", "tool_call_id": call.id, "content": json.dumps(data, ensure_ascii=False),
                 })
+        if repair:
+            # The ledger parks the job at the exact shared limit, even for an invalid terminal call.
+            self._check_continuation()
         raise RunnerError("Agent step limit exhausted without a valid terminal call.")
 
     async def _complete(self, context: RunContext, history: list[JSON], tools: list[JSON]) -> AgentTurn:
@@ -178,7 +200,7 @@ class AgentLoop:
 
     async def _dispatch(
         self, context: RunContext, client: Client, call: ToolCall, review: ToolReview | None,
-        artifacts: list[ArtifactRef],
+        artifacts: list[ArtifactRef], repair: RepairPolicy | None, decision: int,
     ) -> JSON:
         try:
             arguments = json.loads(call.arguments_json)
@@ -188,14 +210,19 @@ class AgentLoop:
             return {"error": {"code": "invalid_arguments"}}
         self._check_continuation()
         request = None
-        if call.name in _REVIEWED:
+        if repair and call.name in _REVIEWED:
+            await repair.check_scope(call.name, arguments, decision)
+        elif call.name in _REVIEWED:
             if review is None:
                 raise ApprovalUnavailable("Missing sandbox review.")
             request = await review.admit(context, call, self._check_continuation)
         _active(context)
         try:
             result = await client.call_tool(call.name, arguments)
-        except ToolError:
+        except ToolError as error:
+            _active(context)
+            if repair and str(error).startswith("Repair input: "):
+                return {"error": {"code": "tool_rejected", "message": str(error).removeprefix("Repair input: ")}}
             # The MCP boundary can mask a budget or lease failure. Do not continue the batch.
             raise RunnerError("Tool was denied or failed. See the gateway audit.") from None
         if request and review:

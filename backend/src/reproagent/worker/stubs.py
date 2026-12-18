@@ -73,10 +73,13 @@ class FakeSandbox:
         self._snapshots.setdefault(snapshot_id, files.copy())
         return snapshot_id
 
-    async def clone(self, snapshot_id, scope, *, ttl_ms):
+    async def clone(self, snapshot_id, scope, *, ttl_ms, repair=False):
         sandbox_id = uuid4().hex
         self._workspaces[sandbox_id] = self._snapshots[snapshot_id].copy()
         return sandbox_id
+
+    async def prepare_repair(self, sandbox_id, scope, protected):
+        self._workspace(sandbox_id)
 
     async def mount_readonly(self, sandbox_id, path, artifact):
         raise SandboxError("Stub workspaces do not support mounts.")
@@ -93,7 +96,7 @@ class FakeSandbox:
         self._workspaces.pop(sandbox_id, None)
         self._stopped.discard(sandbox_id)
 
-    async def exec_cmd(self, sandbox_id, argv, *, timeout_ms, cwd=".", on_output=None):
+    async def exec_cmd(self, sandbox_id, argv, *, timeout_ms, cwd=".", repair=False, on_output=None):
         self._workspace(sandbox_id)
         if sandbox_id in self._stopped:
             raise SandboxError("Stub workspace is stopped.")

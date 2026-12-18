@@ -181,7 +181,7 @@ class Workflow:
                     type=ExecutionStage.SOLUTION_EXECUTION, message=f"Executing candidate {candidate_id}.",
                 ))
                 sandbox_id = await self.sandbox.clone(
-                    snapshot, package.execution_scope, ttl_ms=package.budget.sandbox_ttl_ms,
+                    snapshot, package.execution_scope, ttl_ms=package.budget.sandbox_ttl_ms, repair=True,
                 )
                 try:
                     attempt = SolutionAttempt(

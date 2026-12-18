@@ -73,6 +73,10 @@ class SandboxError(PortError):
     """A sandbox operation failed before returning a usable result."""
 
 
+class WorkspaceInputError(SandboxError):
+    """A correctable file or pattern error with a sanitized message."""
+
+
 class SandboxTimeout(SandboxError):
     """The command exceeded its deadline and was stopped."""
 
@@ -280,6 +284,7 @@ class SandboxProvider(Protocol):
         *,
         timeout_ms: int,
         cwd: str = ".",
+        repair: bool = False,
         on_output: Callable[[CommandOutput], Awaitable[None]] | None = None,
     ) -> CommandResult:
         """Stream output to the callback and return bounded previews and the exit code."""
@@ -295,7 +300,13 @@ class SandboxProvider(Protocol):
 
     async def list_files(self, sandbox_id: str, path: str = ".") -> tuple[str, ...]: ...
 
-    async def export_diff(self, sandbox_id: str) -> bytes: ...
+    async def grep_files(
+        self, sandbox_id: str, pattern: str, path: str, *, protected: tuple[str, ...],
+    ) -> list[dict]: ...
+
+    async def export_diff(self, sandbox_id: str) -> bytes:
+        """In repair mode, validate actual changed paths and keep the checked archive for snapshot()."""
+        ...
 
     # Lifecycle operations belong to the worker, verifier, and supervisor.
     async def create(
@@ -314,7 +325,15 @@ class SandboxProvider(Protocol):
 
     async def snapshot(self, sandbox_id: str) -> str: ...
 
-    async def clone(self, snapshot_id: str, scope: ExecutionScope, *, ttl_ms: int) -> str: ...
+    async def clone(
+        self, snapshot_id: str, scope: ExecutionScope, *, ttl_ms: int, repair: bool = False,
+    ) -> str: ...
+
+    async def prepare_repair(
+        self, sandbox_id: str, scope: ExecutionScope, protected: tuple[str, ...],
+    ) -> None:
+        """Require a network-free repair clone with no Oracle and enforce command write isolation."""
+        ...
 
     async def mount_readonly(self, sandbox_id: str, path: str, artifact: ArtifactRef) -> None: ...
 

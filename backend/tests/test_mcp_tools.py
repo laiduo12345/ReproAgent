@@ -59,7 +59,8 @@ class ExecutionToolsTests(unittest.IsolatedAsyncioTestCase):
             async with Client(server) as client:
                 catalog = {item.name: item for item in await client.list_tools()}
                 self.assertEqual(set(catalog), {
-                    "read_file", "write_file", "apply_patch", "exec_cmd", "export_diff", "list_files",
+                    "read_file", "write_file", "edit_file", "apply_patch", "exec_cmd", "export_diff", "list_files",
+                    "grep_files",
                 })
                 for tool in catalog.values():
                     self.assertNotIn("sandbox_id", tool.inputSchema.get("properties", {}))
@@ -85,7 +86,27 @@ class ExecutionToolsTests(unittest.IsolatedAsyncioTestCase):
                 audits = [item.args[0].message for item in emit.await_args_list]
                 self.assertIn("execution write_file denied", audits)
                 self.assertNotIn("private", " ".join(audits))
-                self.assertEqual((await client.call_tool("list_files")).data, ["case.py"])
+                (root / "oracle.py").write_text("secret")
+                (root / "inputs.csv").write_text("id,id")
+                self.assertEqual((await client.call_tool("list_files")).data, [
+                    {"path": "case.py", "writable": True}, {"path": "inputs.csv", "writable": False},
+                ])
+                self.assertEqual((await client.call_tool("read_file", {"path": "inputs.csv"})).data, "id,id")
+                for tool, args in [
+                    ("read_file", {"path": "oracle.py"}),
+                    ("grep_files", {"path": "oracle.py", "pattern": "secret"}),
+                    ("list_files", {"path": "tests"}),
+                    ("edit_file", {"path": "inputs.csv", "old_text": "id", "new_text": "name"}),
+                ]:
+                    with self.assertRaises(ToolError):
+                        await client.call_tool(tool, args)
+                (root / "case.py").write_text("x + x")
+                edit = {"path": "case.py", "old_text": "x", "new_text": "y"}
+                with self.assertRaisesRegex(ToolError, "More than one match"):
+                    await client.call_tool("edit_file", edit)
+                self.assertEqual((await client.call_tool("edit_file", {**edit, "replace_all": True})).data,
+                                 {"replaced": 2})
+                self.assertEqual((root / "case.py").read_text(), "y + y")
                 with self.assertRaises(ToolError):
                     await client.call_tool("read_file", {"path": "../outside.txt"})
 
@@ -119,6 +140,17 @@ class GuardTests(unittest.TestCase):
         for path in ("../outside.txt", "tests/test_case.py", "oracle/check.py", "frozen_probe.py"):
             with self.subTest(path=path), self.assertRaises(ToolError):
                 execution.authorize("write_file", {"path": path})
+
+    def test_autonomous_command_policy_keeps_prohibited_programs_and_cwd_out(self):
+        guard = PolicyGuard("execution", autonomous=True)
+        for argv in (["python", "-c", "print(1)"], ["pytest"], ["python", "-m", "unittest"],
+                     ["pip", "list"], ["cat", "requirements.txt"]):
+            guard.authorize("exec_cmd", {"argv": argv})
+        for program in ("sudo", "su", "/usr/bin/curl", "wget", "ssh", "env", "printenv", "docker", "podman"):
+            with self.assertRaises(ToolError):
+                guard.authorize("exec_cmd", {"argv": [program]})
+        with self.assertRaises(ToolError):
+            guard.authorize("exec_cmd", {"argv": ["ls"], "cwd": "tests"})
 
     def test_docker_workspace_helper_refuses_symlinked_parent(self):
         with tempfile.TemporaryDirectory() as folder:

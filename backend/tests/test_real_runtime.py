@@ -105,7 +105,7 @@ class FixtureSandbox(FakeSandbox):
     async def export_diff(self, sandbox_id):
         return _PATCH.encode()
 
-    async def exec_cmd(self, sandbox_id, argv, *, timeout_ms, cwd=".", on_output=None):
+    async def exec_cmd(self, sandbox_id, argv, *, timeout_ms, cwd=".", repair=False, on_output=None):
         if argv[:4] == ("python", "-I", "-B", "-c") and argv[-2] == "/oracle":
             return result(json.dumps(self.mounted[sandbox_id]).encode())
         files = self._workspace(sandbox_id)
@@ -682,19 +682,32 @@ class RealRuntimeTests(unittest.TestCase):
                             "decision": "same" if verified else "different", "reason": "fixture",
                             "stream": "stderr", "excerpt": error,
                         }))
-                    repair = json.loads(prompt.split("\n", 1)[1])
+                    raise AssertionError("Unknown prompt")
+
+                def debug(data):
+                    repair = json.loads(data["messages"][1]["content"])
                     self.assertEqual(repair["untrusted_baseline_failure"]["excerpt"], "approved failure")
                     self.assertEqual(repair["approved_candidate"]["candidate_id"], "fix")
                     self.assertIn("acceptance_assertions", repair["approved_objective"])
-                    self.assertIn("untrusted_recent_check_output", repair)
-                    self.assertIn("reproduce.py", repair["untrusted_workspace_files"])
+                    self.assertEqual(repair["confirmed_goal"]["goal"]["value"], "Preserve uploaded IDs")
+                    self.assertIn("reproduce.py", repair["untrusted_workspace_overview"])
                     self.assertNotIn("conversation", repair)
-                    repairs.append(repair)
-                    before = repair["untrusted_workspace_files"]["reproduce.py"].strip()
-                    left = failures + 1 - len(repairs)
+                    self.assertNotIn("untrusted_workspace_files", repair)
+                    self.assertEqual(data["tool_choice"], "required")
+                    repairs.append(data["messages"])
+                    if len(repairs) == 1:
+                        return tool_message(("read_file", {"path": "reproduce.py"}), ("read_file", {"path": "sample.csv"}))
+                    if len(repairs) == 2:
+                        self.assertIn("72849", str(data["messages"][-1]))
+                        self.assertIn("before", str(data["messages"][-2]))
+                    left = failures + 2 - len(repairs)
+                    if left < 0:
+                        return tool_message(("finish_attempt", {"summary": "Fixed parsing, checks passed"}))
+                    before = f"bad_{left+1}(" if left < failures else "print('before')"
                     after = f"bad_{left}(" if left else "print('after')"
                     change = _PATCH.replace("print('before')", before).replace("print('after')", after)
-                    return AgentTurn(json.dumps({"patch": change}))
+                    return tool_message(("apply_patch", {"patch": change}),
+                                        ("exec_cmd", {"argv": ["python", "-I", "-B", "-m", "ast", "./reproduce.py"]}))
 
                 def complete(request, *, timeout):
                     data = json.loads(request.data)
@@ -724,7 +737,9 @@ class RealRuntimeTests(unittest.TestCase):
                     self.assertEqual(request.get_header("Authorization"), f"Bearer {key}")
                     self.assertNotIn("fixture-key", prompt)
                     sleep(0.005)
-                    if role == "execution":
+                    if "approved_candidate" in prompt:
+                        message = debug(data)
+                    elif role == "execution":
                         message = {"content": respond(prompt).text}
                     else:
                         inputs = json.loads(data["messages"][1]["content"])
@@ -815,7 +830,7 @@ class RealRuntimeTests(unittest.TestCase):
                     if failures:
                         update = client.patch(path + "/goal", json={
                             "expected_revision": client.get(path).json()["revision"],
-                            "budget": {**goal["budget"], "max_iterations": 3},
+                            "budget": {**goal["budget"], "max_iterations": 3 + failures},
                         })
                         self.assertEqual(update.status_code, 200, update.text)
                         goal = update.json()
@@ -865,7 +880,7 @@ class RealRuntimeTests(unittest.TestCase):
                     if failures:
                         self.assertEqual([c["model_info"]["model"] for c in model_charges
                                           if c["model_info"]["role"] == "execution"],
-                                         ["execution-fixture", "execution-fixture", "repair-after-switch", "repair-after-switch"])
+                                         ["execution-fixture", "execution-fixture"] + ["repair-after-switch"] * 4)
                     expected_tokens = sorted(23 if role == "execution" else 11 for role in calls)
                     self.assertEqual(sorted(charge["amounts"]["tokens"] for charge in model_charges), expected_tokens)
                     self.assertEqual(budget["used"]["tokens"], sum(expected_tokens))
@@ -880,19 +895,16 @@ class RealRuntimeTests(unittest.TestCase):
                     self.assertEqual(len({c["operation_id"] for c in charges}), len(charges))
                     self.assertTrue(all(c["status"] == "settled" for c in charges))
                     self.assertEqual(sum(c["category"] == "search" for c in charges), source.search.await_count)
+                    self.assertEqual(budget["used"]["iterations"], len(repairs))
                     if failures:
-                        initial, retry, compact = repairs
-                        self.assertEqual(compact["repair_round"], 3)
-                        for name in ("approved_objective", "writable_paths", "approved_candidate"):
-                            self.assertEqual(initial[name], compact[name])
-                        self.assertIn("syntax error 2", retry["untrusted_recent_check_output"])
-                        self.assertIn("syntax error 1", compact["untrusted_recent_check_output"])
-                        self.assertEqual(compact["untrusted_prior_check_output"], "")
-                        ref, = compact["attempt_artifacts"]
-                        archived = client.get(path + "/artifacts/" + ref["artifact_id"])
+                        initial, _, retry, corrected, submit = repairs
+                        self.assertEqual(initial[1], submit[1])
+                        self.assertIn("syntax error 2", retry[-1]["content"])
+                        self.assertIn("syntax error 1", corrected[-1]["content"])
+                        log = json.loads(json.loads(retry[-1]["content"])["untrusted_tool_output"])
+                        archived = client.get(path + "/artifacts/" + log["log_artifact_id"])
                         self.assertEqual(archived.status_code, 200)
                         self.assertIn(b"syntax error 2", archived.content)
-                        self.assertEqual(sha256(archived.content).hexdigest(), ref["sha256"])
                     summary = client.get(f"{path}/runs/{run_id}/report")
                     self.assertEqual(summary.status_code, 200, summary.text)
                     verdict = "VERIFIED_CONDITIONAL" if verified else "NOT_REPRODUCED"
@@ -955,7 +967,7 @@ class RealRuntimeTests(unittest.TestCase):
                         self.assertEqual(client.get(f"{path}/runs/{run_id}/report").json(), summary.json())
                         self.assertFalse(asyncio.run(worker.run_once()))
                     self.assertIn("research", calls)
-                    self.assertEqual(calls.count("execution"), 1 + int(verified) + failures)
+                    self.assertEqual(calls.count("execution"), 1 + 3 * int(verified) + failures)
                     for route in ("/events", "/budget", "/messages"):
                         public = client.get(path + route)
                         self.assertEqual(public.status_code, 200)

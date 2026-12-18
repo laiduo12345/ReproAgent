@@ -73,11 +73,17 @@ class ContextBuilder:
                 yield chunk
 
         artifact = await self._artifacts.publish(chunks(), media_type=media_type)
+        text = self.preview(stream, limit=self._threshold, marker=f"artifact_id={artifact.artifact_id}")
+        return ContextOutput(text, artifact)
+
+    @staticmethod
+    def preview(stream: BinaryIO, *, limit: int, marker: str) -> str:
+        if stream.seek(0, 2) <= limit:
+            stream.seek(0)
+            return stream.read().decode(errors="replace")
         stream.seek(0)
-        if length <= self._threshold:
-            return ContextOutput(stream.read().decode(errors="replace"), artifact)
-        size = self._threshold // 2
+        size = limit // 2
         head = stream.read(size).decode(errors="replace")
         stream.seek(-size, 2)
         tail = stream.read(size).decode(errors="replace")
-        return ContextOutput(f"{head}\n[… artifact_id={artifact.artifact_id} …]\n{tail}", artifact)
+        return f"{head}\n[… {marker} …]\n{tail}"

@@ -18,7 +18,7 @@ from fastmcp.exceptions import ToolError
 from reproagent.application.orchestrator import TaskOrchestrator
 from reproagent.domain.enums import SandboxStatus, VerificationVerdict
 from reproagent.domain.models import EnvironmentSpec, ExecutionScope
-from reproagent.domain.ports import ResearchResult, SandboxError, SandboxTimeout
+from reproagent.domain.ports import ResearchResult, SandboxError, SandboxTimeout, WorkspaceInputError
 from reproagent.infrastructure.mcp.execution import create_execution_server
 from reproagent.infrastructure.mcp.gateway import PolicyGuard, ToolGateway
 from reproagent.infrastructure.sandbox.docker_client import ProcessResult
@@ -511,6 +511,73 @@ Path("binary.dat").write_bytes(bytes([0, 255, 18]))
         await self.provider.apply_patch(second, changes)
         self.assertEqual(await self.provider.export_diff(second), changes)
 
+    async def test_repair_clone_isolates_children_and_seals_only_checked_changes(self):
+        provider = self.provider
+        baseline = await provider.create(ENVIRONMENT, SCOPE, ttl_ms=60_000)
+        for path in ("src/code.py", "sample.csv", "src/guard.py", "tests/test.py", "oracle/check.py"):
+            await provider.write_file(baseline, path, b"original\n")
+        with self.assertRaises(SandboxError):
+            await provider.prepare_repair(baseline, SCOPE, ())
+        frozen = await provider.snapshot(baseline)
+        await provider.destroy(baseline)
+        scope = ExecutionScope(writable_paths=("src",))
+        sid = await provider.clone(frozen, scope, ttl_ms=60_000, repair=True)
+        with self.assertRaises(SandboxError):
+            await provider.exec_cmd(sid, ("python", "-V"), repair=True, timeout_ms=5000)
+        await provider.prepare_repair(sid, scope, ("src/guard.py",))
+        self.assertEqual(await provider.list_files(sid), ("sample.csv", "src/code.py"))
+        with self.assertRaises(WorkspaceInputError):
+            await provider.read_file(sid, "unknown.py", start=0, stop=100)
+        with self.assertRaises(SandboxError):
+            await provider.exec_cmd(sid, ("python", "-V"), timeout_ms=5000)
+        result = await provider.exec_cmd(sid, ("python", "-c", """
+import os, subprocess, sys
+from pathlib import Path
+assert os.getuid() == 10002 and not Path('/oracle').exists()
+def denied(fn):
+    try:
+        fn()
+    except PermissionError:
+        return
+    raise AssertionError('permission check failed')
+for path in ('tests/test.py', 'oracle/check.py', 'src/guard.py'):
+    denied(Path(path).read_bytes)
+    denied(lambda: Path(path).write_text('bad'))
+assert Path('sample.csv').read_text() == 'original\\n'
+denied(lambda: Path('sample.csv').chmod(0o777))
+denied(lambda: Path('sample.csv').write_bytes(b'bad'))
+denied(lambda: Path('src/code.py').rename('sample.csv'))
+denied(lambda: Path('src/sneaky').symlink_to('../sample.csv'))
+denied(lambda: Path('.git').mkdir())
+Path('/tmp/link').symlink_to('/workspace/sample.csv')
+denied(lambda: Path('/tmp/link').write_text('bad'))
+assert subprocess.call([sys.executable, '-c', "open('sample.csv','w')"]) != 0
+assert subprocess.call(['sh', '-c', 'echo bad > sample.csv']) != 0
+Path('src/code.py').write_text('fixed\\n')
+subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(50)'],
+                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+"""), timeout_ms=5000, repair=True)
+        self.assertEqual(result.exit_code, 0, result.stderr)
+        self.assertEqual(await provider.grep_files(sid, "original", ".", protected=()),
+                         [{"path": "sample.csv", "line": 1, "text": "original"}])
+        with self.assertRaises(WorkspaceInputError):
+            await provider.grep_files(sid, "[", ".", protected=())
+        # Independently simulate tampering at the provider boundary, outside any MCP operation.
+        state = provider._sandbox(sid)
+        await provider._helper(state, "write", "sample.csv", data=b"tampered")
+        with self.assertRaisesRegex(SandboxError, "authorized"):
+            await provider.export_diff(sid)
+        await provider._helper(state, "write", "sample.csv", data=b"original\n")
+        self.assertIn(b"+fixed", await provider.export_diff(sid))
+        await provider.write_file(sid, "src/new.py", b"pass\n")
+        with self.assertRaisesRegex(SandboxError, "differs"):
+            await provider.snapshot(sid)
+        self.assertIn(b"src/new.py", await provider.export_diff(sid))
+        snapshot = await provider.snapshot(sid)
+        with self.assertRaises(SandboxError):
+            await provider.write_file(sid, "src/code.py", b"tampered")
+        self.assertEqual(snapshot, await provider.snapshot(sid))
+
     async def test_offline_install_from_wheelhouse(self):
         wheels = self.root / "wheels"
         wheels.mkdir(mode=0o755)
@@ -533,5 +600,22 @@ Path("binary.dat").write_bytes(bytes([0, 255, 18]))
                 sandbox, ("python", "-I", "-c", "import reproagent_fixture; print(reproagent_fixture.answer)"),
                 timeout_ms=5_000,
             )
+            self.assertEqual(result.exit_code, 0, result.stderr)
+            self.assertEqual(result.stdout, b"42\n")
+            snapshot = await provider.snapshot(sandbox)
+            await provider.destroy(sandbox)
+            repair = await provider.clone(snapshot, SCOPE, ttl_ms=60_000, repair=True)
+            await provider.prepare_repair(repair, SCOPE, ())
+            result = await provider.exec_cmd(repair, ("python", "-c", """
+from pathlib import Path
+import reproagent_fixture
+print(reproagent_fixture.answer)
+try:
+    Path(reproagent_fixture.__file__).write_text('altered')
+except PermissionError:
+    pass
+else:
+    raise AssertionError('writable dependency')
+"""), timeout_ms=5000, repair=True)
             self.assertEqual(result.exit_code, 0, result.stderr)
             self.assertEqual(result.stdout, b"42\n")

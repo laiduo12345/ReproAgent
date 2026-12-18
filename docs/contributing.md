@@ -8,7 +8,7 @@
 
 `Verify` 检查分支名、PR 标题和新增普通提交的首行，安装锁定依赖，构建 Web 并运行前端测试。CI 重新导出 OpenAPI 并生成 TypeScript 类型，两份文件必须与提交内容一致。后端检查覆盖健康检查、任务 API、事件契约、Worker、反馈补研、验证器和存储。模板见 [PR 模板](../.github/PULL_REQUEST_TEMPLATE.md)，本地验证见 [开发指南](development.md)。
 
-面向 `main` 的 PR 修改 MCP、沙箱、Codex 审批、执行 Agent、Worker 服务、网关验收用例、后端依赖声明、锁文件或[验收工作流](../.github/workflows/docker-gateway.yml)时，还会触发 `Docker gateway acceptance`。该工作流在 Ubuntu 上用真实 Docker 检查执行工具、Run 审计和模型凭据隔离。原生审批用例使用固定版本的 Codex CLI 和本地 Responses 服务，不需要模型账户。真实用例跳过即失败。研究角色权限、任务历史与 SSE 回放用离线测试验证。
+面向 `main` 的 PR 修改 MCP、沙箱、Codex 审批、执行 Agent、Worker 服务、网关验收用例、后端依赖声明、锁文件或[验收工作流](../.github/workflows/docker-gateway.yml)时，还会触发 `Docker gateway acceptance`。该工作流在 Ubuntu 上用真实 Docker 检查执行工具、Run 审计、模型凭据隔离、修复权限、独立验证和复现包回放。原生审批用例使用固定版本的 Codex CLI 和本地 Responses 服务，不需要模型账户。真实用例跳过即失败。研究角色权限、任务历史与 SSE 回放用离线测试验证。
 
 ## 提交信息与 PR 标题
 

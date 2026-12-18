@@ -68,7 +68,7 @@ def failed_stages(package, run_id, results, attempts, blockers):
                 diagnostic["operations"] = [
                     {k: v for k, v in op.items() if k in {"round", "added", "removed", "exit_code"} and type(v) is int}
                     | {"operation": op["operation"]} for op in operations
-                    if op.get("operation") in ("apply_patch", "check", "syntax_check")
+                    if op.get("operation") in ("apply_patch", "check", "syntax_check", "exec_cmd")
                 ]
                 for op in operations:
                     if type(op.get("exit_code")) is int:

@@ -5,6 +5,8 @@ import io
 import json
 import os
 from pathlib import Path
+import re
+import signal
 import stat
 import sys
 import tarfile
@@ -31,7 +33,7 @@ def within_workspace(name):
 def workspace_files(directory):
     for path in sorted(directory.iterdir()):
         # Internal directories are not part of the experiment or a clone.
-        if path.name in {".git", "__pycache__"}:
+        if path.name.lower() in {".git", "__pycache__"}:
             continue
         mode = path.lstat().st_mode
         if stat.S_ISDIR(mode):
@@ -105,15 +107,117 @@ def apply_edits():
             path.chmod(0o755 if executable else 0o644)
 
 
+def below(name, roots):
+    return any(root == "." or name == root or name.startswith(root + "/") for root in roots)
+
+
+def reap_debuggers():
+    # The provider invokes this only in its private PID namespace, as the debug UID.
+    if os.geteuid() != 10002 or not ROOT.is_mount():
+        raise RuntimeError("Missing repair sandbox isolation")
+    for _ in range(20):
+        live = False
+        for proc in Path("/proc").glob("[0-9]*"):
+            pid = int(proc.name)
+            if pid in (1, os.getpid()):
+                continue
+            try:
+                # Non-dumpable child processes may have root-owned /proc directories.
+                uid = next(line for line in (proc / "status").read_text().splitlines() if line.startswith("Uid:"))
+                if uid.split()[1] == "10002":
+                    live = True
+                    os.kill(pid, signal.SIGKILL)
+            except (ProcessLookupError, FileNotFoundError):
+                pass
+        if not live:
+            return
+        time.sleep(0.01)
+    raise RuntimeError("Cannot clear background debug processes")
+
+
+def freeze_dependencies():
+    root = Path("/deps")
+    for path in (root, *root.rglob("*")):
+        if not path.is_symlink():
+            # Read and traverse the prepared venv. Neither packages nor tools are writable.
+            path.chmod(0o750 if path.is_dir() or path.stat().st_mode & 0o111 else 0o640)
+
+
+def restrict_workspace():
+    # Only the trusted helper owns the files and directory entries. UID 10002 shares the
+    # group but cannot chmod, replace or link files. New names go through the write tools.
+    scope = json.load(sys.stdin)
+    ROOT.chmod(0o750)
+    for path in workspace_files(ROOT):
+        name = path.relative_to(ROOT).as_posix()
+        if below(name, scope["protected"]):
+            path.chmod(0o700 if path.is_dir() else 0o600)
+        elif path.is_dir():
+            path.chmod(0o750)
+        else:
+            mode = 0o660 if below(name, scope["writable"]) else 0o640
+            path.chmod(mode | (0o110 if path.stat().st_mode & 0o111 else 0))
+
+
+def grep_files(path, pattern, protected):
+    # This helper runs in a short-lived, isolated Python process. Bound regex time
+    # independently from the outer Docker deadline, including catastrophic backtracking.
+    def expired(*_):
+        raise TimeoutError
+
+    signal.signal(signal.SIGALRM, expired)
+    signal.setitimer(signal.ITIMER_REAL, 1)
+    matches = []
+    try:
+        regex = re.compile(pattern)
+        directory = within_workspace(path)
+        entries = workspace_files(directory) if directory.is_dir() else (directory,)
+        for entry in entries:
+            name = entry.relative_to(ROOT).as_posix()
+            if below(name, protected) or not entry.is_file():
+                continue
+            with entry.open("rb") as source:
+                if b"\0" in source.read(4096):
+                    continue
+                source.seek(0)
+                for number, line in enumerate(source, 1):
+                    text = line[:16384].decode(errors="replace").rstrip("\r\n")
+                    if match := regex.search(text):
+                        start = max(0, match.start() - 100)
+                        matches.append({"path": name, "line": number, "text": text[start:start + 400]})
+                        if len(matches) == 64:
+                            return matches
+        return matches
+    except (re.error, OverflowError, RecursionError, TimeoutError):
+        return None
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+
+
 def main():
     operation, *args = sys.argv[1:]
-    if operation == "exec":
+    if operation == "freeze_deps":
+        freeze_dependencies()
+    elif operation == "restrict":
+        restrict_workspace()
+    elif operation == "grep":
+        print(json.dumps(grep_files(*args, json.load(sys.stdin))))
+    elif operation == "reap":
+        reap_debuggers()
+    elif operation == "debug":
+        os.chdir(within_workspace(args[0]))
+        os.execvpe(args[1], args[1:], {
+            "PATH": os.environ["PATH"], "HOME": "/tmp", "TMPDIR": "/tmp", "LANG": "C.UTF-8",
+            "PYTHONDONTWRITEBYTECODE": "1", "OPENBLAS_NUM_THREADS": "1",
+            "PYTEST_ADDOPTS": "-o cache_dir=/tmp/pytest-cache",
+        })
+    elif operation == "exec":
         os.chdir(within_workspace(args[0]))
         os.execvp(args[1], args[1:])
     elif operation == "read":
         path = within_workspace(args[0])
         if not path.is_file():
-            raise ValueError("Expected a regular workspace file.")
+            sys.exit(66)
         with path.open("rb") as source:
             start, stop = map(int, args[1:])
             source.seek(start)
@@ -124,6 +228,8 @@ def main():
         path.write_bytes(sys.stdin.buffer.read())
     elif operation == "list":
         directory = within_workspace(args[0])
+        if not directory.is_dir():
+            sys.exit(66)
         print(json.dumps([entry.relative_to(ROOT).as_posix() for entry in workspace_files(directory) if entry.is_file()]))
     elif operation == "snapshot":
         snapshot()

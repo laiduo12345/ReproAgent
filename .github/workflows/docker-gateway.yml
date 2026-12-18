@@ -10,6 +10,12 @@ on:
       - backend/src/reproagent/infrastructure/mcp/**
       - backend/src/reproagent/infrastructure/agent/codex*.py
       - backend/src/reproagent/application/agents/execution.py
+      - backend/src/reproagent/application/agents/command_logs.py
+      - backend/src/reproagent/application/agents/context.py
+      - backend/src/reproagent/application/agents/loop.py
+      - backend/src/reproagent/application/agents/terminals.py
+      - backend/src/reproagent/worker/workflow.py
+      - backend/tests/test_repair_workflow.py
       - backend/src/reproagent/application/approvals.py
       - backend/src/reproagent/worker/runtime.py
       - backend/tests/test_codex_sandbox.py
@@ -42,15 +48,20 @@ jobs:
           uv sync --locked
           sudo docker -H unix:///var/run/docker.sock version --format '{{.Server.Version}}'
           sudo docker -H unix:///var/run/docker.sock pull docker.io/library/python:3.12-slim-bookworm
-      - name: Exercise Docker tools and verify Run-bound audit rows
+      - name: Verify Docker tool audit, autonomous repair isolation, independent verdict and ZIP replay
         working-directory: backend
         run: |
           sudo env REPROAGENT_DOCKER_TESTS=1 PYTHONPATH=tests .venv/bin/python - <<'PY'
           import unittest
 
-          name = "test_docker_sandbox_provider.DockerSandboxTests.test_execution_gateway_routes_scoped_tools_to_docker"
-          result = unittest.TextTestRunner(verbosity=2).run(unittest.defaultTestLoader.loadTestsFromName(name))
-          if not result.wasSuccessful() or result.testsRun != 1 or result.skipped:
+          names = [
+              "test_docker_sandbox_provider.DockerSandboxTests.test_execution_gateway_routes_scoped_tools_to_docker",
+              "test_docker_sandbox_provider.DockerSandboxTests.test_repair_clone_isolates_children_and_seals_only_checked_changes",
+              "test_repair_workflow",
+          ]
+          suite = unittest.defaultTestLoader.loadTestsFromNames(names)
+          result = unittest.TextTestRunner(verbosity=2).run(suite)
+          if not result.wasSuccessful() or result.testsRun < len(names) or result.skipped:
               raise SystemExit("Real Docker gateway acceptance must run and pass without skips.")
           PY
       - name: Verify role model credentials stay outside Docker

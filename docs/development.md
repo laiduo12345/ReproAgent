@@ -261,17 +261,31 @@ uv run --locked python -c "import asyncio; from reproagent.infrastructure.agent.
 
 Windows 下会从 PATH 查找原生 Codex，或从 npm 启动器定位同一安装中的原生程序。自定义安装可通过 `CodexAppServerClient(executable=...)` 传入 `codex.exe` 的完整路径。
 
-真实执行 Worker 在独立空目录启动只读 Codex 会话。常规修复使用 JSON 统一补丁。遇到原生审批时，客户端取消宿主动作，仅将与本次允许的检查命令逐参数匹配的请求或单文件新增转交当前候选沙箱审批。命令以参数数组执行，不传递宿主 shell。文件新增要求目标原先不存在。修改现有文件请使用 JSON 补丁。无法确认条目归属、提权、网络和扩大目录授权的原生请求不会放行。研究、澄清与连接探测不启用沙箱审批。
+选择 Codex CLI 后，真实执行 Worker 在独立空目录启动只读 Codex 会话。常规修复使用 JSON 统一补丁。遇到原生审批时，客户端取消宿主动作，仅将与本次允许的检查命令逐参数匹配的请求或单文件新增转交当前候选沙箱审批。命令以参数数组执行，不传递宿主 shell。文件新增要求目标原先不存在。修改现有文件请使用 JSON 补丁。无法确认条目归属、提权、网络和扩大目录授权的原生请求不会放行。研究、澄清与连接探测不启用沙箱审批。
 
-补丁涉及本轮上下文中的可写 Python 输入时，Worker 在沙箱用 `python -I -B -m ast` 做语法检查。失败输出可进入后续修复轮次，历史与最近输出合计超过 8,192 字节时将历史归档。测试或 Oracle 写入直接拒绝，合法但超出可写范围的补丁转交换版。最终裁决仍由独立验证器给出。
+在 Codex 路径中，补丁涉及本轮上下文中的可写 Python 输入时，Worker 在沙箱用 `python -I -B -m ast` 做语法检查。失败输出可进入后续修复轮次，历史与最近输出合计超过 8,192 字节时将历史归档。测试或 Oracle 写入直接拒绝，合法但超出可写范围的补丁转交换版。最终裁决仍由独立验证器给出。
 
-也可用提供 Chat Completions 的兼容服务运行同一提示词。在宿主机配置 `REPROAGENT_MODEL_BASE_URL`（包含供应商要求的路径前缀，例如 `/v1`）、`REPROAGENT_MODEL` 和可选的 `REPROAGENT_MODEL_API_KEY`。远程服务使用 HTTPS。
+使用支持 Chat Completions 工具调用的兼容服务时，执行代理可在修复容器内自主读写和自测。在宿主机配置 `REPROAGENT_MODEL_BASE_URL`（包含供应商要求的路径前缀，例如 `/v1`）、`REPROAGENT_MODEL` 和可选的 `REPROAGENT_MODEL_API_KEY`。远程服务使用 HTTPS。
 
 ```sh
 uv run --locked python -c "import asyncio, os; from reproagent.infrastructure.agent.adapters import ModelAgentBackend; from reproagent.infrastructure.agent.openai_compatible import OpenAICompatibleModel; model = OpenAICompatibleModel(base_url=os.environ['REPROAGENT_MODEL_BASE_URL'], model=os.environ['REPROAGENT_MODEL'], api_key=os.getenv('REPROAGENT_MODEL_API_KEY')); print(asyncio.run(ModelAgentBackend(model).run('Reply only with REPROAGENT_OK.')).text)"
 ```
 
 两个后端共用 `run(prompt)` 接口。兼容服务可以通过 `complete(messages, tools=...)` 返回待处理的函数调用，由调用方决定是否执行。凭据由宿主机控制平面持有，调用方不得将凭据写入提示词、工件或 Docker 容器配置。
+
+### 自主修复验收
+
+在 Linux 或 WSL 2 的 `backend/` 目录运行。需要本机 Docker Engine、Git 和已缓存的 `docker.io/library/python:3.12-slim-bookworm`。模型响应由测试脚本提供，无需 API 密钥。
+
+```sh
+PYTHONPATH=tests REPROAGENT_DOCKER_TESTS=1 uv run --locked python -m unittest -v \
+  test_docker_sandbox_provider.DockerSandboxTests.test_repair_clone_isolates_children_and_seals_only_checked_changes \
+  test_repair_workflow
+```
+
+第一项检查命令和子进程的读写权限、只读样本、受保护目录、后台进程清理和快照一致性。第二项用 CSV 大整数精度案例完成四次决策，覆盖诊断、失败后修正、额外自测失败时主动提交、独立验证和 ZIP 回放。两次裁决应均为 `VERIFIED_CONDITIONAL`。
+
+调试命令以 UID 10002 运行，使用 `/tmp` 存放临时文件。写入现有授权文件可用 `python -c` 等普通命令。创建和删除工作区文件需走文件工具或 Git 补丁。单次命令默认 30 秒，最多 120 秒，受总时限与沙箱 TTL 约束。标准输出与错误流合计超过 8 MiB 时停止命令和容器。完整日志及提交说明通过报告中的候选工件引用读取。
 
 ## Docker 沙箱 PoC
 

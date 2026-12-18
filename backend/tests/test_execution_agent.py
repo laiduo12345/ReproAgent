@@ -15,13 +15,17 @@ from reproagent.domain.ports import (
     ApprovalBridge, ApprovalDecision, ApprovalRevisionRequired, ApprovalUnavailable,
     ArtifactStore, CommandOutput, CommandResult, RunContext, SandboxProvider,
 )
-from reproagent.infrastructure.agent.adapters import AgentBackendAdapter, AgentTurn, SandboxProposal
+from reproagent.infrastructure.agent.adapters import AgentBackendAdapter, AgentTurn, ModelAdapter, SandboxProposal, ToolCall
 from reproagent.infrastructure.storage import LocalArtifactStore, migrate
 
 PATCH = (
     "diff --git a/src/case.py b/src/case.py\n--- a/src/case.py\n+++ b/src/case.py\n"
     "@@ -1 +1 @@\n-pass\n+print(1)\n"
 )
+
+
+def decision(*tools):
+    return AgentTurn(None, tuple(ToolCall(str(i), name, json.dumps(args)) for i, (name, args) in enumerate(tools)))
 
 
 class ExecutionAgentTests(unittest.IsolatedAsyncioTestCase):
@@ -221,3 +225,86 @@ class ExecutionAgentTests(unittest.IsolatedAsyncioTestCase):
                     await store.read_slice(ref.artifact_id, start=0, stop=ref.size_bytes, unit="byte"),
                     expected,
                 )
+
+    async def test_autonomous_correction_and_submission_beyond_old_step_limits(self):
+        backend = AsyncMock(spec=ModelAdapter)
+        charge = AsyncMock()
+        context = replace(self.ctx, charge_iteration=charge)
+        package = make_package(budget=self.package.budget.model_copy(update={"max_iterations": 14}))
+        bridge = AsyncMock(spec=ApprovalBridge)
+        edit = {"path": "src/case.py", "old_text": "not found", "new_text": "print(1)"}
+        self.sandbox.list_files.return_value = ("sample.csv", "tests/check.py", *(
+            f"src/{index}.py" for index in range(10)
+        ), "src/case.py")
+        backend.complete.side_effect = [
+            decision(("read_file", {"path": "sample.csv"}), ("read_file", {"path": "src/case.py"})),
+            decision(("edit_file", edit), ("write_file", {"path": "tests/check.py", "content": "fake"})),
+            *[decision(("list_files", {})) for _ in range(10)],
+            decision(("edit_file", {**edit, "old_text": "pass"}), ("exec_cmd", {"argv": ["python", "-c", "pass"]})),
+            decision(("finish_attempt", {"summary": "Updated output."})),
+        ]
+        agent = ExecutionAgent(backend, self.sandbox, self.store, approvals=bridge)
+        outcome = await agent.run_attempt(context, package, self.attempt)
+        self.assertIsNone(outcome.blocker)
+        self.assertEqual(charge.await_args_list, [call("a", n) for n in range(2, 15)])
+        first = backend.complete.await_args_list[0].args[0]
+        self.assertNotIn("tests/check.py", str(first))
+        self.assertIn("src/9.py", str(first))
+        self.assertIn("No exact match", str(backend.complete.await_args_list[2].args[0]))
+        self.assertIn("execution write_file denied", [e.args[0].message for e in context.emit_event.await_args_list])
+        bridge.request_approval.assert_not_awaited()
+        self.sandbox.write_file.assert_awaited_once_with("sandbox", "src/case.py", b"print(1)")
+        self.sandbox.exec_cmd.assert_awaited_once()
+        self.assertTrue(self.sandbox.exec_cmd.await_args.kwargs["repair"])
+        self.sandbox.snapshot.assert_awaited_once_with("sandbox")
+
+    async def test_empty_diff_and_failed_command_can_be_reported_without_snapshot(self):
+        model = AsyncMock(spec=ModelAdapter)
+        self.sandbox.export_diff.return_value = b""
+        self.sandbox.exec_cmd.return_value = CommandResult(exit_code=1, elapsed_ms=10, stdout=b"", stderr=b"failed")
+        package = make_package(budget=self.package.budget.model_copy(update={"max_iterations": 3}))
+        model.complete.side_effect = [
+            decision(("exec_cmd", {"argv": ["pytest"]})),
+            decision(("finish_attempt", {"summary": "No changes"})),
+            decision(("report_blocker", {"reason": "Missing dependency"})),
+        ]
+        outcome = await ExecutionAgent(model, self.sandbox, self.store).run_attempt(self.ctx, package, self.attempt)
+        self.assertIn("empty_diff", model.complete.await_args.args[0][-1]["content"])
+        self.assertEqual(outcome.blocker.description, "Missing dependency")
+        self.assertEqual(outcome.blocker.diagnostics[0]["exit_code"], 1)
+        self.assertIn(b"failed", self.published[0][0])
+        self.sandbox.snapshot.assert_not_awaited()
+
+    async def test_autonomous_budget_end_does_not_commit_or_execute_the_last_edit(self):
+        model = AsyncMock(spec=ModelAdapter)
+        model.complete.side_effect = [
+            decision(("exec_cmd", {"argv": ["pytest"]})),
+            decision(("write_file", {"path": "src/case.py", "content": "pass"})),
+        ]
+        outcome = await ExecutionAgent(model, self.sandbox, self.store).run_attempt(self.ctx, self.package, self.attempt)
+        self.assertIsNotNone(outcome.blocker)
+        self.assertEqual(model.complete.await_count, 2)
+        self.sandbox.write_file.assert_not_awaited()
+        self.sandbox.snapshot.assert_not_awaited()
+        self.sandbox.export_diff.assert_not_awaited()
+
+    async def test_file_tools_request_review_before_any_out_of_scope_edit(self):
+        for tool, args in (
+            ("edit_file", {"path": "lib/new.py", "old_text": "pass", "new_text": "print()"}),
+            ("write_file", {"path": "lib/new.py", "content": "print()"}),
+            ("apply_patch", {"patch": PATCH.replace("src/case.py", "lib/new.py")}),
+        ):
+            with self.subTest(tool=tool):
+                model = AsyncMock(spec=ModelAdapter)
+                bridge = AsyncMock(spec=ApprovalBridge)
+                model.complete.return_value = decision((tool, args))
+                agent = ExecutionAgent(model, self.sandbox, self.store, approvals=bridge)
+                with self.assertRaises(ApprovalRevisionRequired):
+                    await agent.run_attempt(self.ctx, self.package, self.attempt)
+                request = bridge.request_approval.await_args.args[1]
+                self.assertEqual(request.requested_scope.writable_paths, ("src", "lib/new.py"))
+                self.assertIn(b"lib/new.py", self.published[-1][0])
+                self.sandbox.read_file.assert_not_awaited()
+                self.sandbox.apply_patch.assert_not_awaited()
+                self.sandbox.write_file.assert_not_awaited()
+                self.sandbox.snapshot.assert_not_awaited()

@@ -23,6 +23,7 @@ from reproagent.domain.enums import SandboxStatus
 from reproagent.domain.models import ArtifactRef, EnvironmentSpec, ExecutionScope, WorkspacePath
 from reproagent.domain.ports import (
     ArtifactIntegrityError, ArtifactStore, CommandOutput, CommandResult, SandboxError, SandboxTimeout, SandboxUsage,
+    WorkspaceInputError,
 )
 from reproagent.infrastructure.storage.quota import can_create
 from reproagent.infrastructure.storage.database import connect
@@ -67,6 +68,10 @@ class Sandbox:
     oracle_dir: Path
     wheels: Path | None
     baseline: bytes = b""
+    repair: bool = False
+    protected: tuple[str, ...] | None = None
+    exported: bytes | None = None
+    sealed: str | None = None
     status: SandboxStatus = SandboxStatus.CREATING
     provider_ref: str | None = None
     expiration: asyncio.Task | None = None
@@ -298,6 +303,7 @@ class DockerSandboxProvider:
 
     async def _create(
         self, environment: EnvironmentSpec, scope: ExecutionScope, ttl_ms: int, image: str, baseline: bytes,
+        *, repair: bool = False,
     ) -> str:
         if ttl_ms < 1:
             raise SandboxError("Sandbox TTL must be positive.")
@@ -313,7 +319,7 @@ class DockerSandboxProvider:
         oracle_dir.mkdir(mode=0o755)
         sandbox = Sandbox(
             sandbox_id, environment, scope, image, now_ms() + ttl_ms,
-            oracle_dir, wheels, baseline,
+            oracle_dir, wheels, baseline, repair,
         )
         self._sandboxes[sandbox_id] = sandbox
         recorded = False
@@ -330,15 +336,17 @@ class DockerSandboxProvider:
                 "--cpus", f"{environment.cpu_millicores / 1000:.3f}",
                 "--tmpfs", "/workspace:rw,noexec,nosuid,nodev,size=16m,uid=10001,gid=10001,mode=0700",
                 "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777",
-                "--mount", readonly_mount(oracle_dir, ORACLE),
                 "--workdir", WORKSPACE, "--restart=no", "--entrypoint", PYTHON,
             ]
+            if not repair:
+                args.extend(["--mount", readonly_mount(oracle_dir, ORACLE)])
             if sandbox.wheels:
                 args.extend([
                     "--mount", readonly_mount(sandbox.wheels, "/wheels"),
                     "--tmpfs", "/deps:rw,exec,nosuid,nodev,size=192m,uid=10001,gid=10001,mode=0700",
                 ])
-            result = await self._docker.run(*args, image, "-I", "-c", "import time; time.sleep(2147483647)")
+            init = "import signal,time; signal.signal(signal.SIGCHLD,signal.SIG_IGN); time.sleep(2147483647)"
+            result = await self._docker.run(*args, image, "-I", "-c", init)
             sandbox.provider_ref = result.stdout.decode().strip()
             await self._transition(sandbox, SandboxStatus.READY)
             sandbox.expiration = asyncio.create_task(self._expire_at_deadline(sandbox))
@@ -484,28 +492,53 @@ class DockerSandboxProvider:
             data=data, **kwargs,
         )
 
+    async def prepare_repair(
+        self, sandbox_id: str, scope: ExecutionScope, protected: tuple[str, ...],
+    ) -> None:
+        sandbox = self._sandbox(sandbox_id)
+        async with sandbox.operations:
+            if not sandbox.repair or sandbox.scope != scope or sandbox.status is not SandboxStatus.READY:
+                raise SandboxError("Autonomous commands require a new, matching repair clone.")
+            await self.disable_network(sandbox_id)
+            await self._activate(sandbox)
+            if sandbox.wheels:
+                await self._helper(sandbox, "freeze_deps")
+            sandbox.protected = tuple(dict.fromkeys((".git", "tests", "oracle", *protected)))
+
     async def exec_cmd(
         self, sandbox_id: str, argv: tuple[str, ...], *, timeout_ms: int,
-        cwd: str = ".", on_output: Callable[[CommandOutput], Awaitable[None]] | None = None,
+        cwd: str = ".", repair: bool = False, on_output: Callable[[CommandOutput], Awaitable[None]] | None = None,
     ) -> CommandResult:
         path = workspace_path(cwd, allow_root=True)
         if not argv or timeout_ms <= 0:
             raise SandboxError("A command and a positive timeout are required.")
         sandbox = self._sandbox(sandbox_id)
         async with sandbox.operations:
+            if repair != (sandbox.protected is not None) or sandbox.sealed:
+                raise SandboxError("Command is not authorized for this sandbox.")
             await self._activate(sandbox)
+            if repair:
+                self._readable(sandbox, path)
+                await self._helper(sandbox, "restrict", data=json.dumps({
+                    "writable": sandbox.scope.writable_paths, "protected": sandbox.protected,
+                }).encode())
             path_env = ("/deps/bin:" if sandbox.wheels else "") + "/usr/local/bin:/usr/bin:/bin"
             if self._owner:
                 await asyncio.to_thread(self._step_deadline, sandbox_id, timeout_ms)
             started = monotonic()
             remaining = max(0, sandbox.expires_at - now_ms())
             try:
+                identity = ("--user", "10002:10001") if repair else ()
                 result = await self._docker.run(
-                    "exec", "--env", f"PATH={path_env}", sandbox.name, PYTHON,
-                    "-I", "-B", "-c", HELPER, "exec", path, *argv,
+                    "exec", *identity, "--env", f"PATH={path_env}", sandbox.name, PYTHON,
+                    "-I", "-B", "-c", HELPER, "debug" if repair else "exec", path, *argv,
                     timeout=min(timeout_ms, remaining) / 1000,
                     on_output=on_output, limit=self._output_limit, check=False,
                 )
+                if repair:
+                    await self._docker.run(
+                        "exec", *identity, sandbox.name, PYTHON, "-IB", "-c", HELPER, "reap", timeout=3,
+                    )
             except BaseException as error:
                 async with sandbox.lifecycle:
                     target = SandboxStatus.EXPIRED if now_ms() >= sandbox.expires_at else SandboxStatus.STOPPED
@@ -527,12 +560,27 @@ class DockerSandboxProvider:
                 stdout=result.stdout, stderr=result.stderr, truncated=result.truncated,
             )
 
+    def _readable(self, sandbox: Sandbox, path: str) -> None:
+        if any(path == root or path.startswith(root + "/") for root in sandbox.protected or ()):
+            raise SandboxError("Protected workspace path.")
+
     def _writable(self, sandbox: Sandbox, path: str) -> None:
         workspace_path(path)
+        self._readable(sandbox, path)
+        if sandbox.sealed or any(root.startswith(path + "/") for root in sandbox.protected or ()):
+            raise SandboxError("Cannot replace a sealed or protected workspace path.")
         if not any(
             root == "." or path == root or path.startswith(root + "/") for root in sandbox.scope.writable_paths
         ):
             raise SandboxError("Path is outside the authorized writable scope.")
+
+    async def _query(self, sandbox: Sandbox, *args: str, limit: int) -> bytes:
+        result = await self._helper(sandbox, *args, limit=limit, check=False)
+        if result.code == 66:
+            raise WorkspaceInputError("Expected an existing workspace file or directory. Check list_files.")
+        if result.code or result.truncated:
+            raise SandboxError("Workspace query failed or exceeded the output limit.")
+        return result.stdout
 
     async def read_file(self, sandbox_id: str, path: str, *, start: int, stop: int) -> bytes:
         path = workspace_path(path)
@@ -541,7 +589,8 @@ class DockerSandboxProvider:
         sandbox = self._sandbox(sandbox_id)
         async with sandbox.operations:
             await self._activate(sandbox)
-            return (await self._helper(sandbox, "read", path, str(start), str(stop), limit=WORKSPACE_LIMIT)).stdout
+            self._readable(sandbox, path)
+            return await self._query(sandbox, "read", path, str(start), str(stop), limit=WORKSPACE_LIMIT)
 
     async def write_file(self, sandbox_id: str, path: str, content: bytes) -> None:
         sandbox = self._sandbox(sandbox_id)
@@ -557,8 +606,28 @@ class DockerSandboxProvider:
         sandbox = self._sandbox(sandbox_id)
         async with sandbox.operations:
             await self._activate(sandbox)
-            result = await self._helper(sandbox, "list", path, limit=ARCHIVE_LIMIT)
-            return tuple(json.loads(result.stdout))
+            self._readable(sandbox, path)
+            result = await self._query(sandbox, "list", path, limit=ARCHIVE_LIMIT)
+            return tuple(name for name in json.loads(result) if not any(
+                name == root or name.startswith(root + "/") for root in sandbox.protected or ()
+            ))
+
+    async def grep_files(
+        self, sandbox_id: str, pattern: str, path: str, *, protected: tuple[str, ...],
+    ) -> list[dict]:
+        sandbox = self._sandbox(sandbox_id)
+        path = workspace_path(path, allow_root=True)
+        async with sandbox.operations:
+            await self._activate(sandbox)
+            self._readable(sandbox, path)
+            hidden = (*protected, *(sandbox.protected or ()))
+            result = await self._helper(
+                sandbox, "grep", path, pattern, data=json.dumps(hidden).encode(), timeout=4, limit=512 * 1024,
+            )
+            matches = json.loads(result.stdout)
+            if matches is None:
+                raise WorkspaceInputError("Invalid or excessively expensive regular expression.")
+            return matches
 
     async def _archive(self, sandbox: Sandbox) -> bytes:
         await self._activate(sandbox)
@@ -567,23 +636,38 @@ class DockerSandboxProvider:
     async def snapshot(self, sandbox_id: str) -> str:
         sandbox = self._sandbox(sandbox_id)
         async with sandbox.operations:
+            if sandbox.sealed:
+                await self._activate(sandbox)
+                return sandbox.sealed
             archive = await self._archive(sandbox)
+            if sandbox.protected is not None and archive != sandbox.exported:
+                raise SandboxError("Repair snapshot differs from the checked Git export.")
             snapshot_id = uuid4().hex
             self._snapshots[snapshot_id] = Snapshot(sandbox.spec, sandbox.image, archive)
+            if sandbox.protected is not None:
+                sandbox.sealed = snapshot_id
+                sandbox.exported = None
             return snapshot_id
 
-    async def clone(self, snapshot_id: str, scope: ExecutionScope, *, ttl_ms: int) -> str:
+    async def clone(
+        self, snapshot_id: str, scope: ExecutionScope, *, ttl_ms: int, repair: bool = False,
+    ) -> str:
         snapshot = self._snapshots.get(snapshot_id)
         if snapshot is None:
             raise SandboxError("Unknown or released sandbox snapshot.")
         await self.preflight.check(snapshot.spec)
-        return await self._create(snapshot.spec, scope, ttl_ms, snapshot.image, snapshot.archive)
+        return await self._create(snapshot.spec, scope, ttl_ms, snapshot.image, snapshot.archive, repair=repair)
 
     async def export_diff(self, sandbox_id: str) -> bytes:
         sandbox = self._sandbox(sandbox_id)
         async with sandbox.operations:
             archive = await self._archive(sandbox)
-            return await asyncio.to_thread(diff, self._root, sandbox.baseline, archive)
+            patch = await asyncio.to_thread(
+                diff, self._root, sandbox.baseline, archive, check_path=lambda path: self._writable(sandbox, path),
+            )
+            if sandbox.protected is not None:
+                sandbox.exported = archive if patch else None
+            return patch
 
     async def apply_patch(self, sandbox_id: str, patch: bytes) -> None:
         sandbox = self._sandbox(sandbox_id)
@@ -606,7 +690,7 @@ class DockerSandboxProvider:
         sandbox = self._sandbox(sandbox_id)
         async with sandbox.lifecycle:
             await self._expire(sandbox)
-            if sandbox.status is not SandboxStatus.READY or self._artifacts is None:
+            if sandbox.repair or sandbox.status is not SandboxStatus.READY or self._artifacts is None:
                 raise SandboxError("Mount a verified artifact before the sandbox starts.")
             target = sandbox.oracle_dir / path
             if target.exists() or artifact.size_bytes > WORKSPACE_LIMIT:

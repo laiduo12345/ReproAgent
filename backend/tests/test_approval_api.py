@@ -21,7 +21,7 @@ from reproagent.domain.models import ExecutionScope, GoalCardVersion
 from reproagent.domain.ports import (
     ApprovalRequest, ApprovalRevisionRequired, ApprovalUnavailable, ExecutionBlocker, ExecutionOutcome, RunContext,
 )
-from reproagent.infrastructure.agent.adapters import AgentTurn
+from reproagent.infrastructure.agent.adapters import AgentTurn, ModelAdapter, ToolCall
 from reproagent.infrastructure.agent.metering import MeteredModel, MeteredSearch
 from reproagent.infrastructure.agent.outbound import TaskModel, TaskSearch
 from reproagent.infrastructure.storage import LocalArtifactStore
@@ -212,6 +212,28 @@ class ApprovalTests(TestCase):
         self.assertEqual(self.client.post(self.url + "/cancel", json=cancel).status_code, 202)
         with self.assertRaises(LeaseLost):
             asyncio.run(SQLiteApprovalBridge(self.path, job=job).claim_operation(context, request))
+
+    def test_execution_file_tool_requests_a_durable_scope_change_before_dispatch(self):
+        worker, original = self.execution_job()
+        model = AsyncMock(spec=ModelAdapter)
+        args = {"path": "new.py", "content": "pass"}
+        model.complete.return_value = AgentTurn(None, (ToolCall("edit", "write_file", json.dumps(args)),))
+        sandbox = worker.workflow.sandbox
+        sandbox.write_file = AsyncMock()
+        worker.workflow.execution = ExecutionAgent(
+            model, sandbox, LocalArtifactStore(self.path), approvals=SQLiteApprovalBridge(self.path),
+        )
+        self.assertTrue(asyncio.run(worker.run_once()))
+        sandbox.write_file.assert_not_awaited()
+        self.assertFalse(sandbox._workspaces)
+        self.assertEqual(self.client.get(self.url).json()["waiting_reason"], "plan_change")
+        with TestClient(create_app(self.path)) as restarted:
+            item, = [i for i in restarted.get(self.api).json() if i["status"] == "pending"]
+            self.assertEqual(item["run_id"], original["latest_run_id"])
+            self.assertEqual(item["requested_scope"]["writable_paths"], ["new.py"])
+            evidence = restarted.get(self.url + "/artifacts/" + item["artifacts"][0]["artifact_id"])
+            self.assertEqual(evidence.json(), {"tool": "write_file", "arguments": args})
+            self.assertNotIn("allow", item["allowed_actions"])
 
     def test_execution_patch_requires_a_new_package_and_never_starts_followup(self):
         worker, original = self.execution_job()

@@ -100,20 +100,21 @@ flowchart LR
 - 真实模式提交即建单，按选定模型记录外发范围与每任务请求上限。API 和 Worker 在每次模型回合、导入或资料请求前共用 SQLite 原子扣减。真实 Worker 仅领取已授权且范围匹配的作业。任务预算账本与请求次数分开核算，Run 之前的预留使用空 run_id。按任务、运行及 operation_id 去重，未结算预留占用额度。
 - `BudgetLedger.reserve` 按操作 ID 预留预算，`settle` 按预留 ID 结算，预算耗尽时抛出 `BudgetExceeded`。时间统一用毫秒，金额用美元百万分之一整数。
 - 单轮分类保留 `run(prompt)`。多轮调用使用 `complete(messages, tools=..., tool_choice=...)`，每次请求分别通过 `JobTurns`、`MeteredModel` 和 `TaskModel` 校验并计量。流式与非流式响应都返回 `AgentTurn`，其中每个 `ToolCall` 用 ID 匹配工具结果。
-- [多轮运行时](architecture.md#多轮工具调用)在模型请求和每次工具调用前检查任务与租约。一次模型请求消耗一步，同批中每多一个调用再消耗一步。终结工具必须单独提交，参数或业务校验失败时返回结构化错误。执行角色通过 `ToolReview` 绑定审批桥和请求生成器，缺少绑定时不开放写文件、应用补丁或执行命令的工具。
+- [多轮运行时](architecture.md#多轮工具调用)在模型请求和每次工具调用前检查任务与租约。研究循环按模型请求和同批额外工具调用计步。自主修复按模型决策计迭代，每批最多 8 个工具。终结工具必须单独提交，校验失败时返回结构化错误。自主修复仅在完成 `prepare_repair` 后绑定 `RepairPolicy`，范围内无需逐条审批。其他循环须绑定 `ToolReview` 才能调用写入和命令工具。
 - `ArtifactStore.publish` 接收字节流并返回带 SHA-256 与大小的 `ArtifactRef`。`read_slice` 采用从零开始、终点不含的区间，单位为字节或行。完整文件可通过 `iter_bytes` 流式读取，也可用 `verify_integrity` 核对工件摘要。
 - `ApprovalBridge.request_approval` 通过稳定的请求 ID 获取人工决定。SQLiteApprovalBridge 将审批与任务、作业上下文及版本绑定，按命令 ID 保存重试结果。预算与不确定恢复决议使用同一审批入口。超出已确认方案的预算或执行边界时，编排器撤销原作业并保存 `WAITING_USER(plan_change)` 审批。桥接端口抛出 `ApprovalRevisionRequired`，调用方应结束当前回合。用户要求换版后，重新确认目标或资料包才会提交新作业。
 - 执行角色把 Codex 的回调与同一线程、回合中的待处理条目关联。宿主动作一律取消。允许后由 `claim_operation` 核对租约、任务版本、授权和请求内容并原子领取，实际动作只通过候选沙箱的工具网关提交。`record_result` 保存结果摘要。已领取但没有完整发布断点时按不确定恢复处理。模型计时在人工等待前结束，任务执行总时限继续生效。
 
 ### 契约 C：工具网关与沙箱运行时（Part 3 ↔ Part 4）
 
-- `ToolGateway` 经 `PolicyGuard` 调用 `SandboxProvider` 的 `exec_cmd`、`read_file`、`write_file`、`apply_patch`、`list_files`、`export_diff`。`exec_cmd` 支持异步输出回调，命令结束时返回退出码、输出预览及截断标记，超时抛出 `SandboxTimeout`。
+- `execution-mcp` 通过 `ToolGateway` 和 `PolicyGuard` 检查权限。`list_files` 返回 `path` 和 `writable`，`read_file` 按字节切片，`grep_files` 在容器内限时搜索文本。`edit_file` 默认要求唯一精确匹配，`replace_all` 可替换全部。`write_file`、`edit_file` 和 `apply_patch` 共用保护路径拒绝和越界换版流程。
+- `exec_cmd` 按 argv 执行。只在断网且未挂载 Oracle 的修复克隆上允许自主命令。每条命令的标准输出和错误流写入同一工件，工具返回日志编号、退出码、输出预览及截断标记。超时停止容器，单条命令的合计输出上限为 8 MiB。
 - Worker、Verifier 和 Supervisor 使用同一端口的生命周期能力，包括创建、断网、快照与克隆、只读挂载、资源采样、停止与销毁。Agent 和 MCP 工具通过前述原语接入。
 
 ### 契约 D：执行调度、验证与带外守护（Part 2 ↔ Part 4）
 
 - API 启动时将单机并发上限写入 SQLite 的 `settings` 表（键名 `sandbox_capacity`，默认 1）。Worker 在领取作业的同一写事务内为 `execute` 保留名额，跨 Worker 和外发授权范围合计。无容器的预留随租约失效而释放，存活的孤儿容器继续占用名额和资源。创建容器前在同一写事务核对任务、运行、作业、当前租约持有者及剩余配额，再写入 `CREATING`。研究作业可独立领取。
-- 同批候选按确认顺序从冻结的基线快照克隆，分别记录 `attempt_id`、`sandbox_id`、补丁摘要及验证结果。`verify_attempt` 从本次分配的容器重新取工作区快照，销毁候选容器后再启动独立验证容器。每个容器使用私有的可写工作区和依赖目录，缓存只包含执行用户代码前的离线安装产物。
+- 同批候选按确认顺序从冻结的基线快照克隆，分别记录 `attempt_id`、`sandbox_id`、补丁摘要及验证结果。`verify_attempt` 按分配的沙箱 ID 向提供方获取工作区快照，自主修复使用与真实 Git 补丁绑定的已封存快照，销毁候选容器后再启动独立验证容器。每个容器使用私有的可写工作区和依赖目录，缓存只包含执行用户代码前的离线安装产物。
 - `VerificationRunner.run_baseline` 在无法进入修复阶段时返回终止裁决，此时可以没有 `SolutionAttempt`。`verify_attempt` 产出环境准备、基线复现、修复验证三个阶段的结果及适用边界。
 - 方案包的 `observed_behavior` 保留用户描述。`reproduction_steps` 逐项提供命令，按 POSIX 引号规则拆分参数并直接执行。真实 Worker 在首个非零退出步骤停止。全部成功时使用最后一步，以支持退出码为零的错误结果。研究阶段保留空的 `failure_assertions`。执行阶段由 Execution 模型比较实际现象和预期，选出能表明故障存在的输出流和片段。验证器绑定触发步骤与退出码，释放首次沙箱，按镜像摘要和原始输入在新沙箱中重跑。只有同一断言再次成立才保存快照，冻结该次运行的故障特征和两份证据引用。已确认的方案包及其摘要保持不变。
 - 每个候选在新容器中执行修复断言，再重跑截至故障步骤的命令。只有断言全部通过、命令成功且对应流中不再出现冻结片段时才验证通过。复现包在离线重演时核对原始命令日志摘要、冻结特征和独立断言。模型不参与重演或修改已批准的判据。

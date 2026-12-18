@@ -10,7 +10,7 @@ import subprocess
 import tarfile
 import tempfile
 
-from reproagent.domain.ports import SandboxError
+from reproagent.domain.ports import SandboxError, WorkspaceInputError
 
 
 @dataclass(frozen=True)
@@ -48,6 +48,8 @@ class GitIndex:
                 capture_output=True, timeout=15, check=True,
             )
         except subprocess.CalledProcessError as error:
+            if args[0] == "apply":
+                raise WorkspaceInputError("Patch did not apply. Read the file again") from error
             message = error.stderr.decode("utf-8", errors="replace").strip()
             raise SandboxError(f"Git {args[0]} failed: {message}") from error
         except (OSError, subprocess.TimeoutExpired) as error:
@@ -64,11 +66,16 @@ class GitIndex:
         return self.run("write-tree").strip()
 
 
-def diff(state_dir: Path, before: bytes, after: bytes) -> bytes:
+def diff(state_dir: Path, before: bytes, after: bytes, *, check_path=None) -> bytes:
     with tempfile.TemporaryDirectory(dir=state_dir, prefix="git-") as temporary:
         git = GitIndex(Path(temporary))
-        a = git.tree(files_in(before))
-        b = git.tree(files_in(after))
+        original, edited = files_in(before), files_in(after)
+        if check_path:
+            for path in original.keys() | edited.keys():
+                if original.get(path) != edited.get(path):
+                    check_path(path)
+        a = git.tree(original)
+        b = git.tree(edited)
         return git.run(
             "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--binary",
             a.decode(), b.decode(),

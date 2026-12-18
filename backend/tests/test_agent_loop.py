@@ -88,7 +88,7 @@ class AgentLoopTests(IsolatedAsyncioTestCase):
                 self.assertTrue(body["stream"])
                 self.assertEqual(body["tool_choice"], "required")
                 tools = {tool["function"]["name"]: tool["function"] for tool in body["tools"]}
-                self.assertEqual(set(tools), {"list_files", "read_file", "export_diff", "report_blocker"})
+                self.assertEqual(set(tools), {"list_files", "read_file", "grep_files", "export_diff", "report_blocker"})
                 self.assertIn("path", tools["read_file"]["parameters"]["properties"])
                 history = body["messages"]
                 requests.append(history)
@@ -97,7 +97,7 @@ class AgentLoopTests(IsolatedAsyncioTestCase):
                 data = json.loads(history[-1]["content"])["untrusted_tool_output"]
                 self.assertEqual(history[-1]["tool_call_id"], history[-2]["tool_calls"][0]["id"])
                 if len(requests) == 2:
-                    return answer("read_file", {"path": json.loads(data)[0]})
+                    return answer("read_file", {"path": json.loads(data)[0]["path"]})
                 self.assertIn("artifact_id=", data)
                 self.assertIn("end of file", data)
                 self.assertLess(len(data), 300)

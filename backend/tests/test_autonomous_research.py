@@ -15,7 +15,7 @@ from reproagent.infrastructure.agent.openai_compatible import OpenAICompatibleMo
 from reproagent.application.failure_analysis import failed_stages
 from reproagent.domain.enums import RunStatus, VerificationStageStatus, VerificationVerdict
 from reproagent.domain.models import PlanDraft, OracleSpec, AssertionResult, MessageAttachment, OracleFile, SolutionAttempt, VerificationResult, VerificationStage
-from reproagent.domain.ports import ConversationMessage, RunContext, RunnerError
+from reproagent.domain.ports import ConversationMessage, ExecutionBlocker, RunContext, RunnerError
 from reproagent.infrastructure.agent.adapters import AgentTurn, ToolCall
 from reproagent.infrastructure.agent.outbound import TaskSearch
 from reproagent.infrastructure.mcp.inputs import TaskInputs
@@ -252,3 +252,12 @@ class AutonomousTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(followup.source.attempt_id, "b")
         self.assertEqual(followup.blocker.verified_candidate_ids, ("a",))
         self.assertIsNone(failed_stages(package, "r", [success], attempts, []))
+
+        blocker = ExecutionBlocker(attempt_id="b", description="diagnostic failed", diagnostics=({
+            "operation": "exec_cmd", "exit_code": 42, "artifact_id": "private-log",
+            "argv": ["python", "-c", "private-input"], "stderr": "private-output",
+        },))
+        blocked = failed_stages(package, "r", [success, failed], attempts, [blocker])
+        diagnostic, = blocked.blocker.diagnostics
+        self.assertEqual(diagnostic["operations"], [{"operation": "exec_cmd", "exit_code": 42}])
+        self.assertNotIn("private", str(diagnostic))

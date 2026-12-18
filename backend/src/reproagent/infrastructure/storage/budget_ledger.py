@@ -190,7 +190,10 @@ class SQLiteBudgetLedger:
         """Stop before a sandbox side effect if the preceding request spent the exact balance."""
         with JobRepository(self.path).active_lease(job) as (db, now):
             budget = _snapshot(db, job.task_id, job.run_id)
-            for key in ("tokens", "cost_usd_micros"):
+            dimensions = ("tokens", "cost_usd_micros")
+            if job.kind == "execute":
+                dimensions += ("iterations",)
+            for key in dimensions:
                 if key in budget.exhausted:
                     self._stop(db, job.task_id, key, now)
                     break

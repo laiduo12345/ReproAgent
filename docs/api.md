@@ -202,7 +202,7 @@ URL 导入支持公开 HTTPS 页面（`web/page`）、GitHub PR 和 Discussion�
 
 以一笔模型结算为例，响应片段为 `{"category":"model","status":"settled","measurement":"actual","amounts":{"tokens":27,"cost_usd_micros":null,"search_rounds":0,"iterations":0,"execution_ms":0}}`。reserved 为未结算，estimated 表示含估算并由 estimate_basis 解释。已发出请求且无报价的模型费用为 null。外发授权在调用供应商前拒绝请求时，该笔结算保留记录，Token 和费用均为 0。金额为微美元，时间均为毫秒，reserved_at 与 settled_at 为 Unix 毫秒。计算记录分列 download_ms、scheduling_ms 和 elapsed_ms。调度耗时自本次作业入队或恢复可领取起算，到 Worker 领取截止。elapsed_ms 是工作流墙钟耗时，包含其内部模型耗时。
 
-任务目标草稿可调整预算，确认后沿用冻结目标和明确批准的追加，不按每个 Run 重置。授权中的外发次数另行限制。每个候选在克隆沙箱前计入首轮迭代，后续每轮在读取工作区前计入一次迭代。全部候选以及同一任务的重跑共用余额。预算不足时转入 WAITING_USER/budget_exhausted，审批显示触发的预算维度。Token 或已设上限的费用余额为 0 时，下一次公开检索或资料读取也会暂停。用完最后一轮检索后，仍可在剩余模型预算内处理已取得的资料。草稿澄清不足时可先编辑目标预算。
+任务目标草稿可调整预算，确认后沿用冻结目标和明确批准的追加，不按每个 Run 重置。授权中的外发次数另行限制。每个候选在克隆沙箱前预扣首轮迭代。OpenAI 兼容接口按执行模型决策次数扣减 `max_iterations`，包括纠错和最终提交。同一轮的多个工具调用合计一次，首轮不重复扣减。Codex CLI 沿用原有轮次计费。全部候选以及同一任务的重跑共用余额。预算不足时转入 WAITING_USER/budget_exhausted，审批显示触发的预算维度。Token 或已设上限的费用余额为 0 时，下一次公开检索或资料读取也会暂停。用完最后一轮检索后，仍可在剩余模型预算内处理已取得的资料。草稿澄清不足时可先编辑目标预算。
 
 如果 Worker 租约过期，已有绑定作业编号的预算记录且尚无可发布检查点，等待 Supervisor 销毁该作业的全部沙箱后，任务转入 WAITING_USER/recovery_uncertain。已结算项和未结算预留留在原账单，等待人工核对。迟到的 Worker 用量仍可对原预留结算。未结算预留存在时，审批重试保持阻塞。
 

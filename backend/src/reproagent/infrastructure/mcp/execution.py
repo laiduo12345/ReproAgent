@@ -2,12 +2,18 @@ from collections.abc import Awaitable, Callable
 from typing import Annotated
 
 from fastmcp import FastMCP
-from fastmcp.exceptions import ToolError
 from pydantic import Field
 
-from .gateway import ToolGateway
+from reproagent.domain.ports import CommandOutput, CommandResult, SandboxProvider, WorkspaceInputError
 
-from reproagent.domain.ports import CommandOutput, SandboxProvider
+from .gateway import RepairInputError, ToolGateway
+
+
+async def _query[T](operation: Awaitable[T]) -> T:
+    try:
+        return await operation
+    except WorkspaceInputError as error:
+        raise RepairInputError(str(error)) from None
 
 
 def create_execution_server(
@@ -16,6 +22,7 @@ def create_execution_server(
     sandbox_id: str,
     gateway: ToolGateway,
     on_output: Callable[[CommandOutput], Awaitable[None]] | None = None,
+    on_command: Callable[[tuple[str, ...], str, CommandResult | None], Awaitable[dict[str, str | bool]]] | None = None,
 ) -> FastMCP:
     """Bind execution tools to one caller-assigned sandbox."""
     server = FastMCP("execution-mcp", middleware=[gateway], mask_error_details=True)
@@ -26,16 +33,24 @@ def create_execution_server(
         timeout_ms: Annotated[int, Field(ge=1, le=120_000)] = 30_000,
         cwd: str = ".",
     ) -> dict[str, str | int | bool]:
-        """Run an argument vector through the configured sandbox provider."""
-        result = await provider.exec_cmd(
-            sandbox_id, tuple(argv), timeout_ms=timeout_ms, cwd=cwd, on_output=on_output,
-        )
+        """Run argv in the isolated workspace. Use /tmp for scratch and file tools for new names."""
+        result = None
+        preview = {}
+        try:
+            result = await provider.exec_cmd(
+                sandbox_id, tuple(argv), timeout_ms=timeout_ms, cwd=cwd, on_output=on_output,
+                **({"repair": True} if gateway.guard.autonomous else {}),
+            )
+        finally:
+            if on_command:
+                preview = await on_command(tuple(argv), cwd, result)
         return {
             "exit_code": result.exit_code,
             "elapsed_ms": result.elapsed_ms,
             "stdout": result.stdout.decode("utf-8", errors="replace"),
             "stderr": result.stderr.decode("utf-8", errors="replace"),
             "truncated": result.truncated,
+            **preview,
         }
 
     @server.tool
@@ -43,10 +58,10 @@ def create_execution_server(
         path: str, start: Annotated[int, Field(ge=0)] = 0,
         stop: Annotated[int, Field(ge=0)] = 16_384,
     ) -> str:
-        """Read an end-exclusive text slice inside the assigned sandbox."""
+        """Read UTF-8 text from [start, stop) in bytes, up to 16384 bytes per call."""
         if not 0 <= stop - start <= 16_384:
-            raise ToolError("File slice is outside the permitted range")
-        data = await provider.read_file(sandbox_id, path, start=start, stop=stop)
+            raise RepairInputError("File slice is outside the permitted range")
+        data = await _query(provider.read_file(sandbox_id, path, start=start, stop=stop))
         return data.decode("utf-8", errors="replace")
 
     @server.tool
@@ -55,14 +70,48 @@ def create_execution_server(
         await provider.write_file(sandbox_id, path, content.encode())
 
     @server.tool
-    async def apply_patch(patch: Annotated[str, Field(min_length=1, max_length=131_072)]) -> None:
-        """Apply a unified patch inside the assigned sandbox."""
-        await provider.apply_patch(sandbox_id, patch.encode())
+    async def edit_file(
+        path: str, old_text: Annotated[str, Field(min_length=1, max_length=65_536)],
+        new_text: Annotated[str, Field(max_length=65_536)], replace_all: bool = False,
+    ) -> dict[str, int]:
+        """Replace one exact UTF-8 substring. Multiple matches require replace_all=true."""
+        limit = 16 * 1024**2
+        source = await _query(provider.read_file(sandbox_id, path, start=0, stop=limit))
+        try:
+            text = source.decode()
+        except UnicodeDecodeError:
+            raise RepairInputError("Expected a UTF-8 text file") from None
+        count = text.count(old_text)
+        if not count:
+            raise RepairInputError("No exact match. Read the file again")
+        if count > 1 and not replace_all:
+            raise RepairInputError("More than one match. Supply more context or set replace_all")
+        if len(source) + count * (len(new_text.encode()) - len(old_text.encode())) > limit:
+            raise RepairInputError("Replacement exceeds the workspace limit")
+        await provider.write_file(sandbox_id, path, text.replace(old_text, new_text).encode())
+        return {"replaced": count}
 
     @server.tool
-    async def list_files(path: str = ".") -> list[str]:
-        """List files under a path in the assigned sandbox."""
-        return list(await provider.list_files(sandbox_id, path))
+    async def grep_files(
+        pattern: Annotated[str, Field(min_length=1, max_length=512)], path: str = ".",
+    ) -> list[dict]:
+        """Search visible text files by regex. Up to 64 matches, first 16 KiB per line, 1-based lines."""
+        matches = await _query(provider.grep_files(sandbox_id, pattern, path, protected=gateway.guard.protected))
+        return [m for m in matches if gateway.guard.visible(m["path"])]
+
+    @server.tool
+    async def apply_patch(patch: Annotated[str, Field(min_length=1, max_length=131_072)]) -> None:
+        """Apply a unified patch inside the assigned sandbox."""
+        await _query(provider.apply_patch(sandbox_id, patch.encode()))
+
+    @server.tool
+    async def list_files(path: str = ".") -> list[dict[str, str | bool]]:
+        """List visible workspace files and whether each may be modified."""
+        guard = gateway.guard
+        return [
+            {"path": name, "writable": guard._in_scope(name)}
+            for name in await _query(provider.list_files(sandbox_id, path)) if guard.visible(name)
+        ]
 
     @server.tool
     async def export_diff() -> str:

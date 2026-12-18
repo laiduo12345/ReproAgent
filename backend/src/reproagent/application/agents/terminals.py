@@ -4,7 +4,7 @@ from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass
 from typing import Self
 
-from pydantic import BaseModel, Field, ValidationError, model_validator
+from pydantic import AliasChoices, BaseModel, Field, ValidationError, model_validator
 
 from reproagent.application.verification.oracle import MANIFEST
 from reproagent.domain.models import CandidateSolution, EnvironmentSpec, ExecutionScope, NonEmptyStr, RelativePath
@@ -112,7 +112,15 @@ def finish_repair(ready: Callable[[], Awaitable[bool]]) -> TerminalTool:
 
 
 class BlockerReport(BaseModel, extra="forbid", str_strip_whitespace=True):
-    description: str = Field(min_length=1, max_length=4096)
+    description: str = Field(min_length=1, max_length=4096, validation_alias=AliasChoices("reason", "description"))
 
 
 report_blocker = TerminalTool("report_blocker", "Describe the unresolved blocker.", BlockerReport)
+
+
+def repair_terminals(check: Callable[[RepairSummary], Awaitable[str | None]]) -> tuple[TerminalTool, ...]:
+    return (
+        TerminalTool("finish_attempt", "Submit actual changes. Explain any failed or skipped checks in summary.",
+                     RepairSummary, check),
+        report_blocker,
+    )
