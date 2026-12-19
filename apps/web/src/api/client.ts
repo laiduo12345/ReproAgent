@@ -192,8 +192,18 @@ export const api = {
     request<Schema["ReportResponse"]>(`${runUrl(id, runId)}/report`),
   downloadArtifact: (id: string, artifactId: string) =>
     download(artifactUrl(id, artifactId), artifactId),
-  downloadPackage: (id: string, runId: string) =>
-    download(`${runUrl(id, runId)}/reproduction-package`, "reproduction.zip"),
+  downloadPackage: async (id: string, runId: string) => {
+    const path = runUrl(id, runId);
+    const url = `${path}/reproduction-package`;
+    if (isMock) return download(url, "reproduction.zip");
+    // Keep retryable metadata errors in the panel. Let the browser stream large ZIPs to disk.
+    const run = await request<Schema["RunDetail"]>(path, { cache: "no-store" });
+    if (!run.reproduction_package?.available) throw new Error("复现包不可用，请刷新运行记录。");
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "reproduction.zip";
+    link.click();
+  },
   events: (id: string, cursor?: string, limit = 50, signal?: AbortSignal) => {
     const params = new URLSearchParams({ limit: String(limit) });
     if (cursor) params.set("cursor", cursor);
