@@ -293,7 +293,7 @@ URL 导入支持公开 HTTPS 页面（`web/page`）、GitHub PR 和 Discussion�
 | `log` | `message`、`channel`（可选） | 追加该运行的日志片段。 |
 | `report.ready` | `report`（`ArtifactRef`） | 使用信封的 `run_id` 读取报告。 |
 
-研究进度只公开固定摘要和允许的工具名、结果枚举。工具调用期间租约过期仍保留审计记录，普通进度和草稿仅在租约有效时发布。旧版无运行编号的系统日志仅在符合研究工具审计格式时读为 `research.progress`，保留原事件编号、顺序和时间，无法回填的 `job_id` 为 null。执行日志仍要求有效运行编号。
+研究进度只公开固定摘要和允许的工具名、结果枚举。历史分页和 SSE 共用同一套校验规则，支持 `update_goal_facts`（更新目标信息）、`set_direction`（确定讨论方向）和 `update_plan`（更新计划）的审计事件。工具调用期间租约过期仍保留审计记录，普通进度和草稿仅在租约有效时发布。旧版无运行编号的系统日志仅在符合研究工具审计格式时读为 `research.progress`，保留原事件编号、顺序和时间，无法回填的 `job_id` 为 null。执行日志仍要求有效运行编号。
 
 ```text
 id: evt-101

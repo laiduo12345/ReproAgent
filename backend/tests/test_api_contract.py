@@ -5,6 +5,7 @@ from pydantic import ValidationError
 from reproagent.api.events import EventPage, LogEvent, PlanUpdated, TaskEvent
 from reproagent.api.main import app, health
 from reproagent.api.schemas import PlanConfirmationRequest
+from reproagent.infrastructure.mcp.gateway import _ROLE_TOOLS
 from reproagent.infrastructure.storage.events import StoredEvent
 
 
@@ -57,6 +58,18 @@ class ApiContractTests(unittest.TestCase):
             TaskEvent.model_validate({**plan, "payload": log["payload"]})
         with self.assertRaises(ValidationError):
             TaskEvent.model_validate({**log, "run_id": None})
+
+    def test_every_research_gateway_label_survives_legacy_audit_replay(self):
+        for tool in _ROLE_TOOLS["research"] | {"unknown"}:
+            with self.subTest(tool=tool):
+                event = StoredEvent(
+                    seq=1, event_id="old", task_id="task", run_id=None, timestamp=1, type="log",
+                    payload={"channel": "system", "message": f"research {tool} completed"},
+                )
+                replay = TaskEvent.from_stored(event).root
+                self.assertEqual(replay.type, "research.progress")
+                self.assertEqual(replay.payload.tool, tool)
+                self.assertIsNone(replay.payload.job_id)
 
     def test_runless_logs_must_match_the_legacy_research_audit(self):
         for channel, message in (

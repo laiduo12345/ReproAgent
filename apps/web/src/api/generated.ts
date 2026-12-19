@@ -2332,7 +2332,7 @@ export interface components {
             /** Summary */
             summary: string;
             /** Tool */
-            tool?: ("search_public" | "fetch_public" | "inspect_environment" | "read_artifact_slice" | "list_task_inputs" | "validate_plan_environment" | "unknown") | null;
+            tool?: ("search_public" | "fetch_public" | "inspect_environment" | "read_artifact_slice" | "list_task_inputs" | "validate_plan_environment" | "update_goal_facts" | "set_direction" | "update_plan" | "unknown") | null;
         };
         /** ResearchReceipt */
         ResearchReceipt: {

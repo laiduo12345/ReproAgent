@@ -4427,6 +4427,9 @@
                   "read_artifact_slice",
                   "list_task_inputs",
                   "validate_plan_environment",
+                  "update_goal_facts",
+                  "set_direction",
+                  "update_plan",
                   "unknown"
                 ],
                 "type": "string"

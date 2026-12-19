@@ -1,6 +1,7 @@
 """Public summaries for research progress. Never include tool inputs or model output."""
 
 import re
+from typing import Literal, get_args
 
 TOOL_SUMMARIES = {
     "search_public": "正在搜索公开资料。",
@@ -32,7 +33,14 @@ TOOL_SUMMARIES = {
     "report_blocker": "正在核对阻塞原因。",
 }
 
-_AUDIT = re.compile(r"research (search_public|fetch_public|inspect_environment|read_artifact_slice|list_task_inputs|validate_plan_environment|update_goal_facts|set_direction|update_plan|unknown) (completed|denied|failed)")
+ResearchAuditTool = Literal[
+    "search_public", "fetch_public", "inspect_environment", "read_artifact_slice",
+    "list_task_inputs", "validate_plan_environment", "update_goal_facts", "set_direction",
+    "update_plan", "unknown",
+]
+_AUDIT = re.compile(
+    r"research (" + "|".join(map(re.escape, get_args(ResearchAuditTool))) + r") (completed|denied|failed)"
+)
 _NOTICES = {
     "research_intent": ("round", "核对用户要求、引用方案和实验输入。"),
     "research_collect": ("round", "正在检索与目标相关的公开资料。"),

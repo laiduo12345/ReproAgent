@@ -14,7 +14,7 @@ from reproagent.domain.models import (
     UtcDatetime,
     VersionRef,
 )
-from reproagent.domain.research_events import research_progress
+from reproagent.domain.research_events import ResearchAuditTool, research_progress
 from reproagent.infrastructure.storage.events import StoredEvent
 from reproagent.domain.research_outcome import ResearchStatus
 
@@ -105,7 +105,7 @@ class ResearchProgressPayload(BaseModel):
     stage: Literal["research"]
     kind: Literal["tool", "source", "degraded", "empty", "lookup_failed", "round", "feedback_summary"]
     summary: NonEmptyStr
-    tool: Literal["search_public", "fetch_public", "inspect_environment", "read_artifact_slice", "list_task_inputs", "validate_plan_environment", "unknown"] | None = None
+    tool: ResearchAuditTool | None = None
     outcome: Literal["completed", "denied", "failed"] | None = None
 
 

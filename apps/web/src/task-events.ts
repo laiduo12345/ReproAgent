@@ -5,6 +5,14 @@ const researchKinds = {
   round: true, feedback_summary: true,
 } satisfies Record<Schema["ResearchProgressPayload"]["kind"], true>;
 
+export const researchToolLabels = {
+  search_public: "检索公开资料", fetch_public: "读取公开网页",
+  list_task_inputs: "查看附件清单", validate_plan_environment: "预检执行环境",
+  inspect_environment: "检查运行环境", read_artifact_slice: "读取文件片段",
+  update_plan: "更新计划", update_goal_facts: "更新目标信息", set_direction: "确定讨论方向",
+  unknown: "未知操作",
+} satisfies Record<NonNullable<Schema["ResearchProgressPayload"]["tool"]>, string>;
+
 export function isTerminal(status: TaskStatus) {
   return status === "COMPLETED" || status === "CANCELLED" || status === "FAILED";
 }
@@ -32,7 +40,8 @@ export function checkEvent(event: TaskEvent, taskId: string): TaskEvent {
           (event.payload.job_id === null || typeof event.payload.job_id === "string") &&
           event.payload.stage === "research" &&
           typeof event.payload.kind === "string" && Object.hasOwn(researchKinds, event.payload.kind) &&
-          (event.payload.tool == null || ["search_public", "fetch_public", "inspect_environment", "read_artifact_slice", "list_task_inputs", "validate_plan_environment", "unknown"].includes(event.payload.tool)) &&
+          (event.payload.tool == null ||
+            (typeof event.payload.tool === "string" && Object.hasOwn(researchToolLabels, event.payload.tool))) &&
           (event.payload.outcome == null || ["completed", "denied", "failed"].includes(event.payload.outcome))) return event;
       break;
     case "research.outcome":

@@ -540,17 +540,22 @@ class TaskApiTests(unittest.TestCase):
         research = stub_worker(self.database)
         original_research = research.workflow.research.research
         research_count = 125
+        audits = [("update_plan", "completed"), ("update_goal_facts", "denied"), ("set_direction", "failed")]
 
         async def research_with_sources(context, goal):
             for _ in range(research_count):
                 await context.emit_event(RunnerEvent(type="research_source", message="offline fixture source"))
+            for tool, outcome in audits:
+                await context.emit_event(RunnerEvent(type="tool_audit", message=f"research {tool} {outcome}"))
             return await original_research(context, goal)
 
         research.workflow.research.research = research_with_sources
         self.assertTrue(asyncio.run(research.run_once()))
         pending = len(self._stored_event_keys(task["id"])) - len(observed)
         replayed = self._resume_sse(client, stream_url, observed[-1]["event_id"], pending, after_seq=start_seq)
-        self.assertEqual(sum(item["type"] == "research.progress" for item in replayed), research_count)
+        progress = [item["payload"] for item in replayed if item["type"] == "research.progress"]
+        self.assertEqual(len(progress), research_count + len(audits))
+        self.assertEqual([(p["tool"], p["outcome"]) for p in progress if p["kind"] == "tool"], audits)
         self.assertEqual(replayed[-1]["payload"]["waiting_reason"], "confirm_package")
         observed.extend(replayed)
 

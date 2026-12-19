@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { ShieldCheck, Terminal } from "lucide-react";
 import type { Schema, TaskEvent } from "./api/contracts";
 import { useTaskEvents } from "./TaskEventProvider";
+import { researchToolLabels } from "./task-events";
 
 type Outcome = NonNullable<Schema["ResearchProgressPayload"]["outcome"]>;
 const outcomes = { completed: "完成", denied: "拒绝", failed: "失败" };
@@ -12,9 +13,8 @@ const clock = new Intl.DateTimeFormat("zh-CN", { hour12: false, timeStyle: "medi
 const executionAudit = /^execution (exec_cmd|read_file|write_file|apply_patch|list_files|export_diff|unknown) (completed|denied|failed)$/;
 
 const tools = new Map([
-  ["search_public", "检索公开资料"], ["fetch_public", "读取公开网页"],
-  ["list_task_inputs", "查看附件清单"], ["validate_plan_environment", "预检执行环境"],
-  ["inspect_environment", "检查运行环境"], ["read_artifact_slice", "读取文件片段"], ["exec_cmd", "执行命令"],
+  ...Object.entries(researchToolLabels),
+  ["exec_cmd", "执行命令"],
   ["read_file", "读取文件"], ["write_file", "写入文件"], ["apply_patch", "应用补丁"],
   ["list_files", "查看文件列表"], ["export_diff", "导出文件变更"],
 ]);

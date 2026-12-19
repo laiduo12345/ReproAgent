@@ -383,11 +383,14 @@ it.each(["history", "live"])("restores two rounds across overlapping %s and reco
   });
   const rows = [
     event(1, "task.status_changed", { status: task.status, revision: 3 }),
-    ...[["round", "补充检索第 1 轮"], ["tool", "研究工具调用已记录。"], ["round", "补充检索第 2 轮"],
-      ["tool", "研究工具调用已记录。"], ["source", "已记录一条公开来源。"], ["feedback_summary", "补研方案：新增 1，保留 1，排除 1"]]
-      .map(([kind, summary], i) => event(i + 2, "research.progress", {
+    ...[["round", "补充检索第 1 轮"], ["tool", "研究工具调用已记录。", "search_public"], ["round", "补充检索第 2 轮"],
+      ["tool", "研究工具调用已记录。", "search_public"],
+      ["tool", "研究工具调用已记录。", "update_plan"], ["tool", "研究工具调用已记录。", "update_goal_facts"],
+      ["tool", "研究工具调用已记录。", "set_direction"], ["source", "已记录一条公开来源。"],
+      ["feedback_summary", "补研方案：新增 1，保留 1，排除 1"]]
+      .map(([kind, summary, tool], i) => event(i + 2, "research.progress", {
         stage: "research", job_id: "uc02", kind, summary,
-        ...(kind === "tool" && { tool: "search_public", outcome: "completed" }),
+        ...(kind === "tool" && { tool, outcome: "completed" }),
       })),
   ];
   server.use(http.get("*/api/tasks/:id/events", () =>
@@ -404,17 +407,17 @@ it.each(["history", "live"])("restores two rounds across overlapping %s and reco
   act(() => stream.onerror!());
   await click("重新连接");
   await waitFor(() => expect(stream).not.toBe(previous));
-  expect(stream.url).toContain("after_seq=" + (mode === "history" ? 7 : 4));
+  expect(stream.url).toContain("after_seq=" + (mode === "history" ? rows.length : 4));
   rows.slice(3).forEach(emit);
   await screen.findByText("补研方案：新增 1，保留 1，排除 1");
   expect(summary.closest("details")!.open).toBe(false);
   await userEvent.click(summary);
   const list = await screen.findByRole("list", { name: "第 1 轮研究" });
-  expect(list.children).toHaveLength(6);
-  expect(list.textContent).toMatch(/第 1 轮.*检索公开资料.*第 2 轮.*检索公开资料.*公开来源.*排除 1/);
+  expect(list.children).toHaveLength(rows.length - 1);
+  expect(list.textContent).toMatch(/第 1 轮.*检索公开资料.*第 2 轮.*检索公开资料.*更新计划.*更新目标信息.*确定讨论方向.*公开来源.*排除 1/);
   task = ready;
-  emit(publication(plan!.reference, 8));
-  emit(event(9, "task.status_changed", { revision: ready.revision, status: ready.status }));
+  emit(publication(plan!.reference, rows.length + 1));
+  emit(event(rows.length + 2, "task.status_changed", { revision: ready.revision, status: ready.status }));
   expect(await boxes()).toHaveLength(2);
   expect(sent).toEqual([]);
 });
