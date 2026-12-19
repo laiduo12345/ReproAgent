@@ -4,7 +4,7 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { api } from "./api/client";
-import { sandboxes } from "./api/resources";
+import { sandboxes, type Sandbox } from "./api/resources";
 import { registerSandbox, snapshot } from "./mocks/sandboxes";
 import { mountResource, useMockServer } from "./mocks/resource-test";
 import { SandboxPanel } from "./SandboxPanel";
@@ -18,6 +18,74 @@ beforeEach(() => {
   registerSandbox({ id: "demo-4", title: "活动实验" });
   registerSandbox({ id: "demo-8", title: "保留实验" }, "STOPPED");
   registerSandbox({ id: "demo-9", title: "过期实验" }, "EXPIRED");
+});
+
+function serveSandboxes(...statuses: Sandbox["status"][]) {
+  const sample = snapshot()[0];
+  const rows = statuses.map((status, index) => ({
+    ...sample, status, sandbox_id: `sb-${index}`, task_id: `task-${index}`, task_title: `实验 ${index}`,
+  }));
+  server.use(http.get("*/api/sandboxes", () => HttpResponse.json(rows)));
+  return rows;
+}
+
+it("filters before paging and keeps sandbox numbers stable when including destroyed rows", async () => {
+  serveSandboxes("ACTIVE", "DESTROYED", "STOPPED", "EXPIRED", "CREATING", "READY", "ACTIVE");
+  const user = userEvent.setup();
+  mountResource(<SandboxPanel />);
+  const table = within(await screen.findByRole("table", { name: "沙箱列表" }));
+  const titles = () => table.getAllByRole("link").map(link => link.textContent);
+  const toggle = screen.getByRole("checkbox", { name: "显示已销毁" });
+  const prev = screen.getByRole("button", { name: "上一页" });
+  const next = screen.getByRole("button", { name: "下一页" });
+  expect(titles()).toEqual(["实验 0", "实验 2", "实验 3", "实验 4", "实验 5"]);
+  expect(screen.getByText("共 6 条")).toBeTruthy();
+  expect(prev.hasAttribute("disabled")).toBe(true);
+  await user.click(next);
+  expect(titles()).toEqual(["实验 6"]);
+  expect(table.getByText(/^沙箱 1 ·/)).toBeTruthy();
+  expect(next.hasAttribute("disabled")).toBe(true);
+
+  await user.click(toggle);
+  expect(screen.getByText("共 7 条")).toBeTruthy();
+  expect(table.getByText("已销毁")).toBeTruthy();
+  expect(prev.hasAttribute("disabled")).toBe(true);
+  await user.click(next);
+  expect(titles()).toEqual(["实验 5", "实验 6"]);
+  expect(table.getByText(/^沙箱 1 ·/)).toBeTruthy();
+  await user.click(prev);
+  await user.click(toggle);
+  expect(table.queryByText("已销毁")).toBeNull();
+});
+
+it("resets on page size changes and returns to the last valid page after cleanup", async () => {
+  const rows = serveSandboxes(...Array<Sandbox["status"]>(11).fill("ACTIVE"));
+  const user = userEvent.setup();
+  mountResource(<SandboxPanel />);
+  const next = await screen.findByRole("button", { name: "下一页" });
+  await user.click(next);
+  await user.selectOptions(screen.getByRole("combobox", { name: "每页沙箱数" }), "10");
+  expect(screen.getAllByRole("link")).toHaveLength(10);
+  expect(screen.getByText("第 1 / 2 页")).toBeTruthy();
+  await user.click(next);
+  expect(screen.getByText("实验 10")).toBeTruthy();
+  rows[10].status = "DESTROYED";
+  await user.click(screen.getByRole("button", { name: "刷新" }));
+  await screen.findByText("第 1 / 1 页");
+  expect(screen.getAllByRole("link")).toHaveLength(10);
+  expect(next.hasAttribute("disabled")).toBe(true);
+});
+
+it("keeps the checkbox available when every sandbox is destroyed", async () => {
+  serveSandboxes("DESTROYED");
+  const user = userEvent.setup();
+  mountResource(<SandboxPanel />);
+  await screen.findByText("暂无可显示的沙箱");
+  expect(screen.queryByRole("table")).toBeNull();
+  expect(screen.queryByRole("navigation")).toBeNull();
+  await user.click(screen.getByRole("checkbox", { name: "显示已销毁" }));
+  expect(screen.getByText("已销毁")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "释放" }).hasAttribute("disabled")).toBe(true);
 });
 
 it("shows the acknowledgement before stop, freezes runtime and refreshes occupancy", async () => {

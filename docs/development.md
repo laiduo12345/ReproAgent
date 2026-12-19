@@ -68,6 +68,8 @@ TanStack Query 管理请求和缓存，Zustand 保存任务列表的搜索和筛
 
 ### 本地沙箱联调
 
+在 `/settings` 核对[默认列表](images/sandbox-default.png)。已销毁的沙箱默认隐藏，已停止和已过期的沙箱仍可见。每页默认 5 条，可选 10 条或 20 条。勾选「显示已销毁」后可翻页查看[历史记录](images/sandbox-history.png)。切换筛选或每页条数后应回到第一页。[窄屏翻页](images/sandbox-mobile.png)后首条记录应可见。默认视图下，末页记录全部销毁后应退回上一页。
+
 普通模式和 MSW 共用[沙箱接口](api.md#本地沙箱)。在 Linux 或 WSL 2 启动共用 SQLite 的 API、Worker 和独立 Supervisor。首次启动应用迁移 7，请同步更新三个进程。打开 `/settings`，在专用测试任务上分别核对默认销毁、停止保留再释放和到期回收。核对待办期间的操作锁定、停止后固定的运行时长，以及 `sandbox_cleanups` 与实际容器状态。作业租约有效时，Dashboard 可能仍为后续容器预留名额。
 
 在 `backend/` 使用可用的 Docker 环境运行 `REPROAGENT_DOCKER_TESTS=1 uv run --locked python -m unittest discover -s tests -p test_supervisor.py -v`。测试使用临时数据库、独立 Supervisor 和专用容器，通过 HTTP 接口检查采样、保留、销毁与审计。任务取消和强杀恢复用例启动独立的 API、Worker 和 Supervisor，让并发的任务写入和事件读取贯穿取消或重启过程。输出记录 HTTP 操作数和回收耗时，并核对 WAL 完整性与原 Run 的预算记录。
