@@ -31,7 +31,7 @@ from reproagent.domain.ports import RunContext
 from reproagent.infrastructure.agent.adapters import AgentTurn, ModelAdapter
 from reproagent.infrastructure.inputs.transport import parse_command, Request, upstream
 from reproagent.infrastructure.inputs.container import validate_packages
-from reproagent.infrastructure.inputs.tree import Names, normalize_tree
+from reproagent.infrastructure.inputs.tree import InputArchive, Names, normalize_tree
 from reproagent.infrastructure.mcp.gateway import PolicyGuard, ToolGateway
 from reproagent.infrastructure.sandbox.provider import DockerSandboxProvider
 from reproagent.infrastructure.storage import LocalArtifactStore, migrate
@@ -73,6 +73,13 @@ class Inputs(unittest.TestCase):
                 validate_packages(names, [])
             with self.assertRaises(ValueError):
                 validate_packages([], names)
+
+    def test_seed_length_counts_tar_headers_for_volume_accounting(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        seed = InputArchive(root / "seed.tar")
+        with tarfile.open(seed, "w:") as archive:
+            archive.addfile(tarfile.TarInfo("empty.csv"))
+        self.assertEqual(len(seed), 10240)
 
     def test_reject_archive_links_and_budget(self):
         root = Path(self.enterContext(TemporaryDirectory()))

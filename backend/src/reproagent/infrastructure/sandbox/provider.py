@@ -363,12 +363,14 @@ class DockerSandboxProvider:
             self.input_limit = Limits().disk_bytes
 
     async def public_archive(self, items, extra):
-        from reproagent.infrastructure.inputs.tree import combine
+        from reproagent.infrastructure.inputs.tree import InputArchive, combine
         if self._input_seed and self._input_seed[:2] == (items, extra):
             return self._input_seed[2]
-        path = self._root / uuid4().hex
+        path = InputArchive(self._root / uuid4().hex)
         try:
             await asyncio.to_thread(combine, self._artifacts.artifact_dir, items, path, self.input_limit, extra)
+            if len(path) > self.input_limit:
+                raise SandboxError("Input archive including tar headers exceeds the task disk limit.")
         except (OSError, ValueError, tarfile.TarError) as error:
             raise ArtifactIntegrityError("Invalid public input snapshot or insufficient disk space.") from error
         self._input_seed = (items, extra, path)

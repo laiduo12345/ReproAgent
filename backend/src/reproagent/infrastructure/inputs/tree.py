@@ -20,6 +20,17 @@ def safe_path(path: str):
     return path
 
 
+class InputArchive(Path):
+    """Disk-backed equivalent of a bytes seed, including its size for volume accounting."""
+
+    def __bool__(self):
+        # Like Path, this also represents a destination before tarfile creates it.
+        return True
+
+    def __len__(self):
+        return self.stat().st_size
+
+
 class Names:
     def __init__(self):
         self.files = set()
