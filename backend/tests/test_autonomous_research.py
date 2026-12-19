@@ -304,6 +304,9 @@ class AutonomousTests(unittest.IsolatedAsyncioTestCase):
         agent = ResearchAgent(model, self.source, self.artifacts, inputs=inputs, planner=planner)
         result = await agent.research(self.context, make_goal())
         final = str(model.history[-1])
+        instructions = model.history[0][0]["content"]
+        self.assertIn("top-level trigger MUST exit 0", instructions)
+        self.assertIn("child's required exit code AND the actual diagnostic", instructions)
         for error in ("unknown_evidence_id", "invalid_oracle", "environment_preflight_failed"):
             self.assertIn(error, final)
         self.assertEqual(result.candidates[0].evidence_ids, (result.evidence[0].evidence_id,))

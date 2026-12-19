@@ -22,7 +22,7 @@ from reproagent.domain.ports import (
 
 from .evidence import Deadline, publish_command
 from .oracle import OracleEvidenceError, OracleFreezer
-from .replay import comparison, failure_assertion, rule_argv, rule_values, system_checks, trigger_check, trigger_fixed
+from .replay import comparison, contains_feature, failure_assertion, rule_argv, rule_values, system_checks, trigger_check, trigger_fixed
 from .report import chunks, environment_changes
 from reproagent.infrastructure.mcp.execution_summary import ExecutionHints, command_summary
 from reproagent.infrastructure.mcp.inputs import redact
@@ -382,7 +382,18 @@ class LayeredVerification:
         check = trigger_check(failure.model_dump(), step, result.exit_code, result.stdout, result.stderr)
         self.checks.append(AssertionResult(layer="system", assertion_id=label, evidence=log,
                                           **{k: v for k, v in check.items() if k != "id"}))
-        return result, log
+        problem = None
+        if not check["passed"]:
+            if step != failure.step:
+                problem = f"复现命令在第 {step} 步提前结束，未执行到原故障所在的第 {failure.step} 步。"
+            elif contains_feature(failure.model_dump(), result.stdout, result.stderr):
+                problem = "原故障特征仍然存在。"
+            else:
+                problem = (
+                    f"原故障特征已消失，但复现命令退出码为 {result.exit_code}，系统要求退出码为 0。"
+                    "若场景本就要求程序报错，请修订方案，用独立脚本检查子进程的退出码和真实输出。"
+                )
+        return result, log, problem
 
     async def run(self, context):
         try:
@@ -422,9 +433,9 @@ class LayeredVerification:
             return self.stage(Stage.FAILED, "实际文件、依赖或设置变更与所选候选声明不一致。", 1)
 
         self.kind = "original_fault"
-        result, log = await self.trigger(context, "system.trigger")
-        if not self.checks[-1].passed:
-            return self.stage(Stage.FAILED, "原故障仍存在或原始命令未正常退出。", result.exit_code)
+        result, log, problem = await self.trigger(context, "system.trigger")
+        if problem:
+            return self.stage(Stage.FAILED, problem, result.exit_code)
         self.kind = "rule_error"
         spec = self.frozen.specification
         await context.emit_event(RunnerEvent.progress("expected", "正在独立计算验收预期。", status="info"))
@@ -449,9 +460,9 @@ class LayeredVerification:
             self.supplements.append(supplement)
             self.logs.extend([supplement.source, supplement.observation])
             self.kind = "original_fault"
-            result, log = await self.trigger(context, "system.repeat")
-            if not self.checks[-1].passed:
-                return self.stage(Stage.FAILED, "补充规则冻结后复跑原程序失败。", result.exit_code)
+            result, log, problem = await self.trigger(context, "system.repeat")
+            if problem:
+                return self.stage(Stage.FAILED, "补充规则冻结后复跑失败。" + problem, result.exit_code)
 
         self.kind = "rule_error"
         await context.emit_event(RunnerEvent.progress(
