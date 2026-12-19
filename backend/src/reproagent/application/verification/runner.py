@@ -22,7 +22,7 @@ from reproagent.domain.ports import (
 from .evidence import Deadline, publish_command
 from .oracle import OracleEvidenceError, OracleFreezer
 from .replay import comparison, failure_assertion, rule_argv, rule_values, system_checks, trigger_check, trigger_fixed
-from .report import chunks
+from .report import chunks, environment_changes
 from reproagent.infrastructure.mcp.inputs import redact
 
 
@@ -122,7 +122,7 @@ class BaselineRunner:
             if derive and not previous and not self._matcher:
                 raise OracleEvidenceError("动态故障断言需要执行 Agent。")
             await context.emit_event(RunnerEvent(
-                type=ExecutionStage.ENVIRONMENT_SETUP, message="Preparing a clean baseline sandbox.",
+                type=ExecutionStage.ENVIRONMENT_SETUP, message="正在准备干净的基线沙箱。",
             ))
             scope = package.execution_scope.model_copy(update={
                 "writable_paths": tuple(dict.fromkeys(
@@ -143,7 +143,7 @@ class BaselineRunner:
             )
             setup_is_ready = True
             await context.emit_event(RunnerEvent(
-                type=ExecutionStage.BASELINE_REPRODUCTION, message="Running the approved reproduction commands.",
+                type=ExecutionStage.BASELINE_REPRODUCTION, message="正在按已确认的步骤复现原故障。",
             ))
 
             pristine = await self._sandbox.snapshot(sandbox_id) if package.execution_scope.experiment else None
@@ -366,6 +366,16 @@ class LayeredVerification:
         if not (target and baseline.environment_lock and self.attempt.environment_lock and self.baseline.assessment):
             raise OracleEvidenceError("缺少已确认的候选目标、环境锁或故障特征。")
         paths = self.provider.snapshot_changes(baseline.snapshot_id, self.snapshot)
+        changes = environment_changes(baseline.environment_lock, self.attempt.environment_lock,
+                                      include_variable_values=False)
+        for label, items in (("文件变更", paths), ("依赖与环境变量变更", changes)):
+            if items:
+                preview = "、".join(redact(item)[:180] if item.isprintable() else "（名称已隐藏）"
+                                   for item in items[:8])
+                suffix = f"等 {len(items)} 项" if len(items) > 8 else ""
+                await context.emit_event(RunnerEvent(
+                    type="verification.changes", message=f"实际{label} · {preview}{suffix}",
+                ))
         for item in system_checks(baseline.environment_lock.model_dump(mode="json"),
                                   self.attempt.environment_lock.model_dump(mode="json"),
                                   target.model_dump(mode="json"), paths):
@@ -524,7 +534,7 @@ class IndependentVerifier:
             if sandbox_id is not None:
                 await self._sandbox.destroy(sandbox_id)
         await context.emit_event(RunnerEvent(
-            type="verification.fix", message=stage.detail or setup.detail or "Verification ended.",
+            type="verification.fix", message=stage.detail or setup.detail or "验证已结束。",
             artifacts=tuple(evidence),
         ))
         return VerificationResult(

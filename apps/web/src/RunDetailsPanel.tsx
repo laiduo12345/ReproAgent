@@ -6,7 +6,7 @@ import type { ExecutionRun } from "./useExecutionRun";
 const stages = [
   ["environment_setup", "准备原始环境"],
   ["baseline_reproduction", "复现原故障"],
-  ["solution_execution", "调整候选环境"],
+  ["solution_execution", "执行修复方案"],
   ["independent_verification", "独立验证"],
 ] as const;
 

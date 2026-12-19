@@ -290,7 +290,7 @@ function RunReport({ task, report, archive, versions }: {
             </Panel>
           )}
           {changes && (
-            <Panel title="环境变更">
+            <Panel title="依赖与环境变量变更">
               {changes.length ? (
                 <ul className="space-y-1 break-all font-mono text-xs">
                   {changes.map(line => <li key={line}>{line}</li>)}
@@ -314,7 +314,7 @@ function RunReport({ task, report, archive, versions }: {
                 {current.artifact ? (
                   <ReportFile taskId={id} name="方案补丁" file={current.artifact} patch />
                 ) : current.error ? <ErrorNotice message={current.error} />
-                  : <p className="pt-1 text-xs text-ink-secondary">{changes?.length ? "本次仅调整了环境。" : "本次尝试未产出补丁。"}</p>}
+                  : <p className="pt-1 text-xs text-ink-secondary">{changes?.length ? "本次变更不涉及文件补丁，详见依赖与环境变量变更。" : "本次尝试未产出补丁。"}</p>}
               </div>
             </Panel>
           )}

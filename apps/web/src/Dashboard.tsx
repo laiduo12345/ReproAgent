@@ -74,7 +74,7 @@ export function Dashboard({
       label: "执行中",
       value: totals?.executing,
       unit: "项运行中",
-      note: "准备环境或正在运行",
+      note: "正在准备、复现、修复或验证",
       Icon: Activity,
       valueTone: "text-ink",
       iconBox: "border-indigo-400/25 bg-indigo-500/12 text-indigo-300",

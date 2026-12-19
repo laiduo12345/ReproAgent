@@ -202,9 +202,11 @@ class AgentLoop:
                 elif call.name not in final and call.name not in exposed:
                     data = {"error": {"code": "unavailable_tool"}}
                 else:
-                    await context.emit_event(RunnerEvent(
-                        type="tool_start", message=TOOL_SUMMARIES.get(call.name, "正在调用工具。"),
-                    ))
+                    # Local execution describes the actual operation after authorization.
+                    if not local or client.guard.role != "execution" or call.name in final:
+                        await context.emit_event(RunnerEvent(
+                            type="tool_start", message=TOOL_SUMMARIES.get(call.name, "正在调用工具。"),
+                        ))
                     _active(context)
                     if self._reply_stream and context.on_delta and call.name in TOOL_SUMMARIES:
                         context.on_delta("stage", TOOL_SUMMARIES[call.name])

@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, call
 from test_domain_contracts import make_package
 from reproagent.application.agents.context import ContextBuilder
 from reproagent.application.agents.execution import ExecutionAgent
+from reproagent.application.agents.tool_executor import execution_start
 from reproagent.domain.enums import RunStatus
 from reproagent.domain.models import ArtifactRef, ExecutionScope, SolutionAttempt
 from reproagent.domain.ports import (
@@ -239,6 +240,12 @@ class ExecutionAgentTests(unittest.IsolatedAsyncioTestCase):
         agent = ExecutionAgent(backend, self.sandbox, self.store)
         result = await agent.run_attempt(self.ctx, package, self.attempt)
         self.assertIsNone(result.blocker)
+        messages = [e.args[0].message for e in self.ctx.emit_event.await_args_list]
+        self.assertEqual(messages.count("正在修改 Python 源文件 src/case.py。"), 2)
+        self.assertEqual(messages.count("正在运行 Python 代码。"), 2)
+        self.assertEqual(messages.count("命令退出码为 1，请查看命令日志。"), 1)
+        self.assertNotIn("print(1)", str(messages))
+        self.assertNotIn("expected 2", str(messages))
         self.assertIn("expected 2", str(backend.complete.await_args_list[2].args[0]))
         self.assertIn("success", str(backend.complete.await_args_list[3].args[0]))
         self.assertEqual(self.sandbox.write_file.await_args_list, [
@@ -246,6 +253,20 @@ class ExecutionAgentTests(unittest.IsolatedAsyncioTestCase):
         ])
         self.assertEqual(self.sandbox.export_diff.await_count, 2)
         self.sandbox.snapshot.assert_awaited_once()
+
+    def test_execution_progress_does_not_echo_commands_or_variable_values(self):
+        for name, args, summary in [
+            ("exec_cmd", {"argv": ["python", "-m", "pip", "install", "hidden"]}, "正在安装依赖。"),
+            ("run_shell", {"command": "pip uninstall hidden"}, "正在移除依赖。"),
+            ("run_shell", {"command": "pytest -k hidden"}, "正在运行测试。"),
+            ("run_shell", {"command": "echo hidden"}, "正在运行 Shell 命令。"),
+            ("edit_file", {"path": "requirements.txt", "new_text": "hidden"}, "正在修改依赖文件 requirements.txt。"),
+            ("write_file", {"path": ".env", "content": "hidden"}, "正在写入配置文件 .env。"),
+            ("set_variable", {"name": "MODE", "value": "hidden"}, "正在设置环境变量 MODE。"),
+            ("read_file", {"path": "hidden"}, "正在读取沙箱文件。"),
+        ]:
+            with self.subTest(name=name):
+                self.assertEqual(execution_start(name, args, self.package.execution_scope), summary)
 
     async def test_empty_diff_and_failed_command_can_be_reported_without_snapshot(self):
         model = AsyncMock(spec=ModelAdapter)

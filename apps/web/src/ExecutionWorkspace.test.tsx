@@ -19,7 +19,7 @@ let patchText: string;
 let refs: Record<string, Schema["ArtifactRef"]>;
 let requests: string[];
 const time = "2026-12-12T04:00:00Z";
-const log = (seq: number, text: string, runId = "run-19"): TaskEvent => ({
+const log = (seq: number, text: string, runId = "run-19"): Schema["LogEvent"] => ({
   event_id: `e${seq}`,
   task_id: "task-19",
   run_id: runId,
@@ -203,6 +203,38 @@ it("starts SSE automatically from the initial history cursor and merges overlap 
   expect(Stream.instances).toHaveLength(1);
   view.unmount();
   expect(stream.close).toHaveBeenCalled();
+});
+it("shows the repair stage and readable tool audits without modifying program output", async () => {
+  const user = userEvent.setup();
+  progress.stage = "solution_execution";
+  mount();
+  const stream = await connected();
+  await screen.findByText("fifth line");
+  expect(screen.getByLabelText("执行阶段").querySelector('[aria-current="step"]')?.textContent)
+    .toContain("执行修复方案");
+  expect(screen.getByText("当前阶段").nextElementSibling?.textContent).toBe("执行修复方案");
+  const audit = (seq: number, message: string): TaskEvent => ({
+    ...log(seq, message), type: "log", payload: { channel: "system", message },
+  });
+  act(() => {
+    stream.emit(audit(6, "正在修改 Python 源文件 main.py。"));
+    stream.emit(audit(7, "execution edit_file completed"));
+    stream.emit(audit(8, "execution write_file denied"));
+    stream.emit(audit(9, "execution exec_cmd completed"));
+    stream.emit(audit(10, "execution apply_patch failed"));
+    stream.emit(log(11, "execution edit_file completed"));
+    stream.emit(audit(12, "Sandbox 123456789abcdef0123456789abcdef0 owner_release: destroyed"));
+  });
+  await screen.findByText("正在修改 Python 源文件 main.py。");
+  expect(screen.getByText("修改文件 · 已完成").title).toBe("execution edit_file completed");
+  expect(screen.getByText("写入文件 · 已拒绝")).toBeTruthy();
+  expect(screen.getByText("运行命令 · 已结束")).toBeTruthy();
+  expect(screen.getByText("应用补丁 · 调用失败")).toBeTruthy();
+  expect(screen.getByText("execution edit_file completed")).toBeTruthy();
+  expect(screen.getByText("已释放沙箱 · 12345678").title).toContain("owner_release");
+  await user.type(screen.getByLabelText("筛选日志"), "修改文件");
+  await user.click(screen.getByRole("button", { name: "复制" }));
+  expect(await navigator.clipboard.readText()).toBe("[1] " + time + " 修改文件 · 已完成");
 });
 it("keeps native reconnect behavior and reopens manually after the last accepted event", async () => {
   mount();

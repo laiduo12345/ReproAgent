@@ -106,12 +106,12 @@ export function ManualOrchestratorModal({
           </label>
 
           <label className="block space-y-1.5 text-xs">
-            <span className="font-medium text-[#CBD5E1]">问题现象 / 堆栈</span>
+            <span className="font-medium text-[#CBD5E1]">问题现象与预期结果</span>
             <textarea
               rows={3}
               value={symptom}
               onChange={(e) => setSymptom(e.target.value)}
-              placeholder="粘贴报错信息、期望行为或公开 Issue 链接…"
+              placeholder="描述实际表现和预期结果，可附报错信息或公开 Issue 链接…"
               className="w-full rounded-lg border border-[#252D40] bg-[#151A26] p-3 text-xs text-[#F3F4F6] placeholder:text-[#687187] focus:border-indigo-400/60 focus:outline-none"
             />
           </label>

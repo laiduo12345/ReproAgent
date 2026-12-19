@@ -1,7 +1,7 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { ArrowDownToLine, Copy, Search, X } from "lucide-react";
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { TaskEvent } from "./api/contracts";
+import type { Schema, TaskEvent } from "./api/contracts";
 import { Button } from "./components";
 
 type Props = {
@@ -14,6 +14,28 @@ type Props = {
 const pageSize = 100;
 const clock = new Intl.DateTimeFormat("zh-CN", { timeStyle: "medium", hour12: false });
 
+const executionTools = new Map(Object.entries({
+  list_files: "列出文件", list_dir: "浏览目录", read_file: "读取文件", grep_files: "搜索文件",
+  write_file: "写入文件", edit_file: "修改文件", delete_file: "删除文件", apply_patch: "应用补丁",
+  export_diff: "查看文件差异", read_log_slice: "读取命令日志", exec_cmd: "运行命令",
+  run_shell: "运行 Shell 命令", set_variable: "更新环境变量", reset_environment: "还原文件和依赖",
+  update_plan: "更新计划",
+}));
+
+function logMessage({ channel, message }: Schema["LogPayload"]) {
+  if (channel !== "system") return message;
+  const released = /^Sandbox ([a-f0-9]{32}) owner_release: destroyed$/.exec(message);
+  if (released) return "已释放沙箱 · " + released[1].slice(0, 8);
+  const audit = /^execution ([a-z_]+) (completed|denied|failed)$/.exec(message);
+  if (!audit) return message;
+  const operation = executionTools.get(audit[1]);
+  if (!operation) return message;
+  if (audit[2] === "denied") return operation + " · 已拒绝";
+  if (audit[2] === "failed") return operation + " · 调用失败";
+  // A completed command may still return a nonzero exit code.
+  return operation + (["exec_cmd", "run_shell"].includes(audit[1]) ? " · 已结束" : " · 已完成");
+}
+
 export default function TerminalLogViewer({ events, visible, loading, failed }: Props) {
   const [filter, setFilter] = useState("");
   const [follow, setFollow] = useState(true);
@@ -24,7 +46,8 @@ export default function TerminalLogViewer({ events, visible, loading, failed }: 
   const logs = useMemo(() => events.filter((event) => event.type === "log"), [events]);
   const matches = useMemo(() => {
     const q = filter.trim().toLowerCase();
-    return q ? logs.filter((e) => e.payload.message.toLowerCase().includes(q)) : logs;
+    return q ? logs.filter((e) => e.payload.message.toLowerCase().includes(q) ||
+      logMessage(e.payload).toLowerCase().includes(q)) : logs;
   }, [filter, logs]);
   const unread = useMemo(
     () => follow ? 0 : matches.reduce((n, e) => n + Number(e.seq > pausedAt), 0),
@@ -65,7 +88,7 @@ export default function TerminalLogViewer({ events, visible, loading, failed }: 
   async function copy() {
     try {
       await navigator.clipboard.writeText(
-        matches.map((e, index) => "[" + (index + 1) + "] " + e.timestamp + " " + e.payload.message).join("\n"),
+        matches.map((e, index) => "[" + (index + 1) + "] " + e.timestamp + " " + logMessage(e.payload)).join("\n"),
       );
       setCopyLabel("已复制");
     } catch {
@@ -159,6 +182,7 @@ export default function TerminalLogViewer({ events, visible, loading, failed }: 
                   {clock.format(new Date(event.timestamp))}
                 </time>
                 <span
+                  title={event.payload.channel === "system" ? event.payload.message : undefined}
                   className={
                     "min-w-0 whitespace-pre-wrap [overflow-wrap:anywhere] " +
                     (event.payload.channel === "stderr"
@@ -168,7 +192,7 @@ export default function TerminalLogViewer({ events, visible, loading, failed }: 
                         : "text-ink")
                   }
                 >
-                  {event.payload.message}
+                  {logMessage(event.payload)}
                 </span>
               </div>
             );

@@ -299,6 +299,8 @@ URL 导入支持公开 HTTPS 页面（`web/page`）、GitHub PR 和 Discussion�
 
 研究进度只公开固定摘要和允许的工具名、结果枚举。历史分页和 SSE 共用同一套校验规则，支持 `update_goal_facts`（更新目标信息）、`set_direction`（确定讨论方向）和 `update_plan`（更新计划）的审计事件。工具调用期间租约过期仍保留审计记录，普通进度和草稿仅在租约有效时发布。旧版无运行编号的系统日志仅在符合研究工具审计格式时读为 `research.progress`，保留原事件编号、顺序和时间，无法回填的 `job_id` 为 null。执行日志仍要求有效运行编号。
 
+执行阶段 `solution_execution` 在工作台显示为“执行修复方案”。系统日志按实际工具调用显示文件操作、依赖安装或移除、测试和命令异常退出等进展。工具审计保留原始操作名和结果，工作台显示中文摘要。命令调用结束不代表修复通过。分层独立验证会按快照记录实际变更的文件、依赖版本及环境变量名称，日志只展示前几项，完整差异见报告。
+
 ```text
 id: evt-101
 data: {"event_id":"evt-101","seq":101,"task_id":"task-1","type":"plan.updated","timestamp":"2026-12-08T06:12:00Z","payload":{"version":{"object_id":"plan-1","version":4,"content_hash":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}}
