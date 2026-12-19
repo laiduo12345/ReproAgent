@@ -4521,6 +4521,16 @@
             ],
             "title": "Active Job Id"
           },
+          "analyzing_execution": {
+            "default": false,
+            "title": "Analyzing Execution",
+            "type": "boolean"
+          },
+          "can_continue": {
+            "default": false,
+            "title": "Can Continue",
+            "type": "boolean"
+          },
           "drafts": {
             "items": {
               "$ref": "#/components/schemas/ReviewedDraft"
@@ -4578,6 +4588,17 @@
           "revision": {
             "title": "Revision",
             "type": "integer"
+          },
+          "trigger_notice": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trigger Notice"
           }
         },
         "required": [

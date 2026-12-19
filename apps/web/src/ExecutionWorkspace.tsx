@@ -1,5 +1,6 @@
 import { lazy, Suspense, useLayoutEffect, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
+import { taskStage } from "./api/task-navigation";
 import { FileDiff, FileText, PanelRight, RefreshCw, Terminal } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { Schema } from "./api/contracts";
@@ -16,8 +17,23 @@ type Task = Schema["TaskDetail"];
 export function ExecutionWorkspace({ task }: { task: Task }) {
   const client = useQueryClient();
   const runId = task.latest_run_id;
+  const navigate = useNavigate();
+  const previous = useRef(task);
+  const research = taskStage(task) === "research";
+  useLayoutEffect(() => {
+    const last = previous.current;
+    previous.current = task;
+    if (research && task.research_chat && last.id === task.id && last.status === "EXECUTING" &&
+        last.latest_run_id === task.latest_run_id) {
+      navigate("/tasks/" + encodeURIComponent(task.id) + "/research");
+    }
+  }, [navigate, research, task]);
   if (runId)
-    return <RunWorkspace key={JSON.stringify([task.id, runId])} task={task} runId={runId} />;
+    return <>
+      {research && task.research_chat && <Link className="border-b border-border px-5 py-2 text-sm text-indigo-200"
+        to={"/tasks/" + encodeURIComponent(task.id) + "/research"}>查看执行反馈并继续研究对话 →</Link>}
+      <RunWorkspace key={JSON.stringify([task.id, runId])} task={task} runId={runId} />
+    </>;
 
   const beforeGoal =
     !task.goal_version &&

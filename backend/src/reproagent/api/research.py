@@ -1,6 +1,7 @@
 """Review history with immutable, task-scoped snapshots and actual selections."""
 
 from contextlib import closing
+import json
 
 from fastapi import APIRouter, Request
 from reproagent.application import uploads, research_chat, research_recovery
@@ -45,6 +46,9 @@ class ResearchVersions(BaseModel):
     failed_job_id: str | None = None
     recoverable: bool | None = None
     active_job_id: str | None = None
+    analyzing_execution: bool = False
+    can_continue: bool = False
+    trigger_notice: str | None = None
     options: str | None = None
     drafts: list[ReviewedDraft]
     packages: list[FrozenPackage]
@@ -132,8 +136,19 @@ def research_versions(id: str, services: Services) -> ResearchVersions:
         recoverable = bool(failed and drafts and research_recovery.original_plan(failed[1]) ==
                            drafts[0].draft.reference.model_dump())
         active = research_chat.active_job(db, id)
+        followup = research_chat.discussion_context(db, task) if task.goal_version else None
+        feedback = research_chat.execution_feedback(db, task, followup)
+        trigger_notice = None
+        if feedback and feedback.get("trigger_problem"):
+            trigger_notice = (
+                "重新核对执行记录后，发现旧方案把环境准备放进了断网复现阶段。"
+                "依赖已在准备阶段安装，复现时应直接运行程序。无需给验证容器开放网络。"
+                "你可以让我保留原目标，重新规划复现步骤。"
+            )
         options = setting(db, "research-options:" + id) or {}
         return ResearchVersions(revision=task.revision, goals=goals, drafts=drafts, packages=packages,
                                 active_job_id=active[0] if active else None, recoverable=recoverable,
+                                analyzing_execution=bool(active and json.loads(active[1]).get("blocker_research")),
+                                can_continue=followup is not None, trigger_notice=trigger_notice,
                                 failed_job_id=failed[0] if failed else None,
                                 options=options.get("text") if options.get("revision") == task.revision else None)

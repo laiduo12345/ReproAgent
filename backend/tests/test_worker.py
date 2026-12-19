@@ -765,9 +765,10 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
         self.workflow.research = ResearchAgent(model, AsyncMock(), self.artifacts)
         await worker.run_once()
         await worker.run_once()
-        self.assertEqual(self.tasks.get_task(task.task_id).status, TaskStatus.COMPLETED)
+        waiting = self.tasks.get_task(task.task_id)
+        self.assertEqual((waiting.status, waiting.waiting_reason), (TaskStatus.WAITING_USER, WaitingReason.RESEARCH_FOLLOWUP))
         self.assertEqual(self.query("SELECT status FROM runs"), [("FINISHED",)])
-        self.assertEqual(self.tasks.list_messages(task.task_id)[-1].text, "Restart Docker.")
+        self.assertIn("Restart Docker.", self.tasks.list_messages(task.task_id)[-1].text)
         self.assertFalse(await self.make_worker().run_once())
 
     async def test_failed_initialization_without_attempt_keeps_failed_run_after_analysis(self):
@@ -785,7 +786,8 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await worker.run_once())
         self.assertIn("OSError", str(model.history))
         self.assertNotIn("private-marker", str(model.history))
-        self.assertEqual(self.tasks.get_task(task.task_id).status, TaskStatus.FAILED)
+        waiting = self.tasks.get_task(task.task_id)
+        self.assertEqual((waiting.status, waiting.waiting_reason), (TaskStatus.WAITING_USER, WaitingReason.RESEARCH_FOLLOWUP))
         self.assertEqual(self.query("SELECT status,result_json FROM runs"), [(status, raw)])
 
     async def test_blocked_run_keeps_report_and_frozen_oracle_while_research_reopens_review(self):

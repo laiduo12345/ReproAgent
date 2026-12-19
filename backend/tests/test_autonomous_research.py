@@ -171,6 +171,43 @@ class AutonomousTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ToolError):
                 await client.call_tool("read_artifact_slice", dict(artifact_id="log", start=0, stop=5))
 
+    async def test_replanning_after_offline_failure_does_not_rewrite_confirmed_goal(self):
+        note = ConversationMessage(message_id="followup", role="user",
+                                   text="保留我的目标和版本要求，重新规划后给我审阅，先不要执行。")
+        model = Model()
+        model.complete = AsyncMock(side_effect=[
+            AgentTurn(None, (ToolCall("1", "set_direction", json.dumps({
+                "action": "research", "environment": {"python": "/deps"}, "objective": "change steps",
+            })),)),
+            AgentTurn("我会调整方案。"),
+        ])
+        agent = ResearchAgent(model, self.source, self.artifacts)
+        chat = {"citation": None, "execution_feedback": {"stage": "baseline_reproduction",
+                "trigger_problem": {"code": "offline_trigger_contains_setup", "step": 1}}}
+        direction = await agent.discuss(self.context, make_goal(), None, note, chat, [])
+        self.assertEqual(direction.action, "research")
+        self.assertFalse(direction.environment)
+        self.assertIsNone(direction.objective)
+        self.assertIn("OFFLINE baseline trigger", str(model.complete.await_args_list[0]))
+        self.assertIn("offline_trigger_contains_setup", str(model.complete.await_args_list[0]))
+
+    async def test_experiment_rejects_setup_in_offline_trigger_and_accepts_revised_plan(self):
+        from reproagent.application.agents.terminals import submit_plan
+
+        tool = submit_plan(())
+        draft = plan()
+        draft["proposed_scope"]["experiment"] = dict(version=3, identity="container-root", sources=["pypi"])
+        for setup in ("python3 -m venv .venv", ".venv/bin/python reproduce.py",
+                      "python -m pip install -r requirements.txt", "pip3 install numpy", "apt-get update"):
+            with self.subTest(setup=setup):
+                draft["reproduction_steps"] = [setup, "python reproduce.py"]
+                problem = await tool.validate(json.dumps(draft))
+                self.assertEqual(problem["code"], "offline_trigger_contains_setup")
+                self.assertEqual(problem["step"], 1)
+        draft["reproduction_steps"] = ["python reproduce.py"]
+        checked = await tool.validate(json.dumps(draft))
+        self.assertEqual(checked.reproduction_steps, ("python reproduce.py",))
+
     async def test_agent_repairs_citations_oracle_and_environment_before_publishing(self):
         self.source.fetch.return_value = dict(url="https://example.org/api", excerpt="integer parser")
         planner = AsyncMock()

@@ -111,6 +111,30 @@ class ResearchReviewTests(TestCase):
         inputs = confirmed_inputs(self.db, worker.tasks, self.task)
         self.assertEqual([f.path for f in inputs], ["main.py"])
 
+    def test_failed_research_accepts_a_new_message_without_reusing_execution_approval(self):
+        original = self.plan_command()
+        self.assertEqual(self.client.post(self.feedback, json=original).status_code, 200)
+        worker = stub_worker(self.db)
+        worker.workflow.research.research = AsyncMock(side_effect=ValueError("private-marker"))
+        with self.assertLogs("reproagent.worker.service", level="ERROR"):
+            self.work(worker)
+        self.assertEqual(self.get()["status"], "FAILED")
+        self.assertTrue(self.get("/research/versions")["can_continue"])
+        reply = self.get("/messages")[-1]
+        self.assertEqual(reply["role"], "assistant")
+        self.assertNotIn("private-marker", reply["text"])
+        self.assertIn("讨论", reply["text"])
+        citation = dict(version=original["draft_version"], candidate_id=original["keep_candidate_ids"][0])
+        self.chat("为什么？", citation=citation)
+        self.work()
+        self.assertEqual(self.get()["waiting_reason"], "research_followup")
+        self.assertFalse(self.get("/research/versions")["drafts"][0]["confirmable"])
+        self.chat("按刚才的方向补研", action="research", citation=citation)
+        self.work()
+        self.assertEqual(self.get()["waiting_reason"], "confirm_package")
+        self.assertGreater(self.get("/plan")["reference"]["version"], citation["version"]["version"])
+        self.assertEqual(self.get("/runs"), [])
+
     def test_retry_resumes_after_saved_lookup(self):
         from reproagent.application.agents.research import ResearchAgent
         from reproagent.infrastructure.agent.adapters import AgentTurn, TransientModelError

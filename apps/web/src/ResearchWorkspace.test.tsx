@@ -141,6 +141,40 @@ const button = () => screen.getByRole<HTMLButtonElement>("button", { name: "冻�
 const boxes = () => screen.findAllByRole<HTMLInputElement>("checkbox");
 const click = (name: string | RegExp) => userEvent.click(screen.getByRole("button", { name }));
 
+it.each(["WAITING_USER", "COMPLETED", "FAILED"] as const)("keeps failure discussion available in %s", async status => {
+  task = {...task, status, research_chat:true, latest_run_id:"run-18", research_status:"analyzed",
+    waiting_reason:status === "WAITING_USER" ? "research_followup" : null};
+  const questions: Schema["ResearchMessage"][] = [];
+  server.use(
+    http.get("*/api/tasks/review-18/messages", () => HttpResponse.json([
+      {message_id:"why",role:"assistant",text:"复现时重复安装了依赖。",attachments:[]},
+    ])),
+    http.get("*/api/tasks/review-18/research-outcome", () => HttpResponse.json({
+      status:"analyzed",source_execution:{run_id:"run-18"},warnings:["复现时重复安装了依赖。"],questions:[],
+    })),
+    http.get("*/api/tasks/review-18/research/versions", () => HttpResponse.json({
+      revision:task.revision,goals:[goal],can_continue:true,trigger_notice:"无需给验证容器开放网络。",
+      packages:[],drafts:[{draft:plan,confirmable:false}],
+    })),
+    http.post("*/api/tasks/review-18/research/messages", async ({request}) => {
+      questions.push(await request.json() as Schema["ResearchMessage"]);
+      return HttpResponse.json({status:"RESEARCHING"});
+    }),
+  );
+  mount();
+  await screen.findByText("研究对话");
+  await screen.findByText("复现时重复安装了依赖。");
+  await screen.findByText("无需给验证容器开放网络。");
+  expect((await boxes()).every(box=>box.disabled)).toBe(true);
+  const input = await screen.findByPlaceholderText(/询问失败原因/);
+  await userEvent.type(input, "下一步呢？");
+  await click("发送");
+  await waitFor(()=>expect(questions).toHaveLength(1));
+  expect(questions[0].text).toBe("下一步呢？");
+  expect(questions[0].citation?.version).toEqual(plan!.reference);
+  expect(sent).toHaveLength(0);
+});
+
 it("shows the frozen dependencies and setup grants before the final chat confirmation", async () => {
   task.research_chat = true;
   localStorage.removeItem("repro:selection:" + task.id);

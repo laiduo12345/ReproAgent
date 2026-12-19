@@ -172,7 +172,10 @@ export function ResearchChat({task, details}: {task:Task; details:()=>void}) {
   const linked = useMemo(() => reference === undefined && current && plan?.goal_version.content_hash === task.goal_version?.content_hash
     ? makeRef(current) : reference, [reference, current, plan, task.goal_version]);
   const stale = linked && (linked.hash !== plan?.reference.content_hash || plan?.goal_version.content_hash !== task.goal_version?.content_hash);
-  const canSend = running || reason==="confirm_package" || reason==="research_followup";
+  const analyzing = running && data?.revision === revision && data.analyzing_execution;
+  const canSend = running || reason==="confirm_package" || reason==="research_followup" ||
+    (data?.revision === revision && data.can_continue);
+  const afterRun = !!outcome.data?.source_execution && outcome.data.source_execution.run_id === task.latest_run_id;
   const job = data?.active_job_id;
   const frame = running && job === live?.job_id ? live : undefined;
   const steps = events.flatMap(e => e.type === "research.progress" && e.payload.job_id === job ? [e.payload.summary] : []);
@@ -262,6 +265,7 @@ export function ResearchChat({task, details}: {task:Task; details:()=>void}) {
               className="mt-2 flex items-center gap-2 text-xs text-indigo-200"><FileText size={14}/>{f.filename || "附件 " + (index + 1)} · {formatFileSize(f.size_bytes)}</a>)}
             {m.generation_status && <span className={muted}>{m.generation_status==="failed"?"回复失败":"已停止"}</span>}
           </article>)}
+          {analyzing && <p className={muted}>我正在核对本次执行的日志和验收结果。你可以先写下想补充的信息。</p>}
           {running && <div className="space-y-3" role="status">
             {frame?.reasoning && <p className={muted}>{steps.at(-1)?.includes("秒后重试") ? steps.at(-1) : frame.stage}</p>}
             <ReasoningPreview text={frame?.reasoning} steps={["正在研究",...steps,...(frame?.stage?[frame.stage]:[])]}/>
@@ -276,8 +280,12 @@ export function ResearchChat({task, details}: {task:Task; details:()=>void}) {
             <Button size="sm" disabled={busy} onClick={()=>send("goal",data.options!)}>设为目标约束</Button>
           </div>}
           {!running && reason==="confirm_package" && plan && <p className={muted}>方案 v{plan.reference.version} 已就绪，共 {plan.candidates.length} 项。请核对执行步骤和前置条件。</p>}
-          {reason==="research_followup" && <div className={card}>
+          {reason==="research_followup" && !afterRun && outcome.data?.status !== "failed" && <div className={card}>
             {outcome.data?.questions.join(" ") || "暂未找到适用方案，可以补充条件后继续研究。"}</div>}
+          {!running && afterRun && ready && data.trigger_notice &&
+            <article className={card}><h3 className="mb-1 font-medium">复现步骤检查</h3>{data.trigger_notice}</article>}
+          {!running && afterRun && <button className="text-xs text-indigo-200 hover:underline"
+            onClick={()=>navigate("/tasks/"+encodeURIComponent(id)+"/execution")}>查看本次执行记录</button>}
           {task.status==="FAILED" && data?.failed_job_id && <div className={card}>
             <h3 className="font-medium">本轮研究未完成</h3>
             <p className={muted}>重试将从可用断点继续。{plan && "原有方案仍可查阅，暂不能执行。"}</p>
@@ -287,7 +295,7 @@ export function ResearchChat({task, details}: {task:Task; details:()=>void}) {
                 重新校验方案 v{plan.reference.version}</Button>}
             </div>
           </div>}
-          {!running && (reason==="confirm_package" || reason==="research_followup") && outcome.data?.warnings.map((w,i)=>
+          {!running && !afterRun && (reason==="confirm_package" || reason==="research_followup") && outcome.data?.warnings.map((w,i)=>
             <p key={i} className="text-xs text-amber-200">{w}</p>)}
           {!canSend && reason!=="confirm_goal" && <button className="text-indigo-200" onClick={details}>查看研究状态和可用操作</button>}
         </div>
@@ -301,8 +309,9 @@ export function ResearchChat({task, details}: {task:Task; details:()=>void}) {
           <ChatComposer text={text} onTextChange={s=>{pinDraft(); setText(s);}} onSend={()=>send()} stagedFiles={files}
             onRetryFile={i=>send("auto",undefined,i)} onSelectFile={add} onRemoveFile={i=>setFiles(files.filter((_,n)=>n!==i))}
             url={url} onUrlChange={s=>{pinDraft(); setUrl(s);}} showUrl={showUrl} onToggleUrl={toggleUrl} onImportUrl={()=>send()}
-            busy={busy||!ready} readOnly={false} onCancelSubmission={busy && controller.current ? ()=>controller.current?.abort() : undefined}
-            placeholder={running?"补充要求，发送后按新方向继续研究…":"询问方案、补充资料或修改目标…"} />
+            busy={busy||!ready||!!analyzing} readOnly={false} onCancelSubmission={busy && controller.current ? ()=>controller.current?.abort() : undefined}
+            placeholder={analyzing ? "正在分析执行结果，完成后可发送…" : running ? "补充要求，发送后按新方向继续研究…" :
+              afterRun || task.status==="FAILED" ? "询问失败原因、补充线索或一起规划下一步…" : "询问方案、补充资料或修改目标…"} />
         </div>}
         {(storage || error) && <ErrorNotice message={error||storage}/>}
       </div>

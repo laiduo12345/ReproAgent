@@ -24,7 +24,7 @@ function ResearchStatus({ children }: { children: ReactNode }) {
 
 export function ResearchWorkspace({ task }: { task: Schema["TaskDetail"] }) {
   const [details, open] = useState(false);
-  if (!task.research_chat || !task.goal_version || task.status === "EXECUTING" || task.status === "COMPLETED")
+  if (!task.research_chat || !task.goal_version)
     return <ResearchDetails task={task}/>;
   if (!details) return <ResearchChat task={task} details={() => open(true)}/>;
   return <>

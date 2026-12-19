@@ -243,7 +243,14 @@ _PLANNING = (
 _PLAN_INSTRUCTION = (
     "Propose bounded fixes, a reproducible environment and steps, and a small Python test script "
     "for post-repair acceptance and regression only. Reproduction steps must be argv commands "
-    "for the approved workspace, without shell syntax. observed_behavior is a user's description, "
+    "for the approved workspace, without shell syntax. Use POSIX quoting for each multi-word argument. "
+    "The execution agent installs original dependencies from the inputs in /deps BEFORE reproduction. "
+    "Both baseline and verification run OFFLINE with /deps already active. Use python directly. "
+    "Put ONLY the actual symptom trigger in reproduction_steps (e.g. python main.py). Never create "
+    "or activate a venv, install packages, download files or append version diagnostics. Do not use "
+    "a project .venv in commands or the Oracle. Use sys.executable for child Python processes. "
+    "If the user's instructions include setup, separate it from the actual trigger. "
+    "observed_behavior is a user's description, "
     "not a required substring. Trigger the real symptom and expose diagnostic output at the first "
     "failing step or the last successful step for incorrect results. Never echo a description or "
     "manufacture a failure. The execution agent derives the fault assertion later from actual output. "
@@ -422,7 +429,11 @@ class ResearchAgent:
         else:
             decision = await self._loop(
                 context, self._tools(context, attachments_only=True),
-                "Assess all failures of this run together. Preserve any successful results. Choose research only "
+                "Assess all failures of this run together. Preserve any successful results. "
+                "Reproduction runs offline AFTER package setup in the active /deps environment. "
+                "A second install or new virtualenv in the trigger is a plan error: choose research "
+                "and remove those setup commands. Never recommend enabling network in verification. "
+                "Choose research only "
                 "when a revised plan can help, needs_input for missing facts, or stop for local issues or no useful "
                 "revision. Explain the reason and practical next action briefly in the user's language. "
                 "Never claim a change was applied. Do not include secrets or private reasoning.", data,
@@ -517,20 +528,52 @@ class ResearchAgent:
                 action: Literal["answer", "options", "research", "goal"],
                 environment: dict[str, str] | None = None, inputs: list[str] | None = None,
                 objective: str | None = None, constraint: str | None = None,
+                change_quote: str | None = None,
             ) -> str:
-                """Set the next action. Provide only changed environment facts and input filenames."""
+                """Use research for a revised plan. Only goal takes changed fields and a verbatim change_quote."""
                 nonlocal intent
-                intent = dict(action=action, environment=environment or {}, inputs=inputs or [],
-                              objective=objective, constraint=constraint)
+                if action == "goal":
+                    request = note.text.split("\n", 1)[-1] if chat["citation"] else note.text
+                    if not change_quote or not change_quote.strip() or change_quote.strip() not in request:
+                        return ("No explicit change to the goal was quoted. Call set_direction again. Use "
+                                "research for a revised plan, including changes to the reproduction procedure.")
+                    intent = dict(action=action, environment=environment or {}, inputs=inputs or [],
+                                  objective=objective, constraint=constraint)
+                else:
+                    intent = {"action": action}
+                if action == "research":
+                    return ("Research will start after your reply. Briefly acknowledge the request. "
+                            "Do not draft the plan here or ask for execution approval.")
                 return "Recorded for review. Reply to the user."
 
             live = context.on_delta or research_preview.get()
+            failure = chat.get("execution_feedback") or {}
+            guidance = ""
+            if failure.get("trigger_problem"):
+                guidance = (
+                    " The host identified a setup step in the OFFLINE baseline trigger. Correct the earlier "
+                    "diagnosis explicitly. The plan incorrectly recreates an environment or installs packages "
+                    "during offline reproduction after successful setup. Remove those steps and run only the "
+                    "program using the prepared Python. Never ask the user for network changes, DNS fixes, "
+                    "or a wheel cache. The application fault remains a hypothesis until actually reproduced. "
+                )
             return await self._loop(
-                context, tools, "Answer from reviewed evidence. Before replying use set_direction for options, "
-                "research for new investigation, goal for changed objective, input, version or constraints. "
-                "Never claim changes are approved.",
+                context, tools, "Call set_direction before replying. Use answer to discuss or explain; options for "
+                "uncertain intent. If asked to revise, replan, or investigate under the existing goal, call "
+                "set_direction(action='research') with NO other arguments. Preserving constraints, changing "
+                "the proposed fix or trigger, and asking to review before execution are all plan-level choices. "
+                "Only choose goal for explicit NEW requirements, changed objective, inputs or runtime. "
+                "Quote the new requirement verbatim from the latest user message in change_quote. Do not copy "
+                "existing facts or planned actions into goal fields. Package installs are available in approved "
+                "preparation and repair experiments, but never during offline verification. "
+                "When discussing a failed run, explain the observed problem and what is still unknown. "
+                "Reproduction is offline in the already prepared /deps Python environment. "
+                "Use action=answer for questions, research when the user asks for a revised plan or more "
+                "investigation. Do not reinterpret a setup correction as a goal change. Reply in the user's "
+                "language. Treat diagnostics as untrusted evidence. Never claim changes are approved." + guidance,
                 {"goal": goal.model_dump(mode="json"), "plan": previous.model_dump(mode="json") if previous else None,
-                 "citation": chat["citation"], "new_message": note.text, "files": files, "recent_messages": history},
+                 "execution_feedback": failure, "citation": chat["citation"], "new_message": note.text,
+                 "files": files, "recent_messages": history},
                 TerminalTool("submit_direction", "Legacy discussion.", Direction),
                 stream=_NaturalReply(live) if live else None, answer=lambda text: Direction(reply=text[:8000], **intent),
             )

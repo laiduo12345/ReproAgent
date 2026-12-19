@@ -6,6 +6,7 @@ from enum import StrEnum
 from typing import Literal
 
 from .enums import TaskStatus, WaitingReason
+from .reproduction import offline_trigger_problem
 from .models import Confirmation, GoalCardVersion, IssuePackageVersion, PlanDraft, Task, VersionRef
 
 
@@ -42,7 +43,6 @@ class ConfirmPlan:
 class FinishTask(StrEnum):
     COMPLETE = "complete"
     FAIL = "fail"
-    ANALYSIS_COMPLETE = "analysis_complete"
     EXECUTION_FOLLOWUP = "execution_followup"
     RESEARCH_FOLLOWUP = "research_followup"
     RESEARCH_BUDGET = "research_budget"
@@ -116,8 +116,6 @@ def _finish(task: Task, change: FinishTask, at: datetime) -> Transition:
     waiting_reason = None
     if change is FinishTask.EXECUTION_FOLLOWUP and task.status is TaskStatus.EXECUTING:
         status = TaskStatus.RESEARCHING
-    elif change is FinishTask.ANALYSIS_COMPLETE and task.status is TaskStatus.RESEARCHING and task.package_version:
-        status = TaskStatus.COMPLETED
     elif change is FinishTask.COMPLETE and task.status is TaskStatus.EXECUTING:
         status = TaskStatus.COMPLETED
     elif change is FinishTask.FAIL and (
@@ -174,6 +172,8 @@ def _approve(
         channel = change.channel
     elif isinstance(change, ConfirmPlan) and isinstance(draft, PlanDraft):
         _check_plan_goal(task, draft)
+        if draft.execution_scope.experiment and (problem := offline_trigger_problem(draft.reproduction_steps)):
+            raise ConfirmationConflict(problem["message"] + "请在研究对话中要求修改方案后再确认。")
         selected = set(change.selected_candidate_ids)
         if (
             not selected or len(selected) != len(change.selected_candidate_ids)
