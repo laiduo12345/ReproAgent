@@ -347,6 +347,8 @@ docker build -f backend/Dockerfile.inputs -t reproagent-inputs:1 backend
 docker run --rm --pull=never --network=none --entrypoint=bash reproagent-inputs:1 -c 'git --version && curl --version && python --version'
 ```
 
+材料处理优先采用任务的资源配额。没有资源快照时，默认使用 2 核、4 GiB 内存和 20 GiB 磁盘。
+
 `REPROAGENT_INPUT_IMAGE` 可指定已构建的镜像。`REPROAGENT_INPUT_SOURCES` 默认值为 `pypi,debian-bookworm`，用逗号分隔，设为空字符串可禁用处理工具安装。安装阶段支持 Python wheel 和 Debian Bookworm 包，沿用实验代理的镜像源与摘要检查。安装后关闭包代理并重启容器，处理脚本以 UID 10001 运行。对系统工具和运行库的修改随临时容器回收。
 
 公开讨论、检索和材料下载默认直连。需要代理时，在启动 API 和 Worker 前设置 `REPROAGENT_PUBLIC_PROXY`，只接受不带凭据的 HTTP 代理地址。WSL 2 的 NAT 模式下，如果 Windows 代理已允许 WSL 访问，可按实际端口设置，例如

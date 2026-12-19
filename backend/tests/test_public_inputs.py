@@ -103,6 +103,9 @@ class Inputs(unittest.TestCase):
             service.save("one", target="a", source="https://example.org/a", purpose="sample",
                          status="fetching", transferred=23, cancel=False, error="")
             with closing(connect(path)) as db:
+                default = task_limits(db, task)
+                self.assertEqual((default.cpu_millicores, default.memory_bytes, default.disk_bytes),
+                                 (2000, 4 << 30, 20 << 30))
                 put(db, "resources:"+task, {"disk_bytes": 12345678}, 1)
                 self.assertEqual(task_limits(db, task).disk_bytes, 12345678)
                 self.assertEqual(retained(db, task), 0)

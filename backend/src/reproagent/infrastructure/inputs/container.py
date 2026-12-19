@@ -35,9 +35,9 @@ with tarfile.open(fileobj=sys.stdin.buffer, mode='r|') as stream:
 
 @dataclass(frozen=True)
 class Limits:
-    cpu_millicores: int = 1000
-    memory_bytes: int = 1024**3
-    disk_bytes: int = 8 * 1024**3
+    cpu_millicores: int = 2000
+    memory_bytes: int = 4 * 1024**3
+    disk_bytes: int = 20 * 1024**3
 
 
 def validate_packages(python, system):
