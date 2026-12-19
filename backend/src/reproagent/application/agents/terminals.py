@@ -9,6 +9,7 @@ from pydantic import AliasChoices, BaseModel, Field, ValidationError, model_vali
 from reproagent.application.verification.oracle import MANIFEST
 from reproagent.domain.models import CandidateSolution, EnvironmentSpec, ExecutionScope, NonEmptyStr, RelativePath
 from reproagent.domain.ports import RunnerError
+from reproagent.domain.reproduction import offline_trigger_problem
 from reproagent.infrastructure.mcp.inputs import redact
 
 
@@ -99,6 +100,9 @@ def submit_plan(
                 except ValueError:
                     pass
                 return {"code": "invalid_oracle", "message": "Check file extension and conflicting input names."}
+        if draft.candidates and draft.proposed_scope and draft.proposed_scope.experiment:
+            if problem := offline_trigger_problem(draft.reproduction_steps):
+                return problem
         if draft.candidates and check_environment:
             if problem := await check_environment(draft.environment_spec, draft.proposed_scope):
                 return {"code": "environment_preflight_failed", "message": redact(str(problem))[:240]}

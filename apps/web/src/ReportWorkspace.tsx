@@ -131,6 +131,9 @@ export function ReportWorkspace() {
         <section className="rounded-xl border border-border bg-surface p-4 text-sm leading-6">
           <h3 className="font-medium">执行失败分析</h3>
           {analysis.data.warnings.map((text, i) => <p key={i}>{text}</p>)}
+          <Link className="text-indigo-200 hover:underline" to={"/tasks/"+encodeURIComponent(task.id)+"/research"}>
+            继续研究对话
+          </Link>
         </section>}
       {(runs.length > 0 || selection) && (
         <div className="rounded-xl border border-border bg-surface p-3 text-xs">

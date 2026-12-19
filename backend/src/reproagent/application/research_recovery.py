@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 
 from reproagent.domain.models import PlanDraft, VersionRef
 from reproagent.domain.ports import ResearchResult, RunnerError
+from reproagent.domain.reproduction import offline_trigger_problem
 from reproagent.infrastructure.agent.outbound import OutboundDenied
 
 from .commands import CommandConflict, TaskCommand, change_status, check_revision, perform, setting
@@ -79,6 +80,8 @@ def recover(path, task_id, job_id, command, scope, version=None):
 async def revalidate(path, context, workflow, goal, old: PlanDraft, payload, inputs):
     if old.goal_version != goal.reference() or old.task_id != goal.task_id:
         raise RunnerError("旧方案目标不匹配。")
+    if old.execution_scope.experiment and (problem := offline_trigger_problem(old.reproduction_steps)):
+        raise RunnerError(problem["message"])
     if not await verify_output_artifacts(path, old.model_dump(mode="json")):
         raise RunnerError("旧版校验脚本或证据工件不可用。")
     mounted = {item.path: item.artifact for item in old.verification_oracle.files}

@@ -201,10 +201,7 @@ class Worker:
                 return
             if isinstance(result, ResearchWork):
                 change = result.draft
-                if result.status == "analyzed":
-                    source = json.loads(job.payload_json)["blocker_research"]["source"]
-                    change = FinishTask.FAIL if source["kind"] == "infrastructure" else FinishTask.ANALYSIS_COMPLETE
-                elif change is None:
+                if change is None:
                     change = (FinishTask.RESEARCH_BUDGET if result.status == "budget_exhausted"
                               else FinishTask.RESEARCH_FOLLOWUP)
                 try:
@@ -545,10 +542,9 @@ class Worker:
                     warnings=research.result.warnings if research else (),
                     retry_reason=retry_reason,
                 )
+                if reply := research_chat.outcome_reply(outcome, error):
+                    research_chat.append_message(db, self.tasks.path, job.task_id, now, role="assistant", text=reply)
                 record_research_outcome(db, self.events, job.task_id, next_task.revision, outcome)
-                if status == "analyzed":
-                    research_chat.append_message(db, self.tasks.path, job.task_id, now, role="assistant",
-                                                 text="\n".join(outcome.warnings))
                 if status != "failed":
                     db.execute("DELETE FROM settings WHERE key=?", ("research-steps:" + job.job_id,))
             if failure:

@@ -2353,6 +2353,16 @@ export interface components {
         ResearchVersions: {
             /** Active Job Id */
             active_job_id?: string | null;
+            /**
+             * Analyzing Execution
+             * @default false
+             */
+            analyzing_execution: boolean;
+            /**
+             * Can Continue
+             * @default false
+             */
+            can_continue: boolean;
             /** Drafts */
             drafts: components["schemas"]["ReviewedDraft"][];
             /** Failed Job Id */
@@ -2367,6 +2377,8 @@ export interface components {
             recoverable?: boolean | null;
             /** Revision */
             revision: number;
+            /** Trigger Notice */
+            trigger_notice?: string | null;
         };
         /** RetryResearch */
         RetryResearch: {
