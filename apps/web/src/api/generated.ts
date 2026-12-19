@@ -1478,6 +1478,45 @@ export interface components {
             /** Next Cursor */
             next_cursor: string | null;
         };
+        /** ExecutionActivity */
+        ExecutionActivity: {
+            /** Attempt Id */
+            attempt_id?: string | null;
+            /** Candidate Count */
+            candidate_count?: number | null;
+            /** Candidate Id */
+            candidate_id?: string | null;
+            /** Candidate Index */
+            candidate_index?: number | null;
+            /** Candidate Title */
+            candidate_title?: string | null;
+            /** Elapsed Ms */
+            elapsed_ms?: number | null;
+            /** Exit Code */
+            exit_code?: number | null;
+            /** Group Id */
+            group_id?: string | null;
+            /** Kind */
+            kind: string;
+            /** Log Artifact Id */
+            log_artifact_id?: string | null;
+            /** Passed */
+            passed?: number | null;
+            /** Recheck */
+            recheck?: boolean | null;
+            /** Stage */
+            stage?: components["schemas"]["ExecutionStage"] | "report" | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "started" | "completed" | "warning" | "denied" | "failed" | "skipped" | "info";
+            /** Step Id */
+            step_id?: string;
+            /** Total */
+            total?: number | null;
+            verdict?: components["schemas"]["VerificationVerdict"] | null;
+        };
         /** @enum {string} */
         ExecutionBlockerKind: "candidate_blocked" | "verification_failed" | "environment_setup" | "baseline_reproduction" | "infrastructure";
         /** ExecutionResearchSource */
@@ -1847,6 +1886,7 @@ export interface components {
         };
         /** LogPayload */
         LogPayload: {
+            activity?: components["schemas"]["ExecutionActivity"] | null;
             /** Channel */
             channel?: ("stdout" | "stderr" | "system") | null;
             /** Message */

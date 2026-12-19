@@ -6,6 +6,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, Field, RootModel
 
 from reproagent.domain.enums import ExecutionStage, RunStatus
+from reproagent.domain.execution_events import ExecutionActivity
 from reproagent.domain.models import (
     ArtifactRef,
     NonEmptyStr,
@@ -53,6 +54,7 @@ class ExecutionStagePayload(BaseModel):
 class LogPayload(BaseModel):
     message: NonEmptyStr
     channel: Literal["stdout", "stderr", "system"] | None = None
+    activity: ExecutionActivity | None = None
 
 
 class ReportReadyPayload(BaseModel):

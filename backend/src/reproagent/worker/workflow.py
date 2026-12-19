@@ -7,6 +7,7 @@ from uuid import uuid4
 from reproagent.application.blocker_research import BlockerResearch
 from reproagent.application.failure_analysis import failed_stages
 from reproagent.domain.enums import ExecutionStage, RunStatus, VerificationStageStatus, VerificationVerdict
+from reproagent.domain.execution_events import ExecutionActivity
 from reproagent.domain.models import (
     ArtifactRef,
     GoalCardVersion,
@@ -177,6 +178,9 @@ class Workflow:
         if not saved and package.execution_scope.experiment and baseline.missing_module:
             # A missing import before the target fault may be an incomplete setup. Give the
             # agent one bounded retry with the same approved scope and cumulative budgets.
+            await context.emit_event(RunnerEvent.progress(
+                "retry", "触发脚本缺少依赖，将补齐环境后重试。", status="warning",
+            ))
             await self.execution.prepare_environment(context, package, missing=baseline.missing_module)
             baseline = await self.verification.run_baseline(context, package)
         attempts: list[SolutionAttempt] = []
@@ -190,12 +194,19 @@ class Workflow:
                 raise RunnerError("The baseline did not provide a reproduced snapshot or a terminal result.")
             context = replace(context, baseline_failure=baseline.assessment)
             titles = {item.candidate_id: item.title for item in package.candidates}
-            for candidate_id in package.selected_candidate_ids:
+            for index, candidate_id in enumerate(package.selected_candidate_ids, 1):
                 # The first repair round starts with provisioning the candidate workspace.
                 if not saved and context.charge_iteration is not None:
                     await context.charge_iteration(candidate_id, 1)
                 title = " ".join(redact(titles[candidate_id]).split())[:160]
+                attempt_id = uuid4().hex
+                candidate = ExecutionActivity(
+                    kind="stage", status="started", attempt_id=attempt_id, candidate_id=candidate_id,
+                    candidate_title=title, candidate_index=index, candidate_count=len(package.selected_candidate_ids),
+                    recheck=bool(saved),
+                )
                 await context.emit_event(RunnerEvent(
+                    activity=candidate,
                     type=ExecutionStage.SOLUTION_EXECUTION, message=(
                         f"复用已冻结的修复，仅重新验证 · {title}" if saved else f"正在执行修复方案 · {title}"
                     ),
@@ -209,7 +220,7 @@ class Workflow:
                     )
                 try:
                     attempt = SolutionAttempt(
-                        attempt_id=uuid4().hex,
+                        attempt_id=attempt_id,
                         baseline_id=baseline.experiment.baseline_id,
                         candidate_id=candidate_id,
                         run_id=context.run_id,
@@ -229,6 +240,7 @@ class Workflow:
                     if outcome.blocker is None:
                         await context.emit_event(RunnerEvent(
                             type=ExecutionStage.INDEPENDENT_VERIFICATION,
+                            activity=candidate.model_copy(update={"step_id": uuid4().hex}),
                             message=f"正在独立验证修复方案 · {title}",
                         ))
                         result = await self.verification.verify_attempt(
@@ -260,10 +272,31 @@ class Workflow:
                                 artifacts=outcome.blocker.artifacts,
                             ),
                         )
+                    verification = result.fix_verification
+                    status = {
+                        VerificationStageStatus.PASSED: "completed",
+                        VerificationStageStatus.FAILED: "failed",
+                        VerificationStageStatus.NOT_RUN: "skipped",
+                        VerificationStageStatus.INCONCLUSIVE: "warning",
+                    }[verification.status]
+                    checks = verification.assertions
+                    await context.emit_event(RunnerEvent.progress(
+                        "attempt_result", {
+                            "completed": "方案已在当前条件下通过独立验证。",
+                            "failed": "独立验证未通过。", "warning": "独立验证的证据不足。",
+                            "skipped": "修复受阻，未执行独立验证。" if outcome.blocker else "未执行独立检查。",
+                        }[status],
+                        status=status, verdict=result.verdict,
+                        passed=sum(item.passed for item in checks) if checks else None,
+                        total=len(checks) or None, exit_code=verification.exit_code,
+                    ))
                     results.append(result)
                 finally:
                     await self.sandbox.destroy(sandbox_id)
 
+        await context.emit_event(RunnerEvent.progress(
+            "report", "正在汇总验证证据并生成报告。", status="started",
+        ))
         report = await self.reports.build_report(
             context, package, baseline, tuple(attempts), tuple(results),
         )

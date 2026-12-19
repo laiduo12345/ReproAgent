@@ -280,9 +280,17 @@ class DockerSandboxTests(unittest.IsolatedAsyncioTestCase):
         async with DockerSandboxProvider(owner=owner) as docker:
             await worker._dispatch(job, tasks.get_task(task.task_id))
             # Capture the tool audit before provider shutdown adds its own cleanup log.
-            audit = [event for event in events.list_after(task.task_id) if event.type == "log"]
+            logs = [event for event in events.list_after(task.task_id) if event.type == "log"]
 
-        self.assertTrue(all(event.run_id == job.run_id for event in audit))
+        self.assertTrue(all(event.run_id == job.run_id and event.payload["channel"] == "system" for event in logs))
+        starts = [e.payload["activity"] for e in logs if e.payload["activity"]["status"] == "started"]
+        audit = [e for e in logs if e.payload["activity"]["status"] != "started"]
+        self.assertEqual([a["kind"] for a in starts], ["write_file", "apply_patch", "read_file", "exec_cmd"])
+        self.assertEqual([a["step_id"] for a in starts], [e.payload["activity"]["step_id"] for e in audit[:4]])
+        self.assertEqual(len({e.payload["activity"]["step_id"] for e in audit}), 10)
+        self.assertNotIn("synthetic-private-audit-input", str(logs))
+        self.assertNotIn("tests/test_case.py", str(logs))
+        self.assertNotIn("print(2)", str(logs))
         expected = [
             "execution write_file completed", "execution apply_patch completed",
             "execution read_file completed", "execution exec_cmd completed",
@@ -290,8 +298,8 @@ class DockerSandboxTests(unittest.IsolatedAsyncioTestCase):
             "execution read_file denied", "execution write_file denied",
             "execution exec_cmd denied", "execution exec_cmd denied",
         ]
-        self.assertEqual([event.payload for event in audit],
-                         [{"message": message, "channel": "system"} for message in expected])
+        self.assertEqual([event.payload["message"] for event in audit], expected)
+        self.assertEqual([event.payload["activity"]["status"] for event in audit], ["completed"] * 4 + ["denied"] * 6)
         print(f"Docker gateway acceptance: run {job.run_id}; {len(audit)} redacted audit records")
         for event in audit:
             print(f"  {event.payload['message']}")

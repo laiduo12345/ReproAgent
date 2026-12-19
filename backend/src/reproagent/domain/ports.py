@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from typing import Literal, Protocol
 
 from .enums import SandboxStatus
+from .execution_events import ExecutionActivity
 from .research_outcome import ExecutionBlockerKind
 from .models import (
     ArtifactRef,
@@ -88,6 +89,11 @@ class RunnerEvent:
     type: str
     message: str
     artifacts: tuple[ArtifactRef, ...] = ()
+    activity: ExecutionActivity | None = None
+
+    @classmethod
+    def progress(cls, kind: str, message: str, **facts) -> "RunnerEvent":
+        return cls(type=kind, message=message, activity=ExecutionActivity(kind=kind, **facts))
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

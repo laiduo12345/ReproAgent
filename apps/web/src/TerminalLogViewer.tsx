@@ -9,6 +9,7 @@ type Props = {
   visible: boolean;
   loading: boolean;
   failed: boolean;
+  raw?: boolean;
 };
 
 const pageSize = 100;
@@ -36,7 +37,7 @@ function logMessage({ channel, message }: Schema["LogPayload"]) {
   return operation + (["exec_cmd", "run_shell"].includes(audit[1]) ? " · 已结束" : " · 已完成");
 }
 
-export default function TerminalLogViewer({ events, visible, loading, failed }: Props) {
+export default function TerminalLogViewer({ events, visible, loading, failed, raw }: Props) {
   const [filter, setFilter] = useState("");
   const [follow, setFollow] = useState(true);
   const [pausedAt, setPausedAt] = useState(0);
@@ -88,7 +89,8 @@ export default function TerminalLogViewer({ events, visible, loading, failed }: 
   async function copy() {
     try {
       await navigator.clipboard.writeText(
-        matches.map((e, index) => "[" + (index + 1) + "] " + e.timestamp + " " + logMessage(e.payload)).join("\n"),
+        matches.map((e, index) => "[" + (index + 1) + "] " + e.timestamp + " " +
+          (raw ? (e.payload.channel ?? "system") + " " + e.payload.message : logMessage(e.payload))).join("\n"),
       );
       setCopyLabel("已复制");
     } catch {
@@ -181,6 +183,7 @@ export default function TerminalLogViewer({ events, visible, loading, failed }: 
                 >
                   {clock.format(new Date(event.timestamp))}
                 </time>
+                {raw && <span className="hidden w-12 shrink-0 text-ink-secondary @min-[650px]/task:inline">{event.payload.channel ?? "system"}</span>}
                 <span
                   title={event.payload.channel === "system" ? event.payload.message : undefined}
                   className={
@@ -192,7 +195,7 @@ export default function TerminalLogViewer({ events, visible, loading, failed }: 
                         : "text-ink")
                   }
                 >
-                  {logMessage(event.payload)}
+                  {raw ? event.payload.message : logMessage(event.payload)}
                 </span>
               </div>
             );

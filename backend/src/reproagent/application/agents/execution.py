@@ -437,10 +437,16 @@ class ExecutionAgent:
                            if path in files and f"\n+++ b/{path}\n" in plan.patch]
                 passed, feedback = await self._run_checks(client, artifacts, transcript, changed, diagnostics)
                 if not passed:
+                    await context.emit_event(RunnerEvent.progress(
+                        "self_check", f"第 {round_number} 轮自测未通过。", status="warning",
+                    ))
                     if latest_check:
                         prior_checks.append(latest_check)
                     latest_check = f"Round {round_number}: {feedback}"
                     continue
+                await context.emit_event(RunnerEvent.progress(
+                    "self_check", f"第 {round_number} 轮自测通过。", status="completed",
+                ))
                 diff = str((await client.call_tool("export_diff")).data or "").encode()
                 if not diff:
                     return self._blocked(attempt, artifacts, "Approved repair produced no diff", diagnostics)

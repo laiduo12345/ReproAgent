@@ -47,9 +47,24 @@ export function checkEvent(event: TaskEvent, taskId: string): TaskEvent {
     case "research.outcome":
       if (event.run_id == null && typeof event.payload.job_id === "string") return event;
       break;
-    case "log":
-      if (event.run_id && typeof event.payload.message === "string") return event;
-      break;
+    case "log": {
+      if (!event.run_id || typeof event.payload.message !== "string") break;
+      const a = event.payload.activity;
+      if (a == null) return event;
+      if (event.payload.channel === "system" && typeof a.kind === "string" && a.kind &&
+          typeof a.step_id === "string" && a.step_id && typeof a.group_id === "string" && a.group_id &&
+          ["started", "completed", "warning", "denied", "failed", "skipped", "info"].includes(a.status) &&
+          (a.stage == null || ["environment_setup", "baseline_reproduction", "solution_execution",
+            "independent_verification", "report"].includes(a.stage)) &&
+          [a.attempt_id, a.candidate_id, a.candidate_title, a.log_artifact_id].every(x => x == null || typeof x === "string") &&
+          [a.exit_code, a.elapsed_ms, a.passed, a.total, a.candidate_index, a.candidate_count]
+            .every(n => n == null || Number.isSafeInteger(n)) &&
+          (a.recheck == null || typeof a.recheck === "boolean") &&
+          (a.verdict == null || ["VERIFIED_CONDITIONAL", "REPRODUCED_UNRESOLVED", "NOT_REPRODUCED",
+            "INCONCLUSIVE", "ENVIRONMENT_UNSUPPORTED"].includes(a.verdict))) return event;
+      // A newer or malformed optional annotation must not break raw log replay.
+      return { ...event, payload: { ...event.payload, activity: null } };
+    }
     case "execution.stage_changed":
     case "report.ready":
       if (event.run_id) return event;

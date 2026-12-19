@@ -25,7 +25,10 @@ const patches: Record<string, string> = {
 
 patches["array-int64"] = patches["convert-int64"].replace('df["id"].astype("Int64")', 'pd.array(df["id"], dtype="Int64")');
 
-export async function buildReport(taskId: string, runId: string, selected = ["read-int64", "convert-int64"], separateFiles = false,
+export const defaultSelection = ["read-int64", "convert-int64"];
+export const attemptId = (runId: string, index: number) => runId + "-attempt" + (index ? "-" + (index + 1) : "");
+
+export async function buildReport(taskId: string, runId: string, selected = defaultSelection, separateFiles = false,
   version = sampleVersion(taskId, "package")) {
   const files = new Map<string, string>();
   async function publish(id: string, content: string): Promise<Schema["ArtifactRef"]> {
@@ -46,7 +49,7 @@ export async function buildReport(taskId: string, runId: string, selected = ["re
   };
   const attempts = await Promise.all(
     selected.map(async (candidate_id, index) => ({
-      attempt_id: runId + "-attempt" + (index ? "-" + (index + 1) : ""),
+      attempt_id: attemptId(runId, index),
       candidate_id,
       run_id: runId,
       baseline_id: baseline.baseline_id,

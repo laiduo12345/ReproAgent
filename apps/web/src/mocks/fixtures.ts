@@ -7,7 +7,7 @@ import type { Schema, TaskEvent, TaskStatus } from "../api/contracts";
 import { demoFlowId, isDemoFlow, type DemoAction } from "../api/demo";
 import { createdAt, prompt, sampleGoal, samplePlan, sampleVersion } from "./pandas";
 
-import { buildReport } from "./report";
+import { attemptId, buildReport, defaultSelection } from "./report";
 
 type EventInput = {
   [Kind in TaskEvent["type"]]: Omit<
@@ -135,29 +135,60 @@ for (const [index, [title, status, waiting_reason]] of samples.entries()) {
 }
 seedMessages(tasks.get(demoFlowId)!);
 
+function executionSamples(task: MockTask) {
+  const run = task.detail.latest_run_id!;
+  const selected = task.selected ?? defaultSelection;
+  const candidates = planFor(task)!.candidates;
+  const samples: { stage: Schema["ExecutionStage"]; message: string; activity: Schema["ExecutionActivity"] }[] = [];
+  function add(stage: Schema["ExecutionStage"], message: string, facts: Schema["ExecutionActivity"]) {
+    samples.push({ stage, message, activity: {
+      stage, group_id: facts.attempt_id ?? run + "-" + stage, step_id: run + "-step-" + samples.length, ...facts,
+    } });
+  }
+  if (task.detail.status === "FAILED") {
+    add("environment_setup", "未找到本地实验镜像，环境准备失败。", { kind: "sandbox", status: "failed" });
+    return samples;
+  }
+  add("environment_setup", "准备 Python 3.11 / pandas 2.2.3（演示）", { kind: "stage", status: "started" });
+  add("baseline_reproduction", "基线复现：read_csv 推断 id.dtype 为 float64", { kind: "baseline_result", status: "completed" });
+  selected.forEach((candidate_id, index) => {
+    const candidate = {
+      candidate_id, candidate_title: candidates.find(c => c.candidate_id === candidate_id)?.title,
+      attempt_id: attemptId(run, index), candidate_index: index + 1, candidate_count: selected.length,
+    };
+    add("solution_execution", "正在执行修复方案 · " + candidate.candidate_title, { ...candidate, kind: "stage", status: "started" });
+    add("independent_verification", "正在核对 id.dtype 和缺失值位置", { ...candidate, kind: "stage", status: "started" });
+    if (task.detail.id === "demo-4") {
+      add("independent_verification", "正在独立验证整数精度和缺失值位置。", {
+        ...candidate, kind: "assertions", status: "started",
+      });
+      return;
+    }
+    add("independent_verification", index ? "未取得此方案的断言结果。" : "已验证整数精度和缺失值位置。", {
+      ...candidate, kind: "attempt_result", status: index ? "warning" : "completed",
+      verdict: index ? "INCONCLUSIVE" : "VERIFIED_CONDITIONAL", ...(!index && { passed: 2, total: 2 }),
+    });
+  });
+  return samples;
+}
+
+function appendSample(task: MockTask, sample: ReturnType<typeof executionSamples>[number]) {
+  const run_id = task.detail.latest_run_id!;
+  const { stage, message, activity } = sample;
+  if (task.progress?.run_id !== run_id || task.progress.stage !== stage) {
+    setStage(task, stage, task.detail.status === "FAILED" ? "FAILED" : "RUNNING");
+  }
+  appendEvent(task, { type: "log", run_id, payload: { message, channel: "system", activity } });
+  task.sampleLogs++;
+}
+
 function seedExecution(id: string, status: "RUNNING" | "FINISHED" | "FAILED") {
   const task = tasks.get(id)!;
-  const run_id = id + "-run-1";
-  task.detail.latest_run_id = run_id;
+  task.detail.latest_run_id = id + "-run-1";
   task.detail.package_version = sampleVersion(id, "package");
-  const record = (message: string) => appendEvent(task, {
-    type: "log", run_id, payload: { message, channel: status === "FAILED" ? "stderr" : "system" },
-  });
-  setStage(task, "environment_setup", status === "FAILED" ? "FAILED" : "RUNNING");
-  if (status === "FAILED") {
-    record("未找到本地实验镜像，环境准备失败。");
-    return;
-  }
-  record("Python 3.11 / pandas 2.2.3 · sample.csv");
-  setStage(task, "baseline_reproduction", "RUNNING");
-  record("基线复现：read_csv 推断 id.dtype 为 float64");
-  setStage(task, "solution_execution", "RUNNING");
-  record("方案执行：读取时指定 nullable Int64");
-  if (status === "FINISHED") {
-    record("已记录两次尝试的补丁。");
-    setStage(task, "independent_verification", "FINISHED");
-    record("独立验证结束，报告已发布。");
-  }
+  const samples = executionSamples(task);
+  for (const sample of status === "RUNNING" ? samples.slice(0, 3) : samples) appendSample(task, sample);
+  if (status === "FINISHED") setStage(task, "independent_verification", status);
 }
 seedExecution("demo-4", "RUNNING");
 seedExecution("demo-8", "FINISHED");
@@ -239,7 +270,7 @@ export function rerunMock(current: MockTask, runId: string): Schema["RunReceipt"
   current.detail.latest_run_id = run_id;
   transition(current, "EXECUTING");
   registerSandbox(current.detail, "ACTIVE", current.budget?.sandbox_ttl_ms);
-  setStage(current, "environment_setup", "RUNNING");
+  appendSample(current, executionSamples(current)[0]);
   return { task_id: current.detail.id, revision: current.detail.revision, source_run_id: runId,
     run_id, package_version: current.detail.package_version! };
 }
@@ -546,12 +577,7 @@ export function confirm(
     task.detail.latest_run_id = `${id}-run-1`;
     transition(task, "EXECUTING");
     registerSandbox(task.detail, "ACTIVE", task.budget?.sandbox_ttl_ms);
-    setStage(task, "environment_setup", "RUNNING");
-    appendEvent(task, {
-      type: "log",
-      run_id: task.detail.latest_run_id,
-      payload: { message: "准备 Python 3.11 / pandas 2.2.3（演示）" },
-    });
+    appendSample(task, executionSamples(task)[0]);
   }
   return {
     task: task.detail,
@@ -566,17 +592,12 @@ export function confirm(
   };
 }
 
-const nextStage: Partial<Record<Schema["ExecutionStage"], Schema["ExecutionStage"]>> = {
-  environment_setup: "baseline_reproduction",
-  baseline_reproduction: "solution_execution",
-  solution_execution: "independent_verification",
-};
-
 async function finishRun(task: MockTask) {
   const run_id = task.detail.latest_run_id!;
   const { response } = await buildReport(task.detail.id, run_id, task.selected, true, task.detail.package_version!);
   if (task.detail.status !== "EXECUTING") return;
   finishSandbox(task.detail.id);
+  for (const sample of executionSamples(task).slice(task.sampleLogs)) appendSample(task, sample);
   setStage(task, "independent_verification", "FINISHED");
   appendEvent(task, { type: "report.ready", run_id, payload: { report: response.report } });
   transition(task, "COMPLETED");
@@ -588,20 +609,10 @@ export async function nextLiveEvent(task: MockTask, after: number) {
   const progress = task.progress;
   if (task.detail.status !== "EXECUTING" || progress?.status !== "RUNNING") return;
   if (after > (task.events.at(-1)?.seq ?? 0)) return;
-  const stage = progress.stage && nextStage[progress.stage];
-  if (stage) return setStage(task, stage, "RUNNING");
-  if (task.sampleLogs === 2) {
-    if (task.detail.id === "demo-4") return;
-    await finishRun(task);
-    return task.events.find(event => event.seq > after);
-  }
-  return appendEvent(task, {
-    type: "log",
-    run_id: progress.run_id,
-    payload: {
-      message: task.sampleLogs++ === 0
-        ? "实时样例：核对 id.dtype 和缺失值位置"
-        : "实时样例：检查完成，id.dtype 为 Int64",
-    },
-  });
+  // The permanent running fixture pauses after the first demonstration attempt.
+  if (task.detail.id === "demo-4" && task.sampleLogs >= 5) return;
+  const sample = executionSamples(task)[task.sampleLogs];
+  if (sample) appendSample(task, sample);
+  else await finishRun(task);
+  return task.events.find(event => event.seq > after);
 }

@@ -244,6 +244,15 @@ class ExecutionAgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(messages.count("正在修改 Python 源文件 src/case.py。"), 2)
         self.assertEqual(messages.count("正在运行 Python 代码。"), 2)
         self.assertEqual(messages.count("命令退出码为 1，请查看命令日志。"), 1)
+        commands = [e.args[0].activity for e in self.ctx.emit_event.await_args_list
+                    if e.args[0].activity and e.args[0].activity.kind == "exec_cmd"]
+        started = [a.step_id for a in commands if a.status == "started"]
+        self.assertEqual(len(set(started)), 2)
+        self.assertEqual({a.step_id for a in commands}, set(started))
+        self.assertTrue(any(a.status == "warning" and a.exit_code == 1 and a.step_id == started[0] for a in commands))
+        self.assertTrue(any(a.status == "completed" and a.exit_code == 0 and a.step_id == started[1] for a in commands))
+        self.assertNotIn("expected 2", str(commands))
+        self.assertNotIn("print(1)", str(commands))
         self.assertNotIn("print(1)", str(messages))
         self.assertNotIn("expected 2", str(messages))
         self.assertIn("expected 2", str(backend.complete.await_args_list[2].args[0]))

@@ -3,7 +3,8 @@ import { useEffect, useMemo } from "react";
 import { reportQuery, reportFileQuery } from "./api/execution-artifacts";
 import { api, ApiRequestError } from "./api/client";
 import type { Schema } from "./api/contracts";
-import { frozenPackage } from "./api/report";
+import { frozenPackage, reportDetails } from "./api/report";
+import { executionView, projectExecution } from "./execution-timeline";
 import { isTerminal } from "./task-events";
 import { useTaskEvents } from "./TaskEventProvider";
 
@@ -17,6 +18,7 @@ export function useExecutionRun(task: Schema["TaskDetail"], runId: string) {
     [replay.events, runId],
   );
   const stream = { ...replay, events };
+  const projection = useMemo(() => projectExecution(events), [events]);
   const progress = useQuery({
     queryKey: ["progress", id, runId],
     queryFn: () => api.progress(id),
@@ -51,6 +53,21 @@ export function useExecutionRun(task: Schema["TaskDetail"], runId: string) {
   });
   const unpublished = report.error instanceof ApiRequestError && report.error.status === 404;
   const artifact = report.data?.report;
+  const primary = report.data?.verification;
+  const timeline = executionView(projection, task, mismatch ? null : progress.data, primary?.verdict);
+  const evidence = useQuery({
+    ...reportFileQuery(id, runId, artifact),
+    enabled: !!artifact && !!primary && timeline.structured,
+    select: (file) => {
+      const details = reportDetails(file, primary!, task.package_version);
+      // Published reports include variable values. Match the name-only policy of live logs.
+      for (const [id, changes] of details.changes) {
+        details.changes.set(id, changes.map(line => line.startsWith("环境变量 ")
+          ? line.split("  ", 1)[0] : line));
+      }
+      return details;
+    },
+  });
   const attempts = useQuery({
     ...reportFileQuery(id, runId, artifact),
     select: (file) => file.attempts,
@@ -75,6 +92,8 @@ export function useExecutionRun(task: Schema["TaskDetail"], runId: string) {
   }
   return {
     stream,
+    timeline,
+    evidence,
     terminal,
     report,
     attempts,
