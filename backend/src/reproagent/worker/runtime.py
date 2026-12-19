@@ -85,15 +85,17 @@ def real_worker(database: Path) -> Worker:
             artifacts=artifacts, owner=owner, wheelhouse=wheelhouse, docker_executable=docker, cache_dir=cache_dir,
         ) as sandbox:
             with recording(database, job.task_id, job):
+                analyst = ResearchAgent(research, search, artifacts, inputs=inputs,
+                                        planner=sandbox.environment_planner())
                 yield Workflow(
-                    research=ResearchAgent(
-                        research, search, artifacts, inputs=inputs, planner=sandbox.environment_planner(),
-                    ),
+                    research=analyst,
                     execution=ExecutionAgent(
                         execution, sandbox, artifacts,
                         approvals=SQLiteApprovalBridge(database, job=job, policy=execution), check_python_inputs=True,
                     ),
-                    sandbox=sandbox, verification=IndependentVerifier(sandbox, artifacts, matcher=FailureMatcher(execution)),
+                    sandbox=sandbox, verification=IndependentVerifier(
+                        sandbox, artifacts, matcher=FailureMatcher(execution), supplement=analyst.supplement,
+                    ),
                     reports=ReportBuilder(artifacts),
                     packager=ReproductionPackager(
                         artifacts, wheelhouse=sandbox.frozen_wheelhouse, environment_lock=sandbox.environment_lock,

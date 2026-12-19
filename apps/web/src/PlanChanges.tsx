@@ -38,7 +38,8 @@ function fields(plan: Plan) {
     "可写路径": scope.writable_paths.join("\n"),
     "环境准备联网主机": scope.setup_network_hosts.join("\n"),
     "故障断言": oracle.failure_assertions.join("\n"),
-    "验收断言": oracle.acceptance_assertions.join("\n"),
+    "验收断言": oracle.rules?.length ? oracle.rules.map(r => [r.mode, r.input, r.basis].join(" · ")).join("\n")
+      : oracle.acceptance_assertions.join("\n"),
     "回归断言": oracle.regression_assertions.join("\n"),
 
   };

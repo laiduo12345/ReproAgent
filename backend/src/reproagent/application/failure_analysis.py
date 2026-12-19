@@ -38,6 +38,8 @@ def failed_stages(package, run_id, results, attempts, blockers):
     by_candidate = {c.candidate_id: c for c in package.candidates}
     blocked = {b.attempt_id: b for b in blockers if b.kind == "candidate_blocked"}
     diagnostics = []
+    evidence = []
+    repairs = []
     for result in results:
         if result.verdict == Verdict.VERIFIED_CONDITIONAL:
             continue
@@ -57,6 +59,16 @@ def failed_stages(package, run_id, results, attempts, blockers):
             assertions=[dict(id=_summary(a.assertion_id), expected=_summary(a.expected), observed=_summary(a.observed))
                         for a in stage.assertions if not a.passed][:12],
         )
+        if stage.failure_kind:
+            diagnostic["failure_kind"] = stage.failure_kind
+            diagnostic["system_passed"] = [a.assertion_id for a in stage.assertions if a.layer == "system" and a.passed]
+            diagnostic["logs"] = [a.artifact_id for a in stage.artifacts]
+            evidence.extend(stage.artifacts)
+            if stage.frozen_repair:
+                repairs.append(stage.frozen_repair)
+            if attempt and attempt.patch:
+                diagnostic["patch_artifact"] = attempt.patch.artifact_id
+                evidence.append(attempt.patch)
         if attempt:
             diagnostic.update(
                 attempt_id=attempt.attempt_id, candidate_id=attempt.candidate_id,
@@ -83,5 +95,6 @@ def failed_stages(package, run_id, results, attempts, blockers):
         description="Execution diagnostics", diagnostics=tuple(diagnostics),
         verified_candidate_ids=tuple(by_attempt[r.attempt_id].candidate_id for r in results
                                      if r.verdict == Verdict.VERIFIED_CONDITIONAL and r.attempt_id in by_attempt),
-        artifacts=tuple(dict.fromkeys(ref for blocker in blockers for ref in blocker.artifacts)),
+        repairs=tuple(repairs),
+        artifacts=tuple(dict.fromkeys([*evidence, *(ref for blocker in blockers for ref in blocker.artifacts)])),
     ))

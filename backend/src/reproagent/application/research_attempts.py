@@ -114,7 +114,15 @@ class SavedPublicSources:
                     raise ConnectionError("Public lookup interrupted") from exc
                 raise
 
-        value = await self.session.run(retrieve)
+        # A single optional citation must not consume model retries or abort the whole plan.
+        if kind == "fetch":
+            from reproagent.domain.ports import RunnerError
+            try:
+                value = await call()
+            except (ConnectionError, TimeoutError) as exc:
+                raise RunnerError("Could not retrieve the public source") from exc
+        else:
+            value = await self.session.run(retrieve)
         # A lookup may finish after cancellation. Retain its true audit outcome,
         # while dropping the unauthorized checkpoint.
         with suppress(LeaseLost):

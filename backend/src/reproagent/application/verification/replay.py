@@ -138,6 +138,80 @@ def oracle_argv(script: str, phase: str, *, isolated=False) -> tuple[str, ...]:
     return "python", "-I", "-B", "-c", launch, script, phase
 
 
+def changed_files(original, candidate):
+    def inventory(raw):
+        with tarfile.open(fileobj=BytesIO(raw), mode="r:") as archive:
+            return {str(relative(item.name)): (item.mode & 0o111, sha256(archive.extractfile(item).read()).digest())
+                    for item in archive if item.isfile()}
+    left, right = inventory(original), inventory(candidate)
+    return sorted(path for path in left.keys() | right.keys() if left.get(path) != right.get(path))
+
+
+def encode_value(value):
+    return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+
+
+def comparison(name, expected, actual):
+    left, right = encode_value(expected), encode_value(actual)
+    return {"id": name, "passed": left == right, "expected": left, "observed": right}
+
+
+def system_checks(baseline, candidate, target, paths):
+    def key(name):
+        return re.sub(r"[-_.]+", "-", name.lower())
+
+    def pins(lock):
+        return {key(item["name"]): item["version"] for item in lock["files"]}
+
+    before, after = pins(baseline), pins(candidate)
+    fixed = {key(k): v for k, v in (s.split("==") for s in baseline["fixed"])}
+    fields = ("image_digest", "interpreter", "version", "architecture", "fixed")
+    checks = [comparison("system.runtime", {k: baseline[k] for k in fields},
+                         {k: candidate[k] for k in fields}),
+              comparison("system.fixed", fixed, {k: after.get(k) for k in fixed})]
+    required = {key(k): v for k, v in (s.split("==") for s in target["dependencies"])}
+    required.update({key(k): None for k in target["remove_dependencies"]})
+    direct = {key(item["name"]) for lock in (baseline, candidate) for item in lock["files"] if item["direct"]}
+    changed = {k: after.get(k) for k in before.keys() | after.keys()
+               if before.get(k) != after.get(k) and (not required or k in direct or k in required)}
+    original, actual = dict(baseline["variables"]), dict(candidate["variables"])
+    settings = {k: actual.get(k) for k in original.keys() | actual.keys() if original.get(k) != actual.get(k)}
+    checks.extend([comparison("system.files", sorted(target["files"]), sorted(paths)),
+                   comparison("system.dependencies", required, changed),
+                   comparison("system.variables", dict(target["variables"]), settings)])
+    return checks
+
+
+def trigger_check(failure, step, code, stdout, stderr):
+    return comparison("system.trigger", {"step": failure["step"], "exit": 0, "feature": False},
+                      {"step": step, "exit": code, "feature": contains_feature(failure, stdout, stderr)})
+
+
+def rule_argv(name):
+    # Separate processes and separate workspaces. The input for expected() never contains a repair.
+    code = """
+import json, runpy, sys
+sys.path.append(f'/deps/lib/python{sys.version_info.major}.{sys.version_info.minor}/site-packages')
+name = sys.argv[1]
+args = []
+if name == "observed":
+    with open("/oracle/trigger.json", encoding="utf-8") as stream:
+        result = json.load(stream)
+    args = [result["stdout"], result["stderr"]]
+func = runpy.run_path("/oracle/" + name + ".py")[name]
+print(json.dumps(func(*args), ensure_ascii=False, allow_nan=False))
+"""
+    return "python", "-ISB", "-c", code, name
+
+
+def rule_values(output, count):
+    values = json.loads(output)
+    if not isinstance(values, list) or len(values) != count:
+        raise ValueError(f"Expected a list with {count} values.")
+    encode_value(values).encode()
+    return values
+
+
 def result_signature(result):
     return {
         "verdict": result["verdict"],
@@ -220,7 +294,7 @@ def bind(source, target):
 
 
 @contextmanager
-def sandbox(private, image, environment, lock=None):
+def sandbox(private, image, environment, lock=None, *, expose=True, hidden=()):
     python = lock["interpreter"] if lock else "python"
     if lock and not re.fullmatch(r"/(?:usr/local/bin|usr/bin|bin)/python(?:3(?:\.\d+)?)?", python):
         raise ValueError("Invalid system interpreter path.")
@@ -280,7 +354,9 @@ def sandbox(private, image, environment, lock=None):
             with data:
                 host_command((*DOCKER, "exec", "-i", "--user=0:0", name, python, "-ISB", "-c", INSTALL, params),
                              data=data, timeout=1200)
-            shutil.copytree(private / "oracle", pending, dirs_exist_ok=True)
+            if expose:
+                shutil.copytree(private / "oracle", pending, dirs_exist_ok=True,
+                                ignore=lambda path, names: hidden if Path(path) == private / "oracle" else ())
         if requirements:
             execute(PYTHON, "-I", "-m", "venv", "--without-pip", "/deps")
             execute(
@@ -445,6 +521,51 @@ def check_locks(manifest, baseline, candidate):
                 raise ValueError("Immutable package missing or changed.")
 
 
+def replay_layers(root, private, image, environment, plan, workspace, original, candidate, deadline):
+    before, after = plan["baseline_lock"], plan["candidate_lock"]
+    checks = system_checks(before, after, plan["target"], changed_files(original, candidate))
+    if not all(c["passed"] for c in checks):
+        return checks
+    failure = plan["failure_assessment"]
+    rules = plan["oracle"]["rules"]
+    exploratory = any(r["mode"] == "exploratory" for r in rules)
+    directory = private / "oracle"
+
+    @contextmanager
+    def fresh(snapshot, lock, *, expose=True, reference=False):
+        hidden = ("verification.json", "observed.py" if reference else "expected.py")
+        with sandbox(private, image, environment, lock, expose=expose, hidden=hidden) as execute:
+            remaining = deadline()
+            execute(PYTHON, "-I", "-B", "-c", workspace, "restore", data=snapshot, timeout=remaining())
+            yield execute, remaining
+
+    for label in (["system.trigger", "system.repeat"] if exploratory else ["system.trigger"]):
+        with fresh(candidate, after, expose=False) as (execute, remaining):
+            step, result = run_trigger(execute, plan["reproduction_argv"][:failure["step"]], remaining)
+            check = trigger_check(failure, step, result.returncode, result.stdout, result.stderr)
+            checks.append({**check, "id": label})
+            if not check["passed"]:
+                return checks
+    with fresh(original, before, reference=True) as (execute, remaining):
+        expected = rule_values(execute(*rule_argv("expected"), timeout=remaining()).stdout, len(rules))
+    if exploratory:
+        supplement, = plan["supplements"]
+        for key in ("observation", "source"):
+            ref = supplement[key]
+            file = verified(root / "artifacts" / ref["sha256"], ref["sha256"], ref["size_bytes"])
+            if key == "source":
+                shutil.copyfile(file, directory / "observed.py")
+                (directory / "observed.py").chmod(0o444)
+    (directory / "trigger.json").write_text(encode_value({
+        "stdout": result.stdout.decode(errors="replace"), "stderr": result.stderr.decode(errors="replace"),
+    }), encoding="utf-8")
+    (directory / "trigger.json").chmod(0o444)
+    with fresh(candidate, after) as (execute, remaining):
+        observed = rule_values(execute(*rule_argv("observed"), timeout=remaining()).stdout, len(rules))
+    return checks + [comparison(name, left, right) for name, left, right in
+                     zip(plan["oracle"]["acceptance_assertions"], expected, observed, strict=True)]
+
+
 def replay(root):
     manifest = json_value(root / "run-manifest.json")
     if manifest["schema_version"] not in (1, 2) or not manifest["replayable"]:
@@ -537,22 +658,27 @@ def replay(root):
         if reproduced:
             if manifest["schema_version"] == 2 and not candidate:
                 raise ValueError("Missing candidate environment.")
+            original = snapshot
             patch = manifest["patch"]
             if patch:
                 patch_path = verified(root / "changes.patch", patch["sha256"], patch["size_bytes"])
                 snapshot = patched_snapshot(snapshot, patch_path, private / "candidate")
-            with sandbox(private, image, environment, candidate) as execute:
-                remaining = deadline()
-                execute(PYTHON, "-I", "-B", "-c", workspace, "restore", data=snapshot, timeout=remaining())
-                validation = run_oracle(
-                    execute, script, digests, "fix",
-                    oracle["acceptance_assertions"] + oracle["regression_assertions"], remaining,
-                    isolated=manifest["schema_version"] == 2,
-                )
-                fixed = all(item["passed"] for item in validation)
-                if failure:
-                    step, result = run_trigger(execute, plan["reproduction_argv"][:failure["step"]], remaining)
-                    fixed = fixed and trigger_fixed(failure, step, result.returncode, result.stdout, result.stderr)
+            if oracle.get("rules"):
+                validation = replay_layers(root, private, image, environment, plan, workspace, original, snapshot, deadline)
+                fixed = all(check["passed"] for check in validation)
+            else:
+                with sandbox(private, image, environment, candidate) as execute:
+                    remaining = deadline()
+                    execute(PYTHON, "-I", "-B", "-c", workspace, "restore", data=snapshot, timeout=remaining())
+                    validation = run_oracle(
+                        execute, script, digests, "fix",
+                        oracle["acceptance_assertions"] + oracle["regression_assertions"], remaining,
+                        isolated=manifest["schema_version"] == 2,
+                    )
+                    fixed = all(item["passed"] for item in validation)
+                    if failure:
+                        step, result = run_trigger(execute, plan["reproduction_argv"][:failure["step"]], remaining)
+                        fixed = fixed and trigger_fixed(failure, step, result.returncode, result.stdout, result.stderr)
             verdict = "VERIFIED_CONDITIONAL" if fixed else "REPRODUCED_UNRESOLVED"
         result = {
             "verdict": verdict,

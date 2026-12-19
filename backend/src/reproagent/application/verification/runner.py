@@ -1,6 +1,7 @@
 """Reproduce the approved failure, then judge the candidate in a fresh sandbox."""
 
 import asyncio
+from contextlib import asynccontextmanager
 import re
 import shlex
 from time import monotonic
@@ -11,16 +12,18 @@ from reproagent.application.agents.failure import FailureMatcher
 from reproagent.domain.enums import ExecutionStage, RunStatus, VerificationStageStatus as Stage, VerificationVerdict as Verdict
 from reproagent.domain.models import (
     ArtifactRef, AssertionResult, BaselineExperiment, ExecutionScope, IssuePackageVersion, SolutionAttempt, VerificationResult,
-    VerificationStage,
+    OracleFile, RuleSupplement, VerificationStage,
 )
 from reproagent.domain.ports import (
     ArtifactIntegrityError, ArtifactNotFound, ArtifactStore, BaselineOutcome, RunContext, RunnerEvent,
-    SandboxError, SandboxProvider,
+    RunnerError, SandboxError, SandboxProvider,
 )
 
 from .evidence import Deadline, publish_command
 from .oracle import OracleEvidenceError, OracleFreezer
-from .replay import failure_assertion, trigger_fixed
+from .replay import comparison, failure_assertion, rule_argv, rule_values, system_checks, trigger_check, trigger_fixed
+from .report import chunks
+from reproagent.infrastructure.mcp.inputs import redact
 
 
 _BOUNDARIES = (
@@ -115,7 +118,8 @@ class BaselineRunner:
             commands = reproduction_argv(package.reproduction_steps)
             frozen = await self._oracle.freeze(package)
             derive = not frozen.specification.failure_assertions
-            if derive and not self._matcher:
+            previous = frozen.specification.recheck
+            if derive and not previous and not self._matcher:
                 raise OracleEvidenceError("动态故障断言需要执行 Agent。")
             await context.emit_event(RunnerEvent(
                 type=ExecutionStage.ENVIRONMENT_SETUP, message="Preparing a clean baseline sandbox.",
@@ -147,7 +151,15 @@ class BaselineRunner:
                 self._sandbox, self._artifacts, sandbox_id, commands, deadline, evidence, "baseline.trigger",
             )
             exit_code = result.exit_code
-            if self._matcher:
+            if previous:
+                signal = previous[0].failure
+                if not signal.confirmation or signal.decision != "same" or not failure_assertion(
+                    signal.model_dump(), step, result.exit_code, result.stdout, result.stderr,
+                )["passed"]:
+                    raise OracleEvidenceError("重新验证时未能确认原先冻结的故障特征。")
+                assessment = signal.model_copy(update={"evidence": log, "confirmation": None})
+                observed = True
+            elif self._matcher:
                 async with active_timeout(deadline.remaining_ms() / 1000):
                     assessment = await self._matcher.assess(package, step, result, log)
                 if assessment.decision == "uncertain":
@@ -271,12 +283,150 @@ class BaselineRunner:
         )
 
 
+class LayeredVerification:
+    """Each reader gets a fresh offline workspace. Only host checks can decide the verdict."""
+
+    def __init__(self, verifier, package, baseline, attempt, frozen, snapshot_id):
+        self.provider = verifier._sandbox
+        self.store = verifier._artifacts
+        self.oracle = verifier._oracle
+        self.supplement = verifier._supplement
+        self.parsers = verifier._parsers
+        self.package = package
+        self.baseline = baseline
+        self.attempt = attempt
+        self.frozen = frozen
+        self.snapshot = snapshot_id
+        self.logs = []
+        self.checks = []
+        self.supplements = []
+        self.deadline = Deadline(package.budget.max_execution_ms)
+        self.kind = "environment"
+
+    @asynccontextmanager
+    async def clean(self, snapshot):
+        sid = await self.provider.clone(snapshot, ExecutionScope(), ttl_ms=self.package.budget.sandbox_ttl_ms)
+        if sid in {self.baseline.experiment.sandbox_id, self.attempt.sandbox_id}:
+            raise OracleEvidenceError("The verifier needs a fresh sandbox.")
+        try:
+            await self.provider.disable_network(sid)
+            yield sid
+        finally:
+            await self.provider.destroy(sid)
+
+    async def measure(self, name, log=None):
+        snapshot = self.snapshot if log else self.baseline.experiment.snapshot_id
+        async with self.clean(snapshot) as sid:
+            # The measurement must not be able to load the solution to its own check.
+            files = [item for item in self.frozen.specification.files
+                     if item.path == name + ".py" or item in self.frozen.inputs]
+            if log:
+                files.append(OracleFile(path="trigger.json", artifact=log))
+                if self.supplements:
+                    files.append(OracleFile(path="observed.py", artifact=self.supplements[-1].source))
+            for item in files:
+                await self.provider.mount_readonly(sid, item.path, item.artifact)
+            await self.oracle.check_mount(sid, self.frozen, self.deadline, files=files)
+            argv = rule_argv(name)
+            output = await self.provider.exec_cmd(sid, argv, timeout_ms=self.deadline.remaining_ms())
+            evidence = await publish_command(self.store, "business." + name, argv, output)
+            self.logs.append(evidence)
+            if output.exit_code or output.truncated:
+                raise OracleEvidenceError(f"{name} 验收程序异常或输出不完整，请检查验收日志。")
+            try:
+                return rule_values(output.stdout, len(self.frozen.specification.rules)), evidence
+            except (ValueError, RecursionError) as exc:
+                raise OracleEvidenceError(f"{name} 未按规则顺序返回完整的 JSON 值列表。") from exc
+
+    def stage(self, status, detail, code=None, error=None):
+        return VerificationStage(status=status, detail=detail, exit_code=code, error_type=error,
+                                 assertions=tuple(self.checks), artifacts=tuple(self.logs),
+                                 supplements=tuple(self.supplements),
+                                 failure_kind=None if status == Stage.PASSED else self.kind)
+
+    async def trigger(self, label):
+        failure = self.baseline.assessment
+        commands = reproduction_argv(self.package.reproduction_steps)[:failure.step]
+        async with self.clean(self.snapshot) as sid:
+            step, result, log = await _trigger(self.provider, self.store, sid, commands, self.deadline, self.logs, label)
+        check = trigger_check(failure.model_dump(), step, result.exit_code, result.stdout, result.stderr)
+        self.checks.append(AssertionResult(layer="system", assertion_id=label, evidence=log,
+                                          **{k: v for k, v in check.items() if k != "id"}))
+        return result, log
+
+    async def run(self, context):
+        try:
+            return await self._verify(context)
+        except _BOUNDARY_ERRORS as error:
+            return self.stage(Stage.INCONCLUSIVE, str(error) or "独立验证中断。", error=type(error).__name__)
+
+    async def _verify(self, context):
+        baseline = self.baseline.experiment
+        target = next(c.target for c in self.package.candidates if c.candidate_id == self.attempt.candidate_id)
+        if not (target and baseline.environment_lock and self.attempt.environment_lock and self.baseline.assessment):
+            raise OracleEvidenceError("缺少已确认的候选目标、环境锁或故障特征。")
+        paths = self.provider.snapshot_changes(baseline.snapshot_id, self.snapshot)
+        for item in system_checks(baseline.environment_lock.model_dump(mode="json"),
+                                  self.attempt.environment_lock.model_dump(mode="json"),
+                                  target.model_dump(mode="json"), paths):
+            self.checks.append(AssertionResult(layer="system", assertion_id=item.pop("id"), **item))
+        if not all(c.passed for c in self.checks[:2]):
+            return self.stage(Stage.FAILED, "运行环境或固定依赖发生变化。", 1)
+        if not all(c.passed for c in self.checks):
+            self.kind = "candidate"
+            return self.stage(Stage.FAILED, "实际文件、依赖或设置变更与所选候选声明不一致。", 1)
+
+        self.kind = "original_fault"
+        result, log = await self.trigger("system.trigger")
+        if not self.checks[-1].passed:
+            return self.stage(Stage.FAILED, "原故障仍存在或原始命令未正常退出。", result.exit_code)
+        self.kind = "rule_error"
+        spec = self.frozen.specification
+        expected, _ = await self.measure("expected")
+        if any(rule.mode == "exploratory" for rule in spec.rules):
+            self.kind = "insufficient_evidence"
+            if spec.bundle_hash not in self.parsers:
+                if self.supplement is None:
+                    raise OracleEvidenceError("缺少独立输出解析规则。")
+                sample = {name: redact(data.decode(errors="replace")[:8000])
+                          for name, data in (("stdout", result.stdout), ("stderr", result.stderr))}
+                try:
+                    draft = await self.supplement(context, self.package, sample)
+                except RunnerError as exc:
+                    raise OracleEvidenceError("未能获得可执行的补充检查。") from exc
+                if not draft.observed:
+                    raise OracleEvidenceError("输出证据不足，无法补充检查。")
+                source = await self.store.publish(chunks(draft.observed.encode()), media_type="text/x-python")
+                self.parsers[spec.bundle_hash] = RuleSupplement(
+                    reason=redact(draft.reason), source=source, observation=log, version=1)
+            supplement = self.parsers[spec.bundle_hash]
+            self.supplements.append(supplement)
+            self.logs.extend([supplement.source, supplement.observation])
+            self.kind = "original_fault"
+            result, log = await self.trigger("system.repeat")
+            if not self.checks[-1].passed:
+                return self.stage(Stage.FAILED, "补充规则冻结后复跑原程序失败。", result.exit_code)
+
+        self.kind = "rule_error"
+        observed, evidence = await self.measure("observed", log)
+        for name, rule, left, right in zip(spec.acceptance_assertions, spec.rules, expected, observed, strict=True):
+            check = comparison(name, left, right)
+            self.checks.append(AssertionResult(layer="business", assertion_id=check.pop("id"), rule=rule,
+                                              evidence=evidence, **check))
+        if not all(c.passed for c in self.checks):
+            self.kind = "business"
+            return self.stage(Stage.FAILED, "系统检查通过，业务结果与独立预期不符，需分析修复或规则。", 1)
+        return self.stage(Stage.PASSED, "系统检查和全部业务规则通过。", 0)
+
+
 class IndependentVerifier:
     """Implementation of the shared VerificationRunner port."""
 
     def __init__(
-        self, sandbox: SandboxProvider, artifacts: ArtifactStore, *, matcher: FailureMatcher | None = None,
+        self, sandbox: SandboxProvider, artifacts: ArtifactStore, *, matcher: FailureMatcher | None = None, supplement=None,
     ) -> None:
+        self._supplement = supplement
+        self._parsers = {}
         self._sandbox = sandbox
         self._artifacts = artifacts
         self._oracle = OracleFreezer(sandbox, artifacts)
@@ -322,36 +472,45 @@ class IndependentVerifier:
                 raise OracleEvidenceError("Experiment snapshot or environment lock mismatch.")
             # Hand the same quota slot to the verifier. Only workspace bytes survive.
             await self._sandbox.destroy(attempt.sandbox_id)
-            fresh = await self._sandbox.clone(
-                snapshot_id, ExecutionScope(), ttl_ms=package.budget.sandbox_ttl_ms,
-            )
-            if fresh in {experiment.sandbox_id, attempt.sandbox_id}:
-                raise OracleEvidenceError("The provider did not return a fresh verification sandbox.")
-            sandbox_id = fresh
-            await self._sandbox.disable_network(sandbox_id)
-            await self._oracle.mount(sandbox_id, frozen)
-            deadline = Deadline(package.budget.max_execution_ms)
-            assertions = await self._oracle.run(sandbox_id, frozen, "fix", deadline, evidence)
-            passed = all(item.passed for item in assertions)
-            detail = "All approved assertions passed." if passed else "An approved acceptance or regression assertion failed."
-            # OracleFreezer already checked exact agreement between exit status and all assertions.
-            exit_code = 0 if passed else 1
-            if baseline.assessment:
-                failure = baseline.assessment
-                commands = reproduction_argv(package.reproduction_steps)[:failure.step]
-                step, result, _ = await _trigger(
-                    self._sandbox, self._artifacts, sandbox_id, commands, deadline, evidence, "fix.trigger",
+            if frozen.specification.rules:
+                stage = await LayeredVerification(self, package, baseline, attempt, frozen, snapshot_id).run(context)
+                verdict = {Stage.PASSED: Verdict.VERIFIED_CONDITIONAL, Stage.FAILED: Verdict.REPRODUCED_UNRESOLVED,
+                           Stage.INCONCLUSIVE: Verdict.INCONCLUSIVE}[stage.status]
+                if stage.failure_kind in {"business", "rule_error", "insufficient_evidence"}:
+                    saved = await self._sandbox.save_repair(package, attempt, baseline.assessment)
+                    stage = stage.model_copy(update={"frozen_repair": saved})
+                evidence.extend(stage.artifacts)
+            else:
+                fresh = await self._sandbox.clone(
+                    snapshot_id, ExecutionScope(), ttl_ms=package.budget.sandbox_ttl_ms,
                 )
-                if not trigger_fixed(failure.model_dump(), step, result.exit_code, result.stdout, result.stderr):
-                    passed = False
-                    exit_code = result.exit_code
-                    detail = "重新执行触发命令仍出现原故障特征或命令执行失败。"
-            verdict = Verdict.VERIFIED_CONDITIONAL if passed else Verdict.REPRODUCED_UNRESOLVED
-            stage = VerificationStage(
-                status=Stage.PASSED if passed else Stage.FAILED, exit_code=exit_code,
-                detail=detail,
-                assertions=assertions, artifacts=tuple(evidence),
-            )
+                if fresh in {experiment.sandbox_id, attempt.sandbox_id}:
+                    raise OracleEvidenceError("The provider did not return a fresh verification sandbox.")
+                sandbox_id = fresh
+                await self._sandbox.disable_network(sandbox_id)
+                await self._oracle.mount(sandbox_id, frozen)
+                deadline = Deadline(package.budget.max_execution_ms)
+                assertions = await self._oracle.run(sandbox_id, frozen, "fix", deadline, evidence)
+                passed = all(item.passed for item in assertions)
+                detail = "All approved assertions passed." if passed else "An approved acceptance or regression assertion failed."
+                # OracleFreezer already checked exact agreement between exit status and all assertions.
+                exit_code = 0 if passed else 1
+                if baseline.assessment:
+                    failure = baseline.assessment
+                    commands = reproduction_argv(package.reproduction_steps)[:failure.step]
+                    step, result, _ = await _trigger(
+                        self._sandbox, self._artifacts, sandbox_id, commands, deadline, evidence, "fix.trigger",
+                    )
+                    if not trigger_fixed(failure.model_dump(), step, result.exit_code, result.stdout, result.stderr):
+                        passed = False
+                        exit_code = result.exit_code
+                        detail = "重新执行触发命令仍出现原故障特征或命令执行失败。"
+                verdict = Verdict.VERIFIED_CONDITIONAL if passed else Verdict.REPRODUCED_UNRESOLVED
+                stage = VerificationStage(
+                    status=Stage.PASSED if passed else Stage.FAILED, exit_code=exit_code,
+                    detail=detail,
+                    assertions=assertions, artifacts=tuple(evidence),
+                )
         except _BOUNDARY_ERRORS as error:
             verdict = error_verdict(error)
             if verdict is Verdict.ENVIRONMENT_UNSUPPORTED:

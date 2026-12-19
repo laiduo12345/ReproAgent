@@ -167,6 +167,25 @@ it("keeps the primary verdict while switching independently ordered attempts and
   expect(download).toHaveBeenCalledWith(id, "convert-int64.txt");
 });
 
+it("shows measured evidence and identifies the checks added after a run", async () => {
+  const stage = doc.verifications[1].fix_verification;
+  stage.assertions = [
+    {assertion_id: "system.trigger", passed: true, layer: "system"},
+    {assertion_id: "business.1", passed: true, layer: "business", observed: "42", expected: "42",
+      rule: {mode: "exploratory", input: "原始样本", basis: "按已确认公式计算"}},
+  ];
+  stage.supplements = [{version: 1, reason: "从独立日志提取整数", source: summary.report,
+    observation: summary.report}];
+  publish();
+  const user = mount();
+  await user.selectOptions(await screen.findByRole("combobox"), "run20-attempt-2");
+  expect(screen.getByText("系统检查")).toBeTruthy();
+  expect(screen.getByText("业务验收")).toBeTruthy();
+  expect(screen.getByText("依据 · 按已确认公式计算")).toBeTruthy();
+  expect(screen.getByText("运行后补充检查")).toBeTruthy();
+  expect(screen.getByText("从独立日志提取整数")).toBeTruthy();
+});
+
 it("distinguishes repeated attempts of one candidate and a failed repair", async () => {
   doc.attempts[1].candidate_id = doc.attempts[0].candidate_id;
   const other = doc.verifications[1];

@@ -31,7 +31,7 @@ from reproagent.infrastructure.storage.database import connect
 from reproagent.infrastructure.storage.sandbox_control import SandboxControl, now_ms
 
 from reproagent.application.verification.replay import INSTALL_CAPS, variable_args
-from reproagent.domain.models import EnvironmentLock
+from reproagent.domain.models import EnvironmentLock, FrozenRepair
 from .experiment import checked_archive, install, inventory, lock_environment
 from .gateway import PackageBroker
 from .docker_client import DockerClient
@@ -366,6 +366,92 @@ class DockerSandboxProvider:
             raise SandboxError("Experiment scope or base image changed.")
         sid = await self._create(spec, scope, ttl_ms, image, archive, repair=True, preparing=True)
         return sid
+
+    async def save_repair(self, package, attempt, failure):
+        """Keep verified bytes for a later user-approved revision of the checks only."""
+        snapshot = self._snapshots[attempt.snapshot_id]
+        previous = next((s for s in package.verification_oracle.recheck
+                         if s.candidate_id == attempt.candidate_id), None)
+        if previous:
+            return previous
+
+        async def workspace():
+            yield snapshot.archive
+
+        async def blocks(path):
+            with path.open("rb") as source:
+                while block := source.read(1024 * 1024):
+                    yield block
+
+        refs = {}
+        for file in (*self.baseline_lock.files, *snapshot.lock.files):
+            if file.sha256 in refs:
+                continue
+            ref = await self._artifacts.publish(blocks(self.frozen_wheelhouse / file.filename),
+                                                media_type="application/octet-stream")
+            if ref.sha256 != file.sha256:
+                raise ArtifactIntegrityError("Dependency changed before freezing repair.")
+            refs[ref.sha256] = ref
+        return FrozenRepair(
+            source_run_id=attempt.run_id, attempt_id=attempt.attempt_id, candidate_id=attempt.candidate_id,
+            binding=package.repair_binding(attempt.candidate_id), patch=attempt.patch, failure=failure,
+            workspace=await self._artifacts.publish(workspace(), media_type="application/x-tar"),
+            baseline=self.baseline_lock, candidate=snapshot.lock, dependencies=tuple(refs.values()),
+        )
+
+    async def prepare_recheck(self, package):
+        await asyncio.to_thread(self._check_setup_owner)
+        repairs = package.verification_oracle.recheck
+        lock = repairs[0].baseline
+        self.preparation_error = None
+        image = "sha256:" + lock.image_digest
+        info = await self._docker.json("image", "inspect", "--format", "{{json .}}", image)
+        if info["Id"] != image or info["Architecture"] != lock.architecture:
+            raise EnvironmentUnsupported("The frozen image is unavailable.")
+        self._broker = PackageBroker(self._docker, image, package.execution_scope.experiment,
+                                     self.frozen_wheelhouse, self._wheelhouse, self._check_setup_owner, lock.architecture)
+        self.frozen_wheelhouse.mkdir(exist_ok=True)
+        written = {}
+        for repair in repairs:
+            if repair.baseline != lock or repair.binding != package.repair_binding(repair.candidate_id):
+                raise ArtifactIntegrityError("Revision does not match the frozen repair.")
+            refs = {ref.sha256: ref for ref in repair.dependencies}
+            for item in (*lock.files, *repair.candidate.files):
+                if written.get(item.filename) == item.sha256:
+                    continue
+                if item.filename in written or item.sha256 not in refs:
+                    raise ArtifactIntegrityError("Missing or conflicting immutable package.")
+                digest = hashlib.sha256()
+                with (self.frozen_wheelhouse / item.filename).open("xb") as stream:
+                    async for block in self._artifacts.iter_bytes(refs[item.sha256].artifact_id):
+                        digest.update(block)
+                        stream.write(block)
+                if digest.hexdigest() != item.sha256:
+                    raise ArtifactIntegrityError("Invalid immutable package.")
+                written[item.filename] = item.sha256
+        self.baseline_lock = lock
+
+    async def restore_repair(self, package, repair):
+        if repair.workspace.size_bytes > ARCHIVE_LIMIT:
+            raise ArtifactIntegrityError("Repair workspace exceeds the snapshot limit.")
+        data = bytearray()
+        async for block in self._artifacts.iter_bytes(repair.workspace.artifact_id):
+            data.extend(block)
+            if len(data) > repair.workspace.size_bytes:
+                raise ArtifactIntegrityError("Unexpected workspace size.")
+        if hashlib.sha256(data).hexdigest() != repair.workspace.sha256 or (
+            repair.patch and await self._artifacts.verify_integrity(repair.patch.artifact_id) != repair.patch
+        ):
+            raise ArtifactIntegrityError("Saved repair content changed.")
+        key = uuid4().hex
+        self._snapshots[key] = Snapshot(package.environment_spec, self._broker.image, bytes(data), repair.candidate)
+        sid = await self.clone(key, ExecutionScope(), ttl_ms=package.budget.sandbox_ttl_ms)
+        self._sandbox(sid).sealed = key
+        return sid, key
+
+    def snapshot_changes(self, original, candidate):
+        from reproagent.application.verification.replay import changed_files
+        return changed_files(self._snapshots[original].archive, self._snapshots[candidate].archive)
 
     def snapshot_lock(self, snapshot_id: str) -> EnvironmentLock | None:
         return self._snapshots[snapshot_id].lock

@@ -560,3 +560,14 @@ python3 -m zipfile -e var/pandas-export/reproduction.zip "$replay_dir"
 ```
 
 重演只需要 Linux 或 WSL 2 上的 Python 3.10+、本地 Docker Engine 和 Git。若本地缺少指定镜像，会从归档加载。脚本在断网容器重跑原始故障，应用补丁后在另一个容器检查只读 Oracle，并逐项对照原始裁决、三阶段状态与断言结果。有差异时以非零状态退出。复现包保留原始获准输入和日志，分享前按原始工件的数据权限处理。
+
+## 分层验证回归
+
+在仓库根目录的 Linux 或 WSL 环境运行，Docker 需已有 `python:3.11-slim-bookworm`。
+
+```bash
+backend/.venv/bin/python -m unittest discover -s backend/tests -p test_layered_verification.py
+backend/.venv/bin/python tests/e2e_cases/verify_layered.py
+```
+
+第二项使用受控输入触发验收异常，跨容器复用已保存的修复，验证探索型检查和 ZIP 离线回放。真实产品验收还需从首页发送示例和自动加入的附件，按页面问题澄清，审阅模型生成的目标和规则。保留首次失败记录，分别报告用户流程与受控测试。对于只调整 NumPy 依赖的首页 OpenCV 复现包，运行 `backend/.venv/bin/python tests/e2e_cases/verify_opencv_negative.py <下载的 ZIP 路径>`，在临时工作区中检查未声明改动和通道互换，再复核原包。

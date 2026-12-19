@@ -58,7 +58,7 @@ function GoalChange({before, goal, pending, approve}: {
 function executionSignature(item: Candidate, plan:Plan) {
   const lines = [item.steps, item.prerequisites,plan.reproduction_steps].map(group => group.map(s => s.trim()));
   const oracle = plan.verification_oracle;
-  return JSON.stringify([lines, plan.goal_version, plan.environment_spec, plan.execution_scope,
+  return JSON.stringify([lines, item.target, oracle.rules, plan.goal_version, plan.environment_spec, plan.execution_scope,
     oracle.failure_assertions, oracle.acceptance_assertions, oracle.regression_assertions,
     oracle.files.map(file => [file.path, file.artifact.sha256])]);
 }
@@ -105,6 +105,14 @@ function PlanList({id, plan, previous, current, choose, canRun, confirm, pending
     </div>
     <div key={current.candidate_id} className="min-h-0 flex-1 space-y-4 overflow-auto break-words p-5 text-sm leading-6">
       <h3 className="font-semibold">{current.title}</h3>
+      {!!plan.verification_oracle.recheck?.length &&
+        <p className="text-amber-200">仅重新验证 · 复用已冻结的补丁和环境，不再调用修复 Agent。</p>}
+      {current.target && <section className="space-y-1 break-words rounded-lg border border-border p-3 text-xs">
+        <h4 className="font-medium text-indigo-200">核对实际变更</h4>
+        <p>文件 · {current.target.files.join("、") || "保持原样"}</p>
+        <p>直接依赖 · {[...current.target.dependencies, ...current.target.remove_dependencies.map(d => "移除 " + d)].join("、") || "保持原样"}</p>
+        {current.target.variables.map(([key, value]) => <p key={key}>{key} = {value}</p>)}
+      </section>}
       <PlanChanges id={id} before={previous} plan={plan}/>
       {current.derivation && <MarkdownMessage text={current.derivation}/>}
       {(["prerequisites","steps"] as const).map(field => <section key={field}>

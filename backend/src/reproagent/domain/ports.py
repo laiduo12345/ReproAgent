@@ -16,6 +16,7 @@ from .models import (
     EnvironmentSpec,
     ExecutionScope,
     FailureAssessment,
+    FrozenRepair,
     GoalCardVersion,
     GoalFact,
     IssuePackageVersion,
@@ -151,6 +152,7 @@ class ResearchResult:
 class ExecutionBlocker:
     attempt_id: str | None
     diagnostics: tuple[dict, ...] = ()
+    repairs: tuple[FrozenRepair, ...] = ()
     verified_candidate_ids: tuple[str, ...] = ()
     description: str
     artifacts: tuple[ArtifactRef, ...] = ()
@@ -303,6 +305,16 @@ class SandboxProvider(Protocol):
     async def freeze_experiment(self, sid: str) -> tuple[bytes, EnvironmentLock]: ...
 
     def snapshot_lock(self, snapshot_id: str) -> EnvironmentLock | None: ...
+
+    def snapshot_changes(self, original: str, candidate: str) -> list[str]: ...
+
+    async def save_repair(
+        self, package: IssuePackageVersion, attempt: SolutionAttempt, failure: FailureAssessment,
+    ) -> FrozenRepair: ...
+
+    async def prepare_recheck(self, package: IssuePackageVersion) -> None: ...
+
+    async def restore_repair(self, package: IssuePackageVersion, repair: FrozenRepair) -> tuple[str, str]: ...
 
     def configure_variable(self, sid: str, name: str, value: str | None) -> None: ...
 

@@ -978,10 +978,13 @@ export interface components {
             evidence?: components["schemas"]["ArtifactRef"] | null;
             /** Expected */
             expected?: string | null;
+            /** Layer */
+            layer?: ("system" | "business") | null;
             /** Observed */
             observed?: string | null;
             /** Passed */
             passed: boolean;
+            rule?: components["schemas"]["BusinessRule"] | null;
         };
         /** AttemptEvidence */
         AttemptEvidence: {
@@ -1066,6 +1069,18 @@ export interface components {
             /** Reason */
             reason: string;
         };
+        /** BusinessRule */
+        BusinessRule: {
+            /** Basis */
+            basis: string;
+            /** Input */
+            input: string;
+            /**
+             * Mode
+             * @enum {string}
+             */
+            mode: "explicit" | "reference" | "exploratory";
+        };
         /** CancelCommand */
         CancelCommand: {
             /** Command Id */
@@ -1097,6 +1112,7 @@ export interface components {
             prerequisites: string[];
             /** Steps */
             steps: string[];
+            target?: components["schemas"]["ChangeTarget"] | null;
             /** Title */
             title: string;
         };
@@ -1127,6 +1143,35 @@ export interface components {
             references: {
                 [key: string]: string[];
             };
+        };
+        /**
+         * ChangeTarget
+         * @description Exact file set and direct environment changes approved for one candidate.
+         */
+        ChangeTarget: {
+            /**
+             * Dependencies
+             * @default []
+             */
+            dependencies: string[];
+            /**
+             * Files
+             * @default []
+             */
+            files: string[];
+            /**
+             * Remove Dependencies
+             * @default []
+             */
+            remove_dependencies: string[];
+            /**
+             * Variables
+             * @default []
+             */
+            variables: [
+                string,
+                string
+            ][];
         };
         /** Charge */
         Charge: {
@@ -1535,11 +1580,52 @@ export interface components {
          * @enum {string}
          */
         FactLevel: "confirmed" | "inferred" | "unknown";
+        /**
+         * FailureAssessment
+         * @description Bind the judgment to the actual command and immutable log.
+         */
+        FailureAssessment: {
+            confirmation?: components["schemas"]["ArtifactRef"] | null;
+            /**
+             * Decision
+             * @enum {string}
+             */
+            decision: "same" | "different" | "uncertain";
+            evidence: components["schemas"]["ArtifactRef"];
+            /** Excerpt */
+            excerpt?: string | null;
+            /** Exit Code */
+            exit_code: number;
+            /** Reason */
+            reason: string;
+            /** Step */
+            step: number;
+            /** Stream */
+            stream?: ("stdout" | "stderr") | null;
+        };
         /** FrozenPackage */
         FrozenPackage: {
             package: components["schemas"]["IssuePackageVersion"];
             /** Run Ids */
             run_ids: string[];
+        };
+        /** FrozenRepair */
+        FrozenRepair: {
+            /** Attempt Id */
+            attempt_id: string;
+            baseline: components["schemas"]["EnvironmentLock"];
+            /** Binding */
+            binding: string;
+            candidate: components["schemas"]["EnvironmentLock"];
+            /** Candidate Id */
+            candidate_id: string;
+            /** Dependencies */
+            dependencies: components["schemas"]["ArtifactRef"][];
+            failure: components["schemas"]["FailureAssessment"];
+            patch: components["schemas"]["ArtifactRef"] | null;
+            /** Source Run Id */
+            source_run_id: string;
+            workspace: components["schemas"]["ArtifactRef"];
         };
         /** GoalCardVersion */
         GoalCardVersion: {
@@ -1983,11 +2069,15 @@ export interface components {
             failure_assertions: string[];
             /** Files */
             files: components["schemas"]["OracleFile"][];
+            /** Recheck */
+            recheck?: components["schemas"]["FrozenRepair"][];
             /**
              * Regression Assertions
              * @default []
              */
             regression_assertions: string[];
+            /** Rules */
+            rules?: components["schemas"]["BusinessRule"][];
         };
         /** OutboundGrant */
         OutboundGrant: {
@@ -2408,6 +2498,17 @@ export interface components {
             draft: components["schemas"]["PlanDraft"];
             /** Source Run Id */
             source_run_id?: string | null;
+        };
+        /** RuleSupplement */
+        RuleSupplement: {
+            observation: components["schemas"]["ArtifactRef"];
+            /** Previous Error */
+            previous_error?: string | null;
+            /** Reason */
+            reason: string;
+            source: components["schemas"]["ArtifactRef"];
+            /** Version */
+            version: number;
         };
         /** RunDetail */
         RunDetail: {
@@ -2845,11 +2946,15 @@ export interface components {
             files: components["schemas"]["OracleFile"][];
             /** Oracle Id */
             oracle_id: string;
+            /** Recheck */
+            recheck?: components["schemas"]["FrozenRepair"][];
             /**
              * Regression Assertions
              * @default []
              */
             regression_assertions: string[];
+            /** Rules */
+            rules?: components["schemas"]["BusinessRule"][];
             /**
              * Schema Version
              * @default 1
@@ -2898,7 +3003,12 @@ export interface components {
             error_type?: string | null;
             /** Exit Code */
             exit_code?: number | null;
+            /** Failure Kind */
+            failure_kind?: ("environment" | "candidate" | "original_fault" | "business" | "rule_error" | "insufficient_evidence") | null;
+            frozen_repair?: components["schemas"]["FrozenRepair"] | null;
             status: components["schemas"]["VerificationStageStatus"];
+            /** Supplements */
+            supplements?: components["schemas"]["RuleSupplement"][];
         };
         /**
          * VerificationStageStatus

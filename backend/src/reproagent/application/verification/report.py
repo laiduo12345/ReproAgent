@@ -55,6 +55,7 @@ class ReportBuilder:
             "primary_verification_id": primary.verification_id,
             "verifications": [item.model_dump(mode="json") for item in results],
             "replay": {
+                "targets": {c.candidate_id: c.target.model_dump(mode="json") for c in package.candidates if c.target},
                 "oracle": package.verification_oracle.model_dump(mode="json"),
                 "environment_spec": package.environment_spec.model_dump(mode="json"),
                 "reproduction_steps": package.reproduction_steps,

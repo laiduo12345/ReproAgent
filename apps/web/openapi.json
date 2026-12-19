@@ -452,6 +452,21 @@
             ],
             "title": "Expected"
           },
+          "layer": {
+            "anyOf": [
+              {
+                "enum": [
+                  "system",
+                  "business"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Layer"
+          },
           "observed": {
             "anyOf": [
               {
@@ -467,6 +482,16 @@
           "passed": {
             "title": "Passed",
             "type": "boolean"
+          },
+          "rule": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BusinessRule"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -737,6 +762,37 @@
         "title": "BudgetReconciliationCommand",
         "type": "object"
       },
+      "BusinessRule": {
+        "additionalProperties": false,
+        "properties": {
+          "basis": {
+            "minLength": 1,
+            "title": "Basis",
+            "type": "string"
+          },
+          "input": {
+            "minLength": 1,
+            "title": "Input",
+            "type": "string"
+          },
+          "mode": {
+            "enum": [
+              "explicit",
+              "reference",
+              "exploratory"
+            ],
+            "title": "Mode",
+            "type": "string"
+          }
+        },
+        "required": [
+          "mode",
+          "input",
+          "basis"
+        ],
+        "title": "BusinessRule",
+        "type": "object"
+      },
       "CancelCommand": {
         "additionalProperties": false,
         "properties": {
@@ -813,6 +869,16 @@
             "minItems": 1,
             "title": "Steps",
             "type": "array"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChangeTarget"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "title": {
             "minLength": 1,
@@ -917,6 +983,59 @@
           "credential_issue"
         ],
         "title": "CatalogView",
+        "type": "object"
+      },
+      "ChangeTarget": {
+        "additionalProperties": false,
+        "description": "Exact file set and direct environment changes approved for one candidate.",
+        "properties": {
+          "dependencies": {
+            "default": [],
+            "items": {
+              "pattern": "^[a-zA-Z0-9_.-]+==[a-zA-Z0-9.+_-]+$",
+              "type": "string"
+            },
+            "title": "Dependencies",
+            "type": "array"
+          },
+          "files": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Files",
+            "type": "array"
+          },
+          "remove_dependencies": {
+            "default": [],
+            "items": {
+              "minLength": 1,
+              "type": "string"
+            },
+            "title": "Remove Dependencies",
+            "type": "array"
+          },
+          "variables": {
+            "default": [],
+            "items": {
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "string"
+                }
+              ],
+              "type": "array"
+            },
+            "title": "Variables",
+            "type": "array"
+          }
+        },
+        "title": "ChangeTarget",
         "type": "object"
       },
       "Charge": {
@@ -2096,6 +2215,86 @@
         "title": "FactLevel",
         "type": "string"
       },
+      "FailureAssessment": {
+        "additionalProperties": false,
+        "description": "Bind the judgment to the actual command and immutable log.",
+        "properties": {
+          "confirmation": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ArtifactRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "decision": {
+            "enum": [
+              "same",
+              "different",
+              "uncertain"
+            ],
+            "title": "Decision",
+            "type": "string"
+          },
+          "evidence": {
+            "$ref": "#/components/schemas/ArtifactRef"
+          },
+          "excerpt": {
+            "anyOf": [
+              {
+                "maxLength": 512,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Excerpt"
+          },
+          "exit_code": {
+            "title": "Exit Code",
+            "type": "integer"
+          },
+          "reason": {
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          },
+          "step": {
+            "exclusiveMinimum": 0.0,
+            "title": "Step",
+            "type": "integer"
+          },
+          "stream": {
+            "anyOf": [
+              {
+                "enum": [
+                  "stdout",
+                  "stderr"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stream"
+          }
+        },
+        "required": [
+          "decision",
+          "reason",
+          "step",
+          "exit_code",
+          "evidence"
+        ],
+        "title": "FailureAssessment",
+        "type": "object"
+      },
       "FrozenPackage": {
         "properties": {
           "package": {
@@ -2114,6 +2313,76 @@
           "run_ids"
         ],
         "title": "FrozenPackage",
+        "type": "object"
+      },
+      "FrozenRepair": {
+        "additionalProperties": false,
+        "properties": {
+          "attempt_id": {
+            "minLength": 1,
+            "title": "Attempt Id",
+            "type": "string"
+          },
+          "baseline": {
+            "$ref": "#/components/schemas/EnvironmentLock"
+          },
+          "binding": {
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]+$",
+            "title": "Binding",
+            "type": "string"
+          },
+          "candidate": {
+            "$ref": "#/components/schemas/EnvironmentLock"
+          },
+          "candidate_id": {
+            "minLength": 1,
+            "title": "Candidate Id",
+            "type": "string"
+          },
+          "dependencies": {
+            "items": {
+              "$ref": "#/components/schemas/ArtifactRef"
+            },
+            "title": "Dependencies",
+            "type": "array"
+          },
+          "failure": {
+            "$ref": "#/components/schemas/FailureAssessment"
+          },
+          "patch": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ArtifactRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source_run_id": {
+            "minLength": 1,
+            "title": "Source Run Id",
+            "type": "string"
+          },
+          "workspace": {
+            "$ref": "#/components/schemas/ArtifactRef"
+          }
+        },
+        "required": [
+          "failure",
+          "source_run_id",
+          "attempt_id",
+          "candidate_id",
+          "binding",
+          "workspace",
+          "patch",
+          "baseline",
+          "candidate",
+          "dependencies"
+        ],
+        "title": "FrozenRepair",
         "type": "object"
       },
       "GoalCardVersion": {
@@ -3455,6 +3724,13 @@
             "title": "Files",
             "type": "array"
           },
+          "recheck": {
+            "items": {
+              "$ref": "#/components/schemas/FrozenRepair"
+            },
+            "title": "Recheck",
+            "type": "array"
+          },
           "regression_assertions": {
             "default": [],
             "items": {
@@ -3462,6 +3738,13 @@
               "type": "string"
             },
             "title": "Regression Assertions",
+            "type": "array"
+          },
+          "rules": {
+            "items": {
+              "$ref": "#/components/schemas/BusinessRule"
+            },
+            "title": "Rules",
             "type": "array"
           }
         },
@@ -4706,6 +4989,47 @@
           "confirmable"
         ],
         "title": "ReviewedDraft",
+        "type": "object"
+      },
+      "RuleSupplement": {
+        "additionalProperties": false,
+        "properties": {
+          "observation": {
+            "$ref": "#/components/schemas/ArtifactRef"
+          },
+          "previous_error": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Previous Error"
+          },
+          "reason": {
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          },
+          "source": {
+            "$ref": "#/components/schemas/ArtifactRef"
+          },
+          "version": {
+            "exclusiveMinimum": 0.0,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "reason",
+          "source",
+          "observation"
+        ],
+        "title": "RuleSupplement",
         "type": "object"
       },
       "RunDetail": {
@@ -6323,6 +6647,13 @@
             "title": "Oracle Id",
             "type": "string"
           },
+          "recheck": {
+            "items": {
+              "$ref": "#/components/schemas/FrozenRepair"
+            },
+            "title": "Recheck",
+            "type": "array"
+          },
           "regression_assertions": {
             "default": [],
             "items": {
@@ -6330,6 +6661,13 @@
               "type": "string"
             },
             "title": "Regression Assertions",
+            "type": "array"
+          },
+          "rules": {
+            "items": {
+              "$ref": "#/components/schemas/BusinessRule"
+            },
+            "title": "Rules",
             "type": "array"
           },
           "schema_version": {
@@ -6470,8 +6808,44 @@
             ],
             "title": "Exit Code"
           },
+          "failure_kind": {
+            "anyOf": [
+              {
+                "enum": [
+                  "environment",
+                  "candidate",
+                  "original_fault",
+                  "business",
+                  "rule_error",
+                  "insufficient_evidence"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Failure Kind"
+          },
+          "frozen_repair": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FrozenRepair"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "status": {
             "$ref": "#/components/schemas/VerificationStageStatus"
+          },
+          "supplements": {
+            "items": {
+              "$ref": "#/components/schemas/RuleSupplement"
+            },
+            "title": "Supplements",
+            "type": "array"
           }
         },
         "required": [

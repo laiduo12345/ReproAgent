@@ -172,3 +172,7 @@ Supervisor 和 Provider 在写事务中领取清理，记录 `cleanup_reason`、
   - Part 3：`agent`、`mcp`、`gateway`、`search`
   - Part 4：`sandbox`、`verifier`、`supervisor`、`report`、`e2e`
 - 优先采用小步 PR（聚焦单一子目标），后端与 Docker 联调统一以 Linux / WSL 环境为准。
+
+## 分层验证协作契约
+
+研究模块提交变更目标与独立业务规则。执行模块提交真实快照、锁与补丁。验证模块负责系统检查、断言编号、比较、证据和重演。研究模型仅能在探索型验收补充采集程序或在失败后建议修订，无法覆盖裁决。界面区分系统检查、预设规则、补充检查和仅重验版本。字段见 [API 契约](api.md#分层验证字段)。

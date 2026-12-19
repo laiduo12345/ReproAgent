@@ -206,6 +206,9 @@ class ReproductionPackager:
                     "max_execution_ms": plan["max_execution_ms"],
                     "expected": result_signature(primary.model_dump(mode="json")),
                 }
+                if oracle.rules and chosen:
+                    replay_plan["target"] = plan["targets"][chosen.candidate_id]
+                    replay_plan["supplements"] = [s.model_dump(mode="json") for s in primary.fix_verification.supplements]
                 if plan.get("failure_assessment"):
                     replay_plan["failure_assessment"] = plan["failure_assessment"]
                 else:

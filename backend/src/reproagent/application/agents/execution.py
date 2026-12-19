@@ -60,7 +60,9 @@ Inspect inputs as needed. Install the original dependencies with their exact dec
 Never modify inputs. Call finish_environment(summary) alone once ready, even if the original program
 fails as expected. If a required package is unavailable call report_blocker(reason)."""
 
-_EXPERIMENT = _ENVIRONMENT + """Repair the approved candidate from the original environment. Use run_shell for pipelines in /workspace. Read inputs,
+_EXPERIMENT = _ENVIRONMENT + """Repair the approved candidate from the original environment.
+Follow approved_candidate.target exactly. Modify all and only target.files and apply each specified
+dependency change. Never substitute a different repair. If infeasible, report_blocker with the reason. Use run_shell for pipelines in /workspace. Read inputs,
 try fixes, and rerun the real trigger. To discard ALL changes and start over, call reset_environment. You can change packages and approved settings without source edits.
 Keep requirements.txt consistent with installed packages. For a version change, edit the declaration
 and actually install that version. Change only writable paths. Use file tools to request additional scope.

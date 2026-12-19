@@ -114,7 +114,10 @@ def create_research_server(
                 except RunnerError as exc:
                     if registry is None or type(exc) is not RunnerError:
                         raise
-                    return {"warning": "page_unavailable"}
+                    registry.warnings.append("部分公开页面无法读取，已保留其他证据。")
+                    await context.emit_event(RunnerEvent(type="research_degraded", message=""))
+                    cache[key] = {"warning": "page_unavailable"}
+                    return cache[key]
                 cache[key] = await registry.register(context, row) if registry else row
             return cache[key]
 

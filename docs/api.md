@@ -154,7 +154,7 @@ URL 导入支持公开 HTTPS 页面（`web/page`）、GitHub PR 和 Discussion�
 
 研究结果区分 `reviewable`（可审阅）、`not_found`（本轮无解）、`needs_input`（待补充）、`budget_exhausted`（待预算授权）、`analyzed`（完成分析，无需补研）和 `failed`（技术失败）。任务摘要提供最近状态 `research_status`。研究明确无解时返回 `not_found`。无解与待补充使用 `WAITING_USER(research_followup)`。无法取得有效模型结果或全部候选引用无效时，任务进入 `FAILED`。
 
-使用 OpenAI 兼容研究模型时，Worker 按 Run 汇总环境准备、基线、候选、独立验证及基础设施失败。部分候选成功时保留原裁决。研究模型接收脱敏的阶段、错误类型、可用退出码、断言差异及尝试摘要。原始执行日志留在运行记录中。`/research-outcome` 的 `source_execution` 给出 `run_id`、首个失败的类型和可选 `attempt_id`，尚无尝试时该字段为空。
+使用 OpenAI 兼容研究模型时，Worker 按 Run 汇总环境准备、基线、候选、独立验证及基础设施失败。部分候选成功时保留原裁决。研究模型接收脱敏的阶段、错误类型、可用退出码、断言差异及尝试摘要。研究模型可按需分片读取本次独立验证的脱敏输出、验收代码及已提交的补丁。执行 Agent 的原始命令日志留在运行记录中。`/research-outcome` 的 `source_execution` 给出 `run_id`、首个失败的类型和可选 `attempt_id`，尚无尝试时该字段为空。
 
 模型结束自动分析时，`analyzed` 的 `warnings` 提供原因及建议，任务进入 `WAITING_USER(research_followup)`。助手在研究对话中说明失败原因，用户可继续提问或要求调整方案。原运行保留自己的状态、报告和证据。需要补充信息时读取 `questions`。补研可完整修订方案，所有修订均需在 `WAITING_USER(confirm_package)` 重新确认。变更目标、验收标准或指定方法仍需确认新版目标。
 
@@ -413,3 +413,9 @@ npx openapi-typescript@7.13.0 backend/openapi.json -o path/to/generated.ts
 ```
 
 Part 1 如需生成 `apps/web/openapi.json`，可从 `backend/` 运行 `uv run --locked python -m reproagent.api.export_openapi --output ../apps/web/openapi.json`，再执行前端的类型生成命令。
+
+## 分层验证字段
+
+新方案的 `candidates[].target` 指定文件、变更后的精确依赖、移除的依赖和变量。可写权限仍以 `execution_scope` 为上限。`verification_oracle.rules` 按顺序声明输入、依据、模式（`explicit`、`reference`、`exploratory`）。`acceptance_assertions` 由服务端按顺序生成。`recheck` 非空表示该版本仅复核已保存的修复，仍需正常确认。
+
+报告沿用原有三项验证状态。`fix_verification.assertions` 可带 `layer`（`system` 或 `business`）与 `rule`。`supplements` 记录运行后补充的解析程序和原始观察。`failure_kind` 区分环境、候选偏离、原故障、业务结果不符、验收程序异常和证据不足。`frozen_repair` 是检查失败时保存的工作区与环境引用。新增字段可缺省，旧版本摘要不变。

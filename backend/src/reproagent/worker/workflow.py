@@ -22,6 +22,7 @@ from reproagent.domain.ports import (
     BudgetDimension,
     ExecutionBlocker,
     ExecutionRunner,
+    ExecutionOutcome,
     ReportBuilder,
     ReproductionPackager,
     ResearchRunner,
@@ -131,10 +132,14 @@ class Workflow:
             return ResearchWork("needs_input", ResearchResult(evidence=(), candidates=(), questions=(
                 "指定方法执行受阻。请补充实现条件，或重新确认其他方法。",
             )))
-        # The research grant does not include execution logs, even with a shared model endpoint.
+        # Raw agent command logs stay private. Only independent measurements and the submitted
+        # patch are eligible for masked, task-bound reads during autonomous failure analysis.
+        allowed = {key for d in blocker.diagnostics if d.get("failure_kind")
+                   for key in (*d.get("logs", ()), d.get("patch_artifact"))}
+        evidence = tuple(ref for ref in blocker.artifacts if autonomous and ref.artifact_id in allowed)
         summary = ("Independent verification failed." if blocker.kind == "verification_failed"
                    else "The approved candidate was blocked during execution.")
-        blocker = replace(blocker, description=summary, artifacts=())
+        blocker = replace(blocker, description=summary, artifacts=evidence)
         result = await self.research.research_blocker(replace(context, confirmed_goal=goal), package, blocker)
         if result.analysis_only:
             return ResearchWork("analyzed", result)
@@ -162,10 +167,13 @@ class Workflow:
         return ResearchWork("reviewable", result, draft)
 
     async def execute(self, context: RunContext, package: IssuePackageVersion) -> RunOutput:
-        if package.execution_scope.experiment:
+        saved = {r.candidate_id: r for r in package.verification_oracle.recheck}
+        if saved:
+            await self.sandbox.prepare_recheck(package)
+        elif package.execution_scope.experiment:
             await self.execution.prepare_environment(context, package)
         baseline = await self.verification.run_baseline(context, package)
-        if package.execution_scope.experiment and baseline.missing_module:
+        if not saved and package.execution_scope.experiment and baseline.missing_module:
             # A missing import before the target fault may be an incomplete setup. Give the
             # agent one bounded retry with the same approved scope and cumulative budgets.
             await self.execution.prepare_environment(context, package, missing=baseline.missing_module)
@@ -182,14 +190,20 @@ class Workflow:
             context = replace(context, baseline_failure=baseline.assessment)
             for candidate_id in package.selected_candidate_ids:
                 # The first repair round starts with provisioning the candidate workspace.
-                if context.charge_iteration is not None:
+                if not saved and context.charge_iteration is not None:
                     await context.charge_iteration(candidate_id, 1)
                 await context.emit_event(RunnerEvent(
-                    type=ExecutionStage.SOLUTION_EXECUTION, message=f"Executing candidate {candidate_id}.",
+                    type=ExecutionStage.SOLUTION_EXECUTION, message=(
+                        f"复用已冻结的候选 {candidate_id}，仅重新验证。" if saved else f"Executing candidate {candidate_id}."
+                    ),
                 ))
-                sandbox_id = await self.sandbox.clone(
-                    snapshot, package.execution_scope, ttl_ms=package.budget.sandbox_ttl_ms, repair=True,
-                )
+                if saved:
+                    repair = saved[candidate_id]
+                    sandbox_id, restored = await self.sandbox.restore_repair(package, repair)
+                else:
+                    sandbox_id = await self.sandbox.clone(
+                        snapshot, package.execution_scope, ttl_ms=package.budget.sandbox_ttl_ms, repair=True,
+                    )
                 try:
                     attempt = SolutionAttempt(
                         attempt_id=uuid4().hex,
@@ -199,7 +213,14 @@ class Workflow:
                         sandbox_id=sandbox_id,
                         status=RunStatus.RUNNING,
                     )
-                    outcome = await self.execution.run_attempt(context, package, attempt)
+                    if saved:
+                        outcome = ExecutionOutcome(attempt=attempt.model_copy(update={
+                            "snapshot_id": restored, "patch": repair.patch,
+                            "environment_lock": repair.candidate, "status": RunStatus.FINISHED,
+                            "artifacts": (repair.patch,) if repair.patch else (),
+                        }))
+                    else:
+                        outcome = await self.execution.run_attempt(context, package, attempt)
                     sandbox_id = outcome.attempt.sandbox_id
                     attempts.append(outcome.attempt)
                     if outcome.blocker is None:

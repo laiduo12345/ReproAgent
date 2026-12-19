@@ -349,7 +349,22 @@ class SourceEvidence(_FrozenModel):
     artifact: ArtifactRef | None = None
 
 
+class ChangeTarget(_FrozenModel):
+    """Exact file set and direct environment changes approved for one candidate."""
+    files: tuple[RelativePath, ...] = ()
+    dependencies: tuple[Annotated[str, Field(pattern=r"^[a-zA-Z0-9_.-]+==[a-zA-Z0-9.+_-]+$")], ...] = ()
+    variables: tuple[tuple[NonEmptyStr, str], ...] = ()
+    remove_dependencies: tuple[NonEmptyStr, ...] = ()
+
+    @model_validator(mode="after")
+    def nonempty(self) -> Self:
+        if not any((self.files, self.dependencies, self.variables, self.remove_dependencies)):
+            raise ValueError("Specify files or exact dependency or variable changes.")
+        return self
+
+
 class CandidateSolution(_FrozenModel):
+    target: ChangeTarget | None = Field(default=None, exclude_if=_absent)
     candidate_id: NonEmptyStr
     title: NonEmptyStr
     steps: tuple[NonEmptyStr, ...] = Field(min_length=1)
@@ -369,7 +384,58 @@ class OracleFile(_FrozenModel):
     artifact: ArtifactRef
 
 
+class FailureJudgment(_FrozenModel):
+    """Only the interpretation and a quotation come from the model."""
+
+    decision: Literal["same", "different", "uncertain"]
+    reason: str = Field(min_length=1, max_length=512)
+    stream: Literal["stdout", "stderr"] | None = None
+    excerpt: str | None = Field(default=None, min_length=1, max_length=512)
+
+
+class FailureAssessment(FailureJudgment):
+    """Bind the judgment to the actual command and immutable log."""
+
+    step: PositiveInt
+    exit_code: int
+    evidence: ArtifactRef
+    confirmation: ArtifactRef | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class FrozenRepair(_FrozenModel):
+    failure: FailureAssessment
+    source_run_id: NonEmptyStr
+    attempt_id: NonEmptyStr
+    candidate_id: NonEmptyStr
+    binding: Sha256
+    workspace: ArtifactRef
+    patch: ArtifactRef | None
+    baseline: EnvironmentLock
+    candidate: EnvironmentLock
+    dependencies: tuple[ArtifactRef, ...]
+
+
+class BusinessRule(_FrozenModel):
+    mode: Literal["explicit", "reference", "exploratory"]
+    input: NonEmptyStr
+    basis: NonEmptyStr
+
+
+def business_ids(rules):
+    return tuple(f"business.{i}" for i in range(1, len(rules) + 1))
+
+
 class OracleSpec(_FrozenModel):
+    recheck: tuple[FrozenRepair, ...] = Field(default_factory=tuple, exclude_if=lambda items: not items)
+    rules: tuple[BusinessRule, ...] = Field(default_factory=tuple, exclude_if=lambda items: not items)
+
+    @model_validator(mode="after")
+    def check_rules(self) -> Self:
+        if self.rules and (self.failure_assertions or self.regression_assertions or
+                           self.acceptance_assertions != business_ids(self.rules)):
+            raise ValueError("Layered assertions are assigned by the host.")
+        return self
+
     files: tuple[OracleFile, ...] = Field(min_length=1)
     # Empty means derive the fault predicate at runtime. Older packages keep their approved checks.
     failure_assertions: tuple[NonEmptyStr, ...]
@@ -456,6 +522,12 @@ class IssuePackageVersion(_PlanContent, _HashedModel):
 
     @model_validator(mode="after")
     def _check_selection(self) -> Self:
+        saved = self.verification_oracle.recheck
+        if saved and (not self.verification_oracle.rules or not self.execution_scope.experiment
+                      or set(self.selected_candidate_ids) - {s.candidate_id for s in saved}
+                      or len({s.candidate_id for s in saved}) != len(saved)
+                      or any(self.repair_binding(s.candidate_id) != s.binding for s in saved)):
+            raise ValueError("A verification-only revision must preserve the approved repair.")
         candidate_ids = {candidate.candidate_id for candidate in self.candidates}
         selected_ids = set(self.selected_candidate_ids)
         if not selected_ids <= candidate_ids or len(selected_ids) != len(self.selected_candidate_ids):
@@ -464,6 +536,19 @@ class IssuePackageVersion(_PlanContent, _HashedModel):
 
     def reference(self) -> VersionRef:
         return VersionRef(object_id=self.package_id, version=self.version, content_hash=self.content_hash)
+
+
+    def repair_binding(self, candidate_id):
+        candidate = next((c for c in self.candidates if c.candidate_id == candidate_id), None)
+        if candidate is None:
+            raise ValueError("Unknown repair candidate.")
+        inputs = [item.model_dump(mode="json") for item in self.verification_oracle.files
+                  if item.path not in {"expected.py", "observed.py", "verification.json"}]
+        return canonical_json_sha256({
+            **self.model_dump(mode="json", include={"task_id", "goal_version", "reproduction_steps",
+                                                    "environment_spec", "execution_scope"}),
+            "candidate": candidate.model_dump(mode="json"), "inputs": inputs,
+        })
 
 
 class Confirmation(_FrozenModel):
@@ -482,24 +567,6 @@ class Confirmation(_FrozenModel):
             and self.target == snapshot.reference()
             and snapshot.has_valid_digest()
         )
-
-
-class FailureJudgment(_FrozenModel):
-    """Only the interpretation and a quotation come from the model."""
-
-    decision: Literal["same", "different", "uncertain"]
-    reason: str = Field(min_length=1, max_length=512)
-    stream: Literal["stdout", "stderr"] | None = None
-    excerpt: str | None = Field(default=None, min_length=1, max_length=512)
-
-
-class FailureAssessment(FailureJudgment):
-    """Bind the judgment to the actual command and immutable log."""
-
-    step: PositiveInt
-    exit_code: int
-    evidence: ArtifactRef
-    confirmation: ArtifactRef | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class BaselineExperiment(_FrozenModel):
@@ -535,6 +602,8 @@ class SolutionAttempt(_FrozenModel):
 
 
 class AssertionResult(_FrozenModel):
+    layer: Literal["system", "business"] | None = Field(default=None, exclude_if=_absent)
+    rule: BusinessRule | None = Field(default=None, exclude_if=_absent)
     assertion_id: NonEmptyStr
     passed: bool
     expected: NonEmptyStr | None = None
@@ -542,7 +611,19 @@ class AssertionResult(_FrozenModel):
     evidence: ArtifactRef | None = None
 
 
+class RuleSupplement(_FrozenModel):
+    version: PositiveInt
+    reason: NonEmptyStr
+    source: ArtifactRef
+    observation: ArtifactRef
+    previous_error: NonEmptyStr | None = None
+
+
 class VerificationStage(_FrozenModel):
+    frozen_repair: FrozenRepair | None = Field(default=None, exclude_if=_absent)
+    supplements: tuple[RuleSupplement, ...] = Field(default_factory=tuple, exclude_if=lambda items: not items)
+    failure_kind: Literal["environment", "candidate", "original_fault", "business", "rule_error",
+                          "insufficient_evidence"] | None = Field(default=None, exclude_if=_absent)
     exit_code: int | None = None
     error_type: NonEmptyStr | None = None
     status: VerificationStageStatus

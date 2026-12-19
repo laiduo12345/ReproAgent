@@ -56,7 +56,9 @@ function Verification({ draft }: { draft: ReviewContent }) {
   const oracle = draft.verification_oracle;
   const assertions = [
     ["故障", oracle.failure_assertions],
-    ["验收", oracle.acceptance_assertions],
+    ["验收", oracle.rules?.length ? oracle.rules.map(rule =>
+      [rule.mode === "explicit" ? "明确答案" : rule.mode === "reference" ? "独立计算" : "运行后补充检查",
+       rule.input, rule.basis].join(" · ")) : oracle.acceptance_assertions],
     ["回归", oracle.regression_assertions],
   ] as const;
   return (

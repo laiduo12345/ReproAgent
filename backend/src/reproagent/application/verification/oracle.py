@@ -156,8 +156,9 @@ class OracleFreezer:
             data = await self._bytes(item.artifact, MAX_INPUT_BYTES)
             await self._sandbox.write_file(sandbox_id, item.path, data)
 
-    async def check_mount(self, sandbox_id: str, frozen: FrozenOracle, deadline: Deadline) -> None:
-        expected = {file.path: file.artifact.sha256 for file in frozen.specification.files}
+    async def check_mount(self, sandbox_id: str, frozen: FrozenOracle, deadline: Deadline, *, files=None) -> None:
+        selected = frozen.specification.files if files is None else files
+        expected = {file.path: file.artifact.sha256 for file in selected}
         result = await self._sandbox.exec_cmd(
             sandbox_id,
             ("python", "-IS" if frozen.isolated else "-I", "-B", "-c", _VERIFY_MOUNT, ORACLE_ROOT, json.dumps(list(expected))),
