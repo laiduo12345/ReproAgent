@@ -9,6 +9,7 @@ from pydantic import AliasChoices, BaseModel, Field, ValidationError, model_vali
 from reproagent.application.verification.oracle import MANIFEST
 from reproagent.domain.models import CandidateSolution, EnvironmentSpec, ExecutionScope, NonEmptyStr, RelativePath
 from reproagent.domain.ports import RunnerError
+from reproagent.infrastructure.mcp.inputs import redact
 
 
 @dataclass(frozen=True, slots=True)
@@ -16,7 +17,7 @@ class TerminalTool[T: BaseModel]:
     name: str
     description: str
     schema: type[T]
-    check: Callable[[T], Awaitable[str | None]] | None = None
+    check: Callable[[T], Awaitable[str | dict | None]] | None = None
 
     async def validate(self, arguments: str) -> T | dict:
         try:
@@ -24,11 +25,11 @@ class TerminalTool[T: BaseModel]:
         except ValidationError as error:
             # Never echo the submitted object, provider diagnostics or exception messages.
             return {"code": "invalid_arguments", "issues": [
-                {"path": issue["loc"], "type": issue["type"]}
+                {"path": issue["loc"], "type": issue["type"], "msg": redact(issue["msg"])[:240]}
                 for issue in error.errors(include_input=False, include_context=False)[:8]
             ]}
         if self.check and (problem := await self.check(value)):
-            return {"code": problem}
+            return problem if isinstance(problem, dict) else {"code": problem}
         return value
 
 
@@ -83,17 +84,24 @@ def submit_plan(
     input_paths: Collection[str] = (),
 ) -> TerminalTool:
     """Use a live collection of host-registered evidence and the task's preflight, when applicable."""
-    async def check(draft: _ResearchDraft) -> str | None:
-        if any(key not in evidence_ids for item in draft.candidates for key in item.evidence_ids):
-            return "unknown_evidence_id"
+    async def check(draft: _ResearchDraft) -> str | dict | None:
+        unknown = sorted({key for item in draft.candidates for key in item.evidence_ids if key not in evidence_ids})
+        if unknown:
+            return {"code": "unknown_evidence_id", "ids": [redact(key)[:120] for key in unknown[:16]]}
         if draft.oracle:
             try:
                 draft.oracle.check_entrypoint(input_paths)
             except RunnerError:
-                return "invalid_oracle"
+                try:
+                    compile(draft.oracle.script, "<oracle>", "exec")
+                except SyntaxError as exc:
+                    return {"code": "invalid_oracle", "line": exc.lineno, "message": redact(exc.msg)[:160]}
+                except ValueError:
+                    pass
+                return {"code": "invalid_oracle", "message": "Check file extension and conflicting input names."}
         if draft.candidates and check_environment:
-            if await check_environment(draft.environment_spec, draft.proposed_scope):
-                return "environment_preflight_failed"
+            if problem := await check_environment(draft.environment_spec, draft.proposed_scope):
+                return {"code": "environment_preflight_failed", "message": redact(str(problem))[:240]}
         return None
 
     return TerminalTool("submit_plan", "Submit the research draft with verified citations.", _ResearchDraft, check)

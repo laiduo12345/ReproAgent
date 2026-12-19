@@ -162,7 +162,7 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
             body = json.loads(request.content)
             requests.append(body)
             self.assertTrue(body["stream"])
-            self.assertEqual(body["tool_choice"], "required")
+            self.assertEqual(body["tool_choice"], "auto")
             name, args = (("search_public", {"query": "private keywords"}) if len(requests) == 1
                           else ("submit_plan", {"candidates": []}))
             delta = {"reasoning_content": "preview", "tool_calls": [{

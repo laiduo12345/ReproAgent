@@ -739,7 +739,7 @@ class RealRuntimeTests(unittest.TestCase):
                     self.assertIn("reproduce.py", repair["untrusted_workspace_overview"])
                     self.assertNotIn("conversation", repair)
                     self.assertNotIn("untrusted_workspace_files", repair)
-                    self.assertEqual(data["tool_choice"], "required")
+                    self.assertEqual(data["tool_choice"], "auto")
                     repairs.append(data["messages"])
                     if len(repairs) == 1:
                         return tool_message(("read_file", {"path": "reproduce.py"}), ("read_file", {"path": "sample.csv"}))
@@ -789,7 +789,7 @@ class RealRuntimeTests(unittest.TestCase):
                         message = {"content": respond(prompt).text}
                     else:
                         inputs = json.loads(data["messages"][1]["content"])
-                        self.assertEqual(data["tool_choice"], "required")
+                        self.assertEqual(data["tool_choice"], "auto")
                         if "assess_failure" in {tool["function"]["name"] for tool in data["tools"]}:
                             failure, = inputs["failures"]
                             self.assertEqual(failure["stage"], "baseline_reproduction")
@@ -809,7 +809,7 @@ class RealRuntimeTests(unittest.TestCase):
                                                         "start": 0, "stop": 100}),
                             )
                         else:
-                            outputs = [json.loads(m["content"])["untrusted_tool_output"]
+                            outputs = [m["content"].split("\n", 1)[1].rsplit("\n", 1)[0]
                                        for m in data["messages"] if m["role"] == "tool"]
                             inputs.update(source=json.loads(outputs[0])[0]["evidence_id"],
                                           inventory=outputs[1], input=outputs[2])
@@ -946,9 +946,9 @@ class RealRuntimeTests(unittest.TestCase):
                         initial, _, retry, corrected, submit = repairs
                         self.assertEqual(initial[1], submit[1])
                         self.assertIn("syntax error 2", retry[-1]["content"])
-                        self.assertIn("syntax error 1", corrected[-1]["content"])
-                        log = json.loads(json.loads(retry[-1]["content"])["untrusted_tool_output"])
-                        archived = client.get(path + "/artifacts/" + log["log_artifact_id"])
+                        self.assertIn("syntax error 1", next(m["content"] for m in reversed(corrected) if m["role"] == "tool"))
+                        log_id = retry[-1]["content"].split('artifact_id="', 1)[1].split('"', 1)[0]
+                        archived = client.get(path + "/artifacts/" + log_id)
                         self.assertEqual(archived.status_code, 200)
                         self.assertIn(b"syntax error 2", archived.content)
                     summary = client.get(f"{path}/runs/{run_id}/report")

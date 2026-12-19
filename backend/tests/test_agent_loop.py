@@ -86,7 +86,7 @@ class AgentLoopTests(IsolatedAsyncioTestCase):
             async def respond(request):
                 body = json.loads(request.content)
                 self.assertTrue(body["stream"])
-                self.assertEqual(body["tool_choice"], "required")
+                self.assertEqual(body["tool_choice"], "auto")
                 tools = {tool["function"]["name"]: tool["function"] for tool in body["tools"]}
                 self.assertEqual(set(tools), {"list_files", "read_file", "grep_files", "export_diff", "report_blocker"})
                 self.assertIn("path", tools["read_file"]["parameters"]["properties"])
@@ -134,7 +134,7 @@ class AgentLoopTests(IsolatedAsyncioTestCase):
             source.search.return_value = [{"url": url}]
             source.fetch.reset_mock()
             registry.clear()
-            preflight.side_effect = ["private diagnostic", None]
+            preflight.side_effect = ["Unsupported image. token=private diagnostic", None]
             errors = []
 
             async def propose(history, *, tools, tool_choice):
@@ -262,20 +262,22 @@ class AgentLoopTests(IsolatedAsyncioTestCase):
         self.model.complete.assert_awaited_once()
         self.assertEqual([event.type for event in self.events], ["tool_start", "tool_audit"])
 
-    async def test_no_partial_dispatch_on_mixed_terminal_or_excess_batch(self):
+    async def test_mixed_terminal_runs_reads_and_counts_each_batch_once(self):
         loop = AgentLoop(self.model, self.builder, max_steps=3)
         first = call("list_files", {})
         self.model.complete.side_effect = [
             turn(first, call("report_blocker", {"description": "wait"}, "two")),
             turn(first, call("list_files", {}, "two")),
+            turn(call("report_blocker", {"description": "done"})),
         ]
         async with self.execution() as client:
-            with self.assertRaisesRegex(RunnerError, "limit"):
-                await loop.run(self.context, client, PROMPT, terminals=[report_blocker])
-        outputs = self.model.complete.await_args_list[1].args[0][-2:]
+            await loop.run(self.context, client, PROMPT, terminals=[report_blocker])
+        outputs = [m for m in self.model.complete.await_args_list[1].args[0] if m["role"] == "tool"]
         self.assertEqual([message["tool_call_id"] for message in outputs], ["one", "two"])
-        self.assertTrue(all("terminal_must_be_called_alone" in message["content"] for message in outputs))
-        self.assertEqual(self.events, [])
+        self.assertIn("untrusted_tool_output", outputs[0]["content"])
+        self.assertIn("terminal_must_be_called_alone", outputs[1]["content"])
+        self.assertEqual(len([e for e in self.events if e.type == "tool_audit"]), 3)
+        self.assertEqual(len(self.model.complete.await_args.kwargs["tools"]), 1)
 
     async def test_context_eviction_keeps_parallel_results_together_and_preserves_prompt(self):
         old = [{"role": "assistant", "tool_calls": [{"id": "a"}, {"id": "b"}]},

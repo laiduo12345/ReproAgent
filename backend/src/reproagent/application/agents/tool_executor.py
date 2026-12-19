@@ -1,10 +1,11 @@
 """Task-scoped local tool registry. MCP remains an optional transport."""
+import json
 from dataclasses import dataclass
 from inspect import Parameter, getdoc, signature
-from typing import Callable
+from typing import Annotated, Callable, Literal
 
 from fastmcp.exceptions import ToolError
-from pydantic import BaseModel, ConfigDict, ValidationError, create_model
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model
 
 from reproagent.domain.ports import RunnerEvent, WorkspaceInputError
 from reproagent.infrastructure.mcp.inputs import redact
@@ -35,11 +36,33 @@ def validation_details(error):
             for e in error.errors(include_input=False, include_context=False, include_url=False)[:16]]
 
 
+class PlanItem(BaseModel):
+    step: str = Field(min_length=1, max_length=240)
+    status: Literal["pending", "in_progress", "completed"]
+
+
 class ToolExecutor:
     def __init__(self, gateway, *, preparing=False):
         self.context, self.guard = gateway.context, gateway.guard
         self.tools: dict[str, ToolSpec] = {}
         self.preparing = preparing
+        self.readable = []
+
+    def enable_plan(self):
+        @self.tool
+        async def update_plan(
+            plan: Annotated[list[PlanItem], Field(min_length=1, max_length=24)],
+            explanation: Annotated[str, Field(max_length=400)] = "",
+        ) -> dict:
+            """Replace the current work plan. Only one step may be in progress."""
+            if sum(item.status == "in_progress" for item in plan) > 1:
+                raise ToolExecutionError("At most one step can be in progress.")
+            self.plan = [item.model_dump() for item in plan]
+            done = sum(item.status == "completed" for item in plan)
+            await self.context.emit_event(RunnerEvent(
+                type="tool_start", message=f"计划进度：已完成 {done}/{len(plan)} 步。",
+            ))
+            return {"steps": self.plan, "explanation": explanation}
 
     def tool(self, fn=None, *, annotations=None):
         if fn is None:
@@ -63,7 +86,7 @@ class ToolExecutor:
             if self.context.tool_call_allowed and not self.context.tool_call_allowed():
                 raise LeaseAbort("Task or job lease no longer authorizes tools.")
             try:
-                validated = spec.input_model.model_validate(arguments or {}, strict=True)
+                validated = spec.input_model.model_validate_json(json.dumps(arguments or {}), strict=True)
             except ValidationError as error:
                 return ToolOutcome(error={"code": "invalid_arguments", "details": validation_details(error)})
             values = dict(validated)

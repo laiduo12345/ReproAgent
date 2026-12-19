@@ -11,6 +11,7 @@ import tarfile
 import tempfile
 
 from reproagent.domain.ports import SandboxError, WorkspaceInputError
+from . import patch_v4a
 
 
 @dataclass(frozen=True)
@@ -83,10 +84,12 @@ def diff(state_dir: Path, before: bytes, after: bytes, *, check_path=None) -> by
 
 
 def patch_edits(state_dir: Path, before: bytes, patch: bytes) -> bytes:
+    if patch.startswith(b"*** Begin Patch"):
+        return patch_v4a.resolve(files_in(before), patch.decode())
     with tempfile.TemporaryDirectory(dir=state_dir, prefix="git-") as temporary:
         git = GitIndex(Path(temporary))
         old_tree = git.tree(files_in(before)).decode()
-        git.run("apply", "--cached", "--whitespace=nowarn", data=patch)
+        git.run("apply", "--cached", "--recount", "--whitespace=nowarn", data=patch)
         changed = git.run(
             "diff", "--cached", "--name-only", "--no-renames", "-z", old_tree,
         ).decode().split("\0")[:-1]

@@ -10,7 +10,7 @@ import json
 from os import getenv
 import re
 import socket
-from urllib.parse import unquote, urlencode, urlsplit
+from urllib.parse import unquote, urlencode, urljoin, urlsplit
 import zlib
 
 import httpx
@@ -31,7 +31,7 @@ def is_public_query(value: object) -> bool:
     """Only short technical keywords may leave via community search."""
     return bool(
         isinstance(value, str) and value.strip() and len(value) <= 512
-        and not re.search(r"[\x00-\x1f\x7f@\\]|(?:^|[\s=:('\"~])/|://|%[0-9a-fA-F]{2}", value)
+        and not re.search(r"[\x00-\x1f\x7f\\]|\w@|/(?:home|Users|tmp|root|var|etc)/|(?:^|[\s=:('\"~])/|://|%[0-9a-fA-F]{2}", value)
         and not _SENSITIVE.search(value)
     )
 
@@ -104,7 +104,7 @@ async def _read_body(response: httpx.Response, limit: int = _MAX_BODY) -> bytes:
 
 async def fetch_public_bytes(
     url: str, *, limit: int, accept: str = "*/*", brave_key: str | None = None,
-    timeout: float | None = None,
+    timeout: float | None = None, redirects: int = 0,
 ) -> bytes:
     timeout = _TIMEOUT if timeout is None else timeout
     if not is_public_documentation_url(url):
@@ -128,15 +128,21 @@ async def fetch_public_bytes(
                     headers=headers,
                     extensions={"sni_hostname": host},
                 ) as response:
+                    if (redirects and not brave_key and response.status_code in (301, 302, 303, 307, 308)
+                            and (location := response.headers.get("location"))):
+                        # Revalidate the absolute destination and pin its own DNS result. No header reuse.
+                        return await fetch_public_bytes(urljoin(url, location), limit=limit, accept=accept,
+                                                        timeout=timeout, redirects=redirects - 1)
                     return await _read_body(response, limit)
     except (httpx.HTTPError, httpx.InvalidURL, OSError, EOFError, zlib.error, ValueError):
         raise RunnerError("Could not retrieve the public source") from None
 
 
-async def fetch_public_text(url: str, *, brave_key: str | None = None) -> str:
+async def fetch_public_text(url: str, *, brave_key: str | None = None, page=False) -> str:
     # Large release histories often exceed the public page limit.
     package = re.fullmatch(r"https://pypi\.org/pypi/[\w.-]+/json", url)
-    data = await fetch_public_bytes(url, limit=8 * 1024**2 if package else _MAX_BODY, brave_key=brave_key)
+    data = await fetch_public_bytes(url, limit=8 * 1024**2 if package else _MAX_BODY, brave_key=brave_key,
+                                    redirects=5 if page and not brave_key else 0)
     return data.decode("utf-8", errors="replace")
 
 
@@ -146,28 +152,55 @@ class _PageText(HTMLParser):
         self.parts: list[str] = []
         self.article: list[str] = []
         self._content = 0
+        self._pre = False
         self._ignored: list[str] = []
+
+    def _append(self, text):
+        if self._ignored:
+            return
+        self.parts.append(text)
+        if self._content:
+            self.article.append(text)
 
     def handle_starttag(self, tag, attrs):
         if tag in {"head", "script", "style", "nav", "noscript", "footer", "template"}:
             self._ignored.append(tag)
         elif tag in {"article", "main"}:
             self._content += 1
+        elif not self._ignored:
+            if tag == "pre":
+                self._pre = True
+                self._append("\n```\n")
+            elif tag == "code" and not self._pre:
+                self._append("`")
+            elif tag == "li":
+                self._append("\n- ")
+            elif re.fullmatch("h[1-6]", tag):
+                self._append("\n" + "#" * int(tag[1]) + " ")
+            elif tag in {"br", "p", "div"}:
+                self._append("\n")
 
     def handle_endtag(self, tag):
         if self._ignored and tag == self._ignored[-1]:
             self._ignored.pop()
         elif tag in {"article", "main"} and self._content:
             self._content -= 1
+        elif tag == "pre" and self._pre:
+            self._append("\n```\n")
+            self._pre = False
+        elif tag == "code" and not self._pre:
+            self._append("`")
+        elif tag in {"p", "li", "div", "h1", "h2", "h3", "h4", "h5", "h6"}:
+            self._append("\n")
 
     def handle_data(self, data):
-        if not self._ignored and (text := " ".join(data.split())):
-            self.parts.append(text)
-            if self._content:
-                self.article.append(text)
+        if self._pre:
+            self._append(data)
+        elif data.strip():
+            self._append(re.sub(r"\s+", " ", data))
 
     def excerpt(self, offset: int = 0, length: int = 6000, search_term: str | None = None) -> str:
-        text = " ".join(self.article or self.parts)
+        text = "".join(self.article or self.parts).strip()
         if search_term:
             match = re.compile(re.escape(search_term.strip()), re.I).search(text, offset)
             if not match:
@@ -226,7 +259,7 @@ class CommunityResearch:
         ):
             raise RunnerError("Invalid public page slice")
         page = _PageText()
-        page.feed(await fetch_public_text(url))
+        page.feed(await fetch_public_text(url, page=True))
         page.close()
         return {"url": url, "excerpt": page.excerpt(offset, length, search_term)}
 
