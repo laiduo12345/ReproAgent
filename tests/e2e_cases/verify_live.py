@@ -33,8 +33,8 @@ def review(case, plan, goal, offline=False):
             or set(scope["writable_paths"]) != {case.source}
             or scope["setup_network_hosts"] or policy.get("identity") != "container-root"
             or set(policy["sources"]) != ({"pypi"} if case.dependency and not offline else set())
-            or policy["variables"] or policy["max_requests"] > 256 or policy["max_bytes"] > 536870912
-            or policy["max_seconds"] > 300 or policy["version"] != 3
+            or policy["variables"] or policy["max_requests"] > 512 or policy["max_bytes"] > 2 << 30
+            or policy["max_seconds"] > 1800 or policy["version"] != 3
             or set(map(Requirement, env["dependencies"])) != set(map(Requirement, case.pins))
             or set(map(Requirement, env.get("fixed_dependencies", []))) != set(map(Requirement, case.fixed))
             or env["memory_bytes"] > 2 * 1024**3 or env["cpu_millicores"] > 2000

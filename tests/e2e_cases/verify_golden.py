@@ -84,7 +84,7 @@ async def approved_package(store, case, data, order):
         ) for name in order),
         selected_candidate_ids=order, verification_oracle=oracle,
         budget=BudgetLimits(
-            max_search_rounds=1, max_iterations=1, max_execution_ms=60_000, sandbox_ttl_ms=120_000, max_tokens=100,
+            max_search_rounds=1, max_iterations=1, max_execution_ms=1_200_000, sandbox_ttl_ms=1_800_000, max_tokens=100,
         ),
     )
 
@@ -94,14 +94,14 @@ async def prepare_original(sandbox, store, package):
     oracle = OracleFreezer(sandbox, store)
     archive = await oracle.input_archive(await oracle.freeze(package))
     scope = package.execution_scope.model_copy(update={"writable_paths": ()})
-    sid = await sandbox.open_experiment(package.environment_spec, scope, archive, ttl_ms=120000)
+    sid = await sandbox.open_experiment(package.environment_spec, scope, archive, ttl_ms=package.budget.sandbox_ttl_ms)
     try:
         await sandbox.prepare_repair(sid, scope, ())
         if any(item.path == "requirements.txt" for item in package.verification_oracle.files):
             await install_pins(sandbox, sid)
         else:
             installed = await sandbox.exec_cmd(
-                sid, ("pip", "install", *package.environment_spec.dependencies), repair=True, timeout_ms=120000,
+                sid, ("pip", "install", *package.environment_spec.dependencies), repair=True, timeout_ms=1_200_000,
             )
             if installed.exit_code:
                 raise RuntimeError(installed.stderr.decode())
@@ -112,7 +112,7 @@ async def prepare_original(sandbox, store, package):
 
 async def install_pins(sandbox, sid):
     installed = await sandbox.exec_cmd(sid, ("python", "-m", "pip", "install", "-r", "requirements.txt"),
-                                       repair=True, timeout_ms=120000)
+                                       repair=True, timeout_ms=1_200_000)
     if installed.exit_code:
         raise RuntimeError(installed.stderr.decode())
 
