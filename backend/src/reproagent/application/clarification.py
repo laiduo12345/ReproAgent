@@ -3,7 +3,8 @@
 import re
 
 from reproagent.domain.enums import FactLevel
-from reproagent.domain.models import GoalFact
+from reproagent.domain.models import GoalCardVersion, GoalFact
+from reproagent.domain.state_machine import missing_goal_fields
 from reproagent.domain.ports import ClarificationResult, ConversationMessage, FactUpdate, RunContext
 
 _CONFIRMATIONS = {
@@ -18,6 +19,12 @@ _LABELS = {
     "expected": "expected_behavior", "预期": "expected_behavior", "预期结果": "expected_behavior",
 }
 _LABEL = re.compile(r"(?<!\w)(goal|observed|actual|expected|目标|实际现象|实际|预期结果|预期)\s*[:：]\s*", re.I)
+
+
+def incomplete_goal_hint(goal: GoalCardVersion | None) -> str:
+    labels = {"observed_behavior": "实际现象", "expected_behavior": "预期结果"}
+    missing = "和".join(labels[key] for key in missing_goal_fields(goal))
+    return f"目标卡片还不完整，请补充{missing}后再确认。" if missing else ""
 
 
 def is_confirmation(text: str) -> bool:

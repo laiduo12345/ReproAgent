@@ -7,7 +7,7 @@ from typing import Literal
 
 from .enums import TaskStatus, WaitingReason
 from .reproduction import offline_trigger_problem
-from .models import Confirmation, GoalCardVersion, IssuePackageVersion, PlanDraft, Task, VersionRef
+from .models import Confirmation, GoalCardVersion, GoalFact, IssuePackageVersion, PlanDraft, Task, VersionRef
 
 
 class TransitionError(Exception):
@@ -95,7 +95,7 @@ def transition(
         raise ConfirmationConflict(f"{type(change).__name__} is invalid in {state}.")
 
     status, waiting_reason = next_state
-    if isinstance(change, GoalCardVersion) and not _goal_complete(change):
+    if isinstance(change, GoalCardVersion) and missing_goal_fields(change):
         status, waiting_reason = TaskStatus.CREATED, None
     next_task = task.model_copy(update={
         "status": status, "waiting_reason": waiting_reason,
@@ -153,8 +153,15 @@ def _check_plan_goal(task: Task, draft: PlanDraft) -> None:
         raise StaleConfirmation("The plan refers to a different confirmed goal.")
 
 
-def _goal_complete(goal: GoalCardVersion) -> bool:
-    return bool(goal.observed_behavior.value and goal.expected_behavior.value)
+def missing_goal_fields(
+    goal: GoalCardVersion | None, updates: dict[str, GoalFact] | None = None,
+) -> tuple[str, ...]:
+    """Check the same review prerequisites for staged facts and persisted drafts."""
+    values = updates or {}
+    return tuple(
+        name for name in ("observed_behavior", "expected_behavior")
+        if not (fact := values.get(name, getattr(goal, name, None))) or not fact.value
+    )
 
 
 def _approve(
@@ -166,7 +173,7 @@ def _approve(
         raise StaleConfirmation("The reviewed version is no longer current.")
 
     if isinstance(change, ConfirmGoal) and isinstance(draft, GoalCardVersion):
-        if not _goal_complete(draft):
+        if missing_goal_fields(draft):
             raise ConfirmationConflict("The goal needs both observed and expected behavior.")
         snapshot = draft
         target_kind = "goal"
