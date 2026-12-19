@@ -45,7 +45,7 @@ from .preflight import (
     DOCKER_HOSTS, PYPI_MIRROR, SYSTEM_PATH, EnvironmentUnsupported, HostPreflightChecker, helper_limits,
     permits_pypi, registry, wheel_requirements,
 )
-from .reclaim import LABEL, reconcile
+from .reclaim import LABEL, input_volume, owns_input_volume, reconcile, release_input_volume
 
 
 WORKSPACE = "/workspace"
@@ -278,6 +278,7 @@ class DockerSandboxProvider:
                 quota = json.dumps({
                     "cpu_millicores": sandbox.spec.cpu_millicores,
                     "memory_bytes": sandbox.spec.memory_bytes, "pids": 128,
+                    **({"input_volume": True} if sandbox.preparing else {}),
                     **({"disk_bytes": sandbox.spec.disk_bytes,
                         "disk_mode": "hard" if sandbox.layer_quota else "monitor"} if sandbox.disk else {}),
                 })
@@ -549,8 +550,9 @@ class DockerSandboxProvider:
         if box.preparing:
             volume = mounts[0]
             if (volume["Type"] != "volume" or volume["Destination"] != WORKSPACE or volume["RW"]
-                    or volume["Driver"] != "local" or not re.fullmatch("[0-9a-f]{64}", volume["Name"])):
-                raise SandboxError("Expected one anonymous read-only input volume.")
+                    or volume["Driver"] != "local" or volume["Name"] != input_volume(box.id)
+                    or not await owns_input_volume(self._docker, box.id)):
+                raise SandboxError("Expected one sandbox-owned read-only input volume.")
             # Seed only this container's new volume before it can run. No host bind or Oracle.
             await self._docker.run(
                 "run", "--rm", "-i", "--pull=never", "--network=none", "--read-only",
@@ -673,7 +675,10 @@ class DockerSandboxProvider:
                     start = args.index("--tmpfs")
                     del args[start:start + 2]
                     if preparing:
-                        args.extend(("--mount", "type=volume,destination=/workspace,readonly,volume-nocopy"))
+                        # Some Engines reject readonly anonymous volumes. Let Docker create
+                        # the labeled volume together with the sandbox and verify it before seeding.
+                        args.extend(("--mount", f"type=volume,source={input_volume(sandbox.id)},"
+                                     f"volume-label={LABEL}={sandbox.id},destination=/workspace,readonly,volume-nocopy"))
                     args[args.index("--user=10001:10001")] = "--user=0:0"
                     args[args.index("/tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777")] = "/tmp:rw,nosuid,nodev,size=1024m,mode=1777"
             if not repair:
@@ -1187,6 +1192,8 @@ class DockerSandboxProvider:
             else:
                 if await self._inspect_state(sandbox) is not None:
                     await self._docker.run("rm", "--force", "--volumes", sandbox.name)
+                if sandbox.preparing:
+                    await release_input_volume(self._docker, sandbox.id)
                 await self._transition(sandbox, SandboxStatus.DESTROYED)
             observers = [task for task in (sandbox.expiration, sandbox.sampling) if task is not None]
             for task in observers:

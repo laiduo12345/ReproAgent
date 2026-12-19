@@ -2,6 +2,7 @@
 
 from contextlib import closing
 from dataclasses import dataclass
+import json
 from pathlib import Path
 import sqlite3
 from time import time_ns
@@ -74,6 +75,7 @@ class Cleanup:
     action: str | None
     requested_at: int | None
     token: str
+    input_volume: bool = False
 
 
 def _reason(row: sqlite3.Row, now: int) -> str | None:
@@ -264,6 +266,7 @@ class SandboxControl:
             db.execute("COMMIT")
             return Cleanup(
                 sandbox_id, row["provider_ref"], reason, retain, row["requested_action"], row["action_requested_at"], token,
+                input_volume=json.loads(row["quota"]).get("input_volume", False),
             )
 
     def renew(self, work: Cleanup) -> bool:

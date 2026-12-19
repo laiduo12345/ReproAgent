@@ -195,6 +195,10 @@ class DockerSandboxTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((limit, reason), (32 << 20, "TaskDiskLimit"))
         self.assertGreaterEqual(peak, limit * 0.95)
         self.assertEqual(await self.provider._inspect_state(self.provider._sandbox(sid)), "exited")
+        from reproagent.infrastructure.sandbox.reclaim import owns_input_volume
+        self.assertTrue(await owns_input_volume(self.provider._docker, sid))
+        await self.provider.destroy(sid)
+        self.assertFalse(await owns_input_volume(self.provider._docker, sid))
         print(f"Disk monitor: {peak} bytes measured, {limit} bytes budget, {reason}")
 
     async def test_preflight_rejects_unavailable_resources_and_unapproved_image(self):

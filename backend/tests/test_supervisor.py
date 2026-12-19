@@ -190,6 +190,22 @@ class ControlTests(unittest.IsolatedAsyncioTestCase):
         self.docker.run.assert_not_awaited()
         self.assertEqual(self.db.execute("SELECT count(*) FROM sandboxes").fetchone(), (0,))
 
+    async def test_named_input_volume_cleanup_requires_matching_ownership(self):
+        self.active()
+        self.db.execute("""UPDATE sandboxes SET requested_action='release', action_requested_at=12,
+                           quota=json_object('input_volume',1)""")
+        absent = ProcessResult(1, b"", b"No such container", False)
+        foreign = ProcessResult(0, b"reproagent-input-box local other", b"", False)
+        owned = ProcessResult(0, b"reproagent-input-box local box", b"", False)
+        self.docker.run.side_effect = [absent, foreign, absent, owned, ProcessResult(0, b"", b"", False)]
+        with self.assertLogs("reproagent.supervisor", level="WARNING"):
+            self.assertFalse(await self.service.scan())
+        self.assertEqual(self.records(), [("release", "retry")])
+        self.assertFalse(any(call.args[:2] == ("volume", "rm") for call in self.docker.run.await_args_list))
+        self.assertTrue(await self.service.scan())
+        self.assertEqual(self.docker.run.await_args.args, ("volume", "rm", "reproagent-input-box"))
+        self.assertEqual(self.records()[-1], ("release", "absent"))
+
     async def test_unconfirmed_cleanup_retries_after_restart_and_preserves_request(self):
         self.active()
         self.db.execute("UPDATE sandboxes SET requested_action = 'release', action_requested_at = 12")
