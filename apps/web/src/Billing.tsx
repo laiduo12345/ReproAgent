@@ -107,6 +107,10 @@ export function Charges({ charges, runs }: { charges: Charge[]; runs: Schema["Ru
             {c.model_info.model === "宿主默认" && !c.model_info.reported_model && " · 实际模型未知"}
             {c.model_info.reported_model && c.model_info.reported_model !== c.model_info.model &&
               " · 服务返回 " + c.model_info.reported_model}
+            {c.model_info.prompt_tokens != null && " · 输入 " + amount(c.model_info.prompt_tokens)}
+            {c.model_info.cached_prompt_tokens != null && "（含缓存 " + amount(c.model_info.cached_prompt_tokens) + "）"}
+            {c.model_info.completion_tokens != null && " · 输出 " + amount(c.model_info.completion_tokens)}
+            {c.model_info.reasoning_tokens != null && "（含推理 " + amount(c.model_info.reasoning_tokens) + "）"}
           </p>}
           {c.category === "model" && !c.model_info && <p className="text-ink-muted">模型未记录</p>}
           {timings([c])}

@@ -1,6 +1,7 @@
 """Exercise the production repair tools, snapshot handoff and ZIP replay with scripted model turns."""
 
 import asyncio
+from dataclasses import replace
 from io import BytesIO
 import json
 import os
@@ -79,8 +80,10 @@ sys.exit(0 if passed else 1)
         model.complete.side_effect = [
             decision(("grep_files", {"pattern": "float"}), ("read_file", {"path": "sample.csv"})),
             decision(("edit_file", {"path": "case.py", "old_text": "float", "new_text": "missing"}), run),
-            decision(("edit_file", {"path": "case.py", "old_text": "missing", "new_text": "int"}), run,
+            replace(decision(("edit_file", {"path": "case.py", "old_text": "missing", "new_text": "int"}), run,
                      ("exec_cmd", {"argv": ["python", "-c", "import sys; print('x'*90000 + 'last lines'); sys.exit('optional failed')"]})),
+                    prompt_tokens=116000),
+            AgentTurn("Private handoff. Submit the integer fix."),
             decision(("finish_attempt", {"summary": "Integer output matches. Optional diagnostic failed."})),
         ]
         context = RunContext(task_id=package.task_id, run_id="run", emit_event=AsyncMock(), charge_iteration=AsyncMock())
@@ -94,7 +97,12 @@ sys.exit(0 if passed else 1)
             self.assertEqual(output.verification.verdict, VerificationVerdict.VERIFIED_CONDITIONAL, output.verification)
             self.assertFalse(sandbox._sandboxes)
         self.assertEqual(context.charge_iteration.await_args_list, [call("a", i) for i in range(1, 5)])
-        initial, second, third, fourth = [item.args[0] for item in model.complete.await_args_list]
+        initial, second, third, handoff, fourth = [item.args[0] for item in model.complete.await_args_list]
+        self.assertIn("factual handoff", handoff[-1]["content"])
+        self.assertFalse(model.complete.await_args_list[-2].kwargs["tools"])
+        private = next(m["content"] for m in fourth if "Private archive artifact_id=" in (m.get("content") or ""))
+        archive_id = private.split("Private archive artifact_id=")[1].split(".")[0]
+        transcript = await store.verify_integrity(archive_id)
         self.assertNotIn("judge.py", str(initial))
         self.assertIn("float", second[-2]["content"])
         self.assertIn("9007199254740993", second[-1]["content"])
@@ -107,6 +115,8 @@ sys.exit(0 if passed else 1)
         archive = b"".join([chunk async for chunk in store.iter_bytes(output.reproduction_package.artifact_id)])
         replay = root / "replay"
         with ZipFile(BytesIO(archive)) as bundle:
+            self.assertNotIn("artifacts/" + transcript.sha256, bundle.namelist())
+            self.assertNotIn(archive_id.encode(), bundle.read("replay-plan.json"))
             self.assertIn(b"+print(int(int(", bundle.read("changes.patch"))
             artifacts = output.attempts[0].artifacts
             summary = json.loads(bundle.read("artifacts/" + artifacts[-1].sha256))

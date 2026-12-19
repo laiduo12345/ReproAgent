@@ -5,7 +5,7 @@ import json
 from tempfile import SpooledTemporaryFile
 
 from reproagent.domain.models import ArtifactRef
-from reproagent.domain.ports import CommandOutput, CommandResult
+from reproagent.domain.ports import BudgetExceeded, CommandOutput, CommandResult
 from reproagent.infrastructure.storage.runtime_records import Record
 
 from .context import ContextBuilder
@@ -39,24 +39,47 @@ class CommandLogs:
         record, self.record = self.record, Record()
         ref = None
         try:
-            if result and not record.size:
-                for name, stream in self.streams.items():
-                    await record.write(stream, getattr(result, name))
-            status["record_limit"] = record.interrupted
+            already_interrupted = record.interrupted
+            await record.start()
+            if result and not record.size and not already_interrupted:
+                try:
+                    for name, stream in self.streams.items():
+                        await record.write(stream, getattr(result, name))
+                except BudgetExceeded:
+                    record.interrupted = True
+            separators = {name: f"\n--- {name} ---\n".encode() for name in self.streams}
+
+            def header():
+                status["record_limit"] = record.interrupted
+                return json.dumps({"argv": argv, "cwd": cwd, **status}, ensure_ascii=False).encode()
+
+            # Include command metadata and stream separators in the actual persisted byte count.
+            overhead = sum(map(len, separators.values()))
+            if record.limit is not None and record.size + overhead + len(header()) > record.limit:
+                record.interrupted = True
+                available = record.limit - overhead - len(header())
+                if available < 0:
+                    raise BudgetExceeded("record_bytes")
+                for stream in self.streams.values():
+                    keep = min(available, stream.tell())
+                    stream.truncate(keep)
+                    stream.seek(keep)
+                    available -= keep
 
             async def chunks():
-                yield json.dumps({"argv": argv, "cwd": cwd, **status}, ensure_ascii=False).encode()
+                yield header()
                 for name, stream in self.streams.items():
-                    yield f"\n--- {name} ---\n".encode()
+                    yield separators[name]
                     stream.seek(0)
                     while data := stream.read(65_536):
                         yield data
 
             for name, stream in self.streams.items():
-                if stream.tell() > 3500:
+                if stream.tell() > 48_000:
                     preview["truncated"] = True
-                preview[name] = self.builder.preview(stream, limit=3500, marker="see full command log")
+                preview[name] = self.builder.preview(stream, limit=48_000, marker="see full command log")
             ref = await self.builder.publish_log(chunks())
+            record.size = ref.size_bytes
         finally:
             for stream in self.streams.values():
                 stream.seek(0)
@@ -65,4 +88,6 @@ class CommandLogs:
         self.artifacts.append(ref)
         self.readable.append(ref)
         self.diagnostics.append(dict(operation="exec_cmd", artifact_id=ref.artifact_id, **status))
+        if record.interrupted and not already_interrupted:
+            raise BudgetExceeded("record_bytes")
         return {"log_artifact_id": ref.artifact_id, **preview}

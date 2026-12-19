@@ -293,6 +293,27 @@ class LedgerTests(TestCase):
         policy.reserve.assert_called_once_with(self.task)
         self.assertEqual(self.ledger.read(self.task).reserved.tokens, 0)
 
+    def test_logical_retry_and_token_subtotals_are_not_counted_twice(self):
+        job, _ = self.claim_research_job(max_tokens=500)
+        policy = Mock(database=self.path, notice="按逻辑请求计数")
+        backend = AsyncMock(spec=ModelAdapter)
+        backend.complete.side_effect = [
+            TransientModelError("interrupted", total_tokens=13),
+            AgentTurn("ok", prompt_tokens=60, cached_prompt_tokens=30, completion_tokens=20, reasoning_tokens=10),
+        ]
+        model = MeteredModel(TaskModel(backend, policy, self.task), job, info=dict(
+            role="research", provider="local", model="test", model_id="m", selection_revision=1,
+            rate=1000, host_rate=False,
+        ))
+        with patch("reproagent.infrastructure.agent.retry.sleep", new_callable=AsyncMock):
+            asyncio.run(model.complete([]))
+        bill = self.ledger.read(self.task)
+        self.assertEqual((bill.used.tokens, bill.used.cost_usd_micros, len(bill.charges)), (93, 93, 2))
+        self.assertEqual([c.args for c in policy.reserve.call_args_list], [(self.task,), (self.task, 0)])
+        info = next(c.model_info for c in bill.charges if c.model_info.prompt_tokens)
+        self.assertEqual((info.prompt_tokens, info.cached_prompt_tokens, info.completion_tokens,
+                          info.reasoning_tokens), (60, 30, 20, 10))
+
     def test_interrupted_complete_settles_partial_usage_once_per_request(self):
         job, _ = self.claim_research_job(max_tokens=500)
         policy = Mock(database=self.path)

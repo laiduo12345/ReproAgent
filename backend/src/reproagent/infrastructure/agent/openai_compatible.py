@@ -208,23 +208,36 @@ class OpenAICompatibleModel:
             message = choice["message"]
             text = message.get("content")
             reasoning = message.get("reasoning_content") or message.get("reasoning")
-            tool_calls = _calls(message.get("tool_calls"))
+            finish = choice.get("finish_reason")
+            # A truncated argument string is never safe to execute, even if it parses.
+            incomplete = finish == "length" and bool(message.get("tool_calls"))
+            tool_calls = () if incomplete else _calls(message.get("tool_calls"))
         except (AttributeError, IndexError, KeyError, TypeError, ValueError):
             raise AgentBackendError("Invalid message in model response", total_tokens=count) from None
 
         if (
-            choice.get("finish_reason") in {"length", "content_filter"}
+            finish == "content_filter"
             or (text is not None and not isinstance(text, str))
             or (choice.get("finish_reason") == "tool_calls" and not tool_calls)
-            or (text is None and not tool_calls)
+            or (text is None and not tool_calls and finish != "length")
         ):
             raise AgentBackendError("Model response did not contain a complete turn", total_tokens=count)
         reported = body.get("model")
         if (not isinstance(reported, str) or len(reported) > 256 or not reported.isprintable()
                 or self._api_key and self._api_key in reported):
             reported = None
-        return AgentTurn(text, tool_calls, total_tokens=count, reported_model=reported,
-                         reasoning=reasoning if isinstance(reasoning, str) else None)
+        def metric(name, group=None):
+            source = usage.get(group) if group and isinstance(usage, dict) else usage
+            return reported_token_count(source.get(name)) if isinstance(source, dict) else None
+
+        return AgentTurn(
+            text, tool_calls, total_tokens=count, reported_model=reported,
+            reasoning=reasoning if isinstance(reasoning, str) else None,
+            finish_reason=finish or ("tool_calls" if tool_calls else None), incomplete_tool_calls=incomplete,
+            prompt_tokens=metric("prompt_tokens"), completion_tokens=metric("completion_tokens"),
+            cached_prompt_tokens=metric("cached_tokens", "prompt_tokens_details"),
+            reasoning_tokens=metric("reasoning_tokens", "completion_tokens_details"),
+        )
 
     async def _stream(self, payload: JSON, emit, client) -> AgentTurn:
         headers = {"Accept": "text/event-stream"}
@@ -270,11 +283,14 @@ class OpenAICompatibleModel:
                     body = json.loads(data)
                     if isinstance(body.get("usage"), dict):
                         current = reported_token_count(body["usage"].get("total_tokens"))
+                        usage = {**(usage or {}), **body["usage"]}
                         if current is not None:
-                            count, usage = current, body["usage"]
+                            count = current
                     if "error" in body:
                         error = body["error"]
                         code = error.get("code") if isinstance(error, dict) else None
+                        if code in ("context_length_exceeded", "context_window_exceeded"):
+                            raise ContextWindowExceededError("Model context window exceeded", total_tokens=count)
                         if transient_http_status(code) or code in ("rate_limit_exceeded", "server_error", "timeout"):
                             raise TransientModelError("Model service temporarily unavailable", total_tokens=count)
                         raise ValueError()
@@ -318,12 +334,12 @@ class OpenAICompatibleModel:
             raise AgentBackendError("Model stream failed", total_tokens=count, partial_usage=True) from None
         if not done and not finish:
             raise TransientModelError("Incomplete model stream", total_tokens=count)
-        if sorted(calls) != list(range(len(calls))):
+        if finish != "length" and sorted(calls) != list(range(len(calls))):
             raise AgentBackendError("Incomplete tool calls", total_tokens=count, partial_usage=True)
         return self._parse({"usage": usage, "model": reported, "choices": [
             {"finish_reason": finish, "message": {
                 "content": "".join(parts) if parts else None, "reasoning": "".join(thoughts) or None,
-                "tool_calls": [calls[i] for i in range(len(calls))],
+                "tool_calls": [calls[i] for i in sorted(calls)],
             }},
         ]})
 

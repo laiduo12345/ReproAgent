@@ -1237,6 +1237,36 @@ export interface components {
             confirmation: components["schemas"]["Confirmation"];
             task: components["schemas"]["TaskDetail"];
         };
+        /** ContextPolicy */
+        ContextPolicy: {
+            /**
+             * Auto Compact Trigger Percent
+             * @default 88
+             */
+            auto_compact_trigger_percent: number;
+            /**
+             * Context Window Tokens
+             * @default 128000
+             */
+            context_window_tokens: number;
+            /**
+             * Effective Context Window Percent
+             * @default 95
+             */
+            effective_context_window_percent: number;
+            /**
+             * Micro Compact Trigger Percent
+             * @default 72
+             */
+            micro_compact_trigger_percent: number;
+            /** Model Auto Compact Token Limit */
+            model_auto_compact_token_limit?: number | null;
+            /**
+             * Retain Reasoning Content
+             * @default false
+             */
+            retain_reasoning_content: boolean;
+        };
         /** ControlResult */
         ControlResult: {
             controls: components["schemas"]["Controls"];
@@ -1775,6 +1805,7 @@ export interface components {
              * @default
              */
             alias: string;
+            context?: components["schemas"]["ContextPolicy"] | null;
             /**
              * Enabled
              * @default true
@@ -1828,16 +1859,24 @@ export interface components {
         };
         /** ModelCharge */
         ModelCharge: {
+            /** Cached Prompt Tokens */
+            cached_prompt_tokens?: number | null;
+            /** Completion Tokens */
+            completion_tokens?: number | null;
             /** Host Rate */
             host_rate: boolean;
             /** Model */
             model: string;
             /** Model Id */
             model_id: string;
+            /** Prompt Tokens */
+            prompt_tokens?: number | null;
             /** Provider */
             provider: string;
             /** Rate */
             rate: number | null;
+            /** Reasoning Tokens */
+            reasoning_tokens?: number | null;
             /** Reported Model */
             reported_model?: string | null;
             /**

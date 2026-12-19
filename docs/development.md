@@ -337,6 +337,8 @@ REPROAGENT_DOCKER_TESTS=1 uv run --locked python -m unittest discover -s tests -
 docker -H unix:///var/run/docker.sock ps -a --filter label=io.reproagent.sandbox
 ```
 
+使用 `python -m unittest discover -s backend/tests -p 'test_runtime_*.py'` 在仓库根目录运行运行时专项测试，覆盖受控 HTTP 响应、44 轮长上下文、工具并发和磁盘记账。按本节的 Docker 验收配置运行 `test_docker_sandbox_provider` 和 `test_repair_workflow`，可检查超时后复用容器、20 MiB 日志隔离、私有归档与 ZIP 回放。
+
 测试检查 Docker 不可用及配额不足的错误、完整生命周期、运行中资源采样、命令输出截断、TTL 和命令超时回收、凭据隔离、离线安装、只读工件，以及独立克隆之间的文件隔离和 Git 补丁重演。真实 Worker 为每个作业建立独立的 Provider 生命周期。命令、沙箱和模型配置见上文。
 
 ### 补研与冻结记录联调
@@ -452,7 +454,7 @@ python3 "$replay_dir/replay.py"
 
 任务顶栏的“任务预算”始终显示整个任务的上限、已用、预留与剩余。勾选“仅看所选运行”只筛选明细。金额用美元，执行时间用秒，金额最多显示六位小数。展开报告底部的“运行账单”查看本次运行的分项汇总，勾选“查看整个任务”可包含运行前的检索与历次消耗。展开“逐笔明细与计算依据”核对预估、实测、未结算预留和人工核销。工作流耗时已包含内部调用，下载或调度未记录时不按零计算。MSW 的 `/tasks/demo-8/report` 提供示例。账单存储验证见 `backend/tests/test_budget_ledger.py`。
 
-模型服务提供总 Token 时按实结算，否则按 UTF-8 字节估算。在模型配置中按美元/百万 Token 填写非负费率，最多三位小数，只有确认免费时才填 0。保存时乘以 1000 换回每千 Token 的整数微美元费率，回读时反向换算。导入的旧配置可继续沿用 `REPROAGENT_MODEL_USD_MICROS_PER_1K_TOKENS`，API 和 Worker 应保持一致。无报价时拒绝有限金额下的模型预留。估算不能保证单次返回量，超额仍完整记录。检索与本机计算仅统计轮次、耗时及迭代，不引入第三方价格。未结算记录保留预留，人工核实后再结算。
+模型服务提供总 Token 时按实结算。缺少总数时优先合计输入和输出，仅对缺失部分按 UTF-8 字节估算。在模型配置中按美元/百万 Token 填写非负费率，最多三位小数，只有确认免费时才填 0。保存时乘以 1000 换回每千 Token 的整数微美元费率，回读时反向换算。导入的旧配置可继续沿用 `REPROAGENT_MODEL_USD_MICROS_PER_1K_TOKENS`，API 和 Worker 应保持一致。无报价时拒绝有限金额下的模型预留。估算不能保证单次返回量，超额仍完整记录。检索与本机计算仅统计轮次、耗时及迭代，不引入第三方价格。未结算记录保留预留，人工核实后再结算。
 
 ### 运行历史联调
 

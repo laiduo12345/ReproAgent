@@ -135,7 +135,7 @@ URL 导入支持公开 HTTPS 页面（`web/page`）、GitHub PR 和 Discussion�
 
 ### 人工审批与追加预算
 
-`max_record_bytes` 为每个任务的 Agent 运行记录上限，默认 1 GiB。账单的 `record_bytes` 统计命令原始输出、持久化工具输出及上下文归档，跨运行累计。重复引用不会重复扣减，附件、依赖、独立验证材料和导出包另占宿主空间。写入将超过额度时保留已收集日志并标记中断，研究或执行进入预算追加流程。历史快照的缺省字段不参与重新计算哈希。
+`max_record_bytes` 为每个任务的 Agent 运行记录上限，默认 1 GiB。账单的 `record_bytes` 统计完整命令日志（含命令头和分隔符）、持久化工具输出及上下文归档，跨运行累计。重复引用不会重复扣减，附件、依赖、独立验证材料和导出包另占宿主空间。写入将超过额度时保留已收集日志并标记中断，研究或执行进入预算追加流程。历史快照的缺省字段不参与重新计算哈希。
 
 `GET /api/tasks/{id}/approvals` 返回待决、已决、过期和已失效的记录。包含 request_id、source、revision、reason、到期时间（Unix 毫秒或 null）、冻结版本、证据、范围差异、预算及 allowed_actions。研究阶段桥接请求沿用作业上下文编号。新登记的桥接请求在 `current_budget` 记录登记时的有效预算，包含已批准的追加。`requested_budget` 是请求方提交的拟议额度。客户端按允许动作展示按钮，关闭弹窗不提交。
 
@@ -359,6 +359,8 @@ SSE 的 `id` 等于 `event_id`，客户端可通过标准 `message` 事件接收
 | `GET /model-defaults`、`PUT /model-defaults` | GET 返回两项模型 ID。PUT 同时写入 `research`、`execution` 和预期版本，返回更新后的目录视图，仅影响新任务与克隆。 |
 | `POST /providers/{id}/discover`、`POST /providers/{id}/test` | 提交预期版本和可选的 `role`，测试时还需 `model_id`。每次 POST 直接执行一次，无需 `X-ReproAgent-Consent`。前者通过默认凭据读取兼容服务的 `/models` 并返回去重的 `models`。后者单独测试所选模型，返回诊断结果。 |
 
+供应商的每个模型可选填 `context` 对象。窗口 `context_window_tokens` 默认 128000，有效比例 `effective_context_window_percent` 默认 95。折叠与摘要触发百分比 `micro_compact_trigger_percent` 和 `auto_compact_trigger_percent` 默认 72 和 88，前者须低于后者。可用 `model_auto_compact_token_limit` 覆盖摘要阈值。仅当服务需要回传推理字段时启用 `retain_reasoning_content`，默认关闭。
+
 供应商、模型和密钥使用独立稳定 ID。兼容服务的最小保存请求可以是 `{"expected_revision":1,"provider":{"id":"local","kind":"openai-compatible","name":"本地服务","endpoint":"http://127.0.0.1:9000/v1","models":[{"id":"local-chat","upstream":"chat","alias":"对话"}]}}`。模型的 `key_id` 优先于供应商的 `default_key`，两者均空时无鉴权。凭据失效会阻止调用。供应商的 `kind` 仅接受 `openai-compatible`，端点及各模型的上游 ID 均为必填。读取旧目录时仅返回支持的供应商。失效的默认选择返回 null，旧任务仍保留原绑定，用户需要主动改选模型才能继续。
 
 ### 对话模型
@@ -366,7 +368,7 @@ SSE 的 `id` 等于 `event_id`，客户端可通过标准 `message` 事件接收
 - `GET /api/model-options` 获取新任务的可选模型和默认值。`POST /api/tasks` 可带 `"model_selection":{"research":"local-chat"}`，其余角色取默认值。缺少有效配置时返回 409。网页首次发送会把两个角色对应的 `targets[role].fingerprint` 一并放入 `expected_model_fingerprints`，键为 `research` 和 `execution`。提交时若实际目标已改变，返回 409 `model_revision_conflict`，不建单、不外发。
 - `GET /api/tasks/{id}/model-selection` 返回 `selected`、`valid`、`revision`、`models`、`history` 和 `offline`。菜单显示每个模型的 `targets[role].destination` 与发送内容。用户主动选中才允许提交。离线任务不能通过改选开启外发。
 - `PUT /api/tasks/{id}/model-selection` 使用 `{"role":"research","model_id":"local-chat","expected_selection_revision":1,"command_id":"choose-01"}` 和 `X-ReproAgent-Consent` 头。头部取对应目标的 `scope`。连续改选排队期间应核对原目标的 `fingerprint`。选择版本冲突返回 409，授权范围失效返回 403。成功返回最新选择，同一命令重试不会重复写入。
-- 下一轮自动使用新模型。同轮重试与工具调用沿用原选择，凭据撤销和停用仍会拦截外发。改选不触发调用，不改变任务修订、已有审批或累计额度。账单的 `model_info` 记录角色、供应商、请求模型、可得的返回模型、选择版本与估算费率，旧记录可为空。
+- 下一轮自动使用新模型。同轮重试与工具调用沿用原选择，凭据撤销和停用仍会拦截外发。改选不触发调用，不改变任务修订、已有审批或累计额度。账单的 `model_info` 记录角色、供应商、请求模型、可得的返回模型、选择版本与估算费率，旧记录可为空。服务提供明细时，`model_info` 另含 `prompt_tokens`、`cached_prompt_tokens`、`completion_tokens` 和 `reasoning_tokens`。缓存和推理属于输入和输出的子项，不重复收费。缺失的分项显示为空。
 
 ### 模型错误
 

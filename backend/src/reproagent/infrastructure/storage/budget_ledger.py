@@ -1,6 +1,7 @@
 """Task-wide admission and a read-only breakdown by Run. All amounts use integer units."""
 
 from contextlib import closing
+import json
 from pathlib import Path
 from sqlite3 import Connection
 from time import time_ns
@@ -68,6 +69,10 @@ class ModelCharge(BaseModel):
     rate: int | None
     host_rate: bool
     reported_model: str | None = None
+    prompt_tokens: int | None = None
+    cached_prompt_tokens: int | None = None
+    completion_tokens: int | None = None
+    reasoning_tokens: int | None = None
 
 
 class Charge(BaseModel):
@@ -280,7 +285,8 @@ class SQLiteBudgetLedger:
     async def settle(self, reservation_id: str, usage: BudgetUsage, *, estimate_basis: str | None = None,
                      elapsed_ms: int | None = None, download_ms: int | None = None,
                      scheduling_ms: int | None = None, timed_out: bool = False, records_exhausted: bool = False,
-                     cost_known: bool | None = None, reported_model: str | None = None) -> None:
+                     cost_known: bool | None = None, reported_model: str | None = None,
+                     token_details: dict[str, int] | None = None) -> None:
         with closing(connect(self.path)) as db:
             db.execute("BEGIN IMMEDIATE")
             reconciliation_key = "budget-reconciliation:" + reservation_id
@@ -300,9 +306,12 @@ class SQLiteBudgetLedger:
                     raise ValueError("Conflicting budget settlement.")
                 return
             now = time_ns() // 1_000_000
-            if reported_model:
-                db.execute("UPDATE settings SET value_json=json_set(value_json,'$.reported_model',?) WHERE key=?",
-                           (reported_model, "model-charge:" + reservation_id))
+            if reported_model or token_details:
+                details = dict(token_details or {})
+                if reported_model:
+                    details["reported_model"] = reported_model
+                db.execute("UPDATE settings SET value_json=json_patch(value_json,?) WHERE key=?",
+                           (json.dumps(details), "model-charge:" + reservation_id))
             if awaiting_worker:
                 db.execute("UPDATE settings SET value_json=json_set(value_json,'$.worker_settled_at',?),updated_at=? WHERE key=?",
                            (now, now, reconciliation_key))
