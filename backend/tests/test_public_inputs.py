@@ -383,6 +383,9 @@ sys.exit(0 if passed else 1)
         model.complete.side_effect = [
             decision(("finish_environment", {"summary": "No dependencies."})),
             decision(("edit_file", {"path": "data/src/case.py", "old_text": "float", "new_text": "int"})),
+            decision(("exec_cmd", {"argv": ["python", "-c", "open('data/output.pdf', 'wb').write(b'test')"]})),
+            decision(("finish_attempt", {"summary": "Generated output still present."})),
+            decision(("exec_cmd", {"argv": ["python", "-c", "import os; os.unlink('data/output.pdf')"]})),
             decision(("finish_attempt", {"summary": "Preserve integer precision."})),
         ]
         async with DockerSandboxProvider(artifacts=self.store) as sandbox:
@@ -393,10 +396,15 @@ sys.exit(0 if passed else 1)
             )
             result = await workflow.execute(self.context, package)
             self.assertEqual(result.verification.verdict.value, "VERIFIED_CONDITIONAL", result.verification)
+            self.assertEqual(model.complete.await_count, 6)
+            retry = model.complete.await_args_list[4].args[0][-1]["content"]
+            self.assertIn("Snapshot rejected", retry)
+            self.assertIn("data/output.pdf", retry)
         replay = self.root / "replay"
         with ZipFile(self.store.artifact_dir / result.reproduction_package.artifact_id) as bundle:
             self.assertEqual(json.loads(bundle.read("run-manifest.json"))["schema_version"], 3)
             self.assertIn("inputs/blobs/" + raw["sha256"], bundle.namelist())
+            self.assertNotIn(b"output.pdf", bundle.read("changes.patch"))
             bundle.extractall(replay)
         async def run():
             return await asyncio.to_thread(subprocess.run, [sys.executable, "replay.py"],
