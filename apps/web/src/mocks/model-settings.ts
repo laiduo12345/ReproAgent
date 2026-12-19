@@ -12,7 +12,8 @@ function initial(role: Role): ModelSettings {
 }
 const models = { research: initial("research"), execution: initial("execution") };
 const scopes = new Map<string, string>();
-const defaults: Defaults = {
+const initialDefaults: Defaults = {
+  resources: { cpu_millicores: 1000, memory_bytes: 2 ** 30, disk_bytes: 8 * 2 ** 30 },
   revision: 1,
   budget: {
     max_search_rounds: 50, max_iterations: 100, max_execution_ms: 7_200_000,
@@ -20,11 +21,16 @@ const defaults: Defaults = {
   },
 };
 
+let defaults = { ...initialDefaults };
+
 export function resetModels() {
+  defaults = { ...initialDefaults };
   models.research = initial("research");
   models.execution = initial("execution");
   scopes.clear();
 }
+
+export const defaultResources = () => ({ ...defaults.resources });
 
 export function defaultBudget() {
   return { ...defaults.budget };
@@ -81,15 +87,19 @@ export const settingsHandlers = [
   http.get(modelPath, ({ params }) => isRole(params.role) ? HttpResponse.json(models[params.role]) : invalid()),
   http.put(modelPath, ({ params, request }) => updateModel(params.role, request, false)),
   http.post(modelPath + "/test", ({ params, request }) => updateModel(params.role, request, true)),
+  http.get("*/api/resources/capabilities", () => HttpResponse.json({
+    layer_quota: false, available_bytes: 8 * 2 ** 30, cpu_millicores: 8000, memory_bytes: 16 * 2 ** 30, disk_free_bytes: 120 * 2 ** 30, disk_total_bytes: 256 * 2 ** 30,
+  })),
   http.get("*/api/settings/defaults", () => HttpResponse.json(defaults)),
   http.put("*/api/settings/defaults", async ({ request }) => {
-    const input = await request.json() as { expected_revision: number; budget: Defaults["budget"] };
+    const input = await request.json() as { expected_revision: number; budget: Defaults["budget"]; resources?: Defaults["resources"] };
     if (input.expected_revision !== defaults.revision) return conflict();
     const b = input.budget;
     if (!b || ![b.max_search_rounds, b.max_iterations, b.max_tokens, b.max_cost_usd_micros ?? 0,
         b.max_execution_ms, b.sandbox_ttl_ms].every((n) => Number.isSafeInteger(n) && n >= 0) ||
         !b.max_execution_ms || !b.sandbox_ttl_ms) return invalid();
     defaults.budget = b;
+    if (input.resources) defaults.resources = input.resources;
     defaults.revision++;
     return HttpResponse.json(defaults);
   }),

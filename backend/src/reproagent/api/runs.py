@@ -1,5 +1,7 @@
 """Read immutable run versions and archived evidence without moving task state."""
 
+from contextlib import closing
+from reproagent.infrastructure.storage.database import connect
 from datetime import UTC, datetime
 from typing import Literal
 
@@ -42,7 +44,35 @@ class AttemptEvidence(BaseModel):
     verification: VerificationResult | None
 
 
+class RunResources(BaseModel):
+    cpu_millicores: int
+    memory_bytes: int
+    disk_bytes: int | None
+    peak_cpu: int | None
+    peak_memory: int | None
+    peak_disk: int | None
+    disk_mode: str | None
+    stop: str | None
+
+
+def _resources(path, task_id, run_id, snapshot):
+    if not (spec := snapshot.get("environment_spec")):
+        return None
+    with closing(connect(path)) as db:
+        cpu, memory, disk, mode, stop = db.execute("""
+            SELECT max(s.peak_cpu),max(s.peak_memory),CASE WHEN max(s.peak_disk) > coalesce(r.peak_disk,-1)
+                        THEN max(s.peak_disk) ELSE r.peak_disk END,
+                   max(json_extract(s.quota,'$.disk_mode')),coalesce(r.resource_stop,max(s.resource_stop))
+              FROM runs r LEFT JOIN sandboxes s USING(run_id,task_id)
+             WHERE r.run_id=? AND r.task_id=?
+        """, (run_id, task_id)).fetchone()
+    return RunResources(cpu_millicores=spec["cpu_millicores"], memory_bytes=spec["memory_bytes"],
+                        disk_bytes=spec.get("disk_bytes"), peak_cpu=cpu, peak_memory=memory,
+                        peak_disk=disk, disk_mode=mode, stop=stop)
+
+
 class RunDetail(RunSummary):
+    resources: RunResources | None = None
     candidates: list[CandidateSolution]
     source_evidence: list[SourceEvidence]
     verification: VerificationResult | None
@@ -131,6 +161,7 @@ def get_run(id: str, run_id: str, services: Services) -> RunDetail:
         raise NotFound("The primary verification does not match a published attempt.")
     archive = _archive(services, files)
     return RunDetail(
+        resources=_resources(services.tasks.path, id, run_id, snapshot),
         **_summary(row, archive).model_dump(), candidates=[candidates[k] for k in selected if k in candidates],
         source_evidence=snapshot.get("source_evidence", []), verification=primary,
         attempts=attempts, artifacts=list(archive.values()),

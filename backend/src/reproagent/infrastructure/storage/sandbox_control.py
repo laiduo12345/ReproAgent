@@ -30,7 +30,8 @@ class SandboxConflict(TransitionError):
 _DETAILS = """
     SELECT s.sandbox_id, s.task_id, s.run_id, s.status, s.quota, s.retention_policy,
            s.started_at, s.stopped_at, s.ttl_expires_at, s.requested_action, s.action_requested_at,
-           s.sampled_at, s.cpu_millicores, s.memory_bytes, c.reason, c.outcome,
+           s.sampled_at, s.cpu_millicores, s.memory_bytes, s.disk_bytes, s.peak_cpu, s.peak_memory,
+           s.peak_disk, s.resource_stop, c.reason, c.outcome,
            coalesce(json_extract(d.snapshot_json, '$.goal.value'),
                     json_extract(g.snapshot_json, '$.goal.value'), t.task_id) AS task_title
     FROM sandboxes s JOIN tasks t USING (task_id)
@@ -147,9 +148,18 @@ class SandboxControl:
     def record_usage(self, sandbox_id: str, cpu: int, memory: int) -> bool:
         with closing(connect(self.database)) as db:
             return db.execute("""
-                UPDATE sandboxes SET sampled_at = ?, cpu_millicores = ?, memory_bytes = ?
+                UPDATE sandboxes SET sampled_at = ?, cpu_millicores = ?, memory_bytes = ?,
+                    peak_cpu = max(coalesce(peak_cpu,0),?), peak_memory = max(coalesce(peak_memory,0),?)
                 WHERE sandbox_id = ? AND status = 'ACTIVE' AND requested_action IS NULL AND cleanup_reason IS NULL
-            """, (now_ms(), cpu, memory, sandbox_id)).rowcount == 1
+            """, (now_ms(), cpu, memory, cpu, memory, sandbox_id)).rowcount == 1
+
+    def record_disk(self, sandbox_id, layer, total, stop):
+        with closing(connect(self.database)) as db:
+            db.execute("""
+                UPDATE sandboxes SET layer_bytes=?, disk_bytes=?, peak_disk=max(coalesce(peak_disk,0),?),
+                    resource_stop=coalesce(resource_stop,?)
+                WHERE sandbox_id=? AND status IN ('CREATING','READY','ACTIVE')
+            """, (layer, total, total, stop, sandbox_id))
 
     def _audit(
         self, db: sqlite3.Connection, row: sqlite3.Row, reason: str, outcome: str, now: int,

@@ -16,9 +16,10 @@ from packaging.utils import parse_wheel_filename
 
 from reproagent.domain.ports import RunnerError, SandboxError
 from reproagent.infrastructure.search.public import fetch_public_bytes
+from reproagent.infrastructure.storage.resources import stage_file
 
 from .docker_client import DockerClient
-from .preflight import PYPI_MIRROR, EnvironmentUnsupported, wheel_files
+from .preflight import PYPI_MIRROR, EnvironmentUnsupported, helper_limits, wheel_files
 
 _RESOLVER = Path(__file__).with_name("_download.py").read_text(encoding="utf-8")
 _LIMIT = 1024**3
@@ -37,12 +38,13 @@ async def download_file(path, url, digest, limit, *, fetch=None, local=None, siz
     temporary = path.with_name("." + uuid4().hex + ".part")
     try:
         if not path.exists():
-            if local is not None:
-                if local.stat().st_size > limit:
-                    raise EnvironmentUnsupported("Local wheel exceeds size limit.")
-                await asyncio.to_thread(shutil.copyfile, local, temporary)
-            else:
-                with temporary.open("xb") as stream:
+            with stage_file(temporary) as stream:
+                if local is not None:
+                    if local.stat().st_size > limit:
+                        raise EnvironmentUnsupported("Local wheel exceeds size limit.")
+                    with local.open("rb") as source:
+                        await asyncio.to_thread(shutil.copyfileobj, source, stream)
+                else:
                     await (fetch or fetch_public_bytes)(url, limit=limit, sink=stream, timeout=600, idle=90)
         candidate = temporary if temporary.exists() else path
         length = candidate.stat().st_size
@@ -186,7 +188,7 @@ class WheelIndex:
 async def resolve_wheels(
     docker: DockerClient, image: str, python: str, requirements: tuple[str, ...],
     target: Path, *, online: bool, local: Path | None, check_owner: Callable[[], None] | None = None,
-    mirror: bool = False,
+    mirror: bool = False, spec=None,
 ) -> None:
     if not online and not local:
         raise EnvironmentUnsupported("No local wheels. Approve PyPI setup or provide compatible offline wheels.")
@@ -197,7 +199,7 @@ async def resolve_wheels(
             await docker.run(
                 "run", "--rm", "-i", "--name", name, "--pull=never", "--network=none", "--read-only",
                 "--user=10001:10001", "--cap-drop=ALL", "--security-opt=no-new-privileges",
-                "--pids-limit=32", "--memory=768m", "--memory-swap=768m", "--cpus=1",
+                "--pids-limit=32", *helper_limits(spec, 768, 1000),
                 "--no-healthcheck", "--log-driver=none",
                 "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=1024m,mode=1777",
                 "--tmpfs", "/wheels:rw,noexec,nosuid,nodev,size=1024m,uid=10001,gid=10001,mode=0700",

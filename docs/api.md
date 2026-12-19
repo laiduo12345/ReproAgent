@@ -328,15 +328,30 @@ SSE 的 `id` 等于 `event_id`，客户端可通过标准 `message` 事件接收
 
 ## 新任务默认配额
 
-`GET /api/settings/defaults` 返回 `revision`（初始为 1）和完整的 `budget`。用当前修订号提交 `PUT /api/settings/defaults`，成功返回 200 和递增后的版本。例如
+`GET /api/settings/defaults` 返回 `revision`（初始为 1）、`budget` 和 `resources`。用当前修订号提交 `PUT /api/settings/defaults`，成功返回 200 和递增后的版本。例如
 
 ```json
-{"expected_revision":1,"budget":{"max_record_bytes":2147483648,"max_search_rounds":50,"max_iterations":100,"max_execution_ms":7200000,"sandbox_ttl_ms":7200000,"max_tokens":100000000,"max_cost_usd_micros":null}}
+{"expected_revision":1,"resources":{"cpu_millicores":1000,"memory_bytes":1073741824,"disk_bytes":8589934592},"budget":{"max_record_bytes":2147483648,"max_search_rounds":50,"max_iterations":100,"max_execution_ms":7200000,"sandbox_ttl_ms":7200000,"max_tokens":100000000,"max_cost_usd_micros":null}}
 ```
 
 执行时限和 TTL 为正整数毫秒，搜索轮次、迭代和 Token 上限允许为零。费用用非负整数微美元，`null` 表示未设置，0 表示没有额度。超出 Web 安全整数范围或非法值返回 422。并发写入旧版本返回 `409 budget_revision_conflict`，请重新读取后再编辑。
 
 未手动设置时，新任务默认允许搜索 50 轮、迭代 100 次，执行时限和沙箱 TTL 各为 2 小时，Token 上限为 1 亿，费用未设上限。已保存的自定义配额优先。创建任务时保存当时的默认值，包括空白任务。后续自动澄清或手工首次建卡均沿用该值，升级前没有快照的空任务保留原默认值。修改默认配额不改变既有任务、冻结版本、外发次数或已发生的消耗。
+
+资源默认值为 1 核、1 GiB 内存、8 GiB 磁盘。CPU 用整数毫核（10 到 1,000,000），内存和磁盘用整数字节（至少 6 MiB 和 1 MiB），上限为 Web 安全整数。旧客户端省略 `resources` 时保留当前三项。磁盘额度与运行记录预算 `max_record_bytes` 分别生效。
+
+## 任务资源审阅
+
+| 请求 | 响应 | 行为 |
+| --- | --- | --- |
+| `GET /api/resources/capabilities` | `200 Capacity` | 本地 Docker 与 Linux 共同可用的 CPU 和内存容量、当前可用内存、数据盘总量和剩余字节。可写层配额能力为 `layer_quota`。无法探测的项为 null。 |
+| `GET /api/tasks/{id}/resources` | `200 TaskResources` | 返回任务修订号 `revision`、当前方案引用 `reviewed`、创建时额度 `initial`、当前额度 `effective` 及已用磁盘 `disk_used_bytes`。 |
+| `PATCH /api/tasks/{id}/resources` | `200 TaskResources` | 提交 `command_id`、`expected_revision`、`reviewed` 和完整的 `resources`。返回新修订号和新方案引用。 |
+| `GET /api/tasks/{id}/runs/{run_id}` | `200 RunDetail` | `resources` 含冻结的三项额度、采样峰值 `peak_cpu`、`peak_memory`、`peak_disk`、`disk_mode` 和停止原因 `stop`。缺失的历史数据为 null。 |
+
+设置或调整超过已知主机总容量时返回 `422 host_capacity`。只有等待确认的当前方案可以调整。应用后生成新版草稿，保留候选、审阅材料和其他约束，不调用模型。只有发起该次调整的窗口可将已勾选项移到返回的新版引用，确认必须提交新版。修订冲突返回 `409 stale_revision`，仅重验的冻结修复返回 `409 repair_locked`，新磁盘额度不高于已用量返回 `409 disk_in_use`。已排队或执行的版本保持原额度。
+
+新方案在 `environment_spec` 中冻结三项数值。历史方案缺少 `disk_bytes` 时保持原摘要，界面标明历史未记录。旧任务首次编辑时使用原 CPU 和内存，缺失的磁盘以 8 GiB 为起点。复现包的 `run-manifest.json` 记录执行环境，实测有容器时附上 `disk_mode`，既有 v1/v2 包仍可读取。
 
 ## 本地沙箱
 
@@ -354,7 +369,9 @@ SSE 的 `id` 等于 `event_id`，客户端可通过标准 `message` 事件接收
 
 202 表示已登记指令。此时 `requested_action` 为 `stop` 或 `release`，`status` 仍是原状态。重新查询列表，等 Supervisor 或资源持有方回写后核对 `STOPPED` 或 `DESTROYED`。从未启动的容器、租约失效和超时清理可能直接销毁。停止与释放不直接修改任务状态或删除已发布报告。最近一次清理的原因和结果见 `cleanup_reason` 和 `cleanup_outcome`，`cleanup=retry` 表示尚待确认。
 
-时间戳统一为 UTC ISO 8601。`started_at` 和 `stopped_at` 分别记录首次进入活动状态和首次确认停止、过期或销毁的时间，旧记录缺失时为 null。`ttl_expires_at` 为到期时间。活动期间约每 5 秒采样 CPU 毫核和内存字节数，`sampled_at` 为最近采样时间。停用、尚未采样或样本超过 15 秒时 `usage` 为 null。缺失的配额或进程用量为 null。
+时间戳统一为 UTC ISO 8601。`started_at` 和 `stopped_at` 分别记录首次进入活动状态和首次确认停止、过期或销毁的时间，旧记录缺失时为 null。`ttl_expires_at` 为到期时间。活动期间约每 3 秒采样 CPU 毫核和内存字节数，`sampled_at` 为最近采样时间。停用、尚未采样或样本超过 15 秒时 `usage` 为 null。缺失的配额或进程用量为 null。
+
+含磁盘额度的沙箱在 `quota`、`usage` 和 `peak` 中按字节给出磁盘上限、任务总占用与采样峰值。容器可写层有强制限额时 `disk_mode=hard`，否则为 `monitor`。两种模式都监控总量。采样间隔内可能短暂超额。达到停止条件时 `resource_stop` 可以是 `TaskDiskLimit`、`TaskMemoryLimit` 或 `DiskMonitorUnavailable`。
 
 不存在返回 404。已过期、已销毁、状态不允许或已有待办指令时返回 `409 sandbox_conflict`，应刷新后核对。非法策略或请求字段返回 422。
 

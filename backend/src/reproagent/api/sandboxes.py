@@ -6,7 +6,7 @@ from sqlite3 import Row
 from typing import Literal
 
 from fastapi import APIRouter
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from reproagent.domain.enums import SandboxStatus
 from reproagent.domain.models import NonNegativeInt, UtcDatetime
@@ -23,6 +23,7 @@ class SandboxResources(BaseModel):
     cpu_millicores: NonNegativeInt | None = None
     memory_bytes: NonNegativeInt | None = None
     pids: NonNegativeInt | None = None
+    disk_bytes: NonNegativeInt | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class SandboxDetail(BaseModel):
@@ -33,6 +34,9 @@ class SandboxDetail(BaseModel):
     status: SandboxStatus
     quota: SandboxResources
     usage: SandboxResources | None
+    peak: SandboxResources | None = None
+    disk_mode: Literal["hard", "monitor"] | None = None
+    resource_stop: str | None = None
     sampled_at: UtcDatetime | None
     started_at: UtcDatetime | None
     stopped_at: UtcDatetime | None
@@ -60,10 +64,15 @@ class SandboxDetail(BaseModel):
         usage = None
         if (row["status"] == "ACTIVE" and row["sampled_at"] is not None
                 and now_ms() - row["sampled_at"] <= 15_000):
-            usage = SandboxResources(cpu_millicores=row["cpu_millicores"], memory_bytes=row["memory_bytes"])
+            usage = SandboxResources(cpu_millicores=row["cpu_millicores"], memory_bytes=row["memory_bytes"],
+                                     disk_bytes=row["disk_bytes"])
+        quota = json.loads(row["quota"])
+        peak = SandboxResources(cpu_millicores=row["peak_cpu"], memory_bytes=row["peak_memory"],
+                                disk_bytes=row["peak_disk"]) if row["peak_cpu"] is not None or row["peak_disk"] is not None else None
         return cls(
             sandbox_id=row["sandbox_id"], task_id=row["task_id"], task_title=row["task_title"],
-            run_id=row["run_id"], status=row["status"], quota=json.loads(row["quota"]),
+            run_id=row["run_id"], status=row["status"], quota=quota, peak=peak,
+            disk_mode=quota.get("disk_mode"), resource_stop=row["resource_stop"],
             usage=usage, sampled_at=instant("sampled_at"), started_at=instant("started_at"),
             stopped_at=instant("stopped_at"), ttl_expires_at=datetime.fromtimestamp(row["ttl_expires_at"] / 1000, UTC),
             retention_policy=row["retention_policy"], requested_action=row["requested_action"],

@@ -31,6 +31,8 @@ class HostResources:
     cpu_millicores: int
     memory_bytes: int
     available_bytes: int
+    disk_available: int | None = None
+    layer_quota: bool = False
 
 
 def configure_capacity(database: Path, capacity: int) -> None:
@@ -46,7 +48,7 @@ def configure_capacity(database: Path, capacity: int) -> None:
 
 def fits_host(db: sqlite3.Connection, limits: HostResources, now: int, *, idle: bool) -> bool:
     """Charge all reservations plus the first eligible execute job against this host."""
-    cpu, memory, total_cpu, total_memory = db.execute(
+    cpu, memory, total_cpu, total_memory, disk, total_disk = db.execute(
         _OCCUPIED + """, next_job AS (
             SELECT j.run_id FROM jobs j LEFT JOIN settings s ON s.key = 'outbound:' || j.task_id
              WHERE j.status = 'QUEUED' AND j.kind = 'execute' AND j.cancel_requested_at IS NULL
@@ -64,7 +66,9 @@ def fits_host(db: sqlite3.Connection, limits: HostResources, now: int, *, idle: 
         )
         SELECT total(json_extract(spec, '$.cpu_millicores')) FILTER (WHERE incoming),
                total(json_extract(spec, '$.memory_bytes')) FILTER (WHERE incoming),
-               total(json_extract(spec, '$.cpu_millicores')), total(json_extract(spec, '$.memory_bytes'))
+               total(json_extract(spec, '$.cpu_millicores')), total(json_extract(spec, '$.memory_bytes')),
+               total(json_extract(spec, '$.disk_bytes')) FILTER (WHERE incoming),
+               total(json_extract(spec, '$.disk_bytes'))
           FROM quotas
         """, {"now": now},
     ).fetchone()
@@ -72,6 +76,8 @@ def fits_host(db: sqlite3.Connection, limits: HostResources, now: int, *, idle: 
     # pressure, even for the first job, must leave the approved run queued.
     if cpu > limits.cpu_millicores or memory > limits.memory_bytes:
         return idle
+    if limits.disk_available is not None and total_disk > limits.disk_available:
+        return idle and disk > limits.disk_available
     return total_cpu <= limits.cpu_millicores and total_memory <= limits.available_bytes
 
 

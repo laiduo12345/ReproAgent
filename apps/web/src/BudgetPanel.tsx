@@ -4,6 +4,7 @@ import { Gauge } from "lucide-react";
 import { ApiRequestError } from "./api/client";
 import { settings, type Defaults } from "./api/model-settings";
 import { Button, ErrorNotice, Panel, Skeleton } from "./components";
+import { DiskPolicy, ResourceFields, readResources } from "./ResourceFields";
 import { BudgetFields, readBudget } from "./BudgetFields";
 
 const queryKey = ["settings", "defaults"];
@@ -26,10 +27,11 @@ function BudgetForm({ saved, written, onSave }: {
   saved: Defaults; written: number | null; onSave: (revision: number) => void;
 }) {
   const client = useQueryClient();
-  const [error, setError] = useState("");
+  const [error, setError] = useState<{ section: "budget" | "resources"; message: string }>();
   const [dirty, setDirty] = useState(false);
   const save = useMutation({
-    mutationFn: (budget: Defaults["budget"]) => settings.saveDefaults(saved.revision, budget),
+    mutationFn: ({budget, resources}: Pick<Defaults, "budget" | "resources">) =>
+      settings.saveDefaults(saved.revision, budget, resources),
     retry: false,
     onSuccess: (response) => {
       onSave(response.revision);
@@ -38,24 +40,42 @@ function BudgetForm({ saved, written, onSave }: {
     },
   });
   const conflict = save.error instanceof ApiRequestError && save.error.status === 409;
+  const capacity = save.error instanceof ApiRequestError && save.error.detail?.code === "host_capacity"
+    ? save.error.message : undefined;
 
   function submit(form: FormData) {
+    let resources;
     try {
-      save.mutate(readBudget(form, saved.budget));
+      resources = readResources(form);
     } catch (error) {
-      setError((error as Error).message);
+      setError({ section: "resources", message: (error as Error).message });
+      return;
+    }
+    try {
+      save.mutate({ budget: readBudget(form, saved.budget), resources });
+    } catch (error) {
+      setError({ section: "budget", message: (error as Error).message });
     }
   }
   return (
     <form className="space-y-4 text-xs" onSubmit={(event) => {
       event.preventDefault();
       if (!save.isPending && !conflict) submit(new FormData(event.currentTarget));
-    }} onChange={() => { setDirty(true); setError(""); if (save.isError && !conflict) save.reset(); }}>
-      <fieldset disabled={save.isPending || conflict} className="grid grid-cols-2 gap-4 sm:grid-cols-3 xl:grid-cols-6">
+    }} onChange={() => { setDirty(true); setError(undefined); if (save.isError && !conflict) save.reset(); }}>
+      <fieldset disabled={save.isPending || conflict} className="min-w-0 space-y-3 border-b border-border pb-4">
+        <legend className="font-medium text-ink">任务资源</legend>
+        <ResourceFields limits={saved.resources} />
+        <p className="leading-5 text-ink-secondary">方案审阅时可单独调整。磁盘包含任务文件和容器写入。<DiskPolicy /></p>
+        {error?.section === "resources" && <ErrorNotice message={error.message} />}
+        {capacity && <ErrorNotice message={capacity} />}
+      </fieldset>
+      <h3 className="font-medium text-ink">运行预算</h3>
+      <fieldset disabled={save.isPending || conflict} className="grid grid-cols-2 gap-4 sm:grid-cols-3 xl:grid-cols-4">
         <BudgetFields limits={saved.budget} />
       </fieldset>
-      {error && <ErrorNotice message={error} />}
-      {save.isError && <ErrorNotice message={conflict ? "配额已变化，请重新读取后核对。" : "保存失败，请稍后重试。"}
+      {error?.section === "budget" && <ErrorNotice message={error.message} />}
+      {save.isError && !capacity &&
+        <ErrorNotice message={conflict ? "配额已变化，请重新读取后核对。" : save.error.message || "保存失败，请稍后重试。"}
         retry={conflict ? () => void client.invalidateQueries({ queryKey }) : undefined} />}
       <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3">
         <p className="text-ink-secondary">费用留空表示未设上限，填 0 表示无费用额度。</p>

@@ -208,7 +208,7 @@ function ResearchDetails({task}: {task: Schema["TaskDetail"]}) {
       {frozen}
       {notice}
       <ResearchActivity />
-      {pendingReview && reference.version > 1 && review.editable &&
+      {pendingReview && reference.version > 1 && review.editable && !review.selected.length &&
         <p role="status" className="text-sm text-indigo-200">草稿已更新至 v{reference.version}。请重新审阅，保留的方案也需重新勾选。</p>}
       {pendingReview && versions?.drafts[0]?.draft.reference.content_hash === reference.content_hash &&
         <PlanChanges id={task.id} before={comparisonPlan(versions)} plan={plan.data}/>}

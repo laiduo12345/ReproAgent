@@ -15,7 +15,7 @@ from fastapi.testclient import TestClient
 
 from reproagent.api.main import create_app
 from reproagent.application.orchestrator import TaskOrchestrator
-from reproagent.infrastructure.sandbox.preflight import host_resources
+from reproagent.infrastructure.sandbox.preflight import host_resources, supports_layer_quota
 from reproagent.infrastructure.storage import connect, migrate
 from reproagent.infrastructure.storage.jobs import JobRepository
 from reproagent.infrastructure.storage.quota import HostResources, can_create, configure_capacity
@@ -114,7 +114,7 @@ class SandboxQuotaTests(unittest.TestCase):
         self.db.execute("UPDATE sandboxes SET status='DESTROYED'")
         self.assertEqual(self.jobs.claim("other", lease_ms=30_000).job_id, "1")
 
-    def approved_pair(self, capacity=1):
+    def approved_pair(self, capacity=1, disk=None):
         path = self.database.parent / "host.sqlite3"
         migrate(path)
         configure_capacity(path, capacity)
@@ -129,11 +129,24 @@ class SandboxQuotaTests(unittest.TestCase):
             jobs = JobRepository(path)
             jobs.finish(jobs.claim("research", lease_ms=30_000), "SUCCEEDED")
             plan = make_plan(goal, task_id=task_id)
+            if disk:
+                spec = plan.environment_spec.model_copy(update={"disk_bytes": disk})
+                plan = make_plan(goal, task_id=task_id, environment_spec=spec)
             task = tasks.commit_transition(task_id, task.revision, plan, at=NOW).task
             plans.append((task, plan))
         for task, plan in plans:
             orchestrator.confirm_plan(task.task_id, review(task, plan), (plan.candidates[0].candidate_id,))
         return path, plan.environment_spec
+
+    def test_disk_reservation_released_between_jobs(self):
+        path, spec = self.approved_pair(capacity=2, disk=64 << 20)
+        limits = HostResources(4000, 2 * spec.memory_bytes, 2 * spec.memory_bytes, 100 << 20)
+        jobs = JobRepository(path, host_resources=lambda: limits)
+        first = jobs.claim("one", lease_ms=30_000)
+        self.assertIsNotNone(first)
+        self.assertIsNone(jobs.claim("two", lease_ms=30_000))
+        jobs.finish(first, "SUCCEEDED")
+        self.assertIsNotNone(jobs.claim("two", lease_ms=30_000))
 
     def test_first_job_waits_for_memory_then_expired_reservation_stops_consuming_memory(self):
         path, spec = self.approved_pair()
@@ -159,14 +172,23 @@ class SandboxQuotaTests(unittest.TestCase):
         jobs = JobRepository(path, host_resources=host_resources)
         with (patch("subprocess.run") as info, patch("os.sched_getaffinity", create=True, return_value=set(range(8))),
               patch.object(Path, "read_text", return_value="MemTotal: 4194304 kB\nMemAvailable: 2097152 kB")):
-            info.return_value.stdout = f"4 {spec.memory_bytes}".encode()
+            info.return_value.stdout = f"4|{spec.memory_bytes}|/var/lib/docker|Linux|overlayfs".encode()
             first = jobs.claim("one", lease_ms=30_000)
             self.assertIsNotNone(first)
             self.assertIsNone(jobs.claim("two", lease_ms=30_000))
-            info.return_value.stdout = f"1 {4 * spec.memory_bytes}".encode()
+            info.return_value.stdout = f"1|{4 * spec.memory_bytes}|/var/lib/docker|Linux|overlayfs".encode()
             self.assertIsNone(jobs.claim("two", lease_ms=30_000))
             jobs.finish(first, "SUCCEEDED")
             self.assertIsNotNone(jobs.claim("two", lease_ms=30_000))
+
+    def test_layer_quota_needs_project_quotas_on_local_xfs(self):
+        with patch("subprocess.run") as probe:
+            probe.return_value.stdout = "xfs rw,relatime,prjquota"
+            self.assertFalse(supports_layer_quota("overlayfs", "Docker Desktop", Path("/var/lib/docker")))
+            probe.assert_not_called()
+            self.assertTrue(supports_layer_quota("overlay2", "Linux", Path("/var/lib/docker")))
+            probe.return_value.stdout = "xfs rw,relatime"
+            self.assertFalse(supports_layer_quota("overlay2", "Linux", Path("/var/lib/docker")))
 
     def test_live_orphan_resources_count_until_cleanup_even_with_a_free_slot(self):
         path, spec = self.approved_pair(capacity=2)

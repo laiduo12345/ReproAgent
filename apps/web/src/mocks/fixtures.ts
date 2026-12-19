@@ -1,7 +1,7 @@
 import { registerSandbox, finishSandbox, snapshot } from "./sandboxes";
 import { goalReference } from "../api/contracts";
 import { sameVersion } from "../api/report";
-import { defaultBudget } from "./model-settings";
+import { defaultBudget, defaultResources } from "./model-settings";
 import type { Grant } from "../OutboundConsent";
 import type { Schema, TaskEvent, TaskStatus } from "../api/contracts";
 import { demoFlowId, isDemoFlow, type DemoAction } from "../api/demo";
@@ -20,6 +20,8 @@ type MockTask = {
   decisions?: Schema["Approval"][];
   grant?: Grant;
   budget?: Schema["BudgetLimits"];
+  initialResources?: Schema["ResourceLimits"];
+  resources?: Schema["ResourceLimits"];
   detail: Schema["TaskDetail"];
   messages: Schema["TaskMessage"][];
   events: TaskEvent[];
@@ -238,6 +240,7 @@ export function createTask(body: Schema["TaskCreateRequest"], grant: Grant) {
   const task = newTask(id, title, new Date().toISOString());
   task.grant = grant;
   task.budget = defaultBudget();
+  task.initialResources = defaultResources();
   if (body.prompt) addMessage(task, "user", body.prompt);
   tasks.set(id, task);
   return task.detail;
@@ -354,12 +357,39 @@ export function planFor(task: MockTask) {
   if (waiting_reason !== "confirm_package" && !latest_run_id) return;
   if (task.publishedPlan) return task.publishedPlan;
   const plan = samplePlan(id);
+  Object.assign(plan.environment_spec, task.resources ?? task.initialResources ?? {disk_bytes: 8 * 2 ** 30});
   if (task.detail.goal_version) plan.goal_version = task.detail.goal_version;
   if (task.draftHistory?.length) {
     plan.reference.version += task.draftHistory.length;
     plan.reference.content_hash = plan.reference.version.toString(16).padStart(64, "0");
   }
   return task.budget ? { ...plan, budget: task.budget } : plan;
+}
+
+export function mockResources(task: MockTask, update?: Schema["ResourceUpdate"]) {
+  const plan = planFor(task);
+  if (!plan) {
+    if (update) return;
+    const initial = task.initialResources ??= defaultResources();
+    return { revision: task.detail.revision, initial, effective: initial, reviewed: null, disk_used_bytes: 0 };
+  }
+  const initial = task.initialResources ??= {
+    cpu_millicores: plan.environment_spec.cpu_millicores, memory_bytes: plan.environment_spec.memory_bytes,
+    disk_bytes: plan.environment_spec.disk_bytes ?? 8 * 2 ** 30,
+  };
+  if (update) {
+    if (task.detail.waiting_reason !== "confirm_package" || update.expected_revision !== task.detail.revision ||
+        !sameVersion(update.reviewed, plan.reference) || plan.verification_oracle.recheck?.length) return;
+    (task.draftHistory ??= []).unshift(plan);
+    task.resources = update.resources;
+    const version = plan.reference.version + 1;
+    task.publishedPlan = {...plan, environment_spec:{...plan.environment_spec,...update.resources},
+      reference:{...plan.reference, version, content_hash:version.toString(16).padStart(64,"0")}};
+    transition(task,"WAITING_USER","confirm_package");
+    appendEvent(task,{type:"plan.updated",payload:{version:task.publishedPlan.reference}});
+  }
+  return {revision:task.detail.revision, initial, effective:task.resources ?? initial,
+    reviewed:planFor(task)!.reference,disk_used_bytes:0};
 }
 
 function reviseMockGoal(task: MockTask) {

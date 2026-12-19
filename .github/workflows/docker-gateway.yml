@@ -63,6 +63,8 @@ jobs:
 
           names = [
               "test_docker_sandbox_provider.DockerSandboxTests.test_execution_gateway_routes_scoped_tools_to_docker",
+              "test_docker_sandbox_provider.DockerSandboxTests.test_resource_review_limits_and_writable_layer_guard",
+              "test_docker_sandbox_provider.DockerSandboxTests.test_memory_limit_stops_an_active_experiment",
               "test_docker_sandbox_provider.DockerSandboxTests.test_repair_clone_isolates_children_and_seals_only_checked_changes",
               "test_docker_sandbox_provider.DockerSandboxTests.test_system_python3_only_is_locked_and_reused_on_clones",
               "test_docker_sandbox_provider.DockerSandboxTests.test_offline_install_from_wheelhouse",

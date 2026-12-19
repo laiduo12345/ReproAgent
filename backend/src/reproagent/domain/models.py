@@ -258,6 +258,13 @@ def _absent(value: object) -> bool:
     return value is None
 
 
+class ResourceLimits(_FrozenModel):
+    """User-owned sandbox limits. Integer units also round-trip through JS."""
+    cpu_millicores: int = Field(strict=True, ge=10, le=1_000_000)
+    memory_bytes: int = Field(strict=True, ge=6 << 20, le=2**53 - 1)
+    disk_bytes: int = Field(strict=True, ge=1 << 20, le=2**53 - 1)
+
+
 class EnvironmentSpec(_FrozenModel):
     fixed_dependencies: tuple[Annotated[str, Field(pattern=r"^[a-zA-Z0-9_.-]+==[a-zA-Z0-9.+_-]+$")], ...] = Field(
         default_factory=tuple, max_length=128, exclude_if=lambda pins: not pins,
@@ -267,6 +274,8 @@ class EnvironmentSpec(_FrozenModel):
     dependencies: tuple[NonEmptyStr, ...] = ()
     cpu_millicores: PositiveInt
     memory_bytes: PositiveInt
+    # Do not introduce a null field into previously signed snapshots.
+    disk_bytes: PositiveInt | None = Field(default=None, exclude_if=_absent)
 
 
 class ExecutionScope(_FrozenModel):

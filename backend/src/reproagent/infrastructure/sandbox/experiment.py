@@ -5,6 +5,7 @@ from io import BytesIO
 import json
 from pathlib import PurePosixPath
 import tarfile
+from tempfile import TemporaryFile
 
 from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
@@ -13,6 +14,7 @@ from packaging.version import Version
 from reproagent.application.verification.replay import INSTALL, installation
 from reproagent.domain.models import EnvironmentLock, LockedPackage
 from reproagent.domain.ports import SandboxError
+from reproagent.infrastructure.storage.resources import account_archive
 from .wheels import digest_of
 from .git_workspace import files_in
 from .preflight import EnvironmentUnsupported
@@ -37,11 +39,11 @@ async def install(docker, box, directory):
             or lock.architecture != box.broker.arch or lock.version != box.version):
         raise EnvironmentUnsupported("Unexpected Python image.")
     try:
-        params, data = await asyncio.to_thread(installation, lock.model_dump(mode="json"), directory,
-                                               experiment=box.repair)
-        with data:
+        with TemporaryFile(dir=directory.parent) as temporary, account_archive(temporary) as data:
+            params, _ = await asyncio.to_thread(installation, lock.model_dump(mode="json"), directory,
+                                                experiment=box.repair, data=data)
             await docker.run("exec", "-i", "--user=0:0", box.name, box.python, "-ISB", "-c", INSTALL, params,
-                             data=data, timeout=1200)
+                             data=temporary, timeout=1200)
     except (OSError, ValueError, SandboxError) as exc:
         raise EnvironmentUnsupported(f"Cannot reconstruct the locked environment: {exc}") from exc
     box.variables = dict(lock.variables)

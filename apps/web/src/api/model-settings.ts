@@ -55,6 +55,6 @@ export const settings = {
     modelRequest<Schema["ModelDiagnostic"]>(role + "/test", { ...json(body), method: "POST", signal }),
   defaults: async (signal?: AbortSignal): Promise<Defaults> =>
     (await fetchOk("/api/settings/defaults", { signal })).json(),
-  saveDefaults: async (expected_revision: number, budget: Schema["BudgetLimits"]): Promise<Defaults> =>
-    (await fetchOk("/api/settings/defaults", json({ expected_revision, budget } satisfies Schema["BudgetDefaultsUpdate"]))).json(),
+  saveDefaults: async (expected_revision: number, budget: Schema["BudgetLimits"], resources?: Schema["ResourceLimits"]): Promise<Defaults> =>
+    (await fetchOk("/api/settings/defaults", json({ expected_revision, budget, resources } satisfies Schema["BudgetDefaultsUpdate"]))).json(),
 };

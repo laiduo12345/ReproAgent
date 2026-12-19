@@ -5,11 +5,12 @@ from contextlib import closing
 from fastapi import APIRouter
 from pydantic import BaseModel, ConfigDict, field_validator
 
-from reproagent.domain.models import BudgetLimits, PositiveInt
+from reproagent.domain.models import BudgetLimits, PositiveInt, ResourceLimits
 from reproagent.infrastructure.storage.budget_defaults import BudgetDefaults, read_defaults, save_defaults
 from reproagent.infrastructure.storage.database import connect
 
 from .schemas import ApiError
+from .resources import validate_limits
 from .tasks import Services
 
 
@@ -17,6 +18,7 @@ class BudgetDefaultsUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     expected_revision: PositiveInt
     budget: BudgetLimits
+    resources: ResourceLimits | None = None
 
     @field_validator("budget")
     @classmethod
@@ -37,4 +39,6 @@ def get_budget_defaults(services: Services) -> BudgetDefaults:
 
 @router.put("/defaults", responses={409: {"model": ApiError, "description": "Default budget revision changed"}})
 def put_budget_defaults(body: BudgetDefaultsUpdate, services: Services) -> BudgetDefaults:
-    return save_defaults(services.tasks.path, body.expected_revision, body.budget)
+    if body.resources is not None:
+        validate_limits(services.tasks.path, body.resources)
+    return save_defaults(services.tasks.path, body.expected_revision, body.budget, body.resources)
