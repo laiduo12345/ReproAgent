@@ -5,7 +5,9 @@ from uuid import uuid4
 
 from reproagent.application.workspace_inputs import WorkspaceInputError, WorkspaceLimitExceeded, _filename
 from reproagent.domain.models import MessageAttachment
+from reproagent.infrastructure.storage.budget_defaults import task_resources
 from reproagent.infrastructure.storage.database import connect
+from reproagent.infrastructure.storage.resources import retained_bytes
 
 MAX = 64 * 1024 * 1024
 
@@ -21,6 +23,9 @@ def stage(path, task_id, filename, data):
         ).fetchone()
         if count >= 252 or used + len(data) > MAX * 2 or len(data) > MAX:
             raise WorkspaceLimitExceeded("暂存空间不足，请移除不需要的附件。")
+        limits = task_resources(db, task_id)
+        if limits and retained_bytes(db, task_id) + len(data) > limits.disk_bytes:
+            raise WorkspaceLimitExceeded("上传后会超过本任务磁盘额度，请减小附件或调整额度。")
         db.execute("INSERT INTO pending_uploads VALUES(?,?,?,?,?)", (upload_id, task_id, name, data, now + 86400))
         db.execute("COMMIT")
     return upload_id

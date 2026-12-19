@@ -90,6 +90,7 @@ def real_worker(database: Path) -> Worker:
         )
         async with model_session(), DockerSandboxProvider(
             artifacts=artifacts, owner=owner, wheelhouse=wheelhouse, docker_executable=docker, cache_dir=cache_dir,
+            state_dir=database.parent,
         ) as sandbox:
             with recording(database, job.task_id, job):
                 from reproagent.application.public_inputs import Materials
@@ -111,5 +112,5 @@ def real_worker(database: Path) -> Worker:
                     ),
                 )
 
-    jobs = JobRepository(database, outbound_scope=current_scope, host_resources=host_resources)
+    jobs = JobRepository(database, outbound_scope=current_scope, host_resources=lambda: host_resources(database.parent))
     return Worker(jobs, tasks, EventRepository(database), workflow_for_job, interactive_budgets=True)

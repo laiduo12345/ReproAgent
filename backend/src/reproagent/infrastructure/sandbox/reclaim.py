@@ -18,6 +18,33 @@ _INSPECT = '{{.Id}} {{index .Config.Labels "io.reproagent.sandbox"}} {{.State.St
 _ID = re.compile(r"[a-f0-9]{64}")
 
 
+def input_volume(sandbox_id: str) -> str:
+    return f"reproagent-input-{sandbox_id}"
+
+
+async def owns_input_volume(docker: DockerClient, sandbox_id: str) -> bool:
+    name = input_volume(sandbox_id)
+    result = await docker.run(
+        "volume", "inspect", "--format", '{{.Name}} {{.Driver}} {{index .Labels "io.reproagent.sandbox"}}',
+        name, check=False, timeout=3,
+    )
+    if result.code:
+        detail = result.stderr.lower()
+        if b"no such volume" in detail or b"no such object" in detail:
+            return False
+        raise SandboxError("Cannot inspect the sandbox input volume.")
+    if result.stdout.decode().split() != [name, "local", sandbox_id]:
+        raise SandboxError("Sandbox input volume ownership does not match.")
+    return True
+
+
+async def release_input_volume(docker: DockerClient, sandbox_id: str) -> None:
+    # Named volumes survive docker rm --volumes. Only remove the verified local volume
+    # after its container is gone. A busy volume leaves the claim eligible for retry.
+    if await owns_input_volume(docker, sandbox_id):
+        await docker.run("volume", "rm", input_volume(sandbox_id), timeout=3)
+
+
 async def find_late_creates(docker: DockerClient, control: SandboxControl) -> None:
     unknown = await asyncio.to_thread(control.unconfirmed)
     if not unknown:
@@ -84,7 +111,13 @@ async def _reclaim(docker: DockerClient, control: SandboxControl, work: Cleanup)
 
 
 async def _run_claimed(docker: DockerClient, control: SandboxControl, work: Cleanup) -> str:
-    operation = asyncio.create_task(_reclaim(docker, control, work))
+    async def release():
+        outcome = await _reclaim(docker, control, work)
+        if work.input_volume and outcome != "retained":
+            await release_input_volume(docker, work.sandbox_id)
+        return outcome
+
+    operation = asyncio.create_task(release())
     try:
         while True:
             done, _ = await asyncio.wait({operation}, timeout=CLAIM_MS / 2000)

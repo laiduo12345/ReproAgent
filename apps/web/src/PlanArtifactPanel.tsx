@@ -1,8 +1,9 @@
+import { TaskResources } from "./TaskResources";
 import { ExperimentDetails } from "./ExperimentDetails";
 import { formatCPU, formatDuration, formatMemory, formatUSD } from "./display";
 import { FileDetails } from "./FileDetails";
 import { candidateLabel } from "./run-labels";
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   ArrowRight,
   ChevronDown,
@@ -148,6 +149,7 @@ function ExecutionScope({ draft }: { draft: ReviewContent }) {
           <Detail label="依赖">{env.dependencies.join("、") || "未声明"}</Detail>
           <Detail label="资源上限">
             {formatCPU(env.cpu_millicores)} 核 · {formatMemory(env.memory_bytes)}
+            {env.disk_bytes != null && " · 磁盘 " + formatMemory(env.disk_bytes)}
           </Detail>
           <Detail label="搜索轮次">{budget.max_search_rounds} 轮</Detail>
           <Detail label="沙箱保留时长">{formatDuration(budget.sandbox_ttl_ms)}</Detail>
@@ -157,10 +159,14 @@ function ExecutionScope({ draft }: { draft: ReviewContent }) {
   );
 }
 
-function Approval({ review, total }: { review: PlanReview; total: number }) {
+function Approval({ review, draft }: { review: PlanReview; draft: Schema["PlanDraft"] }) {
+  const total = draft.candidates.length;
+  const [editing, setEditing] = useState(false);
   const { selected, disabled, toggle, busy, submit, message } = review;
   return (
     <footer className="max-h-[50%] shrink-0 space-y-2.5 overflow-y-auto border-t border-border-strong bg-surface px-4 py-3 text-xs">
+      <TaskResources plan={draft} id={review.id} revision={review.revision} disabled={disabled}
+        onEditing={setEditing} onApplied={review.appliedResources} />
       {message && <ErrorNotice message={message} />}
       <div className="flex flex-wrap items-center justify-between gap-1">
         <span aria-live="polite" className="font-medium text-indigo-200">
@@ -189,7 +195,7 @@ function Approval({ review, total }: { review: PlanReview; total: number }) {
       <Button
         className="w-full"
         variant="primary"
-        disabled={disabled || selected.length === 0}
+        disabled={editing || disabled || selected.length === 0}
         onClick={submit}
       >
         <Lock className="size-3.5" aria-hidden="true" />
@@ -265,7 +271,7 @@ export function PlanArtifactPanel({
         <ExecutionScope draft={draft} />
         </>}
       </div>
-      {review.editable && <Approval review={review} total={draft.candidates.length} />}
+      {review.editable && <Approval review={review} draft={draft} />}
     </aside>
   );
 }

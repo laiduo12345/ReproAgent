@@ -28,6 +28,7 @@ from reproagent.domain.ports import (
     WorkspaceInputError,
 )
 from reproagent.infrastructure.storage.quota import can_create
+from reproagent.infrastructure.storage.resources import ResourceExceeded, stage_file
 from reproagent.infrastructure.storage.database import connect
 from reproagent.infrastructure.storage.sandbox_control import SandboxControl, now_ms
 
@@ -36,12 +37,16 @@ from reproagent.domain.models import EnvironmentLock, FrozenRepair
 from .experiment import checked_archive, install, inventory, lock_environment
 from .gateway import PackageBroker
 from .docker_client import DockerClient
+from .disk import DiskMonitor
 from .git_workspace import diff, patch_edits
 from .wheel_cache import WheelCache, wheel_fingerprint
 from .planning import OFFICIAL_PYTHON, EnvironmentPlanner, probe_python
 from .wheels import resolve_wheels
-from .preflight import DOCKER_HOSTS, PYPI_MIRROR, SYSTEM_PATH, EnvironmentUnsupported, HostPreflightChecker, permits_pypi, registry, wheel_requirements
-from .reclaim import LABEL, reconcile
+from .preflight import (
+    DOCKER_HOSTS, PYPI_MIRROR, SYSTEM_PATH, EnvironmentUnsupported, HostPreflightChecker, helper_limits,
+    permits_pypi, registry, wheel_requirements,
+)
+from .reclaim import LABEL, input_volume, owns_input_volume, reconcile, release_input_volume
 
 
 WORKSPACE = "/workspace"
@@ -124,6 +129,9 @@ class Sandbox:
     provider_ref: str | None = None
     expiration: asyncio.Task | None = None
     sampling: asyncio.Task | None = None
+    disk: DiskMonitor | None = None
+    disk_watch: asyncio.Task | None = None
+    layer_quota: int | None = None
     lifecycle: asyncio.Lock = field(default_factory=asyncio.Lock)
     operations: WorkspaceLock = field(default_factory=WorkspaceLock)
 
@@ -273,6 +281,9 @@ class DockerSandboxProvider:
                 quota = json.dumps({
                     "cpu_millicores": sandbox.spec.cpu_millicores,
                     "memory_bytes": sandbox.spec.memory_bytes, "pids": 128,
+                    **({"input_volume": True} if sandbox.preparing else {}),
+                    **({"disk_bytes": sandbox.spec.disk_bytes,
+                        "disk_mode": "hard" if sandbox.layer_quota else "monitor"} if sandbox.disk else {}),
                 })
                 if not can_create(database, owner.job_id, timestamp):
                     raise SandboxError("No available sandbox slot.")
@@ -392,7 +403,7 @@ class DockerSandboxProvider:
         if not self._broker:
             self._broker = PackageBroker(
                 self._docker, image, scope.experiment, self.frozen_wheelhouse, self._wheelhouse,
-                self._check_setup_owner, info["Architecture"],
+                self._check_setup_owner, info["Architecture"], spec,
             )
         if self._broker.image != image or self._broker.policy != scope.experiment:
             raise SandboxError("Experiment scope or base image changed.")
@@ -437,6 +448,7 @@ class DockerSandboxProvider:
 
     async def prepare_recheck(self, package):
         await asyncio.to_thread(self._check_setup_owner)
+        await self.preflight.check(package.environment_spec)
         repairs = package.verification_oracle.recheck
         lock = repairs[0].baseline
         self.preparation_error = None
@@ -445,7 +457,7 @@ class DockerSandboxProvider:
         if info["Id"] != image or info["Architecture"] != lock.architecture:
             raise EnvironmentUnsupported("The frozen image is unavailable.")
         self._broker = PackageBroker(self._docker, image, package.execution_scope.experiment,
-                                     self.frozen_wheelhouse, self._wheelhouse, self._check_setup_owner, lock.architecture)
+                                     self.frozen_wheelhouse, self._wheelhouse, self._check_setup_owner, lock.architecture, package.environment_spec)
         self.frozen_wheelhouse.mkdir(exist_ok=True)
         written = {}
         for repair in repairs:
@@ -458,7 +470,7 @@ class DockerSandboxProvider:
                 if item.filename in written or item.sha256 not in refs:
                     raise ArtifactIntegrityError("Missing or conflicting immutable package.")
                 digest = hashlib.sha256()
-                with (self.frozen_wheelhouse / item.filename).open("xb") as stream:
+                with stage_file(self.frozen_wheelhouse / item.filename) as stream:
                     async for block in self._artifacts.iter_bytes(refs[item.sha256].artifact_id):
                         digest.update(block)
                         stream.write(block)
@@ -584,13 +596,14 @@ class DockerSandboxProvider:
         if box.preparing:
             volume = mounts[0]
             if (volume["Type"] != "volume" or volume["Destination"] != WORKSPACE or volume["RW"]
-                    or volume["Driver"] != "local" or not re.fullmatch("[0-9a-f]{64}", volume["Name"])):
-                raise SandboxError("Expected one anonymous read-only input volume.")
+                    or volume["Driver"] != "local" or volume["Name"] != input_volume(box.id)
+                    or not await owns_input_volume(self._docker, box.id)):
+                raise SandboxError("Expected one sandbox-owned read-only input volume.")
             # Seed only this container's new volume before it can run. No host bind or Oracle.
             await self._docker.run(
                 "run", "--rm", "-i", "--pull=never", "--network=none", "--read-only",
                 "--cap-drop=ALL", "--security-opt=no-new-privileges", "--user=0:0",
-                "--pids-limit=8", "--memory=128m", "--cpus=0.5", "--workdir", WORKSPACE,
+                "--pids-limit=8", *helper_limits(box.spec, 128, 500), "--workdir", WORKSPACE,
                 "--mount", f"type=volume,source={volume['Name']},destination={WORKSPACE},volume-nocopy",
                 "--entrypoint", box.python, box.image, "-ISB", "-c", HELPER, "restore", data=box.baseline, timeout=600 if self.input_limit else 30,
             )
@@ -630,7 +643,7 @@ class DockerSandboxProvider:
         async with self._wheel_lock:
             if image not in self._interpreters:
                 await asyncio.to_thread(self._check_setup_owner)
-                version, _, python = await probe_python(self._docker, image)
+                version, _, python = await probe_python(self._docker, image, environment)
                 self._interpreters[image] = (python, version)
             python, version = self._interpreters[image]
             declared = environment.python_version
@@ -647,7 +660,7 @@ class DockerSandboxProvider:
                     await resolve_wheels(
                         self._docker, image, python, requirements, wheels, online=online, local=self._wheelhouse,
                         mirror=PYPI_MIRROR in scope.setup_network_hosts,
-                        check_owner=self._check_setup_owner,
+                        check_owner=self._check_setup_owner, spec=environment,
                     )
                     if online:
                         self.download_ms += round((monotonic() - started) * 1000)
@@ -675,6 +688,13 @@ class DockerSandboxProvider:
         self._sandboxes[sandbox_id] = sandbox
         recorded = False
         try:
+            if environment.disk_bytes:
+                sandbox.disk = DiskMonitor(self._docker, self._root, self._owner, self._control, sandbox)
+                remaining = await asyncio.to_thread(sandbox.disk.remaining)
+                if remaining <= 0:
+                    raise ResourceExceeded("TaskDiskLimit")
+                if sandbox.broker and self.preflight.layer_quota:
+                    sandbox.layer_quota = remaining
             await self._transition(sandbox, SandboxStatus.CREATING, creating=True)
             recorded = True
             args = [
@@ -691,6 +711,8 @@ class DockerSandboxProvider:
             ]
             if sandbox.broker:
                 args.remove("--read-only")
+                if sandbox.layer_quota:
+                    args.extend(["--storage-opt", f"size={sandbox.layer_quota}"])
                 args.extend(("--log-driver=none", "--env", "PYTHONDONTWRITEBYTECODE=1",
                              "--env", "OPENBLAS_NUM_THREADS=1", "--env", "DEBIAN_FRONTEND=noninteractive"))
                 args.extend("--cap-add=" + c for c in INSTALL_CAPS)
@@ -699,7 +721,10 @@ class DockerSandboxProvider:
                     start = args.index("--tmpfs")
                     del args[start:start + 2]
                     if preparing:
-                        args.extend(("--mount", "type=volume,destination=/workspace,readonly,volume-nocopy"))
+                        # Some Engines reject readonly anonymous volumes. Let Docker create
+                        # the labeled volume together with the sandbox and verify it before seeding.
+                        args.extend(("--mount", f"type=volume,source={input_volume(sandbox.id)},"
+                                     f"volume-label={LABEL}={sandbox.id},destination=/workspace,readonly,volume-nocopy"))
                     args[args.index("--user=10001:10001")] = "--user=0:0"
                     args[args.index("/tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777")] = "/tmp:rw,nosuid,nodev,size=1024m,mode=1777"
             if self.input_limit and not (sandbox.broker and repair):
@@ -715,9 +740,16 @@ class DockerSandboxProvider:
             init = "import signal,time; signal.signal(signal.SIGCHLD,signal.SIG_IGN); time.sleep(2147483647)"
             result = await self._docker.run(*args, image, "-I", "-c", init)
             sandbox.provider_ref = result.stdout.decode().strip()
+            if sandbox.disk:
+                if meter := sandbox.disk.meter:
+                    if not meter.disk_mode or not sandbox.layer_quota:
+                        meter.disk_mode = "hard" if sandbox.layer_quota else "monitor"
+                sandbox.disk_watch = asyncio.create_task(self._watch_disk(sandbox))
             if sandbox.broker:
                 async with active_timeout(ttl_ms / 1000):
                     await self._start_locked(sandbox)
+                    if sandbox.disk:
+                        await sandbox.disk.check()
             await self._transition(sandbox, SandboxStatus.READY)
             sandbox.expiration = asyncio.create_task(self._expire_at_deadline(sandbox))
             return sandbox_id
@@ -967,6 +999,8 @@ class DockerSandboxProvider:
                     timeout=(hard_ms if current.get() else min(hard_ms, remaining)) / 1000,
                     on_output=on_output, limit=self._output_limit, check=False,
                 )
+                if sandbox.disk:
+                    await sandbox.disk.check()
                 if debug:
                     await self._docker.run(
                         "exec", *identity, sandbox.name, sandbox.python, "-IB", "-c", HELPER, "reap", timeout=3,
@@ -1143,7 +1177,7 @@ class DockerSandboxProvider:
             try:
                 digest = hashlib.sha256()
                 size = 0
-                with target.open("xb") as output:
+                with stage_file(target) as output:
                     async for chunk in self._artifacts.iter_bytes(artifact.artifact_id):
                         size += len(chunk)
                         if size > artifact.size_bytes:
@@ -1157,10 +1191,19 @@ class DockerSandboxProvider:
                 target.unlink(missing_ok=True)
                 raise
 
+    async def _watch_disk(self, sandbox: Sandbox) -> None:
+        try:
+            while sandbox.status not in TERMINAL:
+                await asyncio.sleep(1)
+                if sandbox.status not in TERMINAL:
+                    await sandbox.disk.check()
+        except ResourceExceeded:
+            # Bypass the command lock. Setup can be blocked on a running installer.
+            await self._docker.run("stop", "--timeout=0", sandbox.name, check=False, timeout=10)
+
     async def _observe_usage(self, sandbox: Sandbox) -> None:
         # Keep Docker work out of the HTTP read path and independent of the watchdog.
         while sandbox.status is SandboxStatus.ACTIVE:
-            await asyncio.sleep(5)
             if sandbox.status is not SandboxStatus.ACTIVE:
                 return
             try:
@@ -1171,6 +1214,7 @@ class DockerSandboxProvider:
                     return
             except (SandboxError, TimeoutError, sqlite3.Error, ValueError):
                 LOG.warning("Resource sample unavailable for sandbox %s", sandbox.id)
+            await asyncio.sleep(3)
 
     async def sample_resources(self, sandbox_id: str) -> SandboxUsage:
         sandbox = self._sandbox(sandbox_id)
@@ -1195,6 +1239,9 @@ class DockerSandboxProvider:
         async with sandbox.lifecycle:
             if sandbox_id not in self._sandboxes:
                 return
+            if sandbox.disk_watch:
+                sandbox.disk_watch.cancel()
+                await asyncio.gather(sandbox.disk_watch, return_exceptions=True)
             if sandbox.channel:
                 sandbox.channel.cancel()
                 await asyncio.gather(sandbox.channel, return_exceptions=True)
@@ -1204,6 +1251,8 @@ class DockerSandboxProvider:
             else:
                 if await self._inspect_state(sandbox) is not None:
                     await self._docker.run("rm", "--force", "--volumes", sandbox.name)
+                if sandbox.preparing:
+                    await release_input_volume(self._docker, sandbox.id)
                 await self._transition(sandbox, SandboxStatus.DESTROYED)
             observers = [task for task in (sandbox.expiration, sandbox.sampling) if task is not None]
             for task in observers:
@@ -1211,4 +1260,6 @@ class DockerSandboxProvider:
             await asyncio.gather(*observers, return_exceptions=True)
             # No experiment can write to the host's Oracle directory.
             shutil.rmtree(sandbox.oracle_dir)
+            if sandbox.disk:
+                await asyncio.to_thread(sandbox.disk.release)
             self._sandboxes.pop(sandbox_id, None)

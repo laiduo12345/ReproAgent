@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { formatCPU, formatMemory } from "./display";
 import { useState } from "react";
 import { artifactUrl, fetchOk } from "./api/client";
 import type { Schema } from "./api/contracts";
@@ -26,7 +27,8 @@ function fields(plan: Plan) {
   const oracle = plan.verification_oracle;
   return {
     "镜像与 Python": [env.base_image, env.python_version].filter(Boolean).join(" · "),
-    "资源上限": env.cpu_millicores + " mCPU · " + env.memory_bytes + " B",
+    "资源上限": formatCPU(env.cpu_millicores) + " 核 · 内存 " + formatMemory(env.memory_bytes) +
+      " · 磁盘 " + (env.disk_bytes == null ? "历史未记录" : formatMemory(env.disk_bytes)),
     "依赖版本": env.dependencies.join("\n"),
     "固定依赖": env.fixed_dependencies?.join("\n") || "",
     "实验身份": scope.experiment ? "容器内 root" : "普通用户",

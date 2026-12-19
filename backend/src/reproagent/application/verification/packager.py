@@ -7,6 +7,8 @@ import json
 from pathlib import Path
 import re
 from tempfile import TemporaryFile
+
+from reproagent.infrastructure.storage.resources import account_archive, current_run
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from packaging.utils import parse_wheel_filename
@@ -97,7 +99,7 @@ class ReproductionPackager:
             raise RunnerError("Replay needs a portable Docker image reference and Python version.")
         return {
             "base_image": image, "python_version": version, "dependencies": dependencies,
-            "cpu_millicores": environment.cpu_millicores, "memory_bytes": environment.memory_bytes,
+            **environment.model_dump(include={"cpu_millicores", "memory_bytes", "disk_bytes"}),
         }
 
     def _wheels(self) -> tuple[Path, ...]:
@@ -171,7 +173,7 @@ class ReproductionPackager:
                 )
         refs.extend(ArtifactRef.model_validate(item) for item in data["baseline_logs"])
 
-        with TemporaryFile() as stream:
+        with TemporaryFile() as temporary, account_archive(temporary) as stream:
             with ZipFile(stream, "w", compression=ZIP_DEFLATED) as archive:
                 input_metadata = {}
                 if manifest.schema_version == 3:
@@ -240,7 +242,9 @@ class ReproductionPackager:
                         raise ArtifactIntegrityError("Frozen wheels changed before packaging.")
                     lock["packages"] = [f"{name}=={version}" for name, version, *_ in
                                         (parse_wheel_filename(Path(path).name) for path in wheels)]
+                meter = current_run.get()
                 archive.writestr("run-manifest.json", canonical_json_bytes({
+                    **({"disk_mode": meter.disk_mode} if meter and meter.disk_mode else {}),
                     "schema_version": manifest.schema_version,
                     **input_metadata,
                     **locks,

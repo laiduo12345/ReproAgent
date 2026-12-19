@@ -92,19 +92,25 @@ def effective_resources(engine_cpus: int, engine_memory: int) -> HostResources:
                          total, min(memory["MemAvailable"], total))
 
 
-def host_resources() -> HostResources:
+def host_resources(state_dir: Path | None = None) -> HostResources:
     """Probe before the SQLite claim lock. Use the same local socket and isolated CLI as provisioning."""
     try:
         with TemporaryDirectory(prefix="reproagent-capacity-") as directory:
             info = subprocess.run(
                 [shutil.which("docker") or "docker", "--config", directory, "--host", "unix:///var/run/docker.sock",
-                 "info", "--format", "{{.NCPU}} {{.MemTotal}}"],
+                 "info", "--format", "{{.NCPU}}|{{.MemTotal}}|{{.DockerRootDir}}|{{.OperatingSystem}}|{{.Driver}}"],
                 env={"PATH": os.defpath, "HOME": directory, "LC_ALL": "C"},
                 stdin=subprocess.DEVNULL, capture_output=True, check=True, timeout=3,
             )
-        cpu, memory = map(int, info.stdout.split())
-        return effective_resources(cpu, memory)
-    except (OSError, subprocess.SubprocessError, ValueError) as error:
+        cpu, memory, root, system, driver = info.stdout.decode().strip().split("|", 4)
+        host = effective_resources(int(cpu), int(memory))
+        if state_dir is None:
+            quota = supports_layer_quota(driver, system, Path(root))
+            return HostResources(host.cpu_millicores, host.memory_bytes, host.available_bytes, layer_quota=quota)
+        free = min(shutil.disk_usage(state_dir).free, _docker_free_bytes(Path(root), system))
+        return HostResources(host.cpu_millicores, host.memory_bytes, host.available_bytes,
+                             max(0, free - (512 << 20)))
+    except (OSError, subprocess.SubprocessError, ValueError, EnvironmentUnsupported) as error:
         # Do not admit concurrent work with unknown limits. The ordinary idle
         # preflight still reports an unavailable engine to the user.
         logging.getLogger(__name__).warning("Could not measure Docker capacity: %s", error)
@@ -134,6 +140,7 @@ class HostPreflightChecker:
         self.docker = docker
         self.state_dir = state_dir
         self.min_disk_bytes = min_disk_bytes
+        self.layer_quota = False
 
     async def check(self, environment: EnvironmentSpec) -> None:
         if sys.platform != "linux":
@@ -167,5 +174,33 @@ class HostPreflightChecker:
             raise EnvironmentUnsupported(
                 "Cannot measure free space in the sandbox state directory or Docker data root."
             ) from error
-        if free < self.min_disk_bytes:
+        self.layer_quota = await asyncio.to_thread(
+            supports_layer_quota, info.get("Driver"), info.get("OperatingSystem"), docker_root,
+        )
+        if free < self.min_disk_bytes + (environment.disk_bytes or 0):
             raise EnvironmentUnsupported("Insufficient disk space for Docker sandbox preparation.")
+
+
+def supports_layer_quota(driver: str | None, system: str | None, root: Path) -> bool:
+    """Only advertise --storage-opt size on a known quota-enabled backing store."""
+    if driver != "overlay2" or system == "Docker Desktop":
+        return False
+    try:
+        result = subprocess.run(["findmnt", "-no", "FSTYPE,OPTIONS", "-T", str(root)],
+                                capture_output=True, text=True, check=True, timeout=2)
+        filesystem, options = result.stdout.split()
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+    return filesystem == "xfs" and bool({"pquota", "prjquota"} & set(options.split(",")))
+
+
+def helper_limits(spec: EnvironmentSpec | None, mib: int, millicores: int) -> tuple[str, ...]:
+    memory = mib << 20
+    if spec:
+        memory = min(memory, spec.memory_bytes)
+        millicores = min(millicores, spec.cpu_millicores)
+    return docker_limits(memory, millicores)
+
+
+def docker_limits(memory: int, millicores: int) -> tuple[str, ...]:
+    return f"--memory={memory}", f"--memory-swap={memory}", f"--cpus={millicores / 1000:.3f}"

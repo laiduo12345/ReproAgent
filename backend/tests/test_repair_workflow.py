@@ -1,6 +1,7 @@
 """Exercise the production repair tools, snapshot handoff and ZIP replay with scripted model turns."""
 
 import asyncio
+from contextlib import closing
 from dataclasses import replace
 from io import BytesIO
 import json
@@ -23,7 +24,8 @@ from reproagent.domain.models import ExecutionScope, OracleFile
 from reproagent.domain.ports import RunContext
 from reproagent.infrastructure.agent.adapters import AgentTurn, ModelAdapter, ToolCall
 from reproagent.infrastructure.sandbox.provider import DockerSandboxProvider
-from reproagent.infrastructure.storage import LocalArtifactStore, migrate
+from reproagent.infrastructure.storage import LocalArtifactStore, connect, migrate
+from reproagent.infrastructure.storage.resources import measure_resources
 from reproagent.worker.workflow import Workflow
 
 from test_docker_sandbox_provider import ENVIRONMENT
@@ -66,7 +68,8 @@ sys.exit(0 if passed else 1)
         oracle = make_oracle(files=tuple(files), failure_assertions=(), acceptance_assertions=("precise",),
                              regression_assertions=())
         package = make_package(
-            environment_spec=ENVIRONMENT, verification_oracle=oracle, reproduction_steps=("python case.py",),
+            environment_spec=ENVIRONMENT.model_copy(update={"disk_bytes": 256 << 20}),
+            verification_oracle=oracle, reproduction_steps=("python case.py",),
             execution_scope=ExecutionScope(writable_paths=("case.py",)),
             budget=BUDGET.model_copy(update={"max_execution_ms": 90_000, "sandbox_ttl_ms": 90_000,
                                             "max_iterations": 4}),
@@ -93,7 +96,12 @@ sys.exit(0 if passed else 1)
                 verification=IndependentVerifier(sandbox, store, matcher=FailureMatcher(classifier)),
                 reports=ReportBuilder(store), packager=ReproductionPackager(store),
             )
-            output = await workflow.execute(context, package)
+            with closing(connect(db)) as connection:
+                connection.execute("INSERT INTO tasks (task_id,created_at,updated_at) VALUES (?,0,0)", (package.task_id,))
+                connection.execute("""INSERT INTO runs (run_id,task_id,kind,created_at,updated_at)
+                                      VALUES ('run',?,'execute',0,0)""", (package.task_id,))
+            with measure_resources(db, package.task_id, "run", package.environment_spec.disk_bytes):
+                output = await workflow.execute(context, package)
             self.assertEqual(output.verification.verdict, VerificationVerdict.VERIFIED_CONDITIONAL, output.verification)
             self.assertFalse(sandbox._sandboxes)
         messages = [entry.args[0].message for entry in context.emit_event.await_args_list]
@@ -120,6 +128,9 @@ sys.exit(0 if passed else 1)
         archive = b"".join([chunk async for chunk in store.iter_bytes(output.reproduction_package.artifact_id)])
         replay = root / "replay"
         with ZipFile(BytesIO(archive)) as bundle:
+            frozen = json.loads(bundle.read("run-manifest.json"))
+            self.assertEqual(frozen["disk_mode"], "monitor")
+            self.assertEqual(frozen["environment_spec"]["disk_bytes"], 256 << 20)
             self.assertNotIn("artifacts/" + transcript.sha256, bundle.namelist())
             self.assertNotIn(archive_id.encode(), bundle.read("replay-plan.json"))
             self.assertIn(b"+print(int(int(", bundle.read("changes.patch"))

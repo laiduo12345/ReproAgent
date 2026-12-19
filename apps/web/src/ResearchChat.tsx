@@ -1,3 +1,4 @@
+import { TaskResources } from "./TaskResources";
 import { ExperimentDetails } from "./ExperimentDetails";
 import { formatFileSize } from "./display";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -56,16 +57,18 @@ function GoalChange({before, goal, pending, approve}: {
   </section>;
 }
 
-function executionSignature(item: Candidate, plan:Plan) {
+function executionSignature(item: Candidate, plan: Plan, includeLimits = true) {
+  const env = plan.environment_spec;
+  const environment = includeLimits ? env : { ...env, cpu_millicores: undefined, memory_bytes: undefined, disk_bytes: undefined };
   const lines = [item.steps, item.prerequisites,plan.reproduction_steps].map(group => group.map(s => s.trim()));
   const oracle = plan.verification_oracle;
-  return JSON.stringify([lines, item.target, oracle.rules, plan.goal_version, plan.environment_spec, plan.execution_scope,
+  return JSON.stringify([lines, item.target, oracle.rules, plan.goal_version, environment, plan.execution_scope,
     oracle.failure_assertions, oracle.acceptance_assertions, oracle.regression_assertions,
     oracle.files.map(file => [file.path, file.artifact.sha256]), oracle.public_inputs]);
 }
 
-function PlanList({id, plan, previous, current, choose, canRun, confirm, pending}: {
-  id: string; plan: Plan; previous?: Plan; current: Candidate; choose: (c: Candidate) => void;
+function PlanList({id, revision, plan, previous, current, choose, canRun, confirm, pending}: {
+  id: string; revision: number; plan: Plan; previous?: Plan; current: Candidate; choose: (c: Candidate) => void;
   canRun: boolean; confirm: (ids: string[]) => void; pending: boolean;
 }) {
   const key = "repro:selection:" + id;
@@ -73,10 +76,18 @@ function PlanList({id, plan, previous, current, choose, canRun, confirm, pending
     try { return JSON.parse(localStorage.getItem(key) || "{}") || {}; } catch { return {}; }
   });
   const [review, setReview] = useState("");
+  const [editing, setEditing] = useState("");
+  const [preserve, setPreserve] = useState<{hash:string;ids:string[]}>();
+  if (preserve?.hash === plan.reference.content_hash) {
+    mark(Object.fromEntries(plan.candidates.filter(c=>preserve.ids.includes(c.candidate_id))
+      .map(c=>[c.candidate_id,executionSignature(c,plan)])));
+    setPreserve(undefined);
+  }
+  const adjusting = editing === plan.reference.content_hash;
   const checked = plan.candidates.filter(c => marks[c.candidate_id] === executionSignature(c,plan));
   const version = plan.reference;
   const prior = (c: Candidate) => previous?.candidates.find(p => p.candidate_id === c.candidate_id);
-  const changed = (c: Candidate) => !!prior(c) && executionSignature(prior(c)!,previous!) !== executionSignature(c,plan);
+  const changed = (c: Candidate) => !!prior(c) && executionSignature(prior(c)!, previous!, false) !== executionSignature(c, plan, false);
   useEffect(() => {
     const valid = Object.fromEntries(checked.map(c => [c.candidate_id, executionSignature(c,plan)]));
     if (Object.keys(valid).length !== Object.keys(marks).length) mark(valid);
@@ -128,7 +139,12 @@ function PlanList({id, plan, previous, current, choose, canRun, confirm, pending
         <details key={e.evidence_id}><summary className="cursor-pointer break-all text-xs text-indigo-200">{e.source_url}</summary>
           <p className={muted}>{e.excerpt}</p></details>)}
     </div>
-    <footer className="space-y-2 border-t border-border p-4">
+    <footer className="max-h-[62%] shrink-0 space-y-3 overflow-y-auto border-t border-border bg-surface p-4">
+      <TaskResources key={version.content_hash} id={id} plan={plan} revision={revision}
+        disabled={pending || !canRun} onEditing={value=>{setEditing(value ? version.content_hash : "");setReview("")}}
+        onApplied={updated=>{
+          if (updated.reviewed) setPreserve({hash:updated.reviewed.content_hash, ids:checked.map(c=>c.candidate_id)});
+        }} />
       {review === version.content_hash && canRun ?
         <><p className="text-sm">确认执行 v{version.version} 的 {checked.map(c => c.title).join("、")}？</p>
           <div className="max-h-40 overflow-auto break-all text-sm">
@@ -143,7 +159,7 @@ function PlanList({id, plan, previous, current, choose, canRun, confirm, pending
           </div>
           <Button size="sm" disabled={pending} onClick={() => confirm(checked.map(c => c.candidate_id))}>确认并开始执行</Button>
           <button className="ml-4 text-xs" onClick={() => setReview("")}>返回审阅</button></> :
-        <Button disabled={!checked.length || !canRun || pending} onClick={() => setReview(version.content_hash)}>
+        <Button className="w-full" variant="primary" disabled={adjusting || !checked.length || !canRun || pending} onClick={() => setReview(version.content_hash)}>
           审阅并执行 · 已选 {checked.length} 项</Button>}
     </footer>
   </div>;
@@ -333,7 +349,7 @@ export function ResearchChat({task, details}: {task:Task; details:()=>void}) {
         <h2 className="text-sm font-medium">候选方案</h2>
         <span className={"ml-auto "+muted}>目标 v{task.goal_version?.version}</span>
       </header>
-      {plan && current ? <PlanList id={id} plan={plan} previous={comparisonPlan(data)} current={current}
+      {plan && current ? <PlanList id={id} revision={revision} plan={plan} previous={comparisonPlan(data)} current={current}
         choose={choose} canRun={!!data?.drafts[0].confirmable && reason==="confirm_package" && ready}
         pending={busy} confirm={approve}/> : <p className="m-auto p-6 text-sm text-ink-secondary">{running?"研究完成后，方案将在这里展示。":"暂无可用方案"}</p>}
     </aside>

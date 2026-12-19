@@ -98,6 +98,9 @@ class TaskApiTests(unittest.TestCase):
         endpoint = "/api/settings/defaults"
         with TestClient(create_app(self.database)) as api:
             initial = api.get(endpoint).json()
+            self.assertEqual(initial["resources"], {
+                "cpu_millicores": 2000, "memory_bytes": 4 << 30, "disk_bytes": 20 << 30,
+            })
             self.assertEqual(initial["budget"], {
                 "max_record_bytes": 2 << 30, "max_search_rounds": 100, "max_iterations": 300, "max_execution_ms": 21_600_000,
                 "sandbox_ttl_ms": 21_600_000, "max_tokens": 100_000_000, "max_cost_usd_micros": None,
@@ -109,7 +112,8 @@ class TaskApiTests(unittest.TestCase):
             changed = {**initial["budget"], "max_execution_ms": 1009, "max_tokens": 0, "max_cost_usd_micros": 0}
             saved = api.put(endpoint, json={"expected_revision": initial["revision"], "budget": changed})
             self.assertEqual(saved.status_code, 200, saved.text)
-            self.assertEqual(saved.json(), {"revision": initial["revision"] + 1, "budget": changed})
+            self.assertEqual(saved.json(), {"revision": initial["revision"] + 1, "budget": changed,
+                                            "resources": initial["resources"]})
         with TestClient(create_app(self.database)) as api:
             self.assertEqual(api.get(endpoint).json(), saved.json())
             _, new = self._create(api)
@@ -130,6 +134,71 @@ class TaskApiTests(unittest.TestCase):
             with closing(connect(self.database)) as db:
                 self.assertIsNone(db.execute("SELECT 1 FROM settings WHERE key=?", ("budget:" + new.split("/")[-1],)).fetchone())
             self.assertEqual(api.get(prompted + "/goal").json()["budget"], changed)
+
+    def test_resource_defaults_review_and_execution_are_bound_to_one_version(self):
+        api = self._app_client()
+        settings = "/api/settings/defaults"
+        defaults = api.get(settings).json()
+        limits = {"cpu_millicores": 500, "memory_bytes": 512 << 20, "disk_bytes": 512 << 20}
+        body = {"expected_revision": defaults["revision"], "budget": defaults["budget"], "resources": limits}
+        for key, invalid in (("cpu_millicores", 0), ("memory_bytes", True), ("disk_bytes", -1)):
+            response = api.put(settings, json={**body, "resources": {**limits, key: invalid}})
+            self.assertEqual(response.status_code, 422)
+        caps = api.get("/api/resources/capabilities").json()
+        self.assertGreater(caps["disk_total_bytes"], 0)
+        too_large = {**limits, "disk_bytes": caps["disk_total_bytes"] + 1}
+        refused = api.put(settings, json={**body, "resources": too_large})
+        self.assertEqual(refused.status_code, 422)
+        self.assertEqual(refused.json()["detail"]["code"], "host_capacity")
+        self.assertEqual(api.put(settings, json=body).json()["resources"], limits)
+        task, path = self._create(api, _PROMPT)
+        _, other = self._create(api)
+        # A test DB may live on a tmpfs smaller than the initial 20 GiB suggestion.
+        replacement = {"cpu_millicores": 250, "memory_bytes": 256 << 20, "disk_bytes": 256 << 20}
+        body.update(expected_revision=defaults["revision"] + 1, resources=replacement)
+        self.assertEqual(api.put(settings, json=body).status_code, 200)
+        _, newest = self._create(api)
+        self.assertEqual(api.get(newest + "/resources").json()["initial"], replacement)
+        goal = api.get(path + "/goal").json()
+        self.assertEqual(api.post(path + "/goal/confirm", json=_goal_review(goal, task)).status_code, 200)
+        _run_worker(self.database)
+        draft = api.get(path + "/plan").json()
+        status = api.get(path + "/resources").json()
+        self.assertEqual(status["effective"], limits)
+        self.assertEqual({k: draft["environment_spec"][k] for k in limits}, limits)
+        review = {"expected_revision": status["revision"], "reviewed": draft["reference"]}
+        custom = {"cpu_millicores": 750, "memory_bytes": 768 << 20, "disk_bytes": 768 << 20}
+        update = {**review, "command_id": "edit-resources", "resources": custom}
+        uploaded = api.post(path + "/uploads", files={"file": ("log.bin", bytes(1 << 20))})
+        self.assertEqual(uploaded.status_code, 201)
+        refused = api.patch(path + "/resources", json={**update, "resources": {**custom, "disk_bytes": 1 << 20}})
+        self.assertEqual(refused.status_code, 409)
+        self.assertEqual(refused.json()["detail"]["code"], "disk_in_use")
+        response = api.patch(path + "/resources", json=update)
+        self.assertEqual(response.status_code, 200, response.text)
+        updated = response.json()
+        self.assertEqual(api.patch(path + "/resources", json=update).json(), updated)
+        self.assertEqual(api.patch(path + "/resources", json={**update, "command_id": "stale"}).status_code, 409)
+        self.assertEqual(updated["initial"], limits)
+        self.assertEqual(api.get(other + "/resources").json()["effective"], limits)
+        self.assertEqual(api.get(settings).json()["resources"], replacement)
+        history = api.get(path + "/research/versions").json()["drafts"]
+        self.assertEqual([item["confirmable"] for item in history], [True, False])
+        self.assertEqual(history[0]["draft"]["reference"], updated["reviewed"])
+        self.assertEqual(history[1]["draft"], draft)
+        selected = [draft["candidates"][0]["candidate_id"]]
+        review["selected_candidate_ids"] = selected
+        self.assertEqual(api.post(path + "/plan/confirm", json=review).status_code, 409)
+        review.update(reviewed=updated["reviewed"], expected_revision=updated["revision"])
+        confirmed = api.post(path + "/plan/confirm", json=review)
+        self.assertEqual(confirmed.status_code, 200, confirmed.text)
+        run = confirmed.json()["task"]["latest_run_id"]
+        self.assertEqual(api.patch(path + "/resources", json={**update, "command_id": "late"}).status_code, 409)
+        _run_worker(self.database)
+        detail = api.get(path + "/runs/" + run).json()
+        self.assertEqual(detail["status"], "FINISHED", detail)
+        self.assertEqual({k: detail["resources"][k] for k in limits}, custom)
+        self.assertGreater(detail["resources"]["peak_disk"], 0)
 
     def test_default_budget_updates_are_atomic_and_validate_wire_units(self):
         client = self._app_client()
