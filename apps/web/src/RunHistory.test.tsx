@@ -47,6 +47,7 @@ it("retries the original command even if the new run becomes latest before its r
     throw new Error("回执丢失");
   });
   const user = mountReport();
+  await user.click(await screen.findByRole("button", { name: "运行操作" }));
   await user.click(await screen.findByText("重跑此版本"));
   await screen.findByText("回执丢失");
   await screen.findByRole("option", { name: /跟随最新运行 · 第 2 次运行/ });
@@ -89,7 +90,7 @@ it("compares stages and attempts independently with each run's own patch, ZIP, b
   expect(artifact).toHaveBeenCalledWith(id, first + "-convert-int64.patch");
   expect(zip).toHaveBeenCalledWith(id, next.run_id);
   await user.selectOptions(screen.getByLabelText("并排对比"), "");
-  await screen.findByText("读取 CSV 时指定 nullable Int64");
+  await screen.findByRole("button", { name: /读取 CSV 时指定 nullable Int64/ });
   const bill = screen.getByText("运行账单");
   await user.click(bill);
   await user.click(screen.getByLabelText("查看整个任务"));
@@ -131,15 +132,19 @@ it("keeps archived verification and metadata without requesting missing or corru
   const requests = vi.spyOn(globalThis, "fetch");
   const user = mountReport();
   await screen.findByText(/以下展示归档摘要/);
-  expect(screen.getByText("实际 Int64")).toBeTruthy();
+  expect(screen.getByRole("row", { name: /id-dtype/ }).textContent).toContain("实际 Int64");
+  await user.click(screen.getByRole("button", { name: "运行文件" }));
+  await user.click(screen.getByRole("tab", { name: "代码改动" }));
   expect(screen.getByText(/文件与归档元数据不一致 · 仅保留元数据/)).toBeTruthy();
   expect(screen.getAllByText(new RegExp(hash)).length).toBeGreaterThan(0);
   expect(screen.queryByRole("button", { name: "下载方案补丁" })).toBeNull();
   expect(screen.queryByRole("button", { name: "下载原始报告" })).toBeNull();
   expect(screen.queryByRole("alert")).toBeNull();
-  await user.selectOptions(screen.getByLabelText("方案与尝试"), first + "-attempt-2");
-  expect(screen.getByRole("button", { name: "下载方案补丁" })).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: /读取后转换列类型/ }));
   expect(requests.mock.calls.some(([url]) => String(url).includes("/artifacts/"))).toBe(false);
+  await user.click(screen.getByRole("tab", { name: "代码改动" }));
+  expect(screen.getByRole("button", { name: "下载方案补丁" })).toBeTruthy();
+  await screen.findByText("复制补丁");
 });
 
 it("separates estimates, reservations, missing timings and unknown prices from task totals", async () => {

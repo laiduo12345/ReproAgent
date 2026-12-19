@@ -24,14 +24,21 @@ export function candidateLabel(id: string, candidates: Candidate[], selected: st
   return title ? title + "（" + fallback + "）" : fallback;
 }
 
-export function attemptLabels(rows: Attempt[], candidates: Candidate[]) {
-  const ids = [...new Set(rows.map(row => row.candidateId))];
+export function attemptLabels(rows: Attempt[], candidates: Candidate[], compact = false) {
+  const repeated = new Set<string>();
+  const seen = new Set<string>();
+  for (const { candidateId } of rows) {
+    if (seen.has(candidateId)) repeated.add(candidateId);
+    seen.add(candidateId);
+  }
+  const ids = [...seen];
   const counts = new Map<string, number>();
   const labels = new Map<string, string>();
   for (const { attemptId, candidateId } of rows) {
     const n = (counts.get(candidateId) ?? 0) + 1;
     counts.set(candidateId, n);
-    labels.set(attemptId, candidateLabel(candidateId, candidates, ids) + ` · 第 ${n} 次尝试`);
+    const ordinal = !compact || repeated.has(candidateId) ? ` · 第 ${n} 次尝试` : "";
+    labels.set(attemptId, candidateLabel(candidateId, candidates, ids) + ordinal);
   }
   return labels;
 }

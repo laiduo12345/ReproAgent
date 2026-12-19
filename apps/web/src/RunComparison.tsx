@@ -11,13 +11,17 @@ type Run = Schema["RunDetail"];
 type Result = Schema["VerificationResult"];
 type Versions = Schema["ResearchVersions"];
 
-export function FrozenCriteria({ run, versions }: { run: Run; versions?: Versions }) {
+export function FrozenCriteria({ run, versions, goal }: {
+  run: Run; versions?: Versions; goal?: Schema["GoalCardVersion"];
+}) {
   const oracle = frozenOracle(run, versions);
   return <details className="space-y-1 text-xs leading-5 text-ink-secondary">
-    <summary className="cursor-pointer text-indigo-300">
-      冻结验证判据{!oracle && " · 暂无法核对"}
+    <summary className="cursor-pointer text-ink-secondary hover:text-ink">
+      {goal ? "验收标准与冻结约束" : "冻结验证判据"}{!oracle && " · 暂无法核对"}
     </summary>
     {run.package_version && <p>资料包 v{run.package_version.version}</p>}
+    {goal?.acceptance_criteria.map((item, i) => item.value && <p key={i}>验收标准 · {item.value}</p>)}
+    {goal?.constraints.map((item, i) => item.value && <p key={i}>约束 · {item.value}</p>)}
     {oracle ? <>
       <p>故障 · {oracle.failure_assertions.join("、") || "执行时生成并验证"}</p>
       {oracle.rules?.length ? oracle.rules.map((rule, i) => (

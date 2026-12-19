@@ -38,14 +38,15 @@ export function ArchiveNotice({ run, oracle }: { run: Schema["RunDetail"]; oracl
   </details>;
 }
 
-export function ReportFile({ taskId, file, name, packageRun, patch }: {
+export function ReportFile({ taskId, file, name, packageRun, patch, defaultOpen = false }: {
   taskId: string;
   file: Artifact;
   name: string;
   packageRun?: string;
   patch?: boolean;
+  defaultOpen?: boolean;
 }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(defaultOpen);
   const archived = useContext(ArchivedFiles).find(item => item.artifact_id === file.artifact_id);
   const unavailable = archived && (!archived.available || archived.sha256 !== file.sha256 || archived.size_bytes !== file.size_bytes);
   const preview = useQuery({

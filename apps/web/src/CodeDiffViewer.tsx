@@ -141,8 +141,8 @@ export function CodeDiffViewer({ diff }: { diff: string }) {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden border-t border-border bg-terminal">
-      <div className="flex items-center justify-between gap-2 border-b border-[#1A202D] bg-[#0F131C] px-3 py-2">
-        <div className="flex min-w-0 items-center gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#1A202D] bg-[#0F131C] px-3 py-2">
+        <div className="flex min-w-0 flex-1 items-center gap-2 whitespace-nowrap">
           <FileCode2 className="h-3.5 w-3.5 shrink-0 text-indigo-400" aria-hidden="true" />
           <span className="truncate font-mono text-xs font-medium text-[#E5E7EB]">
             {parsed.fileName}
@@ -157,7 +157,7 @@ export function CodeDiffViewer({ diff }: { diff: string }) {
         <button
           type="button"
           onClick={handleCopy}
-          className="inline-flex h-7 items-center gap-1 rounded-md border border-[#242B3D] bg-[#141925] px-2 text-[11px] text-[#9CA3B4] transition-colors hover:text-[#E5E7EB]"
+          className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md whitespace-nowrap border border-[#242B3D] bg-[#141925] px-2 text-[11px] text-[#9CA3B4] transition-colors hover:text-[#E5E7EB]"
         >
           {copyLabel === "已复制" ? (
             <Check className="h-3 w-3 text-emerald-400" aria-hidden="true" />

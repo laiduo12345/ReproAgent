@@ -7,7 +7,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Outlet, Route, Routes } from "react-router-dom";
 import { api, ApiRequestError } from "./api/client";
 import type { Schema } from "./api/contracts";
-import { createdAt, samplePlan, sampleVersion } from "./mocks/pandas";
+import { createdAt, sampleGoal, samplePlan, sampleVersion } from "./mocks/pandas";
 import { buildReport } from "./mocks/report";
 import { ReportWorkspace } from "./ReportWorkspace";
 
@@ -70,6 +70,9 @@ function mount(context = task) {
 }
 
 const button = (name: string) => screen.getByRole("button", { name });
+const tab = (name: string) => screen.getByRole("tab", { name });
+const firstAttempt = () => screen.findByRole("button", { name: /读取 CSV 时指定 nullable Int64/ });
+const secondAttempt = () => screen.findByRole("button", { name: /读取后转换列类型/ });
 const hero = () => screen.getByRole("region", { name: "运行主裁决" });
 
 function history() {
@@ -100,6 +103,15 @@ function history() {
 
 it("opens a frozen report during a later run and returns to live execution without mixing plan data", async () => {
   const { context } = history();
+  const original = sampleGoal(id);
+  original.goal.value = "复现 `batch` 参数问题";
+  original.constraints = [{ ...original.goal, value: "保留输入文件" }];
+  const later = sampleGoal(id);
+  later.content_hash = "0".repeat(64);
+  later.goal.value = "新目标";
+  vi.spyOn(api, "researchVersions").mockResolvedValue({
+    revision: 5, goals: [later, original], drafts: [], packages: [], analyzing_execution: false, can_continue: false,
+  });
   const zip = vi.spyOn(api, "downloadPackage").mockResolvedValue();
   const user = mount(context);
   const selector = await screen.findByRole("combobox", { name: "运行记录" });
@@ -110,8 +122,13 @@ it("opens a frozen report during a later run and returns to live execution witho
   expect(api.report).toHaveBeenCalledWith(id, run);
   expect(hero().textContent).not.toContain(run);
   expect(hero().textContent).toContain("冻结来源");
+  expect(hero().textContent).not.toContain("新目标");
+  expect(within(hero()).getByText("batch").tagName).toBe("CODE");
+  await user.click(screen.getByText(/验收标准与冻结约束/));
+  expect(within(hero()).getByText(/保留输入文件/)).toBeTruthy();
   expect(selector.textContent).not.toContain(run);
   expect(screen.getByText(/1 个工件暂不可用/)).toBeTruthy();
+  await user.click(button("运行文件"));
   await user.click(button("下载复现包"));
   expect(zip).toHaveBeenCalledWith(id, run);
   await user.selectOptions(selector, "");
@@ -135,32 +152,49 @@ it("keeps the primary verdict while switching independently ordered attempts and
   const download = vi.spyOn(api, "downloadArtifact").mockResolvedValue();
   const zip = vi.spyOn(api, "downloadPackage").mockResolvedValue();
   const user = mount();
-  await screen.findByText("读取 CSV 时指定 nullable Int64");
-  expect(screen.getByRole("link", { name: /pandas.read_csv.html/ })).toBeTruthy();
-  const selector = screen.getByRole("combobox", { name: "方案与尝试" });
-  expect((selector as HTMLSelectElement).value).toBe("run20-attempt");
-  const row = within(screen.getByRole("row", { name: /id-dtype/ }));
-  expect(row.getByText("观察到故障")).toBeTruthy();
-  expect(row.getByText("预期 float64")).toBeTruthy();
-  expect(row.getByText("实际 Int64")).toBeTruthy();
+  const first = await firstAttempt();
+  expect(first.getAttribute("aria-pressed")).toBe("true");
+  expect(first.textContent).toContain("主裁决");
+  expect(first.textContent).toContain("2/2 检查通过");
+  expect(screen.getByText("2 个方案 · 2 次尝试 · 1 次有条件通过")).toBeTruthy();
+  expect(screen.getByText(samplePlan(id).observed_behavior)).toBeTruthy();
+  expect(screen.getByText(samplePlan(id).expected_behavior)).toBeTruthy();
+  expect(fetch).toHaveBeenCalledTimes(1);
+  const row = screen.getByRole("row", { name: /id-dtype/ });
+  expect(row.textContent).toContain("观察到故障");
+  expect(row.textContent).toContain("预期 float64");
+  expect(row.textContent).toContain("实际 Int64");
   expect(within(screen.getByRole("row", { name: /missing-ids/ })).getByText("无此项")).toBeTruthy();
+  await user.click(screen.getByText("验证证据"));
   await user.click(button("下载独立验证 · id-dtype"));
   await waitFor(() => expect(download).toHaveBeenCalledWith(id, "read-int64.txt"));
-  await user.click(button("预览方案补丁"));
+  await user.click(tab("原理与步骤"));
+  expect(screen.getByRole("link", { name: /pandas.read_csv.html/ })).toBeTruthy();
+  expect(screen.getByText(samplePlan(id).candidates[0].steps[0])).toBeTruthy();
+  expect(screen.getByText(samplePlan(id).candidates[0].prerequisites[0])).toBeTruthy();
+  await user.keyboard("{ArrowRight}");
   await screen.findByText("复制补丁");
-  await user.selectOptions(selector, "run20-attempt-2");
+  await user.click(await secondAttempt());
+  expect(tab("结论与验证").getAttribute("aria-selected")).toBe("true");
   expect(hero().textContent).toContain("有条件验证通过");
-  expect(hero().textContent).toContain("读取 CSV 时指定 nullable Int64 · 第 1 次尝试");
-  expect(selector.textContent).not.toContain("run20-attempt");
+  expect(hero().textContent).toContain("读取 CSV 时指定 nullable Int64");
+  expect(hero().textContent).toContain("全部 2 项独立检查");
+  expect(hero().textContent).toContain("另有 1 次尝试证据不足");
+  expect(screen.getByLabelText("方案与尝试").textContent).not.toContain("run20-attempt");
   expect(screen.getByLabelText("当前尝试裁决").textContent).toBe("证据不足");
-  expect(screen.getByText(/推导依据/)).toBeTruthy();
   expect(screen.getByText("未取得此方案的断言结果。")).toBeTruthy();
   expect(screen.queryByText("复制补丁")).toBeNull();
   expect(screen.queryByText("missing-ids")).toBeNull();
+  await user.click(screen.getByText("验证证据"));
+  await user.click(button("下载独立验证证据"));
+  await user.click(screen.getByText(/执行日志 ·/));
   await user.click(button("预览执行日志"));
   await screen.findByText("Applied convert-int64");
+  await user.click(tab("原理与步骤"));
+  expect(screen.getByText("推导依据")).toBeTruthy();
+  await user.click(tab("代码改动"));
   await user.click(button("下载方案补丁"));
-  await user.click(button("下载独立验证证据"));
+  await user.click(button("运行文件"));
   await user.click(button("下载复现包"));
   await waitFor(() => expect(zip).toHaveBeenCalledWith(id, run));
   expect(download).toHaveBeenCalledWith(id, "convert-int64.patch");
@@ -178,7 +212,8 @@ it("shows measured evidence and identifies the checks added after a run", async 
     observation: summary.report}];
   publish();
   const user = mount();
-  await user.selectOptions(await screen.findByRole("combobox"), "run20-attempt-2");
+  await user.click(await secondAttempt());
+  await user.click(screen.getByText(/系统检查 · 1\/1/));
   expect(screen.getByText("系统检查")).toBeTruthy();
   expect(screen.getByText("业务验收")).toBeTruthy();
   expect(screen.getByText("依据 · 按已确认公式计算")).toBeTruthy();
@@ -197,11 +232,12 @@ it("distinguishes repeated attempts of one candidate and a failed repair", async
   ];
   publish();
   const user = mount();
-  await user.selectOptions(await screen.findByRole("combobox"), "run20-attempt-2");
-  expect(screen.getByText("已复现，未解决")).toBeTruthy();
+  await user.click(await screen.findByRole("button", { name: /第 2 次尝试/ }));
+  expect(screen.getByText("1 个方案 · 2 次尝试 · 1 次有条件通过")).toBeTruthy();
+  expect(screen.getByLabelText("当前尝试裁决").textContent).toBe("已复现，未解决");
   const row = within(screen.getByRole("row", { name: /id-dtype/ }));
   expect(row.getByText("失败")).toBeTruthy();
-  expect(row.getByText("预期 Int64")).toBeTruthy();
+  expect(row.getByText("Int64").parentElement?.textContent).toBe("预期 Int64");
   expect(within(screen.getByRole("row", { name: /nulls/ })).getByText("无此项")).toBeTruthy();
 });
 
@@ -220,8 +256,11 @@ it.each([
   doc.verifications = [v];
   summary.reproduction_package = null;
   publish();
-  mount();
+  const user = mount();
   await screen.findByText(/本次运行没有方案尝试/);
+  expect(screen.queryByRole("tablist")).toBeNull();
+  expect(screen.queryByLabelText("方案与尝试")).toBeNull();
+  await user.click(button("运行文件"));
   expect(hero().textContent).toContain(label);
   expect(screen.getByText("未提供复现包。")).toBeTruthy();
   expect(screen.queryByRole("combobox")).toBeNull();
@@ -234,10 +273,49 @@ it("shows an environment-only fix under the matching attempt", async () => {
   attempt.patch = null;
   doc.environment_changes = { [attempt.attempt_id]: ["环境变量 APP_MODE  未设置 → fixed"] };
   publish();
-  mount();
-  await screen.findByText("本次变更不涉及文件补丁，详见依赖与环境变量变更。");
+  const user = mount();
+  expect((await firstAttempt()).textContent).toContain("环境变更 1 项");
+  await user.click(tab("环境变更"));
+  await screen.findByText("本次记录了环境变更，未提供文件补丁。");
   expect(screen.getByText(/环境变量 APP_MODE/)).toBeTruthy();
   expect(screen.queryByRole("button", { name: "预览方案补丁" })).toBeNull();
+});
+
+it("shows code and environment changes together without loading the patch before selection", async () => {
+  const attempt = doc.attempts[0];
+  doc.environment_changes = { [attempt.attempt_id]: ["依赖 libA  1.0 → 2.0"] };
+  publish();
+  const user = mount();
+  expect((await firstAttempt()).textContent).toContain("代码与环境");
+  expect(fetch).toHaveBeenCalledTimes(1);
+  await user.click(tab("代码与环境"));
+  expect(screen.getByText(/依赖 libA/)).toBeTruthy();
+  await screen.findByText("复制补丁");
+  await user.click(await secondAttempt());
+  expect(screen.queryByText(/依赖 libA/)).toBeNull();
+  expect(tab("代码改动")).toBeTruthy();
+});
+
+it("summarizes failed checks and preserves verdicts without measured values", async () => {
+  const result = summary.verification;
+  result.verdict = "REPRODUCED_UNRESOLVED";
+  result.fix_verification = { status: "FAILED", assertions: [
+    { assertion_id: "size", passed: false }, { assertion_id: "shape", passed: true },
+  ], detail: "输出尺寸不符合要求。", artifacts: [] };
+  result.conditions = ["Image: python:3.12", "Oracle: oracle-1 (" + "a".repeat(64) + ")", "设备须支持浮点运算"];
+  doc.verifications = [result];
+  doc.attempts.length = 1;
+  publish();
+  mount();
+  await firstAttempt();
+  expect(hero().textContent).toContain("2 项独立检查中有 1 项未通过");
+  expect((await firstAttempt()).textContent).toContain("1/2 检查未通过");
+  expect(screen.getByRole("row", { name: /size/ }).textContent).toContain("失败");
+  expect(screen.getByRole("row", { name: /shape/ }).textContent).toContain("通过");
+  expect(screen.getByText(/输出尺寸不符合要求/)).toBeTruthy();
+  expect(screen.getByText("镜像 · python:3.12")).toBeTruthy();
+  expect(screen.getByText(/Oracle: oracle/).closest("details")?.open).toBe(false);
+  expect(screen.getByText("设备须支持浮点运算")).toBeTruthy();
 });
 
 it("reads the offline envelope without inventing a patch or borrowing a stale source", async () => {
@@ -253,26 +331,33 @@ it("reads the offline envelope without inventing a patch or borrowing a stale so
   stale.reference.version++;
   vi.mocked(api.plan).mockResolvedValue(stale);
   publish();
-  mount();
+  const user = mount();
   await screen.findByText("离线模拟");
+  expect(screen.getByText("独立验证未运行")).toBeTruthy();
+  await user.click(tab("原理与步骤"));
   await screen.findByText("无法确认本次运行的方案来源。");
+  await user.click(tab("变更记录"));
   expect(screen.getByText("本次尝试未产出补丁。")).toBeTruthy();
-  expect(screen.getByText("未运行")).toBeTruthy();
   expect(screen.queryByText("读取 CSV 时指定 nullable Int64")).toBeNull();
 });
 
-it.each(["run", "baseline", "primary", "duplicate", "hash", "format", "oversize"])(
+it.each(["run", "baseline", "primary", "duplicate", "hash", "format", "rule", "supplement", "oversize"])(
   "isolates invalid report details (%s) from the API summary", async (reason) => {
     if (reason === "run") doc.baseline.run_id = "another";
     if (reason === "baseline") doc.baseline.task_id = "another";
     if (reason === "primary") doc.primary_verification_id = "another";
     if (reason === "duplicate") doc.verifications[1].attempt_id = doc.verifications[0].attempt_id;
+    if (reason === "rule") Object.assign(doc.verifications[1].fix_verification, {
+      assertions: [{ assertion_id: "invalid", passed: false, rule: { input: {} } }],
+    });
+    if (reason === "supplement") Object.assign(doc.verifications[1].fix_verification, { supplements: [{}] });
     if (reason === "format") Object.assign(doc.verifications[1], { conditions: [{}] });
     publish();
     if (reason === "hash") summary.report.sha256 = "0".repeat(64);
     if (reason === "oversize") summary.report.size_bytes = 2 ** 21 + 1;
-    mount();
+    const user = mount();
     await screen.findByText(/报告明细暂不可用/);
+    await user.click(button("运行文件"));
     expect(hero().textContent).toContain("有条件验证通过");
     expect(screen.getByText(summary.verification.conditions[0])).toBeTruthy();
     expect(screen.queryByRole("combobox")).toBeNull();
@@ -287,6 +372,7 @@ it("retains metadata and restores only the failed file or download on retry", as
   const zip = vi.spyOn(api, "downloadPackage").mockRejectedValueOnce(new Error("文件不可用")).mockResolvedValue();
   const user = mount();
   await screen.findByText(/报告明细暂不可用/);
+  await user.click(button("运行文件"));
   const checksum = screen.getByText("SHA-256 " + summary.report.sha256, { exact: false });
   const details = checksum.closest("details")!;
   expect(details.open).toBe(false);
@@ -295,18 +381,19 @@ it("retains metadata and restores only the failed file or download on retry", as
   expect(screen.queryByText(/已过期/)).toBeNull();
   files.set("report.json", text);
   await user.click(button("重试"));
-  await screen.findByText("读取 CSV 时指定 nullable Int64");
+  await firstAttempt();
   await user.click(button("下载复现包"));
   await screen.findByText(/复现包下载失败/);
-  expect(button("预览方案补丁")).toBeTruthy();
+  expect(tab("代码改动")).toBeTruthy();
   await user.click(button("重试"));
   await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
   expect(zip).toHaveBeenCalledTimes(2);
   files.delete("read-int64.patch");
-  await user.click(button("预览方案补丁"));
+  await user.click(tab("代码改动"));
   await screen.findByText(/HTTP 404/);
   expect(button("下载方案补丁")).toBeTruthy();
-  expect(screen.getByText("实际 Int64")).toBeTruthy();
+  await user.click(tab("结论与验证"));
+  expect(screen.getByRole("row", { name: /id-dtype/ }).textContent).toContain("实际 Int64");
 });
 
 it("does not request an unpublished file or display a verdict during execution", () => {

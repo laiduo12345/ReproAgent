@@ -18,10 +18,15 @@ function isStage(stage: unknown): stage is Schema["VerificationStage"] {
     ["NOT_RUN", "PASSED", "FAILED", "INCONCLUSIVE"].includes(stage.status) &&
     (stage.detail == null || typeof stage.detail === "string") &&
     Array.isArray(stage.artifacts) && stage.artifacts.every(isArtifact) &&
+    (stage.supplements == null || (Array.isArray(stage.supplements) && stage.supplements.every(s =>
+      isRecord(s) && typeof s.version === "number" && typeof s.reason === "string" && isArtifact(s.source)))) &&
     Array.isArray(stage.assertions) && stage.assertions.every((a: unknown) =>
       isRecord(a) && typeof a.assertion_id === "string" && typeof a.passed === "boolean" &&
       (a.observed == null || typeof a.observed === "string") &&
       (a.expected == null || typeof a.expected === "string") &&
+      (a.layer == null || a.layer === "system" || a.layer === "business") &&
+      (a.rule == null || (isRecord(a.rule) && typeof a.rule.input === "string" && typeof a.rule.basis === "string" &&
+        (a.rule.mode === "explicit" || a.rule.mode === "reference" || a.rule.mode === "exploratory"))) &&
       (a.evidence == null || isArtifact(a.evidence))
     );
 }

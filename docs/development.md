@@ -34,7 +34,7 @@ PowerShell 中使用 `$env:REPROAGENT_API_MODE = "stub"`，再运行 uvicorn 命
 
 在 `apps/web/` 执行 `npm run dev:mock` 可独立启动 MSW 演示，无需后端。普通 `npm run dev` 使用真实 API。任务 API 已可用，UI-01 至 UI-05 的全流程联调见 [#20](https://github.com/laiduo12345/ReproAgent/issues/20)。生产构建默认使用真实模式。演示模式不得用于业务验收。
 
-在 `/` 对话首页或 `/tasks` 传统表单创建演示任务，都会出现在左侧历史会话与 `/tasks`。首页发起对话后无缝跳转至 `/tasks/:id/chat`，也可以直接打开 `/tasks/demo-flow/chat`，通过顶部紧凑四阶段切换条与目标/方案确认按钮完成全流程。确认资料包后，执行页自动接收演示事件并结束运行。报告页可下载验证报告和复现 ZIP。Mock 任务记录保存在当前页面内存，刷新后重新初始化。
+在 `/` 对话首页或 `/tasks` 传统表单创建演示任务，都会出现在左侧历史会话与 `/tasks`。首页发起对话后无缝跳转至 `/tasks/:id/chat`，也可以直接打开 `/tasks/demo-flow/chat`，通过顶部紧凑四阶段切换条与目标/方案确认按钮完成全流程。确认资料包后，执行页自动接收演示事件并结束运行。在报告页打开“运行文件”可下载验证报告和复现 ZIP。Mock 任务记录保存在当前页面内存，刷新后重新初始化。
 
 首页示例的提示词和输入文件在 [apps/web/src/examples](../apps/web/src/examples/) 中。点击卡片会把文字和文件一起放入本地草稿，发送时才上传。切换示例会替换上个示例的文件，保留手动添加的附件。若文件重名，原草稿不变。回归时核对配置示例中的 `.env` 以及编码示例中 `orders.csv` 的 UTF-8 BOM。
 
@@ -96,7 +96,7 @@ wsl.exe -d Ubuntu --exec wslpath -u (Join-Path $env:UV_PROJECT_ENVIRONMENT 'Scri
 
 ### 历史操作联调
 
-在 `backend/` 执行 `uv run --locked python -m unittest discover -s tests -p test_run_actions.py`。离线 Worker 完成一次运行后，在报告页选择“重跑此版本”，直接按原判据和执行权限创建新 Run，沿用任务剩余额度。若回执丢失，在原报告上重试，核对只生成一个新 Run。再从原报告“克隆任务”，确认对话页显示来源和附件清单，新目标从 v1 开始，待确认并使用当前默认预算。新任务按当前默认模型记录外发范围。两个候选的报告、ZIP 和原记录回读见[多候选、重跑与克隆验收记录](m2-e2e/part2-multicandidate-run-history.md)。
+在 `backend/` 执行 `uv run --locked python -m unittest discover -s tests -p test_run_actions.py`。离线 Worker 完成一次运行后，在报告页展开“运行操作”，选择“重跑此版本”，直接按原判据和执行权限创建新 Run，沿用任务剩余额度。若回执丢失，在原报告上重试，核对只生成一个新 Run。再从原报告的“运行操作”中选择“克隆任务”，确认对话页显示来源和附件清单，新目标从 v1 开始，待确认并使用当前默认预算。新任务按当前默认模型记录外发范围。两个候选的报告、ZIP 和原记录回读见[多候选、重跑与克隆验收记录](m2-e2e/part2-multicandidate-run-history.md)。
 
 ### 契约生成
 
@@ -125,7 +125,7 @@ Mock 与真实 API 使用相同的 `TaskEvent` 数据结构。事件流按 `afte
 
 Diff 在报告发布后读取报告 JSON 的 `attempts[].patch` 引用，再从任务工件接口获取实际内容；可选择不同方案执行的补丁。当前 API 不提供运行中的差异快照，没有补丁时显示空态。报告与补丁预览上限均为 2 MiB，读取时核对实际大小与 SHA-256；超限保留原始下载入口。多文件 Unified Diff 的文件头与行号分别展示。运行详情展示资料包版本、状态、阶段及最近更新时间。补丁使用冻结方案标题和尝试序号，校验通过后直接展示内容。可从“管理当前任务”或顶栏“任务控制”暂停、恢复与取消，见[任务控制联调](#任务控制联调)。
 
-报告页（UI-05）按 `attempt_id` 关联逐次验证，按 `candidate_id` 读取对应方案。历史运行使用该次运行的冻结方案与证据。无归档的当前报告在核对基线与任务的冻结资料包引用后，用方案草案的对象编号、版本和目标引用匹配来源。冻结会改变内容摘要。切换尝试时，顶部主裁决和整次运行的 ZIP 保持不变。回归测试见 `apps/web/src/ReportWorkspace.test.tsx` 与 `ExecutionWorkspace.test.tsx`。
+报告页（UI-05）按 `attempt_id` 关联逐次验证，按 `candidate_id` 读取对应方案。历史运行使用该次运行的冻结方案与证据。无归档的当前报告在核对基线与任务的冻结资料包引用后，用方案草案的对象编号、版本和目标引用匹配来源。冻结会改变内容摘要。点击“方案与结果”中的不同尝试时，顶部主裁决和整次运行的 ZIP 保持不变。独立验证证据可从“结论与验证”展开，执行日志位于当前尝试的详情底部。回归测试见 `apps/web/src/ReportWorkspace.test.tsx` 与 `ExecutionWorkspace.test.tsx`。
 
 **双入口离线联调。** 按[本地启动](#本地启动)运行普通 Web 和离线 FastAPI。API 与 [Worker](#启动离线-worker) 使用同一隔离数据库。分别从 `/` 对话和 `/tasks` 传统表单新建 pandas CSV 任务，说明实际为 float64，预期为 Int64。每个入口独立完成以下检查。
 

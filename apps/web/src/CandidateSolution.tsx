@@ -4,7 +4,7 @@ import { MarkdownMessage } from "./MarkdownMessage";
 import { EvidenceExcerpt } from "./ResearchEvidence";
 import type { PlanReview } from "./useResearchReview";
 
-function Step({ text }: { text: string }) {
+export function SolutionStep({ text }: { text: string }) {
   if (text.includes("```")) return <MarkdownMessage text={text} />;
   // The API returns plain steps, including unfenced Python assignments.
   if (/^\s*(?:[\w.]+(?:\[.+?\])?\s*=\s*\w+(?:\.|\(|\[)|(?:from \S+ )?import \w+)/.test(text)) {
@@ -93,12 +93,12 @@ export function CandidateSolution({
           </p>
         )}
         {item.steps.length === 1 ? (
-          <Step text={item.steps[0]} />
+          <SolutionStep text={item.steps[0]} />
         ) : (
           <ol className="ml-4 list-decimal space-y-2 marker:text-ink-secondary">
             {item.steps.map((step, i) => (
               <li key={i}>
-                <Step text={step} />
+                <SolutionStep text={step} />
               </li>
             ))}
           </ol>
