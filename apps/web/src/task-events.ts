@@ -6,6 +6,8 @@ const researchKinds = {
 } satisfies Record<Schema["ResearchProgressPayload"]["kind"], true>;
 
 export const researchToolLabels = {
+  acquire_input: "获取公开材料", inspect_input: "检查材料文件",
+  process_input: "断网处理材料", select_input: "选择实验输入",
   search_public: "检索公开资料", fetch_public: "读取公开网页",
   list_task_inputs: "查看附件清单", validate_plan_environment: "预检执行环境",
   inspect_environment: "检查运行环境", read_artifact_slice: "读取文件片段",

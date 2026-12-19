@@ -51,6 +51,8 @@ function Disclosure({
   );
 }
 
+import { FrozenInputs } from "./PublicInputs";
+
 type ReviewContent = Schema["PlanDraft"] | Schema["IssuePackageVersion"];
 
 function Verification({ draft }: { draft: ReviewContent }) {
@@ -64,6 +66,7 @@ function Verification({ draft }: { draft: ReviewContent }) {
   ] as const;
   return (
     <section className="py-4">
+      <FrozenInputs oracle={oracle}/>
       <h3 className="mb-3 flex items-center gap-2 text-[13px] font-semibold">
         <ListChecks className="size-4 text-indigo-300" aria-hidden="true" />
         验证判据

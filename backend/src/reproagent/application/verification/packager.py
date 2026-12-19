@@ -137,7 +137,9 @@ class ReproductionPackager:
                 VerificationVerdict.VERIFIED_CONDITIONAL, VerificationVerdict.REPRODUCED_UNRESOLVED,
             )
         )
-        v2 = manifest.schema_version == 2
+        v2 = manifest.schema_version >= 2
+        if bool(oracle.public_inputs) != (manifest.schema_version == 3):
+            raise RunnerError("Public inputs must be bound to the v3 replay format.")
         locks = {}
         if v2:
             locks = {"baseline_lock": data["baseline"].get("environment_lock"),
@@ -173,6 +175,18 @@ class ReproductionPackager:
 
         with TemporaryFile() as temporary, account_archive(temporary) as stream:
             with ZipFile(stream, "w", compression=ZIP_DEFLATED) as archive:
+                input_metadata = {}
+                if manifest.schema_version == 3:
+                    from reproagent.application.public_inputs import references
+                    encoded = canonical_json_bytes(plan["oracle"]["public_inputs"])
+                    archive.writestr("inputs/manifest.json", encoded)
+                    input_metadata["input_set_ref"] = {"sha256": sha256(encoded).hexdigest(), "size_bytes": len(encoded)}
+                    input_metadata["disk_enforcement"] = "workspace-export"
+                    environment["disk_bytes"] = manifest.input_disk_bytes
+                    for item in references(oracle.public_inputs):
+                        name = f"inputs/blobs/{item.sha256}"
+                        if name not in archive.namelist():
+                            await self._copy_artifact(archive, name, item)
                 archive.writestr("report.json", canonical_json_bytes(data))
                 for ref in dict.fromkeys(refs):
                     name = f"artifacts/{ref.sha256}"
@@ -232,6 +246,7 @@ class ReproductionPackager:
                 archive.writestr("run-manifest.json", canonical_json_bytes({
                     **({"disk_mode": meter.disk_mode} if meter and meter.disk_mode else {}),
                     "schema_version": manifest.schema_version,
+                    **input_metadata,
                     **locks,
                     "package_content_hash": manifest.package_version.content_hash,
                     "environment_spec": environment,

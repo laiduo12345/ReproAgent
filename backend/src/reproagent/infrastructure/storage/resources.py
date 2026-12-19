@@ -21,9 +21,12 @@ def retained_bytes(db: Connection, task_id: str, *, exclude_layer: str | None = 
             UNION
             SELECT a.artifact_id FROM run_artifacts a JOIN runs r USING(run_id) WHERE r.task_id=:task
             UNION
-            SELECT json_extract(f.value, '$.artifact.artifact_id')
-              FROM plan_history p, json_each(p.snapshot_json, '$.verification_oracle.files') f
-             WHERE p.task_id=:task
+            SELECT f.value FROM plan_history p, json_tree(p.snapshot_json, '$.verification_oracle') f
+             WHERE p.task_id=:task AND f.key='artifact_id'
+            UNION
+            -- Retain originals, manifests, recipes and unselected trees before any run exists.
+            SELECT f.value FROM settings s, json_each(s.value_json) entry, json_tree(entry.value, '$.item') f
+             WHERE s.key='public-inputs:' || :task AND f.key='artifact_id'
         )
         SELECT (SELECT coalesce(sum(size_bytes),0) FROM artifacts WHERE artifact_id IN owned)
              + (SELECT coalesce(sum(length(content)),0) FROM pending_uploads WHERE task_id=:task)

@@ -366,6 +366,22 @@ it.each(["run", "baseline", "primary", "duplicate", "hash", "format", "rule", "s
   },
 );
 
+it("streams the scoped ZIP via the browser after checking availability", async () => {
+  const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+  const fetch = vi.fn().mockResolvedValueOnce(Response.json({ reproduction_package: { available: false } }))
+    .mockResolvedValueOnce(Response.json({ reproduction_package: { available: true } }));
+  vi.stubGlobal("fetch", fetch);
+  await expect(api.downloadPackage(id, run)).rejects.toThrow("复现包不可用");
+  expect(click).not.toHaveBeenCalled();
+  await api.downloadPackage(id, run);
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(fetch).toHaveBeenLastCalledWith(`/api/tasks/${id}/runs/${run}`, { cache: "no-store" });
+  expect(click).toHaveBeenCalledTimes(1);
+  const link = click.mock.contexts[0] as unknown as HTMLAnchorElement;
+  expect(link.pathname).toBe(`/api/tasks/${id}/runs/${run}/reproduction-package`);
+  expect(link.download).toBe("reproduction.zip");
+});
+
 it("retains metadata and restores only the failed file or download on retry", async () => {
   const text = files.get("report.json")!;
   files.delete("report.json");

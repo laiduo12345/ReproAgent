@@ -16,6 +16,7 @@ import { ReasoningPreview } from "./ReasoningPreview";
 import { useTaskEvents } from "./TaskEventProvider";
 import { comparisonPlan, PlanChanges } from "./PlanChanges";
 import { Transcript } from "./Transcript";
+import { FrozenInputs, InputActivity } from "./PublicInputs";
 
 type Task = Schema["TaskDetail"];
 type Plan = Schema["PlanDraft"];
@@ -63,7 +64,7 @@ function executionSignature(item: Candidate, plan: Plan, includeLimits = true) {
   const oracle = plan.verification_oracle;
   return JSON.stringify([lines, item.target, oracle.rules, plan.goal_version, environment, plan.execution_scope,
     oracle.failure_assertions, oracle.acceptance_assertions, oracle.regression_assertions,
-    oracle.files.map(file => [file.path, file.artifact.sha256])]);
+    oracle.files.map(file => [file.path, file.artifact.sha256]), oracle.public_inputs]);
 }
 
 function PlanList({id, revision, plan, previous, current, choose, canRun, confirm, pending}: {
@@ -150,6 +151,7 @@ function PlanList({id, revision, plan, previous, current, choose, canRun, confir
             <p>基础镜像 · {plan.environment_spec.base_image}</p>
             <p>依赖 · {plan.environment_spec.dependencies.join("、") || "无需额外安装"}</p>
             <p>允许写入 · {plan.execution_scope.writable_paths.join("、") || "无"}</p>
+            <FrozenInputs oracle={plan.verification_oracle}/>
             {plan.execution_scope.experiment ? <ExperimentDetails plan={plan} /> : plan.execution_scope.setup_network_hosts.length ?
               <p className="text-amber-200">确认后允许准备阶段访问 {plan.execution_scope.setup_network_hosts.join("、")}
                 {plan.execution_scope.setup_network_hosts.some(host => host === "pypi.org" || host === "pypi.tuna.tsinghua.edu.cn") && " 下载依赖及其传递依赖的 wheel"}。实验阶段断网。</p>
@@ -179,7 +181,7 @@ export function ResearchChat({task, details}: {task:Task; details:()=>void}) {
   const controller = useRef<AbortController | null>(null);
   const running = task.status === "RESEARCHING";
   const versions = useQuery({queryKey:["research-versions",id,revision], queryFn:()=>api.researchVersions(id),
-    placeholderData:keepPreviousData});
+    placeholderData:keepPreviousData,refetchInterval:running ? 2500 : false});
   const messages = useQuery({queryKey:["messages",id], queryFn:()=>api.messages(id)});
   const goal = useQuery({queryKey:["goal",id, revision], queryFn:()=>api.goal(id), enabled:reason==="confirm_goal"});
   const outcome = useQuery({queryKey:["research-outcome",id,revision], queryFn:()=>api.researchOutcome(id),
@@ -280,6 +282,7 @@ export function ResearchChat({task, details}: {task:Task; details:()=>void}) {
           <BookOpen size={14}/>研究详情与历史</button>
         <button className="text-xs text-indigo-200 md:hidden" onClick={()=>showPlans(true)}>方案 {plan?.candidates.length??0}</button>
       </header>
+      <InputActivity id={id} requests={data?.input_requests}/>
       <Transcript>
         <div className="mx-auto max-w-3xl space-y-6 p-5">
           {messages.data?.map(m=><article key={m.message_id} className={m.role==="user"?

@@ -1,7 +1,7 @@
 """Replay an extracted experiment using Python's standard library, local Docker and Git."""
 
 from contextlib import contextmanager
-from hashlib import sha256
+from hashlib import file_digest, sha256
 from io import BytesIO
 import json
 import os
@@ -139,10 +139,16 @@ def oracle_argv(script: str, phase: str, *, isolated=False) -> tuple[str, ...]:
     return "python", "-I", "-B", "-c", launch, script, phase
 
 
+def open_snapshot(raw):
+    if isinstance(raw, Path):
+        return tarfile.open(raw, "r:")
+    return tarfile.open(fileobj=BytesIO(raw), mode="r:")
+
+
 def changed_files(original, candidate):
     def inventory(raw):
-        with tarfile.open(fileobj=BytesIO(raw), mode="r:") as archive:
-            return {str(relative(item.name)): (item.mode & 0o111, sha256(archive.extractfile(item).read()).digest())
+        with open_snapshot(raw) as archive:
+            return {str(relative(item.name)): (item.mode & 0o111, file_digest(archive.extractfile(item), "sha256").digest())
                     for item in archive if item.isfile()}
     left, right = inventory(original), inventory(candidate)
     return sorted(path for path in left.keys() | right.keys() if left.get(path) != right.get(path))
@@ -257,10 +263,13 @@ def relative(name):
     return PurePosixPath(name)
 
 
-def host_command(argv, *, cwd=None, timeout=30, check=True, data=None):
+def host_command(argv, *, cwd=None, timeout=30, check=True, data=None, output=None):
+    if isinstance(data, Path):
+        with data.open("rb") as stream:
+            return host_command(argv, cwd=cwd, timeout=timeout, check=check, data=stream, output=output)
     env = {"PATH": os.defpath, "LC_ALL": "C", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
     result = subprocess.run(
-        argv, cwd=cwd, env=env, capture_output=True, timeout=timeout,
+        argv, cwd=cwd, env=env, stdout=output or subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout,
         **({"stdin": data} if hasattr(data, "fileno") else {"input": data}),
     )
     if check and result.returncode:
@@ -329,6 +338,11 @@ def sandbox(private, image, environment, lock=None, *, expose=True, hidden=()):
             "--tmpfs", "/deps:rw,exec,nosuid,nodev,size=1024m,uid=10001,gid=10001,mode=0700",
         ))
 
+    disk = environment.get("input_disk_bytes")
+    if disk:
+        idx = args.index("/workspace:rw,noexec,nosuid,nodev,size=64m,uid=10001,gid=10001,mode=0700")
+        args[idx-1:idx+1] = ["--mount", "type=volume,destination=/workspace,volume-nocopy"]
+
     def execute(*argv, timeout=30, check=True, data=None):
         path = ("/deps/bin:" if requirements or v2 else "") + "/usr/local/bin:/usr/bin:/bin"
         if argv[0] is PYTHON:
@@ -336,14 +350,22 @@ def sandbox(private, image, environment, lock=None, *, expose=True, hidden=()):
         elif argv[0] in {"python", "python3"}:
             argv = ("/deps/bin/python" if requirements or v2 else python, *argv[1:])
         interactive = ("-i",) if data is not None else ()
-        return host_command(
-            (*DOCKER, "exec", *interactive, *(variable_args(lock["variables"]) if v2 else []), "--env", f"PATH={path}", name, *argv),
-            timeout=timeout, check=check, data=data,
-        )
+        command = (*DOCKER, "exec", *interactive, *(variable_args(lock["variables"]) if v2 else []),
+                   "--env", f"PATH={path}", name, *argv)
+        if disk and argv[-1] == "snapshot" and argv[1:4] == ("-I", "-B", "-c"):
+            snapshot = private / (name + ".tar")
+            with snapshot.open("xb") as target:
+                result = host_command((*command, str(disk)), timeout=timeout, output=target)
+            result.stdout = snapshot
+            return result
+        return host_command(command, timeout=timeout, check=check, data=data)
 
     host_command((*DOCKER, *args, image, "-I", "-c", "import time; time.sleep(2147483647)"))
     try:
         host_command((*DOCKER, "start", name))
+        if disk:
+            host_command((*DOCKER, "exec", "--user=0:0", name, python, "-ISB", "-c",
+                          'import os; os.chmod("/workspace", 0o777)'))
         version = execute(PYTHON, "-ISB", "-c", "import sys; print(sys.version.split()[0])").stdout.decode().strip()
         if lock and version != lock["version"]:
             raise RuntimeError("Python version differs from the frozen interpreter.")
@@ -367,7 +389,7 @@ def sandbox(private, image, environment, lock=None, *, expose=True, hidden=()):
             )
         yield execute
     finally:
-        host_command((*DOCKER, "rm", "-f", name))
+        host_command((*DOCKER, "rm", "-fv", name))
 
 
 def oracle_configuration(root, private, manifest, plan):
@@ -429,9 +451,9 @@ def workspace_files(source):
             raise RuntimeError("Replay workspaces support regular files and directories only.")
 
 
-def patched_snapshot(snapshot, patch_path, candidate):
+def patched_snapshot(snapshot, patch_path, candidate, disk=None):
     candidate.mkdir()
-    with tarfile.open(fileobj=BytesIO(snapshot), mode="r:") as archive:
+    with open_snapshot(snapshot) as archive:
         for item in archive:
             path = candidate / relative(item.name)
             if item.isdir():
@@ -447,14 +469,15 @@ def patched_snapshot(snapshot, patch_path, candidate):
     host_command(("git", "apply", "--whitespace=nowarn", "--", str(patch_path)), cwd=candidate)
     size = 0
     target = BytesIO()
-    with tarfile.open(fileobj=target, mode="w") as archive:
+    output = candidate.with_suffix(".tar") if disk else None
+    with (tarfile.open(output, "w:") if output else tarfile.open(fileobj=target, mode="w")) as archive:
         for count, path in enumerate(workspace_files(candidate), 1):
             size += path.stat().st_size if path.is_file() else 0
-            if count > 8192 or size > 64 * 1024**2:
+            if count > (500000 if disk else 8192) or size > (disk or 64 * 1024**2):
                 raise RuntimeError("The replay workspace exceeds the snapshot limit.")
             name = relative(path.relative_to(candidate).as_posix())
             archive.add(path, arcname=str(name), recursive=False)
-    return target.getvalue()
+    return output or target.getvalue()
 
 
 def contains_feature(failure, stdout, stderr):
@@ -567,14 +590,37 @@ def replay_layers(root, private, image, environment, plan, workspace, original, 
                      zip(plan["oracle"]["acceptance_assertions"], expected, observed, strict=True)]
 
 
+def input_files(root, manifest, oracle):
+    if manifest["schema_version"] != 3:
+        if oracle.get("public_inputs"):
+            raise ValueError("Expected a v3 input manifest.")
+        return []
+    ref = manifest["input_set_ref"]
+    items = json_value(verified(root / "inputs/manifest.json", ref["sha256"], ref["size_bytes"]))
+    if not items or items != oracle["public_inputs"] or not manifest["environment_spec"]["disk_bytes"]:
+        raise ValueError("Inconsistent frozen inputs.")
+    archives = []
+    for item in items:
+        for blob in [*item["parents"], item.get("recipe"), item.get("file_manifest"), item["archive"]]:
+            if blob:
+                digest = blob["sha256"]
+                if not re.fullmatch("[a-f0-9]{64}", digest):
+                    raise ValueError("Invalid input digest.")
+                path = verified(root / "inputs/blobs" / digest, digest, blob["size_bytes"])
+        archives.append(path)
+    return archives
+
+
 def replay(root):
     manifest = json_value(root / "run-manifest.json")
-    if manifest["schema_version"] not in (1, 2) or not manifest["replayable"]:
+    if manifest["schema_version"] not in (1, 2, 3) or not manifest["replayable"]:
         raise RuntimeError("This archive contains evidence only, with no reproducible outcome.")
     plan = json_value(verified(root / "replay-plan.json", manifest["replay_plan_sha256"]))
     workspace = verified(root / "workspace.py", manifest["workspace_helper_sha256"]).read_text(encoding="utf-8")
+    inputs = input_files(root, manifest, plan["oracle"])
     image = image_for(root, manifest)
-    environment = manifest["environment_spec"]
+    environment = dict(manifest["environment_spec"])
+    environment["input_disk_bytes"] = environment.get("disk_bytes") if inputs else None
 
     def deadline():
         end = monotonic() + plan["max_execution_ms"] / 1000
@@ -599,7 +645,7 @@ def replay(root):
             shutil.copyfile(verified(root / path, digest), wheels / path.name)
 
         baseline = candidate = manifest.get("environment_lock")
-        if manifest["schema_version"] == 2:
+        if manifest["schema_version"] >= 2:
             baseline, candidate = plan["baseline_lock"], plan["candidate_lock"]
             report = json_value(verified(root / "report.json", manifest["report_sha256"]))
             if (not baseline or baseline != manifest["baseline_lock"] or candidate != manifest["candidate_lock"]
@@ -623,6 +669,8 @@ def replay(root):
         with sandbox(private, image, environment, baseline) as execute:
             remaining = deadline()
             execute(PYTHON, "-I", "-B", "-c", VERIFY_MOUNT, digests, timeout=remaining())
+            for archive in inputs:
+                execute(PYTHON, "-I", "-B", "-c", workspace, "restore", data=archive, timeout=remaining())
             for name in config.get("inputs", []):
                 path = relative(name)
                 execute(
@@ -630,7 +678,7 @@ def replay(root):
                     data=(private / "oracle" / path).read_bytes(), timeout=remaining(),
                 )
             pristine = (execute(PYTHON, "-I", "-B", "-c", workspace, "snapshot", timeout=remaining()).stdout
-                        if manifest["schema_version"] == 2 else None)
+                        if manifest["schema_version"] >= 2 else None)
             failure = plan.get("failure_assessment")
             step, result = run_trigger(execute, plan["reproduction_argv"], remaining)
             if failure:
@@ -648,7 +696,7 @@ def replay(root):
             elif matched:
                 reproduction = run_oracle(
                     execute, script, digests, "baseline", oracle["failure_assertions"], remaining,
-                    isolated=manifest["schema_version"] == 2,
+                    isolated=manifest["schema_version"] >= 2,
                 )
             if reproduction and all(item["passed"] for item in reproduction):
                 snapshot = pristine or execute(PYTHON, "-I", "-B", "-c", workspace, "snapshot", timeout=remaining()).stdout
@@ -657,13 +705,13 @@ def replay(root):
         reproduced = snapshot is not None
         verdict = "NOT_REPRODUCED"
         if reproduced:
-            if manifest["schema_version"] == 2 and not candidate:
+            if manifest["schema_version"] >= 2 and not candidate:
                 raise ValueError("Missing candidate environment.")
             original = snapshot
             patch = manifest["patch"]
             if patch:
                 patch_path = verified(root / "changes.patch", patch["sha256"], patch["size_bytes"])
-                snapshot = patched_snapshot(snapshot, patch_path, private / "candidate")
+                snapshot = patched_snapshot(snapshot, patch_path, private / "candidate", environment["input_disk_bytes"])
             if oracle.get("rules"):
                 validation = replay_layers(root, private, image, environment, plan, workspace, original, snapshot, deadline)
                 fixed = all(check["passed"] for check in validation)
@@ -674,7 +722,7 @@ def replay(root):
                     validation = run_oracle(
                         execute, script, digests, "fix",
                         oracle["acceptance_assertions"] + oracle["regression_assertions"], remaining,
-                        isolated=manifest["schema_version"] == 2,
+                        isolated=manifest["schema_version"] >= 2,
                     )
                     fixed = all(item["passed"] for item in validation)
                     if failure:

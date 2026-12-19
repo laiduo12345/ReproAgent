@@ -36,6 +36,8 @@ def main() -> None:
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    # HTTPX logs full URLs at INFO, including ephemeral CDN signatures and search queries.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
     database = resolve_database_path(args.db_path if args.db_path is not None else getenv("REPROAGENT_DB_PATH"))
     try:
         worker = real_worker(database) if args.mode == "real" else stub_worker(database)

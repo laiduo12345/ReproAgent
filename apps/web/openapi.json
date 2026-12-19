@@ -1444,7 +1444,8 @@
           "channel": {
             "enum": [
               "button",
-              "conversation"
+              "conversation",
+              "automatic"
             ],
             "title": "Channel",
             "type": "string"
@@ -3150,6 +3151,108 @@
         "title": "ImportedSource",
         "type": "object"
       },
+      "InputRequest": {
+        "properties": {
+          "cancel": {
+            "title": "Cancel",
+            "type": "boolean"
+          },
+          "commit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Commit"
+          },
+          "disk_available": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Disk Available"
+          },
+          "elapsed_ms": {
+            "default": 0,
+            "title": "Elapsed Ms",
+            "type": "integer"
+          },
+          "error": {
+            "title": "Error",
+            "type": "string"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "purpose": {
+            "title": "Purpose",
+            "type": "string"
+          },
+          "sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sha256"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "target": {
+            "title": "Target",
+            "type": "string"
+          },
+          "transferred": {
+            "title": "Transferred",
+            "type": "integer"
+          },
+          "unpacked_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unpacked Bytes"
+          },
+          "updated_at": {
+            "title": "Updated At",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "key",
+          "target",
+          "purpose",
+          "source",
+          "status",
+          "transferred",
+          "updated_at",
+          "error",
+          "cancel"
+        ],
+        "title": "InputRequest",
+        "type": "object"
+      },
       "IssuePackageVersion": {
         "additionalProperties": false,
         "properties": {
@@ -4033,6 +4136,13 @@
             "title": "Files",
             "type": "array"
           },
+          "public_inputs": {
+            "items": {
+              "$ref": "#/components/schemas/PublicInput"
+            },
+            "title": "Public Inputs",
+            "type": "array"
+          },
           "recheck": {
             "items": {
               "$ref": "#/components/schemas/FrozenRepair"
@@ -4467,6 +4577,103 @@
           "provider"
         ],
         "title": "ProviderUpdate",
+        "type": "object"
+      },
+      "PublicInput": {
+        "additionalProperties": false,
+        "description": "The archive is immutable. Source material and generated data keep separate identities.",
+        "properties": {
+          "archive": {
+            "$ref": "#/components/schemas/ArtifactRef"
+          },
+          "commit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Commit"
+          },
+          "file_count": {
+            "exclusiveMinimum": 0.0,
+            "title": "File Count",
+            "type": "integer"
+          },
+          "file_manifest": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ArtifactRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "image": {
+            "default": "",
+            "title": "Image",
+            "type": "string"
+          },
+          "parents": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/ArtifactRef"
+            },
+            "title": "Parents",
+            "type": "array"
+          },
+          "purpose": {
+            "minLength": 1,
+            "title": "Purpose",
+            "type": "string"
+          },
+          "recipe": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ArtifactRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "requested_ref": {
+            "default": "",
+            "title": "Requested Ref",
+            "type": "string"
+          },
+          "selected": {
+            "default": true,
+            "title": "Selected",
+            "type": "boolean"
+          },
+          "source": {
+            "minLength": 1,
+            "title": "Source",
+            "type": "string"
+          },
+          "target": {
+            "title": "Target",
+            "type": "string"
+          },
+          "unpacked_bytes": {
+            "minimum": 0.0,
+            "title": "Unpacked Bytes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "target",
+          "source",
+          "purpose",
+          "archive",
+          "file_count",
+          "unpacked_bytes"
+        ],
+        "title": "PublicInput",
         "type": "object"
       },
       "ReleaseSandboxRequest": {
@@ -5013,6 +5220,10 @@
             "anyOf": [
               {
                 "enum": [
+                  "acquire_input",
+                  "inspect_input",
+                  "process_input",
+                  "select_input",
                   "search_public",
                   "fetch_public",
                   "inspect_environment",
@@ -5147,6 +5358,20 @@
             },
             "title": "Goals",
             "type": "array"
+          },
+          "input_requests": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/InputRequest"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Input Requests"
           },
           "options": {
             "anyOf": [
@@ -7200,6 +7425,13 @@
             "minLength": 1,
             "title": "Oracle Id",
             "type": "string"
+          },
+          "public_inputs": {
+            "items": {
+              "$ref": "#/components/schemas/PublicInput"
+            },
+            "title": "Public Inputs",
+            "type": "array"
           },
           "recheck": {
             "items": {
@@ -10773,6 +11005,74 @@
           }
         },
         "summary": "Research Feedback"
+      }
+    },
+    "/api/tasks/{id}/research/inputs/{key}/cancel": {
+      "post": {
+        "operationId": "cancel_input_api_tasks__id__research_inputs__key__cancel_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InputRequest"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Task or requested resource not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Reviewed revision or task state conflicts"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Cancel Input"
       }
     },
     "/api/tasks/{id}/research/jobs/{job_id}/retry": {

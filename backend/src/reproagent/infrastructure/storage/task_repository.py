@@ -170,11 +170,12 @@ class TaskRepository:
             if result.draft is not None:
                 _write_draft(db, result.draft)
             if result.approved is not None:
-                _write_approval(db, result.approved, now)
+                _write_approval(db, result.approved, now, change)
 
             _update_task(db, result.task, expected_revision, now)
             if result.approved is not None:
-                _enqueue(db, result.approved.confirmation, now)
+                origin = change.source_run_id if isinstance(change, ConfirmPlan) else None
+                _enqueue(db, result.approved.confirmation, now, source_run_id=origin)
 
             if connection is None:
                 db.execute("COMMIT")
@@ -272,7 +273,7 @@ def _write_draft(db: sqlite3.Connection, draft: ReviewDraft) -> None:
     )
 
 
-def _write_approval(db: sqlite3.Connection, approved: ApprovedVersion, now: int) -> None:
+def _write_approval(db: sqlite3.Connection, approved: ApprovedVersion, now: int, change) -> None:
     snapshot, record = approved.snapshot, approved.confirmation
     common = (
         snapshot.task_id, record.target.object_id, record.target.version, record.target.content_hash,
@@ -296,6 +297,14 @@ def _write_approval(db: sqlite3.Connection, approved: ApprovedVersion, now: int)
             (*common, snapshot.goal_version.object_id, snapshot.goal_version.version,
              snapshot.goal_version.content_hash),
         )
+    if record.channel == "automatic":
+        # Keep delegated input additions separate from explicit human approvals.
+        db.execute("INSERT INTO settings VALUES (?,?,?)", (
+            f"input-authorization:{record.task_id}:{record.target.version}",
+            canonical_json_bytes({"source_run_id": change.source_run_id, "target": record.target.model_dump()}).decode(),
+            now,
+        ))
+        return
     db.execute(
         """
         INSERT INTO confirmations
@@ -329,7 +338,7 @@ def _update_task(db: sqlite3.Connection, task: Task, expected_revision: int, now
         raise StaleConfirmation("The task revision has changed.")
 
 
-def _enqueue(db: sqlite3.Connection, record: Confirmation, now: int) -> None:
+def _enqueue(db: sqlite3.Connection, record: Confirmation, now: int, *, source_run_id=None) -> None:
     target = record.target
     run_id = None
     if record.target_kind == "package":
@@ -344,7 +353,10 @@ def _enqueue(db: sqlite3.Connection, record: Confirmation, now: int) -> None:
     else:
         kind = "research"
 
-    payload = canonical_json_bytes({f"{record.target_kind}_version": target.model_dump()}).decode()
+    data = {f"{record.target_kind}_version": target.model_dump()}
+    if source_run_id:
+        data["source_run_id"] = source_run_id
+    payload = canonical_json_bytes(data).decode()
     db.execute(
         """
         INSERT INTO jobs (job_id, task_id, run_id, operation_id, kind, payload_json,

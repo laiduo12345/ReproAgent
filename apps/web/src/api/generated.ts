@@ -693,6 +693,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/tasks/{id}/research/inputs/{key}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Cancel Input */
+        post: operations["cancel_input_api_tasks__id__research_inputs__key__cancel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/tasks/{id}/research/jobs/{job_id}/retry": {
         parameters: {
             query?: never;
@@ -1327,7 +1344,7 @@ export interface components {
              * Channel
              * @enum {string}
              */
-            channel: "button" | "conversation";
+            channel: "button" | "conversation" | "automatic";
             /** Confirmation Id */
             confirmation_id: string;
             /**
@@ -1863,6 +1880,40 @@ export interface components {
             /** Url */
             url: string;
         };
+        /** InputRequest */
+        InputRequest: {
+            /** Cancel */
+            cancel: boolean;
+            /** Commit */
+            commit?: string | null;
+            /** Disk Available */
+            disk_available?: number | null;
+            /**
+             * Elapsed Ms
+             * @default 0
+             */
+            elapsed_ms: number;
+            /** Error */
+            error: string;
+            /** Key */
+            key: string;
+            /** Purpose */
+            purpose: string;
+            /** Sha256 */
+            sha256?: string | null;
+            /** Source */
+            source: string;
+            /** Status */
+            status: string;
+            /** Target */
+            target: string;
+            /** Transferred */
+            transferred: number;
+            /** Unpacked Bytes */
+            unpacked_bytes?: number | null;
+            /** Updated At */
+            updated_at: number;
+        };
         /** IssuePackageVersion */
         IssuePackageVersion: {
             budget: components["schemas"]["BudgetLimits"];
@@ -2170,6 +2221,8 @@ export interface components {
             failure_assertions: string[];
             /** Files */
             files: components["schemas"]["OracleFile"][];
+            /** Public Inputs */
+            public_inputs?: components["schemas"]["PublicInput"][];
             /** Recheck */
             recheck?: components["schemas"]["FrozenRepair"][];
             /**
@@ -2320,6 +2373,47 @@ export interface components {
             replacements?: {
                 [key: string]: string;
             };
+        };
+        /**
+         * PublicInput
+         * @description The archive is immutable. Source material and generated data keep separate identities.
+         */
+        PublicInput: {
+            archive: components["schemas"]["ArtifactRef"];
+            /** Commit */
+            commit?: string | null;
+            /** File Count */
+            file_count: number;
+            file_manifest?: components["schemas"]["ArtifactRef"] | null;
+            /**
+             * Image
+             * @default
+             */
+            image: string;
+            /**
+             * Parents
+             * @default []
+             */
+            parents: components["schemas"]["ArtifactRef"][];
+            /** Purpose */
+            purpose: string;
+            recipe?: components["schemas"]["ArtifactRef"] | null;
+            /**
+             * Requested Ref
+             * @default
+             */
+            requested_ref: string;
+            /**
+             * Selected
+             * @default true
+             */
+            selected: boolean;
+            /** Source */
+            source: string;
+            /** Target */
+            target: string;
+            /** Unpacked Bytes */
+            unpacked_bytes: number;
         };
         /** ReleaseSandboxRequest */
         ReleaseSandboxRequest: Record<string, never>;
@@ -2523,7 +2617,7 @@ export interface components {
             /** Summary */
             summary: string;
             /** Tool */
-            tool?: ("search_public" | "fetch_public" | "inspect_environment" | "read_artifact_slice" | "list_task_inputs" | "validate_plan_environment" | "update_goal_facts" | "set_direction" | "update_plan" | "unknown") | null;
+            tool?: ("acquire_input" | "inspect_input" | "process_input" | "select_input" | "search_public" | "fetch_public" | "inspect_environment" | "read_artifact_slice" | "list_task_inputs" | "validate_plan_environment" | "update_goal_facts" | "set_direction" | "update_plan" | "unknown") | null;
         };
         /** ResearchReceipt */
         ResearchReceipt: {
@@ -2560,6 +2654,8 @@ export interface components {
             failed_job_id?: string | null;
             /** Goals */
             goals: components["schemas"]["GoalCardVersion"][];
+            /** Input Requests */
+            input_requests?: components["schemas"]["InputRequest"][] | null;
             /** Options */
             options?: string | null;
             /** Packages */
@@ -3105,6 +3201,8 @@ export interface components {
             files: components["schemas"]["OracleFile"][];
             /** Oracle Id */
             oracle_id: string;
+            /** Public Inputs */
+            public_inputs?: components["schemas"]["PublicInput"][];
             /** Recheck */
             recheck?: components["schemas"]["FrozenRepair"][];
             /**
@@ -5501,6 +5599,56 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Task or requested resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Reviewed revision or task state conflicts */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    cancel_input_api_tasks__id__research_inputs__key__cancel_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InputRequest"];
                 };
             };
             /** @description Task or requested resource not found */

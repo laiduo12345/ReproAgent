@@ -14,6 +14,7 @@ import re
 import shutil
 import sqlite3
 import tempfile
+import tarfile
 from time import monotonic
 from uuid import uuid4
 
@@ -112,7 +113,7 @@ class Sandbox:
     expires_at: int
     oracle_dir: Path
     wheels: Path | None
-    baseline: bytes = b""
+    baseline: bytes | Path = b""
     repair: bool = False
     broker: PackageBroker | None = None
     channel: asyncio.Task | None = None
@@ -121,7 +122,7 @@ class Sandbox:
     lock: EnvironmentLock | None = None
     variables: dict[str, str] = field(default_factory=dict)
     protected: tuple[str, ...] | None = None
-    exported: bytes | None = None
+    exported: bytes | Path | None = None
     paused_for_snapshot: bool = False
     sealed: str | None = None
     status: SandboxStatus = SandboxStatus.CREATING
@@ -143,7 +144,7 @@ class Sandbox:
 class Snapshot:
     spec: EnvironmentSpec
     image: str
-    archive: bytes
+    archive: bytes | Path
     lock: EnvironmentLock | None = None
 
 
@@ -180,6 +181,8 @@ class DockerSandboxProvider:
         self._docker = DockerClient(self._root, docker_executable)
         self.preflight = HostPreflightChecker(self._docker, self._root)
         self._artifacts = artifacts
+        self.input_limit = None
+        self._input_seed = None
         self.download_ms = 0
         self._owner = owner
         self._control = SandboxControl(owner.database) if owner else None
@@ -361,6 +364,35 @@ class DockerSandboxProvider:
                  download_ms, round((monotonic() - started) * 1000))
         return image_id
 
+    async def configure_inputs(self):
+        from reproagent.application.public_inputs import task_limits
+        from reproagent.infrastructure.inputs.container import Limits
+        if self._owner:
+            with closing(connect(self._owner.database)) as db:
+                self.input_limit = task_limits(db, self._owner.task_id).disk_bytes
+        else:
+            self.input_limit = Limits().disk_bytes
+
+    async def public_archive(self, items, extra):
+        from reproagent.infrastructure.inputs.tree import InputArchive, combine
+        if self._input_seed and self._input_seed[:2] == (items, extra):
+            return self._input_seed[2]
+        path = InputArchive(self._root / uuid4().hex)
+        try:
+            await asyncio.to_thread(combine, self._artifacts.artifact_dir, items, path, self.input_limit, extra)
+            if len(path) > self.input_limit:
+                raise SandboxError("Input archive including tar headers exceeds the task disk limit.")
+        except (OSError, ValueError, tarfile.TarError) as error:
+            raise ArtifactIntegrityError("Invalid public input snapshot or insufficient disk space.") from error
+        self._input_seed = (items, extra, path)
+        return path
+
+    async def seed_public(self, sandbox_id, archive):
+        box = self._sandbox(sandbox_id)
+        async with box.operations:
+            await self._activate(box)
+            await self._helper(box, "restore", data=archive)
+
     async def open_experiment(self, spec, scope, archive, *, ttl_ms):
         await asyncio.to_thread(self._check_setup_owner)
         await self.preflight.check(spec)
@@ -387,7 +419,11 @@ class DockerSandboxProvider:
             return previous
 
         async def workspace():
-            yield snapshot.archive
+            if isinstance(snapshot.archive, Path):
+                async for chunk in blocks(snapshot.archive):
+                    yield chunk
+            else:
+                yield snapshot.archive
 
         async def blocks(path):
             with path.open("rb") as source:
@@ -444,19 +480,18 @@ class DockerSandboxProvider:
         self.baseline_lock = lock
 
     async def restore_repair(self, package, repair):
-        if repair.workspace.size_bytes > ARCHIVE_LIMIT:
+        if repair.workspace.size_bytes > (self.input_limit or ARCHIVE_LIMIT):
             raise ArtifactIntegrityError("Repair workspace exceeds the snapshot limit.")
-        data = bytearray()
-        async for block in self._artifacts.iter_bytes(repair.workspace.artifact_id):
-            data.extend(block)
-            if len(data) > repair.workspace.size_bytes:
-                raise ArtifactIntegrityError("Unexpected workspace size.")
-        if hashlib.sha256(data).hexdigest() != repair.workspace.sha256 or (
+        if await self._artifacts.verify_integrity(repair.workspace.artifact_id) != repair.workspace or (
             repair.patch and await self._artifacts.verify_integrity(repair.patch.artifact_id) != repair.patch
         ):
             raise ArtifactIntegrityError("Saved repair content changed.")
         key = uuid4().hex
-        self._snapshots[key] = Snapshot(package.environment_spec, self._broker.image, bytes(data), repair.candidate)
+        if self.input_limit:
+            data = self._artifacts.artifact_dir / repair.workspace.artifact_id
+        else:
+            data = b"".join([chunk async for chunk in self._artifacts.iter_bytes(repair.workspace.artifact_id)])
+        self._snapshots[key] = Snapshot(package.environment_spec, self._broker.image, data, repair.candidate)
         sid = await self.clone(key, ExecutionScope(), ttl_ms=package.budget.sandbox_ttl_ms)
         self._sandbox(sid).sealed = key
         return sid, key
@@ -498,6 +533,17 @@ class DockerSandboxProvider:
             box.variables[name] = value
 
     async def _checked_archive(self, box):
+        if self.input_limit:
+            if box.preparing:  # This volume was mounted read-only before running any setup commands.
+                return box.baseline
+            raw = self._root / uuid4().hex
+            try:
+                await self._docker.run("cp", box.name + ":/workspace/.", "-", limit=self.input_limit,
+                                       timeout=600, output=raw)
+                return await asyncio.to_thread(checked_archive, raw, workspace_path, limit=self.input_limit,
+                                               dest=self._root / uuid4().hex)
+            finally:
+                raw.unlink(missing_ok=True)
         response = await self._docker.run("cp", box.name + ":/workspace/.", "-", limit=ARCHIVE_LIMIT)
         return checked_archive(response.stdout, workspace_path)
 
@@ -559,7 +605,7 @@ class DockerSandboxProvider:
                 "--cap-drop=ALL", "--security-opt=no-new-privileges", "--user=0:0",
                 "--pids-limit=8", *helper_limits(box.spec, 128, 500), "--workdir", WORKSPACE,
                 "--mount", f"type=volume,source={volume['Name']},destination={WORKSPACE},volume-nocopy",
-                "--entrypoint", box.python, box.image, "-ISB", "-c", HELPER, "restore", data=box.baseline,
+                "--entrypoint", box.python, box.image, "-ISB", "-c", HELPER, "restore", data=box.baseline, timeout=600 if self.input_limit else 30,
             )
         await self._docker.run("start", box.name)
         # Oracle directory is still empty. No uploaded files are present during installation.
@@ -587,7 +633,7 @@ class DockerSandboxProvider:
         return {"interpreter": path, "version": version, "wheels": dict(self._hashes)}
 
     async def _create(
-        self, environment: EnvironmentSpec, scope: ExecutionScope, ttl_ms: int, image: str, baseline: bytes,
+        self, environment: EnvironmentSpec, scope: ExecutionScope, ttl_ms: int, image: str, baseline: bytes | Path,
         *, repair: bool = False, preparing: bool = False, lock: EnvironmentLock | None = None,
     ) -> str:
         if ttl_ms < 1:
@@ -681,6 +727,9 @@ class DockerSandboxProvider:
                                      f"volume-label={LABEL}={sandbox.id},destination=/workspace,readonly,volume-nocopy"))
                     args[args.index("--user=10001:10001")] = "--user=0:0"
                     args[args.index("/tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777")] = "/tmp:rw,nosuid,nodev,size=1024m,mode=1777"
+            if self.input_limit and not (sandbox.broker and repair):
+                start = args.index("--tmpfs")
+                args[start:start+2] = ["--mount", "type=volume,destination=/workspace,volume-nocopy"]
             if not repair:
                 args.extend(["--mount", readonly_mount(oracle_dir, ORACLE)])
             if sandbox.wheels:
@@ -853,6 +902,9 @@ class DockerSandboxProvider:
     async def _prepare(self, sandbox: Sandbox) -> None:
         if not sandbox.broker:
             await self._docker.run("start", sandbox.name)
+        if self.input_limit and not (sandbox.broker and sandbox.repair):
+            await self._docker.run("exec", "--user=0:0", sandbox.name, sandbox.python, "-ISB", "-c",
+                                   'import os; os.chmod("/workspace", 0o777)')
         if sandbox.wheels:
             try:
                 started = monotonic()
@@ -886,7 +938,9 @@ class DockerSandboxProvider:
             return "miss"
         return "disabled"
 
-    async def _helper(self, sandbox: Sandbox, *args: str, data: bytes | None = None, **kwargs):
+    async def _helper(self, sandbox: Sandbox, *args: str, data: bytes | Path | None = None, **kwargs):
+        if isinstance(data, Path):
+            kwargs.setdefault("timeout", 600)
         interactive = ("-i",) if data is not None else ()
         return await self._docker.run(
             "exec", *interactive, sandbox.name, sandbox.python, "-I", "-B", "-c", HELPER, *args,
@@ -1041,10 +1095,15 @@ class DockerSandboxProvider:
                 raise WorkspaceInputError("Invalid or excessively expensive regular expression.")
             return matches
 
-    async def _archive(self, sandbox: Sandbox) -> bytes:
+    async def _archive(self, sandbox: Sandbox) -> bytes | Path:
         await self._activate(sandbox)
         if sandbox.broker and sandbox.repair:
             return sandbox.exported or await self._checked_archive(sandbox)
+        if self.input_limit:
+            path = self._root / uuid4().hex
+            await self._helper(sandbox, "snapshot", str(self.input_limit), limit=self.input_limit,
+                               timeout=600, output=path)
+            return path
         return (await self._helper(sandbox, "snapshot", limit=ARCHIVE_LIMIT)).stdout
 
     async def snapshot(self, sandbox_id: str) -> str:

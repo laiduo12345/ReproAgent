@@ -79,7 +79,8 @@ export function useResearchReview(task: Schema["TaskDetail"]) {
   const needsHistory = pendingReview && !!ref && absentOrOlder;
   const history = useQuery({
     queryKey: ["research-versions", id, task.revision],
-    enabled: !!task.package_version || needsHistory || (pendingReview && (ref?.version ?? 0) > 1),
+    refetchInterval: researching ? 2500 : false,
+    enabled: researching || !!task.package_version || needsHistory || (pendingReview && (ref?.version ?? 0) > 1),
     queryFn: () => api.researchVersions(id),
     retry: false,
   });

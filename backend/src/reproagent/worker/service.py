@@ -37,7 +37,7 @@ from reproagent.domain.ports import (
     ApprovalRevisionRequired, ApprovalUnavailable, BudgetExceeded, ResearchResult, RunContext, RunnerError, RunnerEvent,
 )
 from reproagent.domain.research_outcome import ResearchOutcome
-from reproagent.domain.state_machine import FinishTask, TransitionError
+from reproagent.domain.state_machine import ConfirmPlan, FinishTask, TransitionError
 from reproagent.infrastructure.agent.turns import configured_for_tools
 from reproagent.infrastructure.agent.outbound import OutboundDenied, RequestLimitExceeded, grant_record
 from reproagent.infrastructure.agent.settings import CredentialUnavailable
@@ -555,9 +555,29 @@ class Worker:
                     warnings=research.result.warnings if research else (),
                     retry_reason=retry_reason,
                 )
-                if reply := research_chat.outcome_reply(outcome, error):
+                automatic = bool(research and research.result.supplemented and followup and result.draft)
+                if automatic:
+                    from reproagent.application.public_inputs import valid_supplement
+                    verify_blocker_source(db, task, followup)
+                    original = self.tasks.get_package_version(job.task_id, followup.package_version)
+                    automatic = valid_supplement(db, original, result.draft, followup.blocker)
+                if not automatic and (reply := research_chat.outcome_reply(outcome, error)):
                     research_chat.append_message(db, self.tasks.path, job.task_id, now, role="assistant", text=reply)
                 record_research_outcome(db, self.events, job.task_id, next_task.revision, outcome)
+                if automatic:
+                    approved = self.tasks.commit_transition(
+                        job.task_id, next_task.revision, ConfirmPlan(
+                            reviewed=result.draft.reference(), selected_candidate_ids=original.selected_candidate_ids,
+                            confirmation_id="inputs-" + job.job_id, source_run_id=followup.source.run_id,
+                        ), at=_EPOCH + timedelta(milliseconds=now), connection=db,
+                    )
+                    next_task = approved.task
+                    extra = result.draft.verification_oracle.public_inputs[len(original.verification_oracle.public_inputs):]
+                    research_chat.append_message(
+                        db, self.tasks.path, job.task_id, now, role="assistant",
+                        text=f"已为方案 v{original.version} 补齐 {', '.join(i.target for i in extra)}。"
+                             f"正在按 v{result.draft.version} 重建基线，沿用已确认的候选、判据和剩余预算。",
+                    )
                 if status != "failed":
                     db.execute("DELETE FROM settings WHERE key=?", ("research-steps:" + job.job_id,))
             if failure:

@@ -38,6 +38,7 @@ class ConfirmPlan:
     reviewed: VersionRef
     selected_candidate_ids: tuple[str, ...]
     confirmation_id: str
+    source_run_id: str | None = None
 
 
 class FinishTask(StrEnum):
@@ -186,7 +187,7 @@ def _approve(
             created_at=at,
         )
         target_kind = "package"
-        channel = "button"
+        channel = "automatic" if change.source_run_id else "button"
     else:
         raise ConfirmationConflict("The draft type does not match the confirmation gate.")
 

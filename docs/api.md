@@ -79,9 +79,18 @@ API 启动后可在 FastAPI 的交互式文档中查看接口结构并发起请�
 
 目标卡片缺少实际现象或预期时，API 保存当前草稿，任务处于 `CREATED`，并通过助手消息提示补充。目标信息齐全时任务进入 `WAITING_USER(confirm_goal)`。删除仅适用于目标未确认的草稿，目标一经确认，删除请求返回 `409 confirmation_conflict`。草稿删除移除任务及其消息、版本草稿和事件，附件随之失去任务下载入口。
 
-批量发送前用 `POST /api/tasks/{id}/uploads` 逐个暂存文件，返回 `upload_id`，有效期 24 小时，后续上传清理过期数据。用 `POST /messages` 的 `attachment_ids` 一次提交同任务的暂存项。暂存不打断当前对话，整组保存后才开始新一轮。原 `/attachments` 仍可单文件发送。跨消息同名只计最新版本。每个任务的实验输入合计最多 64 MiB、126 个文件，上传超出剩余字节数返回 `413 attachment_too_large`。保留名称（如 `verification.json`）等非法文件名返回 `400 invalid_workspace_input`，文件数量超限或确认时发现历史输入超限返回 `413 invalid_workspace_input`。每个 `TaskMessage` 包含 `attachments` 数组，每个附件包含工件引用和原始文件名。附件下载使用任务及工件编号。
+批量发送前用 `POST /api/tasks/{id}/uploads` 逐个暂存文件，返回 `upload_id`，有效期 24 小时，后续上传清理过期数据。用 `POST /messages` 的 `attachment_ids` 一次提交同任务的暂存项。暂存不打断当前对话，整组保存后才开始新一轮。原 `/attachments` 仍可单文件发送。跨消息同名只计最新版本。每个任务通过附件上传的实验输入合计最多 64 MiB、126 个文件，上传超出剩余字节数返回 `413 attachment_too_large`。保留名称（如 `verification.json`）等非法文件名返回 `400 invalid_workspace_input`，文件数量超限或确认时发现历史输入超限返回 `413 invalid_workspace_input`。每个 `TaskMessage` 包含 `attachments` 数组，每个附件包含工件引用和原始文件名。附件下载使用任务及工件编号。
 
 URL 导入支持公开 HTTPS 页面（`web/page`）、GitHub PR 和 Discussion（`github/pull_request` 和 `github/discussion`），继续支持 GitHub Issue（含 `#issuecomment-...`）和 Stack Overflow 问题或指定回答（支持 `/a/<id>` 与问题页上的回答链接）。`TaskMessage.text` 保存平台返回的正文，Stack Overflow 返回 HTML，客户端渲染时按不可信内容处理。`source` 包含原始链接、平台和资源类型，以及平台提供的作者、标题。链接格式或所属讨论不匹配时返回 `400 unsupported_url`，平台内容无法读取时返回 `502 import_failed`。
+
+### 公开材料
+
+有相应外发权限的任务可在研究阶段按需获取公开仓库或文件。`POST /imports` 用于导入讨论内容。确认目标时会固定已导入的消息引用，研究和缺料分析可读取最近三条导入记录的来源和脱敏正文（每条最多 12,000 字符）。正文仅供参考，链接指向的文件经下载、检查并选入方案后才进入实验。直接提供公开 HTTPS 地址即可让 Agent 考虑将文件用于实验。
+
+- `GET /api/tasks/{id}/research/versions` 的 `input_requests` 按更新时间倒序列出本任务操作。每项包含 `key`、脱敏来源、目标、用途、状态、传输字节、耗时及错误。已完成操作还包含解包大小与快照摘要，Git 操作记录真实提交。只打印诊断且未产生文件的处理任务也可成功，此时没有快照摘要或解包大小，不能选作实验输入。
+- `POST /api/tasks/{id}/research/inputs/{key}/cancel` 取消一项未完成操作，返回对应记录。重复取消幂等，未知或跨任务请求返回 404，已完成或已失败返回 409。任务本身可继续研究。
+- `verification_oracle.public_inputs` 只列出实际选入实验的材料。`archive` 为冻结的树，`file_manifest` 为逐文件清单，`recipe` 和 `parents` 记录下载或处理过程。仅查阅的材料不会自动进入复现包。
+- 当已批准实验受缺失材料阻塞，且目标、判据、环境、权限、候选、预算与原输入保持不变时，系统可追加材料并自动创建新版和新运行。研究历史保留 `base_version`、`source_run_id` 与每版的 `run_ids`。客户端以最新任务修订和实际运行状态为准。涉及验收目标、判据或权限调整的方案仍走人工确认。
 
 ### 暂停、恢复与取消任务
 
@@ -338,7 +347,7 @@ SSE 的 `id` 等于 `event_id`，客户端可通过标准 `message` 事件接收
 
 未手动设置时，新任务默认允许搜索 100 轮、迭代 300 次，执行时限和沙箱 TTL 各为 6 小时，Token 上限为 1 亿，费用未设上限。已保存的自定义配额优先。创建任务时保存当时的默认值，包括空白任务。后续自动澄清或手工首次建卡均沿用该值，升级前没有快照的空任务保留原默认值。修改默认配额不改变既有任务、冻结版本、外发次数或已发生的消耗。
 
-资源默认值为 2 核、4 GiB 内存、20 GiB 磁盘。CPU 用整数毫核（10 到 1,000,000），内存和磁盘用整数字节（至少 6 MiB 和 1 MiB），上限为 Web 安全整数。旧客户端省略 `resources` 时保留当前三项。磁盘额度与运行记录预算 `max_record_bytes` 分别生效。
+资源默认值为 2 核、4 GiB 内存、20 GiB 磁盘。CPU 用整数毫核（10 到 1,000,000），内存和磁盘用整数字节（至少 6 MiB 和 1 MiB），上限为 Web 安全整数。旧客户端省略 `resources` 时保留当前三项。磁盘额度与运行记录预算 `max_record_bytes` 分别生效。公开材料的原件、处理结果、清单和配方按工件 ID 去重，仍保留的未选中材料也占用磁盘。取材、暂存上传、方案调整与执行确认共用任务磁盘用量。
 
 ## 任务资源审阅
 
