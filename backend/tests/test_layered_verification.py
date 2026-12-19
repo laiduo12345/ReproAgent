@@ -14,7 +14,7 @@ from reproagent.application.agents.terminals import LayeredDraft, ObservationDra
 from reproagent.application.research_attempts import SavedPublicSources
 from reproagent.application.verification.replay import comparison, rule_values, system_checks
 from reproagent.domain.models import (
-    BusinessRule, ChangeTarget, EnvironmentLock, ExperimentPolicy, FrozenRepair, IssuePackageVersion,
+    BusinessRule, ChangeTarget, EnvironmentLock, ExperimentPolicy, FrozenRepair, IssuePackageVersion, LockedPackage,
     OracleFile, SolutionAttempt, VerificationOracle,
 )
 from reproagent.domain.ports import RunnerError
@@ -131,6 +131,22 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.sequence, ["trigger", "expected", "observed"])
         self.assertEqual(self.sources, ["candidate-snapshot", "baseline-snapshot", "candidate-snapshot"])
         self.verifier._supplement.assert_not_called()
+
+    async def test_log_reports_actual_changes_even_when_they_differ_from_the_candidate(self):
+        await self.setup_case()
+        self.sandbox.snapshot_changes = lambda *_: ["config.yaml"]
+        dep = LockedPackage(name="numpy", version="2.1", filename="numpy.whl", sha256="1"*64,
+                            source="pypi", direct=True)
+        self.attempt = self.attempt.model_copy(update={"environment_lock": self.lock.model_copy(update={
+            "files": (dep,), "variables": (("MODE", "not-for-log"),),
+        })})
+        self.sandbox.snapshot_lock = lambda _: self.attempt.environment_lock
+        result = await self.verify()
+        self.assertEqual(result.fix_verification.failure_kind, "candidate")
+        messages = [e.message for e in self.events if e.type == "verification.changes"]
+        self.assertEqual(messages, ["实际文件变更 · config.yaml",
+                                    "实际依赖与环境变量变更 · Python numpy  未设置 → 2.1、环境变量 MODE"])
+        self.assertNotIn("not-for-log", str(self.events))
 
     async def test_malformed_rule_preserves_system_checks(self):
         await self.setup_case()

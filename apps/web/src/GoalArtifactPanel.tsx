@@ -127,7 +127,7 @@ export function GoalArtifactPanel({
         )}
         {!isPending && !isError && !card && (
           <EmptyState title="等待生成目标卡片">
-            在左侧描述实际报错现象与预期结果，Agent 将实时提炼结构化目标并标注事实等级。
+            在左侧描述实际表现与预期结果，Agent 会整理目标并标注哪些信息仍需确认。
           </EmptyState>
         )}
 

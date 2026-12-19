@@ -108,7 +108,7 @@ function PlanList({id, plan, previous, current, choose, canRun, confirm, pending
       {!!plan.verification_oracle.recheck?.length &&
         <p className="text-amber-200">仅重新验证 · 复用已冻结的补丁和环境，不再调用修复 Agent。</p>}
       {current.target && <section className="space-y-1 break-words rounded-lg border border-border p-3 text-xs">
-        <h4 className="font-medium text-indigo-200">核对实际变更</h4>
+        <h4 className="font-medium text-indigo-200">计划变更范围</h4>
         <p>文件 · {current.target.files.join("、") || "保持原样"}</p>
         <p>直接依赖 · {[...current.target.dependencies, ...current.target.remove_dependencies.map(d => "移除 " + d)].join("、") || "保持原样"}</p>
         {current.target.variables.map(([key, value]) => <p key={key}>{key} = {value}</p>)}

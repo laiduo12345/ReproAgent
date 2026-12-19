@@ -328,7 +328,7 @@ it("creates a task through ManualOrchestratorModal in real API mode and navigate
   const submit = screen.getByRole("button", { name: "提交草稿" });
   expect(submit.hasAttribute("disabled")).toBe(true);
   await user.type(screen.getByRole("textbox", { name: "任务标题" }), "pandas CSV Int64");
-  await user.type(screen.getByRole("textbox", { name: "问题现象 / 堆栈" }), "id 列变成 float64");
+  await user.type(screen.getByRole("textbox", { name: "问题现象与预期结果" }), "id 列变成 float64");
   await user.click(submit);
   expect(await screen.findByText("已跳转到任务：real-task-1")).toBeTruthy();
   expect(onClose).toHaveBeenCalledTimes(1);

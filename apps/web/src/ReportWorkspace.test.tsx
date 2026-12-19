@@ -235,7 +235,7 @@ it("shows an environment-only fix under the matching attempt", async () => {
   doc.environment_changes = { [attempt.attempt_id]: ["环境变量 APP_MODE  未设置 → fixed"] };
   publish();
   mount();
-  await screen.findByText("本次仅调整了环境。");
+  await screen.findByText("本次变更不涉及文件补丁，详见依赖与环境变量变更。");
   expect(screen.getByText(/环境变量 APP_MODE/)).toBeTruthy();
   expect(screen.queryByRole("button", { name: "预览方案补丁" })).toBeNull();
 });

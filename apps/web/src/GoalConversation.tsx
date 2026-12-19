@@ -636,7 +636,7 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
               今天要排查什么故障？
             </h1>
             <p className="mx-auto mt-2 max-w-xl text-[13.5px] leading-relaxed text-[#8B94A8]">
-              描述报错现象、粘贴堆栈或拖入复现材料，Research Agent 会整理可验证的目标卡片并推进隔离复现。
+              描述程序的实际表现和预期结果，也可以拖入代码、数据或日志。Research Agent 会帮你整理排查目标。
             </p>
           </div>
 
@@ -769,7 +769,7 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
                   开始和 Research Agent 对话
                 </p>
                 <p className="mt-1 text-xs text-[#7C859B]">
-                  补充报错堆栈、预期行为，或上传复现样本与公开讨论链接。
+                  补充复现步骤、实际表现和预期结果，也可以上传样本或粘贴公开讨论链接。
                 </p>
               </div>
             )}
@@ -933,7 +933,7 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
                 onImportUrl={handleImportUrl}
                 busy={busy}
                 readOnly={readOnly}
-                placeholder="继续补充报错现象、环境版本，或发送「确认目标」…"
+                placeholder="补充复现步骤、预期结果和限制条件，或发送「确认目标」…"
                 error={combinedError}
               />
             )}

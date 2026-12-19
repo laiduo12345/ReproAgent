@@ -34,6 +34,7 @@ from reproagent.domain.ports import (
     VerificationRunner,
 )
 from reproagent.domain.research_outcome import ExecutionResearchSource, ResearchStatus
+from reproagent.infrastructure.mcp.inputs import redact
 
 
 @dataclass(frozen=True, slots=True)
@@ -188,13 +189,15 @@ class Workflow:
             if not baseline.experiment.reproduced or snapshot is None:
                 raise RunnerError("The baseline did not provide a reproduced snapshot or a terminal result.")
             context = replace(context, baseline_failure=baseline.assessment)
+            titles = {item.candidate_id: item.title for item in package.candidates}
             for candidate_id in package.selected_candidate_ids:
                 # The first repair round starts with provisioning the candidate workspace.
                 if not saved and context.charge_iteration is not None:
                     await context.charge_iteration(candidate_id, 1)
+                title = " ".join(redact(titles[candidate_id]).split())[:160]
                 await context.emit_event(RunnerEvent(
                     type=ExecutionStage.SOLUTION_EXECUTION, message=(
-                        f"复用已冻结的候选 {candidate_id}，仅重新验证。" if saved else f"Executing candidate {candidate_id}."
+                        f"复用已冻结的修复，仅重新验证 · {title}" if saved else f"正在执行修复方案 · {title}"
                     ),
                 ))
                 if saved:
@@ -226,7 +229,7 @@ class Workflow:
                     if outcome.blocker is None:
                         await context.emit_event(RunnerEvent(
                             type=ExecutionStage.INDEPENDENT_VERIFICATION,
-                            message=f"Verifying candidate {candidate_id}.",
+                            message=f"正在独立验证修复方案 · {title}",
                         ))
                         result = await self.verification.verify_attempt(
                             context, package, baseline, outcome.attempt,
