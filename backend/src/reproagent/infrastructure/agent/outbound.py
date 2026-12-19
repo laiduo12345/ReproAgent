@@ -32,11 +32,13 @@ _PREVIOUS_NOTICE = (
 )
 
 
-_PUBLIC_NOTICE = (
+_MATERIAL_NOTICE = "可在任务预算内获取公开 HTTPS 仓库和数据，并通过允许的包源准备处理工具。"
+_DOCUMENT_NOTICE = (
     "公开资料 · 导入公开 HTTPS 网页或向 GitHub、Stack Exchange 提交资源标识。"
     "检索时向 GitHub、Stack Exchange、PyPI 发送公开技术关键词，证据不足时可补充 Brave Search，并可能读取公开 HTTPS 网页。"
 )
 
+_PUBLIC_NOTICE = _DOCUMENT_NOTICE + _MATERIAL_NOTICE
 
 # Fence stale in-flight clients, including a credential-only rotation.
 _CURRENT = """
@@ -114,6 +116,8 @@ class OutboundPolicy:
             notice = notice.replace(_PUBLIC_NOTICE, legacy[0])
         elif _PREVIOUS_NOTICE in prior_notice:
             notice = notice.replace(_PUBLIC_NOTICE, _PREVIOUS_NOTICE)
+        elif _DOCUMENT_NOTICE in prior_notice and _MATERIAL_NOTICE not in prior_notice:
+            notice = notice.replace(_PUBLIC_NOTICE, _DOCUMENT_NOTICE)
         legacy_notice = notice + "是否允许本任务按以上范围发送数据？"
         scope = canonical_json_sha256([legacy_notice, research.public_scope, execution.public_scope])
         return cls(database, scope, notice, limit, (roles[0].revision, roles[1].revision))
@@ -242,7 +246,7 @@ class OutboundPolicy:
         with closing(connect(self.database)) as db:
             db.execute("BEGIN IMMEDIATE")
             self.check_current(db, task_id)
-            if (extended or (import_url and not uses_legacy_import_api(import_url))) and _PUBLIC_NOTICE not in self.notice:
+            if (extended or (import_url and not uses_legacy_import_api(import_url))) and _DOCUMENT_NOTICE not in self.notice:
                 raise OutboundDenied("原任务未授权新增公开来源，可在当前对话重新选择模型。")
             if public_page and _LEGACY_DOCUMENTS.search(self.notice):
                 raise OutboundDenied("原任务未授权通用网页读取，可在当前对话重新选择模型。")

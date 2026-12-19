@@ -27,12 +27,16 @@ class DockerClient:
         self.config_dir = config_dir
 
     async def run(
-        self, *args: str, data: bytes | BinaryIO | None = None, timeout: float = 30,
+        self, *args: str, data: bytes | Path | BinaryIO | None = None, timeout: float = 30,
         limit: int = 128 * 1024, on_output: Callable[[CommandOutput], Awaitable[None]] | None = None,
         check: bool = True,
         exchange: Callable[[asyncio.StreamReader, asyncio.StreamWriter], Awaitable[None]] | None = None,
-        cwd: Path | None = None,
+        cwd: Path | None = None, output: Path | None = None,
     ) -> ProcessResult:
+        if isinstance(data, Path):
+            with data.open("rb") as stream:
+                return await self.run(*args, data=stream, timeout=timeout, limit=limit, on_output=on_output,
+                                      check=check, exchange=exchange, cwd=cwd, output=output)
         if self.executable is None:
             raise SandboxError("Docker CLI was not found.")
         environment = {"PATH": os.defpath, "HOME": str(self.config_dir), "LC_ALL": "C"}
@@ -53,10 +57,17 @@ class DockerClient:
                     await exchange(reader, proc.stdin)
                 finally:
                     proc.stdin.close()
+            if stream == "stdout" and output is not None:
+                with output.open("xb") as target:
+                    while chunk := await reader.read(1 << 20):
+                        if target.tell() + len(chunk) > limit:
+                            raise SandboxError("Workspace exceeds the task disk limit.")
+                        target.write(chunk)
+                return b"", False
             preview = bytearray()
             truncated = False
             while chunk := await reader.read(16 * 1024):
-                remaining = limit - len(preview)
+                remaining = (min(limit, 131072) if output else limit) - len(preview)
                 preview.extend(chunk[:remaining])
                 truncated |= len(chunk) > remaining
                 if on_output is not None:

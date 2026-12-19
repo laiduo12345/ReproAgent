@@ -215,9 +215,9 @@ class ExperimentPolicy(_FrozenModel):
     identity: Literal["container-root"] = "container-root"
     sources: tuple[Literal["pypi", "debian-bookworm"], ...] = Field(default=(), max_length=2)
     variables: tuple[Annotated[str, Field(pattern=r"^[A-Z][A-Z0-9_]{0,63}$")], ...] = Field(default=(), max_length=24)
-    max_requests: int = Field(default=512, ge=1, le=2048)
+    max_requests: int = Field(default=1024, ge=1, le=2048)
     max_bytes: int = Field(default=2 << 30, ge=1, le=8 << 30)
-    max_seconds: int = Field(default=1800, ge=1, le=3600)
+    max_seconds: int = Field(default=3600, ge=1, le=3600)
 
     @model_validator(mode="after")
     def safe_settings(self) -> Self:
@@ -258,6 +258,13 @@ def _absent(value: object) -> bool:
     return value is None
 
 
+class ResourceLimits(_FrozenModel):
+    """User-owned sandbox limits. Integer units also round-trip through JS."""
+    cpu_millicores: int = Field(strict=True, ge=10, le=1_000_000)
+    memory_bytes: int = Field(strict=True, ge=6 << 20, le=2**53 - 1)
+    disk_bytes: int = Field(strict=True, ge=1 << 20, le=2**53 - 1)
+
+
 class EnvironmentSpec(_FrozenModel):
     fixed_dependencies: tuple[Annotated[str, Field(pattern=r"^[a-zA-Z0-9_.-]+==[a-zA-Z0-9.+_-]+$")], ...] = Field(
         default_factory=tuple, max_length=128, exclude_if=lambda pins: not pins,
@@ -267,6 +274,8 @@ class EnvironmentSpec(_FrozenModel):
     dependencies: tuple[NonEmptyStr, ...] = ()
     cpu_millicores: PositiveInt
     memory_bytes: PositiveInt
+    # Do not introduce a null field into previously signed snapshots.
+    disk_bytes: PositiveInt | None = Field(default=None, exclude_if=_absent)
 
 
 class ExecutionScope(_FrozenModel):
@@ -425,7 +434,25 @@ def business_ids(rules):
     return tuple(f"business.{i}" for i in range(1, len(rules) + 1))
 
 
+class PublicInput(_FrozenModel):
+    """The archive is immutable. Source material and generated data keep separate identities."""
+    target: RelativePath
+    source: NonEmptyStr
+    purpose: NonEmptyStr
+    archive: ArtifactRef
+    file_count: PositiveInt
+    unpacked_bytes: NonNegativeInt
+    commit: str | None = None
+    requested_ref: str = ""
+    file_manifest: ArtifactRef | None = Field(default=None, exclude_if=_absent)
+    image: str = ""
+    parents: tuple[ArtifactRef, ...] = ()
+    recipe: ArtifactRef | None = None
+    selected: bool = True
+
+
 class OracleSpec(_FrozenModel):
+    public_inputs: tuple[PublicInput, ...] = Field(default_factory=tuple, exclude_if=lambda items: not items)
     recheck: tuple[FrozenRepair, ...] = Field(default_factory=tuple, exclude_if=lambda items: not items)
     rules: tuple[BusinessRule, ...] = Field(default_factory=tuple, exclude_if=lambda items: not items)
 
@@ -548,6 +575,8 @@ class IssuePackageVersion(_PlanContent, _HashedModel):
             **self.model_dump(mode="json", include={"task_id", "goal_version", "reproduction_steps",
                                                     "environment_spec", "execution_scope"}),
             "candidate": candidate.model_dump(mode="json"), "inputs": inputs,
+            **({"public_inputs": [i.model_dump(mode="json") for i in self.verification_oracle.public_inputs]}
+               if self.verification_oracle.public_inputs else {}),
         })
 
 
@@ -557,7 +586,7 @@ class Confirmation(_FrozenModel):
     target_kind: Literal["goal", "package"]
     target: VersionRef
     confirmed_at: UtcDatetime
-    channel: Literal["button", "conversation"]
+    channel: Literal["button", "conversation", "automatic"]
 
     def matches(self, snapshot: GoalCardVersion | IssuePackageVersion) -> bool:
         kind = "goal" if isinstance(snapshot, GoalCardVersion) else "package"
@@ -663,7 +692,8 @@ class VerificationResult(_FrozenModel):
 
 
 class RunManifest(_FrozenModel):
-    schema_version: Literal[1, 2] = 1
+    schema_version: Literal[1, 2, 3] = 1
+    input_disk_bytes: PositiveInt | None = Field(default=None, exclude_if=_absent)
     baseline_lock: EnvironmentLock | None = Field(default=None, exclude_if=_absent)
     candidate_lock: EnvironmentLock | None = Field(default=None, exclude_if=_absent)
     task_id: NonEmptyStr

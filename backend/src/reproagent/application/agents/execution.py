@@ -188,6 +188,7 @@ class ExecutionAgent:
             loop = AgentLoop(self._backend, self._context, max_steps=budget.max_iterations)
             data = dict(environment=package.environment_spec.model_dump(mode="json"),
                         policy=scope.experiment.model_dump(mode="json"), inputs=[item.path for item in frozen.inputs],
+                        public_inputs=[i.target for i in frozen.specification.public_inputs],
                         steps=package.reproduction_steps, symptom=package.observed_behavior)
             if missing:
                 data["previous_setup"] = (
@@ -507,6 +508,7 @@ class ExecutionAgent:
                 "regression_assertions": oracle.regression_assertions,
             },
             "writable_paths": package.execution_scope.writable_paths,
+            "public_inputs": [i.target for i in oracle.public_inputs],
         }
         if context.baseline_failure:
             inputs["untrusted_baseline_failure"] = context.baseline_failure.model_dump(mode="json")

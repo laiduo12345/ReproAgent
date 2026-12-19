@@ -24,7 +24,7 @@ from reproagent.api.main import create_app
 from reproagent.application.agents.research import ResearchAgent
 from reproagent.application.clarification import clarify_offline
 from reproagent.domain.models import GoalCardVersion, GoalFact, canonical_json_sha256
-from reproagent.domain.ports import ClarificationResult, FactUpdate, RunnerError, RunnerEvent
+from reproagent.domain.ports import ClarificationResult, FactUpdate, RunContext, RunnerError, RunnerEvent
 from reproagent.infrastructure.agent.adapters import AgentTurn
 from reproagent.infrastructure.mcp.gateway import PolicyGuard, ToolGateway
 from reproagent.infrastructure.mcp.research import create_research_server
@@ -98,9 +98,12 @@ class TaskApiTests(unittest.TestCase):
         endpoint = "/api/settings/defaults"
         with TestClient(create_app(self.database)) as api:
             initial = api.get(endpoint).json()
+            self.assertEqual(initial["resources"], {
+                "cpu_millicores": 2000, "memory_bytes": 4 << 30, "disk_bytes": 20 << 30,
+            })
             self.assertEqual(initial["budget"], {
-                "max_record_bytes": 2 << 30, "max_search_rounds": 50, "max_iterations": 100, "max_execution_ms": 7_200_000,
-                "sandbox_ttl_ms": 7_200_000, "max_tokens": 100_000_000, "max_cost_usd_micros": None,
+                "max_record_bytes": 2 << 30, "max_search_rounds": 100, "max_iterations": 300, "max_execution_ms": 21_600_000,
+                "sandbox_ttl_ms": 21_600_000, "max_tokens": 100_000_000, "max_cost_usd_micros": None,
             })
             _, old = self._create(api)
             _, legacy = self._create(api)
@@ -109,7 +112,8 @@ class TaskApiTests(unittest.TestCase):
             changed = {**initial["budget"], "max_execution_ms": 1009, "max_tokens": 0, "max_cost_usd_micros": 0}
             saved = api.put(endpoint, json={"expected_revision": initial["revision"], "budget": changed})
             self.assertEqual(saved.status_code, 200, saved.text)
-            self.assertEqual(saved.json(), {"revision": initial["revision"] + 1, "budget": changed})
+            self.assertEqual(saved.json(), {"revision": initial["revision"] + 1, "budget": changed,
+                                            "resources": initial["resources"]})
         with TestClient(create_app(self.database)) as api:
             self.assertEqual(api.get(endpoint).json(), saved.json())
             _, new = self._create(api)
@@ -130,6 +134,118 @@ class TaskApiTests(unittest.TestCase):
             with closing(connect(self.database)) as db:
                 self.assertIsNone(db.execute("SELECT 1 FROM settings WHERE key=?", ("budget:" + new.split("/")[-1],)).fetchone())
             self.assertEqual(api.get(prompted + "/goal").json()["budget"], changed)
+
+    def test_public_input_trees_share_disk_with_staged_uploads_and_plan_review(self):
+        from reproagent.application.public_inputs import Materials
+        from reproagent.domain.models import PublicInput
+        from reproagent.infrastructure.inputs.transport import parse_command
+
+        api = self._app_client()
+        task, path = self._create(api, _PROMPT)
+        goal = api.get(path + "/goal").json()
+        self.assertEqual(api.post(path + "/goal/confirm", json=_goal_review(goal, task)).status_code, 200)
+        _run_worker(self.database)
+        store = LocalArtifactStore(self.database)
+        materials = Materials(self.database, store, task["id"])
+        materials.context = RunContext(task_id=task["id"], run_id="research", emit_event=AsyncMock())
+
+        async def blob(size):
+            async def data():
+                yield bytes(size)
+            return await store.publish(data(), media_type="application/octet-stream")
+
+        def usage():
+            return api.get(path + "/resources").json()["disk_used_bytes"]
+
+        before = usage()
+        refs = [asyncio.run(blob(size)) for size in (2 << 20, 512, 128, 64)]
+        item = PublicInput(target="sample", source="https://example.org/sample", purpose="test",
+                           archive=refs[0], parents=(refs[1],), file_manifest=refs[2], recipe=refs[3],
+                           file_count=1, unpacked_bytes=2 << 20, selected=False)
+        for key in ("original", "also-referenced"):
+            materials.save(key, status="ready", target=item.target, source=item.source,
+                           purpose=item.purpose, item=item.model_dump(mode="json"))
+        self.assertEqual(usage() - before, sum(ref.size_bytes for ref in refs))
+        snap = api.get(path + "/resources").json()
+        review = {"expected_revision": snap["revision"], "reviewed": snap["reviewed"]}
+        update = {**review, "command_id": "disk", "resources": {**snap["effective"], "disk_bytes": 1 << 20}}
+        refused = api.patch(path + "/resources", json=update)
+        self.assertEqual(refused.status_code, 409)
+        self.assertEqual(refused.json()["detail"]["code"], "disk_in_use")
+        update["resources"]["disk_bytes"] = 3 << 20
+        self.assertEqual(api.patch(path + "/resources", json={**update, "command_id": "larger"}).status_code, 200)
+        self.assertEqual(api.post(path + "/uploads", files={"file": ("big", bytes(1 << 20))}).status_code, 413)
+        self.assertEqual(api.post(path + "/uploads", files={"file": ("tiny", bytes(512 << 10))}).status_code, 201)
+        request = parse_command(["curl", "--fail", "--output", "b", "https://example.org/b"], False, "")
+        with patch.object(materials, "build", AsyncMock(return_value=(None, {"files": 0}))) as build:
+            asyncio.run(materials.obtain(request, "test", False))
+        self.assertEqual(build.await_args.args[3], (3 << 20) - usage())
+        self.assertLess(build.await_args.args[3], 512 << 10)
+
+    def test_resource_defaults_review_and_execution_are_bound_to_one_version(self):
+        api = self._app_client()
+        settings = "/api/settings/defaults"
+        defaults = api.get(settings).json()
+        limits = {"cpu_millicores": 500, "memory_bytes": 512 << 20, "disk_bytes": 512 << 20}
+        body = {"expected_revision": defaults["revision"], "budget": defaults["budget"], "resources": limits}
+        for key, invalid in (("cpu_millicores", 0), ("memory_bytes", True), ("disk_bytes", -1)):
+            response = api.put(settings, json={**body, "resources": {**limits, key: invalid}})
+            self.assertEqual(response.status_code, 422)
+        caps = api.get("/api/resources/capabilities").json()
+        self.assertGreater(caps["disk_total_bytes"], 0)
+        too_large = {**limits, "disk_bytes": caps["disk_total_bytes"] + 1}
+        refused = api.put(settings, json={**body, "resources": too_large})
+        self.assertEqual(refused.status_code, 422)
+        self.assertEqual(refused.json()["detail"]["code"], "host_capacity")
+        self.assertEqual(api.put(settings, json=body).json()["resources"], limits)
+        task, path = self._create(api, _PROMPT)
+        _, other = self._create(api)
+        # A test DB may live on a tmpfs smaller than the initial 20 GiB suggestion.
+        replacement = {"cpu_millicores": 250, "memory_bytes": 256 << 20, "disk_bytes": 256 << 20}
+        body.update(expected_revision=defaults["revision"] + 1, resources=replacement)
+        self.assertEqual(api.put(settings, json=body).status_code, 200)
+        _, newest = self._create(api)
+        self.assertEqual(api.get(newest + "/resources").json()["initial"], replacement)
+        goal = api.get(path + "/goal").json()
+        self.assertEqual(api.post(path + "/goal/confirm", json=_goal_review(goal, task)).status_code, 200)
+        _run_worker(self.database)
+        draft = api.get(path + "/plan").json()
+        status = api.get(path + "/resources").json()
+        self.assertEqual(status["effective"], limits)
+        self.assertEqual({k: draft["environment_spec"][k] for k in limits}, limits)
+        review = {"expected_revision": status["revision"], "reviewed": draft["reference"]}
+        custom = {"cpu_millicores": 750, "memory_bytes": 768 << 20, "disk_bytes": 768 << 20}
+        update = {**review, "command_id": "edit-resources", "resources": custom}
+        uploaded = api.post(path + "/uploads", files={"file": ("log.bin", bytes(1 << 20))})
+        self.assertEqual(uploaded.status_code, 201)
+        refused = api.patch(path + "/resources", json={**update, "resources": {**custom, "disk_bytes": 1 << 20}})
+        self.assertEqual(refused.status_code, 409)
+        self.assertEqual(refused.json()["detail"]["code"], "disk_in_use")
+        response = api.patch(path + "/resources", json=update)
+        self.assertEqual(response.status_code, 200, response.text)
+        updated = response.json()
+        self.assertEqual(api.patch(path + "/resources", json=update).json(), updated)
+        self.assertEqual(api.patch(path + "/resources", json={**update, "command_id": "stale"}).status_code, 409)
+        self.assertEqual(updated["initial"], limits)
+        self.assertEqual(api.get(other + "/resources").json()["effective"], limits)
+        self.assertEqual(api.get(settings).json()["resources"], replacement)
+        history = api.get(path + "/research/versions").json()["drafts"]
+        self.assertEqual([item["confirmable"] for item in history], [True, False])
+        self.assertEqual(history[0]["draft"]["reference"], updated["reviewed"])
+        self.assertEqual(history[1]["draft"], draft)
+        selected = [draft["candidates"][0]["candidate_id"]]
+        review["selected_candidate_ids"] = selected
+        self.assertEqual(api.post(path + "/plan/confirm", json=review).status_code, 409)
+        review.update(reviewed=updated["reviewed"], expected_revision=updated["revision"])
+        confirmed = api.post(path + "/plan/confirm", json=review)
+        self.assertEqual(confirmed.status_code, 200, confirmed.text)
+        run = confirmed.json()["task"]["latest_run_id"]
+        self.assertEqual(api.patch(path + "/resources", json={**update, "command_id": "late"}).status_code, 409)
+        _run_worker(self.database)
+        detail = api.get(path + "/runs/" + run).json()
+        self.assertEqual(detail["status"], "FINISHED", detail)
+        self.assertEqual({k: detail["resources"][k] for k in limits}, custom)
+        self.assertGreater(detail["resources"]["peak_disk"], 0)
 
     def test_default_budget_updates_are_atomic_and_validate_wire_units(self):
         client = self._app_client()
@@ -418,6 +534,24 @@ class TaskApiTests(unittest.TestCase):
         self.assertEqual(client.delete(draft).status_code, 204)
         for suffix in ("", "/messages", "/goal", "/events", "/artifacts/" + ref["artifact_id"]):
             self.assertEqual(client.get(draft + suffix).status_code, 404)
+
+    def test_confirmed_issue_is_frozen_as_research_evidence_only(self):
+        from reproagent.worker.runtime import confirmed_materials
+
+        url = "https://github.com/example/project/issues/7"
+        importer = PublicDiscussionImporter(lambda _: json.dumps({"body": _PROMPT + "\nhttps://example.org/data.csv"}))
+        client = self._app_client(importer=importer)
+        task, path = self._create(client)
+        reply = client.post(path + "/imports", json={"url": url})
+        self.assertEqual(reply.status_code, 201, reply.text)
+        settled(client, path)
+        review = _goal_review(client.get(path + "/goal").json(), client.get(path).json())
+        self.assertEqual(client.post(path + "/goal/confirm", json=review).status_code, 200)
+        files, imports, urls = confirmed_materials(self.database, TaskRepository(self.database), task["id"])
+        self.assertFalse(files)
+        self.assertEqual([m.source.url for m in imports], [url])
+        self.assertFalse(urls)
+        self.assertIn("https://example.org/data.csv", imports[0].text)
 
     def test_public_imports_keep_body_and_origin(self):
         fixtures = {

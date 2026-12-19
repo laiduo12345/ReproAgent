@@ -28,7 +28,7 @@ npm run dev
 
 PowerShell 中使用 `$env:REPROAGENT_API_MODE = "stub"`，再运行 uvicorn 命令。双进程（Web + API）可建单并确认目标。加入第三个独立进程 Worker 后，才会消费研究和执行作业。
 
-更新后先备份数据库与工件目录，再同步后端和前端依赖，重启同一版本的 API、Worker 和 Web。若用静态站点，重新执行 `npm run build`，并让站点指向新生成的 `apps/web/dist`。启动时会应用 SQLite 迁移 0014，保留既有任务、澄清轮次和附件，增加实例密码、会话和插件回执表。澄清任务和实时订阅共享 API 进程内存，开发与部署均使用一个 API 进程。重启会中断未完成的生成，已提交的用户消息和已停止的部分回复可回读。
+更新后先备份数据库与工件目录，再同步后端和前端依赖，重启同一版本的 API、Worker 和 Web。若用静态站点，重新执行 `npm run build`，并让站点指向新生成的 `apps/web/dist`。启动时会应用 SQLite 迁移 0015，保留既有任务、澄清轮次和附件，增加运行工件索引、资源峰值与停止原因，以及实例密码、会话和插件回执表。旧分支的资源版和访问版都曾标记为 0014，升级会在事务中核对表和列，只补齐缺少的迁移。若发现残缺或未知结构，迁移会停止，请保留原库并核对备份。澄清任务和实时订阅共享 API 进程内存，开发与部署均使用一个 API 进程。重启会中断未完成的生成，已提交的用户消息和已停止的部分回复可回读。
 
 ## 远程工作台与客户端
 
@@ -127,6 +127,15 @@ TanStack Query 管理请求和缓存，Zustand 保存任务列表的搜索和筛
 ### 默认配额联调
 
 在普通模式 `/settings` 中编辑[新任务默认配额](api.md#新任务默认配额)。建空任务 A，保存新配置并重启 API，创建 B 后再给两份任务首次建卡。核对 A 保持原值，B 使用新值。保存成功仅显示「已保存」。在两个页面用同一修订号保存，后提交的页面应提示重新读取。费用留空与输入零应分别回读为未设上限和零。
+
+在研究对话或完整方案页勾选候选，点“调整”后修改 CPU、内存或磁盘。编辑时无法提交确认。点“恢复初始值”将表单填回任务创建时的额度，点“取消”放弃编辑。点“应用到本任务”后核对候选勾选、方案版本和另一窗口的旧确认冲突。仅重验须保持原环境。运行期间可在本地沙箱查看采样值，运行结束后在报告中核对额度与峰值。
+
+在 `backend/` 下执行以下命令。第二条需要 Linux 或 WSL 2 和已准备的本地 Docker 测试镜像。
+
+```bash
+uv run --locked python -m unittest discover -s tests -p test_resource_limits.py
+REPROAGENT_DOCKER_TESTS=1 PYTHONPATH=tests uv run --locked python -m unittest test_sandbox_quota test_docker_sandbox_provider test_repair_workflow
+```
 
 ### 本地沙箱联调
 
@@ -256,7 +265,7 @@ Worker 启动时会应用 SQLite 迁移，默认与控制平面使用仓库的 `
 
 ## Agent 接入原型
 
-“资源与模型”里的默认配额只在创建任务时复制。全新安装默认搜索 50 轮、迭代 100 次、执行与沙箱各 7200 秒、运行记录 2048 MiB、1 亿 Token，费用不设上限。研究循环默认 48 步，单次检索默认 8 条，最多 20 条。模型连接超时 15 秒，流式无进展超时 180 秒，单次总时限 1200 秒。
+“资源与模型”里的默认配额只在创建任务时复制。全新安装每个任务默认 2 核、4 GiB 内存和 20 GiB 磁盘，默认搜索 100 轮、迭代 300 次、执行与沙箱各 21600 秒、运行记录 2048 MiB、1 亿 Token，费用不设上限。研究循环默认 300 步，单次检索默认 8 条，最多 20 条。模型连接超时 15 秒，流式无进展超时 180 秒，单次总时限 1200 秒。
 
 真实 Worker 遇到可追加预算会保留作业等候当前用户。前端点击“同意”继续，点击“拒绝”停止本次运行。等待期间应保持 Worker 和 Docker 运行。API 的澄清另需保持原服务进程。已停止的旧任务、无授权来源、实际磁盘不足和宿主资源硬上限无法通过追加额度恢复。
 
@@ -308,7 +317,7 @@ REPROAGENT_API_MODE=real uv run --locked --project backend python tests/e2e_case
 
 第二阶段只拟定修复验收和回归判据。第三阶段取得完整触发结果后，Execution 模型用一个计费回合判断现象并选出可复核的故障特征。验证器释放首次运行的容器，在同一镜像和相同输入的新沙箱中独立重跑。核对报告中的 `baseline.trigger`、`baseline.confirm` 两份命令日志和 [故障判断](api.md#故障判断)。通过后所有候选共享同一份基线。修复后验证器执行 `fix` 脚本并重跑原触发步骤，请使用可重复执行的命令。ZIP 重演核对两份日志及其摘要，无需访问模型。离线黄金案例和有预设故障断言的旧方案仍保留 `baseline` 脚本。
 
-OpenAI 兼容研究模型需要支持 Chat Completions 的 `tools` 和 `tool_choice=required`。研究循环默认 48 步，允许审批追加，一次新检索占一轮。默认社区查询访问 GitHub Issues 和 Stack Overflow，分别占一次外发请求。可单独选择来源，用包名查询 PyPI 版本及依赖。新任务按模型逻辑请求、各来源的请求和文档分页计数，瞬态重试单独计量实际用量。分页不占检索轮次，检索和阅读均预留下一次模型调用。按来源、查询、数量和分页参数复用缓存。
+OpenAI 兼容研究模型需要支持 Chat Completions 的 `tools` 和 `tool_choice=required`。研究循环默认 300 步，允许审批追加，一次新检索占一轮。默认社区查询访问 GitHub Issues 和 Stack Overflow，分别占一次外发请求。可单独选择来源，用包名查询 PyPI 版本及依赖。新任务按模型逻辑请求、各来源的请求和文档分页计数，瞬态重试单独计量实际用量。分页不占检索轮次，检索和阅读均预留下一次模型调用。按来源、查询、数量和分页参数复用缓存。
 
 可选环境变量 `REPROAGENT_BRAVE_API_KEY` 仅需在 Worker 宿主进程中设置。模型查过优先来源且判断证据不足时，才可单独请求 Brave Search。未配置密钥或调用失败时仍可使用免密钥来源和公开 HTTPS 页面。密钥只发往固定的 Brave 搜索端点。旧任务保持原授权范围，重新选择模型后再使用新增来源。
 
@@ -399,6 +408,38 @@ REPROAGENT_DOCKER_TESTS=1 uv run --locked python -m unittest discover -s tests -
 真实用例启动独立 Supervisor，验证默认取消、手动停止和保留、释放、TTL 到期与重复扫描。故障用例用 Worker 的真实作业领取和续租流程运行固定长命令。分别向测试 Worker 发送 SIGKILL、阻塞事件循环并保持续租，核对 Docker 实际状态和审计行，打印实测回收时间。强杀后回收超过 15 秒时测试失败。
 
 在 Ubuntu 22.04（WSL 2、Python 3.12.13、Docker Engine 29.1.3）验收时，从发送 SIGKILL 到确认容器销毁耗时 8.573 秒。设置 4 秒单步时限且保持心跳时，从收到命令就绪信号到确认销毁耗时 4.059 秒。两类用例均核实对应容器已消失。手动停止后 Docker 确认负载停止，后续主动释放和 TTL 到期各有销毁审计，重启并重复扫描未新增清理记录。
+
+## 公开仓库与数据
+
+在仓库根目录用运行 Worker 的 Docker 引擎构建一次材料镜像。Worker 按本机镜像 ID 创建临时容器。每次下载和处理都不挂载宿主目录。回放只需实验所用的镜像与依赖，材料镜像不参与回放。
+
+```bash
+docker build -f backend/Dockerfile.inputs -t reproagent-inputs:1 backend
+docker run --rm --pull=never --network=none --entrypoint=bash reproagent-inputs:1 -c 'git --version && curl --version && python --version'
+```
+
+材料处理优先采用任务的资源配额。没有资源快照时，默认使用 2 核、4 GiB 内存和 20 GiB 磁盘。
+
+`REPROAGENT_INPUT_IMAGE` 可指定已构建的镜像。`REPROAGENT_INPUT_SOURCES` 默认值为 `pypi,debian-bookworm`，用逗号分隔，设为空字符串可禁用处理工具安装。安装阶段支持 Python wheel 和 Debian Bookworm 包，沿用实验代理的镜像源与摘要检查。安装后关闭包代理并重启容器，处理脚本以 UID 10001 运行。对系统工具和运行库的修改随临时容器回收。
+
+公开讨论、检索和材料下载默认直连。需要代理时，在启动 API 和 Worker 前设置 `REPROAGENT_PUBLIC_PROXY`，只接受不带凭据的 HTTP 代理地址。WSL 2 的 NAT 模式下，如果 Windows 代理已允许 WSL 访问，可按实际端口设置，例如
+
+```bash
+gateway=$(ip -4 route show default | awk 'NR==1 {print $3}')
+export REPROAGENT_PUBLIC_PROXY="http://${gateway}:7890"
+```
+
+应用仍会逐跳检查公网地址，向代理发起目标 IP 的 CONNECT 隧道，并用原主机名校验证书。模型连接和实验容器不继承这项设置。停用时执行 `unset REPROAGENT_PUBLIC_PROXY` 并重启服务。
+
+用 Linux 或 WSL 运行下列验收。先准备 `python:3.11-slim-bookworm` 和上面的工具镜像。测试使用固定网络响应、脚本化模型、真实 Docker 与独立回放进程。大容量用例会创建 1 GiB 数据和 8300 个模拟源码文件，请将 `TMPDIR` 指向有足够空间的磁盘，并给 Docker 数据盘留出多份副本空间。
+
+```bash
+cd backend
+REPROAGENT_INPUT_TESTS=1 uv run --locked python -m unittest discover -s tests -p test_public_inputs.py
+TMPDIR="$HOME/.cache" REPROAGENT_LARGE_INPUTS=1 REPROAGENT_INPUT_TESTS=1 uv run --locked python -m unittest discover -s tests -p test_public_inputs.py
+```
+
+实际体验时可在新任务中粘贴公开 Issue、仓库或数据直链，写明期望使用的版本与样本。确认目标时会保存用户明确提供的公开网址，包括插件提交的来源网址。网页摘录中的链接不会被视为用户指定的来源。研究阶段按任务外发额度读取指定讨论或回复，保留附件链接。确认目标后在研究对话查看材料操作，勾选候选前检查材料摘要与相对路径。旧任务保留当时的外发授权范围。如果需要新增公开获取权限，在对话中重新选择模型。请勿向任务提交密码、Cookie 或签名下载地址。
 
 ## Docker 沙箱运行时
 

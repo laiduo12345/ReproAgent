@@ -68,9 +68,12 @@ def _binding(db, task_id, run_id, reference):
     row = db.execute("""
         SELECT r.status FROM runs r JOIN package_versions p
           ON (p.task_id,p.package_id,p.version)=(r.task_id,r.package_id,r.package_version)
-        JOIN confirmations c ON c.task_id=p.task_id AND c.package_id=p.package_id
+        LEFT JOIN confirmations c ON c.task_id=p.task_id AND c.package_id=p.package_id
           AND c.target_version=p.version AND c.target_content_hash=p.content_hash
+        LEFT JOIN settings a ON a.key='input-authorization:'||p.task_id||':'||p.version
         WHERE r.task_id=? AND r.run_id=? AND p.package_id=? AND p.version=? AND p.content_hash=?
+          AND (c.confirmation_id IS NOT NULL OR (json_extract(a.value_json,'$.target.content_hash')=p.content_hash
+               AND json_extract(a.value_json,'$.target.object_id')=p.package_id))
     """, (task_id, run_id, reference.object_id, reference.version, reference.content_hash)).fetchone()
     if not row:
         raise NotFound("找不到与该任务及资料包版本匹配的运行。")
@@ -84,9 +87,11 @@ async def rerun(tasks, store, task_id, run_id, command, policy):
     package = tasks.get_package_version(task_id, reference)
     # Hash the frozen inputs without holding the admission transaction.
     intact = True
-    for item in package.verification_oracle.files:
+    from reproagent.application.public_inputs import references
+    oracle = package.verification_oracle
+    for ref in (*(item.artifact for item in oracle.files), *references(oracle.public_inputs)):
         try:
-            if await store.verify_integrity(item.artifact.artifact_id) != item.artifact:
+            if await store.verify_integrity(ref.artifact_id) != ref:
                 intact = False
                 break
         except (ArtifactNotFound, ArtifactIntegrityError, OSError):

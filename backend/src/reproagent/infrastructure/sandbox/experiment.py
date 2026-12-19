@@ -5,6 +5,7 @@ from io import BytesIO
 import json
 from pathlib import PurePosixPath
 import tarfile
+from tempfile import TemporaryFile
 
 from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
@@ -13,6 +14,7 @@ from packaging.version import Version
 from reproagent.application.verification.replay import INSTALL, installation
 from reproagent.domain.models import EnvironmentLock, LockedPackage
 from reproagent.domain.ports import SandboxError
+from reproagent.infrastructure.storage.resources import account_archive
 from .wheels import digest_of
 from .git_workspace import files_in
 from .preflight import EnvironmentUnsupported
@@ -37,11 +39,11 @@ async def install(docker, box, directory):
             or lock.architecture != box.broker.arch or lock.version != box.version):
         raise EnvironmentUnsupported("Unexpected Python image.")
     try:
-        params, data = await asyncio.to_thread(installation, lock.model_dump(mode="json"), directory,
-                                               experiment=box.repair)
-        with data:
+        with TemporaryFile(dir=directory.parent) as temporary, account_archive(temporary) as data:
+            params, _ = await asyncio.to_thread(installation, lock.model_dump(mode="json"), directory,
+                                                experiment=box.repair, data=data)
             await docker.run("exec", "-i", "--user=0:0", box.name, box.python, "-ISB", "-c", INSTALL, params,
-                             data=data, timeout=1200)
+                             data=temporary, timeout=1200)
     except (OSError, ValueError, SandboxError) as exc:
         raise EnvironmentUnsupported(f"Cannot reconstruct the locked environment: {exc}") from exc
     box.variables = dict(lock.variables)
@@ -58,25 +60,27 @@ async def inventory(docker, box):
         raise SandboxError("Invalid installed dependency metadata.") from exc
 
 
-def checked_archive(raw, check_path):
+def checked_archive(raw, check_path, *, dest=None, limit=64 << 20):
     # Docker cp returns a tar stream. Never extract an experiment archive onto the host.
     out = BytesIO()
     seen = set()
     total = 0
     try:
-        with tarfile.open(fileobj=BytesIO(raw), mode="r:") as source, tarfile.open(fileobj=out, mode="w:") as target:
+        with (tarfile.open(raw, "r:") if dest else tarfile.open(fileobj=BytesIO(raw), mode="r:")) as source, (
+            tarfile.open(dest, "w:") if dest else tarfile.open(fileobj=out, mode="w:")
+        ) as target:
             for i, member in enumerate(source):
                 name = member.name.removeprefix("./")
                 if name in ("", ".") and member.isdir():
                     continue
-                if i > 8192 or member.sparse or not (member.isfile() or member.isdir()) or name in seen:
+                if i > (500000 if dest else 8192) or member.sparse or not (member.isfile() or member.isdir()) or name in seen:
                     raise SandboxError("Unsupported experiment workspace entry.")
                 seen.add(name)
                 if "__pycache__" in PurePosixPath(name).parts:
                     continue
                 check_path(name)
                 total += member.size
-                if total > 64 << 20:
+                if total > limit:
                     raise SandboxError("Experiment workspace exceeds the export limit.")
                 if member.isfile():
                     clean = tarfile.TarInfo(name)
@@ -85,7 +89,7 @@ def checked_archive(raw, check_path):
                     target.addfile(clean, source.extractfile(member))
     except (tarfile.TarError, OSError, ValueError) as exc:
         raise SandboxError("Invalid experiment archive.") from exc
-    return out.getvalue()
+    return dest or out.getvalue()
 
 
 def lock_environment(box, state, archive, *, preparing):

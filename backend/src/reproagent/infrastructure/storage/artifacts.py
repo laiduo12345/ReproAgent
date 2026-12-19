@@ -21,6 +21,7 @@ from uuid import uuid4
 from reproagent.domain.models import ArtifactRef, MessageAttachment, OracleFile
 from reproagent.domain.ports import ArtifactFileMissing, ArtifactIntegrityError, ArtifactNotFound
 
+from .resources import current_run
 from .database import connect, resolve_database_path
 
 _CHUNK_SIZE = 64 * 1024
@@ -58,6 +59,10 @@ class LocalArtifactStore:
         self._temporary_dir = self._root / "tmp"
         self._artifact_dir = self._root / "artifacts"
 
+    @property
+    def artifact_dir(self) -> Path:
+        return self._artifact_dir
+
     async def publish(self, data: AsyncIterable[bytes], *, media_type: str) -> ArtifactRef:
         """Index an artifact only after the file has been fully written and renamed."""
 
@@ -68,15 +73,21 @@ class LocalArtifactStore:
         size = 0
 
         temporary_path = self._temporary_dir / f"artifact-{artifact_id}.part"
+        meter = current_run.get()
         temporary = temporary_path.open("xb")
         try:
             with temporary:
                 if not _try_lock(temporary):
                     raise OSError("Could not lock a new artifact temporary file.")
                 async for chunk in data:
+                    if meter:
+                        meter.check(len(chunk))
                     temporary.write(chunk)
-                    digest.update(chunk)
                     size += len(chunk)
+                    if meter:
+                        meter.pending += len(chunk)
+                        meter.check()
+                    digest.update(chunk)
                 temporary.flush()
                 os.fsync(temporary.fileno())
                 # Keep the completed part fresh during the short close-to-rename interval.
@@ -86,8 +97,12 @@ class LocalArtifactStore:
             final_path = self._artifact_dir / artifact_id
             os.replace(temporary_path, final_path)
             self._commit_index(ref, final_path, media_type)
+            if meter:
+                meter.retained += size
             return ref
         finally:
+            if meter:
+                meter.pending -= size
             temporary_path.unlink(missing_ok=True)
 
     def reap_abandoned_temporary_files(self) -> int:
@@ -143,6 +158,8 @@ class LocalArtifactStore:
                     ref.artifact_id, ref.sha256, ref.size_bytes, media_type,
                     path.relative_to(self._root).as_posix(), time_ns() // 1_000_000,
                 ))
+                if meter := current_run.get():
+                    db.execute("INSERT INTO run_artifacts VALUES (?,?)", (meter.run_id, ref.artifact_id))
                 commit_attempted = True
                 db.execute("COMMIT")
         except BaseException:

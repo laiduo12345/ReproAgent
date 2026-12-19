@@ -119,6 +119,30 @@ class AccessTests(TestCase):
             self.assertEqual(1, db.execute("SELECT count(*) FROM tasks").fetchone()[0])
             self.assertEqual(1, db.execute("SELECT count(*) FROM extension_receipts").fetchone()[0])
 
+    def test_extension_source_survives_web_confirmation_but_not_quoted_links(self):
+        from test_task_api import _PROMPT, _goal_review, settled
+        from reproagent.worker.runtime import confirmed_materials
+        from reproagent.infrastructure.storage.task_repository import TaskRepository
+
+        client = self.start()
+        ext = self.login(client, True)
+        submission = uuid4()
+        ext["X-Submission-ID"] = str(submission)
+        url = "https://github.com/py-pdf/pypdf/issues/3487"
+        prompt = f"来源网址 {url}\n\n{_PROMPT}\n\n[网页摘录]\nhttps://example.org/quoted"
+        response = client.post("/api/tasks", headers=ext, json={"prompt": prompt})
+        self.assertEqual(response.status_code, 201, response.text)
+        headers = self.login(client)
+        path = "/api/tasks/" + submission.hex
+        task = settled(client, path)
+        review = _goal_review(client.get(path + "/goal").json(), task)
+        response = client.post(path + "/goal/confirm", json=review, headers=headers)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(confirmed_materials(self.path, TaskRepository(self.path), submission.hex),
+                         ((), (), (url,)))
+        self.assertEqual(200, client.get(path + "/resources").status_code)
+        self.assertEqual(403, client.get(path + "/resources", headers=ext).status_code)
+
     def test_login_rate_limit(self):
         c = self.start()
         for attempt in range(9):

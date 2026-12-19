@@ -91,7 +91,10 @@
               "unsupported_url",
               "import_failed",
               "adapter_unavailable",
-              "budget_revision_conflict"
+              "budget_revision_conflict",
+              "disk_in_use",
+              "repair_locked",
+              "host_capacity"
             ],
             "title": "Code",
             "type": "string"
@@ -570,6 +573,14 @@
           "budget": {
             "$ref": "#/components/schemas/BudgetLimits"
           },
+          "resources": {
+            "$ref": "#/components/schemas/ResourceLimits",
+            "default": {
+              "cpu_millicores": 2000,
+              "disk_bytes": 21474836480,
+              "memory_bytes": 4294967296
+            }
+          },
           "revision": {
             "exclusiveMinimum": 0.0,
             "title": "Revision",
@@ -593,6 +604,16 @@
             "exclusiveMinimum": 0.0,
             "title": "Expected Revision",
             "type": "integer"
+          },
+          "resources": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ResourceLimits"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -892,6 +913,72 @@
           "steps"
         ],
         "title": "CandidateSolution",
+        "type": "object"
+      },
+      "Capacity": {
+        "properties": {
+          "available_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Available Bytes"
+          },
+          "cpu_millicores": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cpu Millicores"
+          },
+          "disk_free_bytes": {
+            "title": "Disk Free Bytes",
+            "type": "integer"
+          },
+          "disk_total_bytes": {
+            "title": "Disk Total Bytes",
+            "type": "integer"
+          },
+          "layer_quota": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Layer Quota"
+          },
+          "memory_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Memory Bytes"
+          }
+        },
+        "required": [
+          "cpu_millicores",
+          "memory_bytes",
+          "available_bytes",
+          "disk_free_bytes",
+          "disk_total_bytes",
+          "layer_quota"
+        ],
+        "title": "Capacity",
         "type": "object"
       },
       "Catalog": {
@@ -1379,7 +1466,8 @@
           "channel": {
             "enum": [
               "button",
-              "conversation"
+              "conversation",
+              "automatic"
             ],
             "title": "Channel",
             "type": "string"
@@ -1920,6 +2008,18 @@
             "title": "Dependencies",
             "type": "array"
           },
+          "disk_bytes": {
+            "anyOf": [
+              {
+                "exclusiveMinimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Disk Bytes"
+          },
           "fixed_dependencies": {
             "items": {
               "pattern": "^[a-zA-Z0-9_.-]+==[a-zA-Z0-9.+_-]+$",
@@ -2379,14 +2479,14 @@
             "type": "integer"
           },
           "max_requests": {
-            "default": 512,
+            "default": 1024,
             "maximum": 2048.0,
             "minimum": 1.0,
             "title": "Max Requests",
             "type": "integer"
           },
           "max_seconds": {
-            "default": 1800,
+            "default": 3600,
             "maximum": 3600.0,
             "minimum": 1.0,
             "title": "Max Seconds",
@@ -3071,6 +3171,108 @@
           "kind"
         ],
         "title": "ImportedSource",
+        "type": "object"
+      },
+      "InputRequest": {
+        "properties": {
+          "cancel": {
+            "title": "Cancel",
+            "type": "boolean"
+          },
+          "commit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Commit"
+          },
+          "disk_available": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Disk Available"
+          },
+          "elapsed_ms": {
+            "default": 0,
+            "title": "Elapsed Ms",
+            "type": "integer"
+          },
+          "error": {
+            "title": "Error",
+            "type": "string"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "purpose": {
+            "title": "Purpose",
+            "type": "string"
+          },
+          "sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sha256"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "target": {
+            "title": "Target",
+            "type": "string"
+          },
+          "transferred": {
+            "title": "Transferred",
+            "type": "integer"
+          },
+          "unpacked_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unpacked Bytes"
+          },
+          "updated_at": {
+            "title": "Updated At",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "key",
+          "target",
+          "purpose",
+          "source",
+          "status",
+          "transferred",
+          "updated_at",
+          "error",
+          "cancel"
+        ],
+        "title": "InputRequest",
         "type": "object"
       },
       "IssuePackageVersion": {
@@ -3956,6 +4158,13 @@
             "title": "Files",
             "type": "array"
           },
+          "public_inputs": {
+            "items": {
+              "$ref": "#/components/schemas/PublicInput"
+            },
+            "title": "Public Inputs",
+            "type": "array"
+          },
           "recheck": {
             "items": {
               "$ref": "#/components/schemas/FrozenRepair"
@@ -4405,6 +4614,103 @@
           "provider"
         ],
         "title": "ProviderUpdate",
+        "type": "object"
+      },
+      "PublicInput": {
+        "additionalProperties": false,
+        "description": "The archive is immutable. Source material and generated data keep separate identities.",
+        "properties": {
+          "archive": {
+            "$ref": "#/components/schemas/ArtifactRef"
+          },
+          "commit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Commit"
+          },
+          "file_count": {
+            "exclusiveMinimum": 0.0,
+            "title": "File Count",
+            "type": "integer"
+          },
+          "file_manifest": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ArtifactRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "image": {
+            "default": "",
+            "title": "Image",
+            "type": "string"
+          },
+          "parents": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/ArtifactRef"
+            },
+            "title": "Parents",
+            "type": "array"
+          },
+          "purpose": {
+            "minLength": 1,
+            "title": "Purpose",
+            "type": "string"
+          },
+          "recipe": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ArtifactRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "requested_ref": {
+            "default": "",
+            "title": "Requested Ref",
+            "type": "string"
+          },
+          "selected": {
+            "default": true,
+            "title": "Selected",
+            "type": "boolean"
+          },
+          "source": {
+            "minLength": 1,
+            "title": "Source",
+            "type": "string"
+          },
+          "target": {
+            "title": "Target",
+            "type": "string"
+          },
+          "unpacked_bytes": {
+            "minimum": 0.0,
+            "title": "Unpacked Bytes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "target",
+          "source",
+          "purpose",
+          "archive",
+          "file_count",
+          "unpacked_bytes"
+        ],
+        "title": "PublicInput",
         "type": "object"
       },
       "ReleaseSandboxRequest": {
@@ -4951,6 +5257,10 @@
             "anyOf": [
               {
                 "enum": [
+                  "acquire_input",
+                  "inspect_input",
+                  "process_input",
+                  "select_input",
                   "search_public",
                   "fetch_public",
                   "inspect_environment",
@@ -5086,6 +5396,20 @@
             "title": "Goals",
             "type": "array"
           },
+          "input_requests": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/InputRequest"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Input Requests"
+          },
           "options": {
             "anyOf": [
               {
@@ -5138,6 +5462,66 @@
           "packages"
         ],
         "title": "ResearchVersions",
+        "type": "object"
+      },
+      "ResourceLimits": {
+        "additionalProperties": false,
+        "description": "User-owned sandbox limits. Integer units also round-trip through JS.",
+        "properties": {
+          "cpu_millicores": {
+            "maximum": 1000000.0,
+            "minimum": 10.0,
+            "title": "Cpu Millicores",
+            "type": "integer"
+          },
+          "disk_bytes": {
+            "maximum": 9007199254740991.0,
+            "minimum": 1048576.0,
+            "title": "Disk Bytes",
+            "type": "integer"
+          },
+          "memory_bytes": {
+            "maximum": 9007199254740991.0,
+            "minimum": 6291456.0,
+            "title": "Memory Bytes",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "cpu_millicores",
+          "memory_bytes",
+          "disk_bytes"
+        ],
+        "title": "ResourceLimits",
+        "type": "object"
+      },
+      "ResourceUpdate": {
+        "additionalProperties": false,
+        "properties": {
+          "command_id": {
+            "pattern": "^[a-zA-Z0-9_-]{1,96}$",
+            "title": "Command Id",
+            "type": "string"
+          },
+          "expected_revision": {
+            "minimum": 0.0,
+            "title": "Expected Revision",
+            "type": "integer"
+          },
+          "resources": {
+            "$ref": "#/components/schemas/ResourceLimits"
+          },
+          "reviewed": {
+            "$ref": "#/components/schemas/VersionRef"
+          }
+        },
+        "required": [
+          "command_id",
+          "expected_revision",
+          "reviewed",
+          "resources"
+        ],
+        "title": "ResourceUpdate",
         "type": "object"
       },
       "RetryResearch": {
@@ -5362,6 +5746,16 @@
               }
             ]
           },
+          "resources": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RunResources"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "run_id": {
             "title": "Run Id",
             "type": "string"
@@ -5530,6 +5924,96 @@
           "package_version"
         ],
         "title": "RunReplay",
+        "type": "object"
+      },
+      "RunResources": {
+        "properties": {
+          "cpu_millicores": {
+            "title": "Cpu Millicores",
+            "type": "integer"
+          },
+          "disk_bytes": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Disk Bytes"
+          },
+          "disk_mode": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Disk Mode"
+          },
+          "memory_bytes": {
+            "title": "Memory Bytes",
+            "type": "integer"
+          },
+          "peak_cpu": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Peak Cpu"
+          },
+          "peak_disk": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Peak Disk"
+          },
+          "peak_memory": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Peak Memory"
+          },
+          "stop": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stop"
+          }
+        },
+        "required": [
+          "cpu_millicores",
+          "memory_bytes",
+          "disk_bytes",
+          "peak_cpu",
+          "peak_memory",
+          "peak_disk",
+          "disk_mode",
+          "stop"
+        ],
+        "title": "RunResources",
         "type": "object"
       },
       "RunStatus": {
@@ -5723,6 +6207,31 @@
             ],
             "title": "Cleanup Reason"
           },
+          "disk_mode": {
+            "anyOf": [
+              {
+                "enum": [
+                  "hard",
+                  "monitor"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Disk Mode"
+          },
+          "peak": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SandboxResources"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "quota": {
             "$ref": "#/components/schemas/SandboxResources"
           },
@@ -5740,6 +6249,17 @@
               }
             ],
             "title": "Requested Action"
+          },
+          "resource_stop": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resource Stop"
           },
           "retention_policy": {
             "enum": [
@@ -5862,6 +6382,18 @@
               }
             ],
             "title": "Cpu Millicores"
+          },
+          "disk_bytes": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Disk Bytes"
           },
           "memory_bytes": {
             "anyOf": [
@@ -6652,6 +7184,43 @@
         "title": "TaskMessage",
         "type": "object"
       },
+      "TaskResources": {
+        "properties": {
+          "disk_used_bytes": {
+            "title": "Disk Used Bytes",
+            "type": "integer"
+          },
+          "effective": {
+            "$ref": "#/components/schemas/ResourceLimits"
+          },
+          "initial": {
+            "$ref": "#/components/schemas/ResourceLimits"
+          },
+          "reviewed": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/VersionRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "revision": {
+            "title": "Revision",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "revision",
+          "initial",
+          "effective",
+          "disk_used_bytes",
+          "reviewed"
+        ],
+        "title": "TaskResources",
+        "type": "object"
+      },
       "TaskStatus": {
         "enum": [
           "CREATED",
@@ -6893,6 +7462,13 @@
             "minLength": 1,
             "title": "Oracle Id",
             "type": "string"
+          },
+          "public_inputs": {
+            "items": {
+              "$ref": "#/components/schemas/PublicInput"
+            },
+            "title": "Public Inputs",
+            "type": "array"
           },
           "recheck": {
             "items": {
@@ -7318,6 +7894,27 @@
           }
         },
         "summary": "Options"
+      }
+    },
+    "/api/resources/capabilities": {
+      "get": {
+        "operationId": "get_capacity_api_resources_capabilities_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Capacity"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Capacity",
+        "tags": [
+          "Resources"
+        ]
       }
     },
     "/api/sandboxes": {
@@ -10639,6 +11236,74 @@
         "summary": "Research Feedback"
       }
     },
+    "/api/tasks/{id}/research/inputs/{key}/cancel": {
+      "post": {
+        "operationId": "cancel_input_api_tasks__id__research_inputs__key__cancel_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "title": "Key",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InputRequest"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Task or requested resource not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Reviewed revision or task state conflicts"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Cancel Input"
+      }
+    },
     "/api/tasks/{id}/research/jobs/{job_id}/retry": {
       "post": {
         "operationId": "retry_api_tasks__id__research_jobs__job_id__retry_post",
@@ -10941,6 +11606,128 @@
           }
         },
         "summary": "Revalidate"
+      }
+    },
+    "/api/tasks/{id}/resources": {
+      "get": {
+        "operationId": "get_resources_api_tasks__id__resources_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskResources"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Task or requested resource not found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Resources",
+        "tags": [
+          "Resources"
+        ]
+      },
+      "patch": {
+        "operationId": "update_resources_api_tasks__id__resources_patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "title": "Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ResourceUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskResources"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Task or requested resource not found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            },
+            "description": "Reviewed revision or task state conflicts"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Update Resources",
+        "tags": [
+          "Resources"
+        ]
       }
     },
     "/api/tasks/{id}/resume": {

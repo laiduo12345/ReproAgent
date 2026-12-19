@@ -1,10 +1,11 @@
 from unittest import IsolatedAsyncioTestCase
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 
 from fastmcp.exceptions import ToolError
 
-from reproagent.domain.ports import ConversationMessage
-from reproagent.infrastructure.agent.outbound import OutboundDenied
+from reproagent.domain.ports import ConversationMessage, RunnerError
+from reproagent.infrastructure.agent.outbound import OutboundDenied, TaskSearch
+from reproagent.infrastructure.search.public import CommunityResearch
 from reproagent.infrastructure.search.clarification import QUOTE, attach_reader, supplied_links
 from reproagent.infrastructure.search.importer import UnsupportedSource
 
@@ -54,6 +55,20 @@ class LinkTests(IsolatedAsyncioTestCase):
         self.importer.load.side_effect = UnsupportedSource("wrong issue")
         self.assertIn("warning", await reader(COMMENT))
         self.source.fetch.assert_not_awaited()
+
+    async def test_confirmed_discussion_uses_metered_reply_and_preserves_attachment_links(self):
+        task = TaskSearch(CommunityResearch(supplied_urls=(COMMENT,)), self.policy, "task")
+        body = "Issue [input.pdf](https://github.com/user-attachments/files/22685841/input.pdf)"
+        with patch("reproagent.infrastructure.search.importer.PublicDiscussionImporter.load",
+                   new_callable=AsyncMock) as read:
+            read.return_value = (None, body)
+            page = await task.fetch(COMMENT, search_term="input.pdf")
+            self.assertIn("https://github.com/user-attachments/", page["excerpt"])
+            read.assert_awaited_once_with(COMMENT)
+            self.policy.reserve.assert_called_once_with("task", 1, leave_for_model=True, public_page=True)
+            read.side_effect = UnsupportedSource()
+            with self.assertRaises(RunnerError):
+                await task.fetch(COMMENT)
 
     async def test_public_page_and_denial(self):
         reader = self.register(URL)

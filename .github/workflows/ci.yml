@@ -92,6 +92,7 @@ jobs:
           uv run --locked python -m unittest discover -s tests -p test_research_agent.py
           uv run --locked python -m unittest discover -s tests -p test_autonomous_research.py
           uv run --locked python -m unittest discover -s tests -p test_public_search.py
+          uv run --locked python -m unittest discover -s tests -p test_public_inputs.py
           uv run --locked python -m unittest discover -s tests -p test_environment_planning.py
           uv run --locked python -m unittest discover -s tests -p test_wheel_resolution.py
           uv run --locked python -m unittest discover -s tests -p test_wheel_cache.py
@@ -126,5 +127,6 @@ jobs:
           uv run --locked python -m unittest discover -s tests -p test_sqlite_storage.py
           uv run --locked python -m unittest discover -s tests -p test_budget_ledger.py
           uv run --locked python -m unittest discover -s tests -p test_sandbox_quota.py
+          uv run --locked python -m unittest discover -s tests -p test_resource_limits.py
           uv run --locked python -m unittest discover -s tests -p test_supervisor.py
           uv run --locked python -m unittest discover -s tests -p test_task_controls.py

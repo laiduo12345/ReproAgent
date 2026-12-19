@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from hashlib import sha256
 import json
 from io import BytesIO
+from pathlib import Path
 import tarfile
 from typing import Literal
 
@@ -115,6 +116,12 @@ class OracleFreezer:
         for file in oracle.files:
             if await self._artifacts.verify_integrity(file.artifact.artifact_id) != file.artifact:
                 raise OracleEvidenceError(f"Oracle artifact reference changed: {file.path}")
+        if oracle.public_inputs:
+            from reproagent.application.public_inputs import references
+            for ref in set(references(oracle.public_inputs)):
+                if await self._artifacts.verify_integrity(ref.artifact_id) != ref:
+                    raise OracleEvidenceError("Public input differs from its approved snapshot.")
+            await self._sandbox.configure_inputs()
         if MANIFEST in files:
             try:
                 manifest = _Manifest.model_validate_json(await self._bytes(files[MANIFEST].artifact, MAX_MANIFEST_BYTES))
@@ -140,8 +147,10 @@ class OracleFreezer:
         for item in frozen.specification.files:
             await self._sandbox.mount_readonly(sandbox_id, item.path, item.artifact)
 
-    async def input_archive(self, frozen: FrozenOracle) -> bytes:
+    async def input_archive(self, frozen: FrozenOracle) -> bytes | Path:
         """Copy only approved project files. The experiment never receives the Oracle."""
+        if frozen.specification.public_inputs:
+            return await self._sandbox.public_archive(frozen.specification.public_inputs, frozen.inputs)
         buffer = BytesIO()
         with tarfile.open(fileobj=buffer, mode="w:") as archive:
             for item in frozen.inputs:
@@ -152,6 +161,9 @@ class OracleFreezer:
         return buffer.getvalue()
 
     async def seed_baseline(self, sandbox_id: str, frozen: FrozenOracle) -> None:
+        if frozen.specification.public_inputs:
+            await self._sandbox.seed_public(sandbox_id, await self.input_archive(frozen))
+            return
         for item in frozen.inputs:
             data = await self._bytes(item.artifact, MAX_INPUT_BYTES)
             await self._sandbox.write_file(sandbox_id, item.path, data)

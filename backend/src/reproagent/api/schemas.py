@@ -191,7 +191,7 @@ class ApiErrorDetail(BaseModel):
         "outbound_denied", "request_limit_exceeded", "sandbox_conflict",
         "not_found", "stale_confirmation", "confirmation_conflict", "invalid_cursor",
         "attachment_too_large", "invalid_workspace_input", "unsupported_url", "import_failed", "adapter_unavailable",
-        "budget_revision_conflict",
+        "budget_revision_conflict", "disk_in_use", "repair_locked", "host_capacity",
     ]
     message: NonEmptyStr
 

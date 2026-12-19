@@ -18,7 +18,7 @@ from reproagent.domain.ports import SandboxError
 from .docker_client import DockerClient
 from .preflight import (
     DOCKER_HOSTS, DOCKER_MIRROR, PYTHON_PATH, SYSTEM_PATH, EnvironmentUnsupported, HostPreflightChecker, permits_pypi, registry,
-    wheel_files, wheel_requirements,
+    helper_limits, wheel_files, wheel_requirements,
 )
 
 # Only local experiment images opt in to the fixed, isolated inventory probe.
@@ -107,7 +107,7 @@ class Inventory:
         return None
 
 
-async def probe_python(docker: DockerClient, image: str) -> tuple[str, tuple[str, ...], str]:
+async def probe_python(docker: DockerClient, image: str, spec: EnvironmentSpec | None = None) -> tuple[str, tuple[str, ...], str]:
     """Run a fixed probe without volumes, user data, image entrypoint or a writable PATH."""
     for command in ("python3", "python"):
         name = "reproagent-inventory-" + uuid4().hex
@@ -115,7 +115,7 @@ async def probe_python(docker: DockerClient, image: str) -> tuple[str, tuple[str
             result = await docker.run(
                 "run", "--rm", "--name", name, "--pull=never", "--network=none", "--read-only",
                 "--user=10001:10001", "--cap-drop=ALL", "--security-opt=no-new-privileges",
-                "--pids-limit=16", "--memory=96m", "--memory-swap=96m", "--cpus=0.5",
+                "--pids-limit=16", *helper_limits(spec, 96, 500),
                 "--no-healthcheck", "--log-driver=none", "--env", f"PATH={SYSTEM_PATH}",
                 "--entrypoint", command, image, "-ISB", "-c", _PROBE,
                 timeout=8, limit=65536, check=False,

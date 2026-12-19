@@ -151,6 +151,7 @@ class ResearchResult:
     questions: tuple[str, ...] = ()
     warnings: tuple[str, ...] = ()
     analysis_only: bool = False
+    supplemented: bool = False
     no_solution: bool = False
     budget_exhausted: bool = False
 

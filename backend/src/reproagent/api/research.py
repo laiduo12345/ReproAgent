@@ -2,10 +2,11 @@
 
 from contextlib import closing
 import json
+from time import time_ns
 
 from fastapi import APIRouter, Request
 from reproagent.application import uploads, research_chat, research_recovery
-from reproagent.application.commands import replay_command, setting
+from reproagent.application.commands import put, replay_command, setting
 from reproagent.infrastructure.search.importer import UnsupportedSource
 from reproagent.domain.ports import RunnerError
 from pydantic import BaseModel
@@ -40,7 +41,50 @@ class FrozenPackage(BaseModel):
     run_ids: list[str]
 
 
+class InputRequest(BaseModel):
+    key: str
+    target: str
+    purpose: str
+    source: str
+    status: str
+    transferred: int
+    elapsed_ms: int = 0
+    disk_available: int | None = None
+    updated_at: int
+    error: str
+    cancel: bool
+    commit: str | None = None
+    sha256: str | None = None
+    unpacked_bytes: int | None = None
+
+
+def input_requests(db, task_id):
+    records = setting(db, "public-inputs:" + task_id) or {}
+    return [InputRequest(key=key, **row, commit=item.get("commit"),
+                         sha256=item.get("archive", {}).get("sha256"), unpacked_bytes=item.get("unpacked_bytes"))
+            for key, row in sorted(records.items(), key=lambda kv: -kv[1]["updated_at"])
+            for item in [row.get("item", {})]]
+
+
+@router.post("/inputs/{key}/cancel", responses={409: CONFIRMATION_CONFLICT})
+def cancel_input(id: str, key: str, services: WritableServices) -> InputRequest:
+    with closing(connect(services.tasks.path)) as db:
+        db.execute("BEGIN IMMEDIATE")
+        services.tasks.get_task(id, connection=db)
+        records = setting(db, "public-inputs:" + id) or {}
+        if key not in records:
+            raise _error(404, "not_found", "未找到该材料。")
+        if records[key]["status"] in {"ready", "failed"}:
+            raise _error(409, "input_finished", "该操作已结束。")
+        now = time_ns() // 1_000_000
+        records[key].update(cancel=True, status="cancelled", updated_at=now)
+        put(db, "public-inputs:" + id, records, now)
+        db.execute("COMMIT")
+        return InputRequest(key=key, **records[key])
+
+
 class ResearchVersions(BaseModel):
+    input_requests: list[InputRequest] | None = None
     revision: int
     goals: list[GoalCardVersion]
     failed_job_id: str | None = None
@@ -146,7 +190,7 @@ def research_versions(id: str, services: Services) -> ResearchVersions:
                 "你可以让我保留原目标，重新规划复现步骤。"
             )
         options = setting(db, "research-options:" + id) or {}
-        return ResearchVersions(revision=task.revision, goals=goals, drafts=drafts, packages=packages,
+        return ResearchVersions(input_requests=input_requests(db, id), revision=task.revision, goals=goals, drafts=drafts, packages=packages,
                                 active_job_id=active[0] if active else None, recoverable=recoverable,
                                 analyzing_execution=bool(active and json.loads(active[1]).get("blocker_research")),
                                 can_continue=followup is not None, trigger_notice=trigger_notice,

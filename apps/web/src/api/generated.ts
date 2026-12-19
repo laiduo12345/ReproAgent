@@ -89,6 +89,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/resources/capabilities": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Capacity */
+        get: operations["get_capacity_api_resources_capabilities_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/sandboxes": {
         parameters: {
             query?: never;
@@ -746,6 +763,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/tasks/{id}/research/inputs/{key}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Cancel Input */
+        post: operations["cancel_input_api_tasks__id__research_inputs__key__cancel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/tasks/{id}/research/jobs/{job_id}/retry": {
         parameters: {
             query?: never;
@@ -812,6 +846,24 @@ export interface paths {
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/api/tasks/{id}/resources": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Resources */
+        get: operations["get_resources_api_tasks__id__resources_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Update Resources */
+        patch: operations["update_resources_api_tasks__id__resources_patch"];
         trace?: never;
     };
     "/api/tasks/{id}/resume": {
@@ -965,7 +1017,7 @@ export interface components {
              * Code
              * @enum {string}
              */
-            code: "model_revision_conflict" | "invalid_model_settings" | "credential_unavailable" | "credential_bridge_unavailable" | "credential_store_locked" | "credential_access_denied" | "credential_write_failed" | "credential_read_failed" | "credential_missing" | "credential_env_invalid" | "credential_env_mismatch" | "credential_env_missing" | "idempotency_conflict" | "stale_revision" | "invalid_transition" | "approval_resolved" | "approval_expired" | "outbound_denied" | "request_limit_exceeded" | "sandbox_conflict" | "not_found" | "stale_confirmation" | "confirmation_conflict" | "invalid_cursor" | "attachment_too_large" | "invalid_workspace_input" | "unsupported_url" | "import_failed" | "adapter_unavailable" | "budget_revision_conflict";
+            code: "model_revision_conflict" | "invalid_model_settings" | "credential_unavailable" | "credential_bridge_unavailable" | "credential_store_locked" | "credential_access_denied" | "credential_write_failed" | "credential_read_failed" | "credential_missing" | "credential_env_invalid" | "credential_env_mismatch" | "credential_env_missing" | "idempotency_conflict" | "stale_revision" | "invalid_transition" | "approval_resolved" | "approval_expired" | "outbound_denied" | "request_limit_exceeded" | "sandbox_conflict" | "not_found" | "stale_confirmation" | "confirmation_conflict" | "invalid_cursor" | "attachment_too_large" | "invalid_workspace_input" | "unsupported_url" | "import_failed" | "adapter_unavailable" | "budget_revision_conflict" | "disk_in_use" | "repair_locked" | "host_capacity";
             /** Message */
             message: string;
         };
@@ -1082,6 +1134,14 @@ export interface components {
         /** BudgetDefaults */
         BudgetDefaults: {
             budget: components["schemas"]["BudgetLimits"];
+            /**
+             * @default {
+             *       "cpu_millicores": 2000,
+             *       "disk_bytes": 21474836480,
+             *       "memory_bytes": 4294967296
+             *     }
+             */
+            resources: components["schemas"]["ResourceLimits"];
             /** Revision */
             revision: number;
         };
@@ -1090,6 +1150,7 @@ export interface components {
             budget: components["schemas"]["BudgetLimits"];
             /** Expected Revision */
             expected_revision: number;
+            resources?: components["schemas"]["ResourceLimits"] | null;
         };
         /** BudgetLimits */
         BudgetLimits: {
@@ -1185,6 +1246,21 @@ export interface components {
             target?: components["schemas"]["ChangeTarget"] | null;
             /** Title */
             title: string;
+        };
+        /** Capacity */
+        Capacity: {
+            /** Available Bytes */
+            available_bytes: number | null;
+            /** Cpu Millicores */
+            cpu_millicores: number | null;
+            /** Disk Free Bytes */
+            disk_free_bytes: number;
+            /** Disk Total Bytes */
+            disk_total_bytes: number;
+            /** Layer Quota */
+            layer_quota: boolean | null;
+            /** Memory Bytes */
+            memory_bytes: number | null;
         };
         /** Catalog */
         Catalog: {
@@ -1351,7 +1427,7 @@ export interface components {
              * Channel
              * @enum {string}
              */
-            channel: "button" | "conversation";
+            channel: "button" | "conversation" | "automatic";
             /** Confirmation Id */
             confirmation_id: string;
             /**
@@ -1540,6 +1616,8 @@ export interface components {
              * @default []
              */
             dependencies: string[];
+            /** Disk Bytes */
+            disk_bytes?: number | null;
             /** Fixed Dependencies */
             fixed_dependencies?: string[];
             /** Memory Bytes */
@@ -1672,12 +1750,12 @@ export interface components {
             max_bytes: number;
             /**
              * Max Requests
-             * @default 512
+             * @default 1024
              */
             max_requests: number;
             /**
              * Max Seconds
-             * @default 1800
+             * @default 3600
              */
             max_seconds: number;
             /**
@@ -1884,6 +1962,40 @@ export interface components {
             title?: string | null;
             /** Url */
             url: string;
+        };
+        /** InputRequest */
+        InputRequest: {
+            /** Cancel */
+            cancel: boolean;
+            /** Commit */
+            commit?: string | null;
+            /** Disk Available */
+            disk_available?: number | null;
+            /**
+             * Elapsed Ms
+             * @default 0
+             */
+            elapsed_ms: number;
+            /** Error */
+            error: string;
+            /** Key */
+            key: string;
+            /** Purpose */
+            purpose: string;
+            /** Sha256 */
+            sha256?: string | null;
+            /** Source */
+            source: string;
+            /** Status */
+            status: string;
+            /** Target */
+            target: string;
+            /** Transferred */
+            transferred: number;
+            /** Unpacked Bytes */
+            unpacked_bytes?: number | null;
+            /** Updated At */
+            updated_at: number;
         };
         /** IssuePackageVersion */
         IssuePackageVersion: {
@@ -2192,6 +2304,8 @@ export interface components {
             failure_assertions: string[];
             /** Files */
             files: components["schemas"]["OracleFile"][];
+            /** Public Inputs */
+            public_inputs?: components["schemas"]["PublicInput"][];
             /** Recheck */
             recheck?: components["schemas"]["FrozenRepair"][];
             /**
@@ -2350,6 +2464,47 @@ export interface components {
             replacements?: {
                 [key: string]: string;
             };
+        };
+        /**
+         * PublicInput
+         * @description The archive is immutable. Source material and generated data keep separate identities.
+         */
+        PublicInput: {
+            archive: components["schemas"]["ArtifactRef"];
+            /** Commit */
+            commit?: string | null;
+            /** File Count */
+            file_count: number;
+            file_manifest?: components["schemas"]["ArtifactRef"] | null;
+            /**
+             * Image
+             * @default
+             */
+            image: string;
+            /**
+             * Parents
+             * @default []
+             */
+            parents: components["schemas"]["ArtifactRef"][];
+            /** Purpose */
+            purpose: string;
+            recipe?: components["schemas"]["ArtifactRef"] | null;
+            /**
+             * Requested Ref
+             * @default
+             */
+            requested_ref: string;
+            /**
+             * Selected
+             * @default true
+             */
+            selected: boolean;
+            /** Source */
+            source: string;
+            /** Target */
+            target: string;
+            /** Unpacked Bytes */
+            unpacked_bytes: number;
         };
         /** ReleaseSandboxRequest */
         ReleaseSandboxRequest: Record<string, never>;
@@ -2553,7 +2708,7 @@ export interface components {
             /** Summary */
             summary: string;
             /** Tool */
-            tool?: ("search_public" | "fetch_public" | "inspect_environment" | "read_artifact_slice" | "list_task_inputs" | "validate_plan_environment" | "update_goal_facts" | "set_direction" | "update_plan" | "unknown") | null;
+            tool?: ("acquire_input" | "inspect_input" | "process_input" | "select_input" | "search_public" | "fetch_public" | "inspect_environment" | "read_artifact_slice" | "list_task_inputs" | "validate_plan_environment" | "update_goal_facts" | "set_direction" | "update_plan" | "unknown") | null;
         };
         /** ResearchReceipt */
         ResearchReceipt: {
@@ -2590,6 +2745,8 @@ export interface components {
             failed_job_id?: string | null;
             /** Goals */
             goals: components["schemas"]["GoalCardVersion"][];
+            /** Input Requests */
+            input_requests?: components["schemas"]["InputRequest"][] | null;
             /** Options */
             options?: string | null;
             /** Packages */
@@ -2600,6 +2757,27 @@ export interface components {
             revision: number;
             /** Trigger Notice */
             trigger_notice?: string | null;
+        };
+        /**
+         * ResourceLimits
+         * @description User-owned sandbox limits. Integer units also round-trip through JS.
+         */
+        ResourceLimits: {
+            /** Cpu Millicores */
+            cpu_millicores: number;
+            /** Disk Bytes */
+            disk_bytes: number;
+            /** Memory Bytes */
+            memory_bytes: number;
+        };
+        /** ResourceUpdate */
+        ResourceUpdate: {
+            /** Command Id */
+            command_id: string;
+            /** Expected Revision */
+            expected_revision: number;
+            resources: components["schemas"]["ResourceLimits"];
+            reviewed: components["schemas"]["VersionRef"];
         };
         /** RetryResearch */
         RetryResearch: {
@@ -2662,6 +2840,7 @@ export interface components {
             package_version: components["schemas"]["VersionRef"] | null;
             report: components["schemas"]["ArchivedArtifact"] | null;
             reproduction_package: components["schemas"]["ArchivedArtifact"] | null;
+            resources?: components["schemas"]["RunResources"] | null;
             /** Run Id */
             run_id: string;
             /** Selected Candidate Ids */
@@ -2707,6 +2886,25 @@ export interface components {
             /** Expected Revision */
             expected_revision: number;
             package_version: components["schemas"]["VersionRef"];
+        };
+        /** RunResources */
+        RunResources: {
+            /** Cpu Millicores */
+            cpu_millicores: number;
+            /** Disk Bytes */
+            disk_bytes: number | null;
+            /** Disk Mode */
+            disk_mode: string | null;
+            /** Memory Bytes */
+            memory_bytes: number;
+            /** Peak Cpu */
+            peak_cpu: number | null;
+            /** Peak Disk */
+            peak_disk: number | null;
+            /** Peak Memory */
+            peak_memory: number | null;
+            /** Stop */
+            stop: string | null;
         };
         /**
          * RunStatus
@@ -2754,9 +2952,14 @@ export interface components {
             cleanup_outcome: string | null;
             /** Cleanup Reason */
             cleanup_reason: string | null;
+            /** Disk Mode */
+            disk_mode?: ("hard" | "monitor") | null;
+            peak?: components["schemas"]["SandboxResources"] | null;
             quota: components["schemas"]["SandboxResources"];
             /** Requested Action */
             requested_action: ("stop" | "release") | null;
+            /** Resource Stop */
+            resource_stop?: string | null;
             /**
              * Retention Policy
              * @enum {string}
@@ -2788,6 +2991,8 @@ export interface components {
         SandboxResources: {
             /** Cpu Millicores */
             cpu_millicores?: number | null;
+            /** Disk Bytes */
+            disk_bytes?: number | null;
             /** Memory Bytes */
             memory_bytes?: number | null;
             /** Pids */
@@ -2998,6 +3203,16 @@ export interface components {
             /** Text */
             text: string;
         };
+        /** TaskResources */
+        TaskResources: {
+            /** Disk Used Bytes */
+            disk_used_bytes: number;
+            effective: components["schemas"]["ResourceLimits"];
+            initial: components["schemas"]["ResourceLimits"];
+            reviewed: components["schemas"]["VersionRef"] | null;
+            /** Revision */
+            revision: number;
+        };
         /**
          * TaskStatus
          * @enum {string}
@@ -3077,6 +3292,8 @@ export interface components {
             files: components["schemas"]["OracleFile"][];
             /** Oracle Id */
             oracle_id: string;
+            /** Public Inputs */
+            public_inputs?: components["schemas"]["PublicInput"][];
             /** Recheck */
             recheck?: components["schemas"]["FrozenRepair"][];
             /**
@@ -3298,6 +3515,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Selection"];
+                };
+            };
+        };
+    };
+    get_capacity_api_resources_capabilities_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Capacity"];
                 };
             };
         };
@@ -5654,6 +5891,56 @@ export interface operations {
             };
         };
     };
+    cancel_input_api_tasks__id__research_inputs__key__cancel_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InputRequest"];
+                };
+            };
+            /** @description Task or requested resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Reviewed revision or task state conflicts */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     retry_api_tasks__id__research_jobs__job_id__retry_post: {
         parameters: {
             query?: never;
@@ -5851,6 +6138,99 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Task or requested resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Reviewed revision or task state conflicts */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_resources_api_tasks__id__resources_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskResources"];
+                };
+            };
+            /** @description Task or requested resource not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_resources_api_tasks__id__resources_patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResourceUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskResources"];
                 };
             };
             /** @description Task or requested resource not found */

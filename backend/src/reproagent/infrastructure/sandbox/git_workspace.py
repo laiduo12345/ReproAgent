@@ -1,7 +1,8 @@
 """Compute and validate patches against a private Git index, outside the experiment."""
 
 import base64
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from hashlib import file_digest
 import io
 import json
 import os
@@ -20,7 +21,32 @@ class Entry:
     data: bytes
 
 
-def files_in(archive: bytes) -> dict[str, Entry]:
+@dataclass(frozen=True)
+class DiskEntry:
+    mode: str
+    digest: bytes
+    archive: Path = field(compare=False)
+    offset: int = field(compare=False)
+    size: int = field(compare=False)
+
+    @property
+    def data(self):
+        if self.size > 64 << 20:
+            raise WorkspaceInputError("Edit a smaller source file. Large datasets must remain immutable.")
+        with self.archive.open("rb") as stream:
+            stream.seek(self.offset)
+            return stream.read(self.size)
+
+
+def files_in(archive: bytes | Path) -> dict[str, Entry | DiskEntry]:
+    if isinstance(archive, Path):
+        with tarfile.open(archive, "r:") as stream:
+            return {
+                item.name: DiskEntry("100755" if item.mode & 0o111 else "100644",
+                                     file_digest(stream.extractfile(item), "sha256").digest(),
+                                     archive, item.offset_data, item.size)
+                for item in stream if item.isfile()
+            }
     if not archive:
         return {}
     with tarfile.open(fileobj=io.BytesIO(archive), mode="r:") as stream:
@@ -57,7 +83,7 @@ class GitIndex:
             raise SandboxError(f"Git {args[0]} could not complete: {error}") from error
         return result.stdout
 
-    def tree(self, entries: dict[str, Entry]) -> bytes:
+    def tree(self, entries: dict[str, Entry | DiskEntry]) -> bytes:
         self.run("read-tree", "--empty")
         index = bytearray()
         for path, entry in entries.items():
@@ -67,7 +93,9 @@ class GitIndex:
         return self.run("write-tree").strip()
 
 
-def diff(state_dir: Path, before: bytes, after: bytes, *, check_path=None) -> bytes:
+def diff(state_dir: Path, before: bytes | Path, after: bytes | Path, *, check_path=None) -> bytes:
+    if isinstance(before, Path) and before == after:
+        return b""
     with tempfile.TemporaryDirectory(dir=state_dir, prefix="git-") as temporary:
         git = GitIndex(Path(temporary))
         original, edited = files_in(before), files_in(after)
@@ -75,6 +103,10 @@ def diff(state_dir: Path, before: bytes, after: bytes, *, check_path=None) -> by
             for path in original.keys() | edited.keys():
                 if original.get(path) != edited.get(path):
                     check_path(path)
+        if isinstance(before, Path):
+            for path in original.keys() & edited.keys():
+                if original[path] == edited[path]:
+                    del original[path], edited[path]
         a = git.tree(original)
         b = git.tree(edited)
         return git.run(
@@ -83,12 +115,18 @@ def diff(state_dir: Path, before: bytes, after: bytes, *, check_path=None) -> by
         )
 
 
-def patch_edits(state_dir: Path, before: bytes, patch: bytes) -> bytes:
+def patch_edits(state_dir: Path, before: bytes | Path, patch: bytes) -> bytes:
     if patch.startswith(b"*** Begin Patch"):
         return patch_v4a.resolve(files_in(before), patch.decode())
     with tempfile.TemporaryDirectory(dir=state_dir, prefix="git-") as temporary:
         git = GitIndex(Path(temporary))
-        old_tree = git.tree(files_in(before)).decode()
+        entries = files_in(before)
+        if isinstance(before, Path):
+            # Use Git's path parser for quoted names, spaces and non-ASCII filenames.
+            stats = git.run("apply", "--numstat", "--recount", "-z", data=patch)
+            paths = {row.split(b"\t", 2)[-1].decode() for row in stats.split(b"\0") if row}
+            entries = {k: v for k, v in entries.items() if k in paths}
+        old_tree = git.tree(entries).decode()
         git.run("apply", "--cached", "--recount", "--whitespace=nowarn", data=patch)
         changed = git.run(
             "diff", "--cached", "--name-only", "--no-renames", "-z", old_tree,

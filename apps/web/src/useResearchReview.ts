@@ -79,7 +79,8 @@ export function useResearchReview(task: Schema["TaskDetail"]) {
   const needsHistory = pendingReview && !!ref && absentOrOlder;
   const history = useQuery({
     queryKey: ["research-versions", id, task.revision],
-    enabled: !!task.package_version || needsHistory || (pendingReview && (ref?.version ?? 0) > 1),
+    refetchInterval: researching ? 2500 : false,
+    enabled: researching || !!task.package_version || needsHistory || (pendingReview && (ref?.version ?? 0) > 1),
     queryFn: () => api.researchVersions(id),
     retry: false,
   });
@@ -107,8 +108,13 @@ export function useResearchReview(task: Schema["TaskDetail"]) {
     matchingPlan,
   ]);
   const [selection, setSelection] = useState({ key: reviewKey, ids: [] as string[] });
-  // Discard the old selection during render, before any new version becomes interactive.
-  if (selection.key !== reviewKey) setSelection({ key: reviewKey, ids: [] });
+  // Carry a selection through our own resource-only revision, never through another edit.
+  const [transfer, setTransfer] = useState<{hash:string; revision:number; ids:string[]}>();
+  const appliedHere = transfer?.hash === ref?.content_hash && transfer?.revision === task.revision;
+  if (editable && appliedHere && transfer) {
+    setSelection({key:reviewKey, ids:transfer.ids});
+    setTransfer(undefined);
+  } else if (selection.key !== reviewKey) setSelection({ key: reviewKey, ids: [] });
   const clearSelection = () => setSelection({ key: reviewKey, ids: [] });
   const feedback = useResearchFeedback(task, reviewKey, clearSelection);
 
@@ -201,7 +207,13 @@ export function useResearchReview(task: Schema["TaskDetail"]) {
     taskReadFailed,
     refreshTask,
     refresh,
-    review: { editable, disabled, busy, selected, toggle, submit, message, supplement: feedback.open, feedbackDisabled },
+    review: { editable, disabled, busy, selected, toggle, submit, message, supplement: feedback.open, feedbackDisabled,
+      id, revision:task.revision,
+      appliedResources: (updated:Schema["TaskResources"]) => {
+        if (updated.reviewed) setTransfer({hash:updated.reviewed.content_hash, revision:updated.revision,
+          ids:selected.map(c=>c.candidate_id)});
+      },
+    },
   };
 }
 

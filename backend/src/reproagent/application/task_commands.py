@@ -22,6 +22,7 @@ from reproagent.domain.state_machine import (
     ConfirmationConflict, ConfirmGoal, NotFound, StaleConfirmation, TaskChange, Transition,
 )
 from reproagent.infrastructure.agent.outbound import OutboundDenied, OutboundPolicy
+from reproagent.infrastructure.search.clarification import supplied_links
 from reproagent.domain.ports import ApprovalUnavailable
 from reproagent.infrastructure.agent.settings import CredentialUnavailable
 from reproagent.infrastructure.storage.budget_defaults import freeze_task_defaults, initial_budget
@@ -386,7 +387,10 @@ class _TaskWrite:
         if confirmed_inputs is not None:
             confirmation = result.approved.confirmation
             put(self.db, "goal-inputs:" + confirmation.confirmation_id,
-                {"files": [item.model_dump(mode="json") for item in confirmed_inputs]}, _at_to_millis(at))
+                {"files": [item.model_dump(mode="json") for item in confirmed_inputs],
+                 "imports": [m.message_id for m in messages if m.role == "user" and m.source],
+                 "supplied_urls": supplied_links([_conversation_message(m) for m in messages])},
+                _at_to_millis(at))
         if isinstance(result.draft, GoalCardVersion):
             self.emit(task_id, "goal.updated", {"version": result.draft.reference().model_dump()}, at)
         if result.approved is not None:

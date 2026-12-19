@@ -39,6 +39,7 @@ from .selection import router as selection_router
 from .run_actions import router as run_actions_router
 from .budget import router as task_budget_router
 from .budget_defaults import router as budget_router
+from .resources import router as resources_router
 from .sandboxes import router as sandbox_router
 from .model_settings import router as model_router
 from .controls import router as controls_router
@@ -164,6 +165,7 @@ def create_app(
     application.include_router(run_actions_router)
     application.include_router(task_budget_router)
     application.include_router(budget_router)
+    application.include_router(resources_router)
     application.include_router(task_router)
     application.include_router(run_router)
     application.include_router(approval_router)

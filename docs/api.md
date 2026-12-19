@@ -96,9 +96,18 @@ API 启动后可在 FastAPI 的交互式文档中查看接口结构并发起请�
 
 目标卡片缺少实际现象或预期时，API 保存当前草稿，任务处于 `CREATED`，并通过助手消息提示补充。目标信息齐全时任务进入 `WAITING_USER(confirm_goal)`。删除仅适用于目标未确认的草稿，目标一经确认，删除请求返回 `409 confirmation_conflict`。草稿删除移除任务及其消息、版本草稿和事件，附件随之失去任务下载入口。
 
-批量发送前用 `POST /api/tasks/{id}/uploads` 逐个暂存文件，返回 `upload_id`，有效期 24 小时，后续上传清理过期数据。用 `POST /messages` 的 `attachment_ids` 一次提交同任务的暂存项。暂存不打断当前对话，整组保存后才开始新一轮。原 `/attachments` 仍可单文件发送。跨消息同名只计最新版本。每个任务的实验输入合计最多 64 MiB、126 个文件，上传超出剩余字节数返回 `413 attachment_too_large`。保留名称（如 `verification.json`）等非法文件名返回 `400 invalid_workspace_input`，文件数量超限或确认时发现历史输入超限返回 `413 invalid_workspace_input`。每个 `TaskMessage` 包含 `attachments` 数组，每个附件包含工件引用和原始文件名。附件下载使用任务及工件编号。
+批量发送前用 `POST /api/tasks/{id}/uploads` 逐个暂存文件，返回 `upload_id`，有效期 24 小时，后续上传清理过期数据。用 `POST /messages` 的 `attachment_ids` 一次提交同任务的暂存项。暂存不打断当前对话，整组保存后才开始新一轮。原 `/attachments` 仍可单文件发送。跨消息同名只计最新版本。每个任务通过附件上传的实验输入合计最多 64 MiB、126 个文件，上传超出剩余字节数返回 `413 attachment_too_large`。保留名称（如 `verification.json`）等非法文件名返回 `400 invalid_workspace_input`，文件数量超限或确认时发现历史输入超限返回 `413 invalid_workspace_input`。每个 `TaskMessage` 包含 `attachments` 数组，每个附件包含工件引用和原始文件名。附件下载使用任务及工件编号。
 
 URL 导入支持公开 HTTPS 页面（`web/page`）、GitHub PR 和 Discussion（`github/pull_request` 和 `github/discussion`），继续支持 GitHub Issue（含 `#issuecomment-...`）和 Stack Overflow 问题或指定回答（支持 `/a/<id>` 与问题页上的回答链接）。`TaskMessage.text` 保存平台返回的正文，Stack Overflow 返回 HTML，客户端渲染时按不可信内容处理。`source` 包含原始链接、平台和资源类型，以及平台提供的作者、标题。链接格式或所属讨论不匹配时返回 `400 unsupported_url`，平台内容无法读取时返回 `502 import_failed`。
+
+### 公开材料
+
+有相应外发权限的任务可在研究阶段按需获取公开仓库或文件。`POST /imports` 用于导入讨论内容。确认目标时会固定已导入的消息引用，研究和缺料分析可读取最近三条导入记录的来源和脱敏正文（每条最多 12,000 字符）。正文仅供参考，链接指向的文件经下载、检查并选入方案后才进入实验。直接提供公开 HTTPS 地址即可让 Agent 考虑将文件用于实验。
+
+- `GET /api/tasks/{id}/research/versions` 的 `input_requests` 按更新时间倒序列出本任务操作。每项包含 `key`、脱敏来源、目标、用途、状态、传输字节、耗时及错误。已完成操作还包含解包大小与快照摘要，Git 操作记录真实提交。只打印诊断且未产生文件的处理任务也可成功，此时没有快照摘要或解包大小，不能选作实验输入。
+- `POST /api/tasks/{id}/research/inputs/{key}/cancel` 取消一项未完成操作，返回对应记录。重复取消幂等，未知或跨任务请求返回 404，已完成或已失败返回 409。任务本身可继续研究。
+- `verification_oracle.public_inputs` 只列出实际选入实验的材料。`archive` 为冻结的树，`file_manifest` 为逐文件清单，`recipe` 和 `parents` 记录下载或处理过程。仅查阅的材料不会自动进入复现包。
+- 当已批准实验受缺失材料阻塞，且目标、判据、环境、权限、候选、预算与原输入保持不变时，系统可追加材料并自动创建新版和新运行。研究历史保留 `base_version`、`source_run_id` 与每版的 `run_ids`。客户端以最新任务修订和实际运行状态为准。涉及验收目标、判据或权限调整的方案仍走人工确认。
 
 ### 暂停、恢复与取消任务
 
@@ -192,7 +201,7 @@ URL 导入支持公开 HTTPS 页面（`web/page`）、GitHub PR 和 Discussion�
 | `version`、`identity` | 新方案为 3、`container-root`，仅限准备和候选实验。已确认的版本 2 沿用原授权 |
 | `sources` | `pypi` 与 `debian-bookworm` 的无重复子集，默认空。版本 3 对应 `pypi.tuna.tsinghua.edu.cn` 和 `mirrors.tuna.tsinghua.edu.cn`，版本 2 沿用 PyPI 官方站和 deb.debian.org |
 | `variables` | 允许的非敏感变量名，最多 24 项，禁止控制解释器和凭据的名称 |
-| `max_requests`、`max_bytes`、`max_seconds` | 同一作业累计，默认 512 次、2 GiB、1800 秒，策略上限 2048 次、8 GiB、3600 秒 |
+| `max_requests`、`max_bytes`、`max_seconds` | 同一作业累计，默认 1024 次、2 GiB、3600 秒，策略上限 2048 次、8 GiB、3600 秒 |
 
 `environment_spec.dependencies` 描述原始环境。`fixed_dependencies` 保存修复也不得改动的 Python 包精确版本，解释器使用 `python_version`。授权范围内的试装无需重复确认。作业内提高下载额度使用 `budget_exhausted`，保持已批准的来源。更换来源仍需重新审阅。基线与候选可各有 `environment_lock`。纯环境修复的 `patch` 可为空。报告按尝试编号返回 `environment_changes`。ZIP v2 的 `baseline_lock`、`candidate_lock` 及对应的 SHA-256 保存两套环境。无完整重建条件时 `replayable=false`。
 
@@ -345,15 +354,30 @@ SSE 的 `id` 等于 `event_id`，客户端可通过标准 `message` 事件接收
 
 ## 新任务默认配额
 
-`GET /api/settings/defaults` 返回 `revision`（初始为 1）和完整的 `budget`。用当前修订号提交 `PUT /api/settings/defaults`，成功返回 200 和递增后的版本。例如
+`GET /api/settings/defaults` 返回 `revision`（初始为 1）、`budget` 和 `resources`。用当前修订号提交 `PUT /api/settings/defaults`，成功返回 200 和递增后的版本。例如
 
 ```json
-{"expected_revision":1,"budget":{"max_record_bytes":2147483648,"max_search_rounds":50,"max_iterations":100,"max_execution_ms":7200000,"sandbox_ttl_ms":7200000,"max_tokens":100000000,"max_cost_usd_micros":null}}
+{"expected_revision":1,"resources":{"cpu_millicores":2000,"memory_bytes":4294967296,"disk_bytes":21474836480},"budget":{"max_record_bytes":2147483648,"max_search_rounds":100,"max_iterations":300,"max_execution_ms":21600000,"sandbox_ttl_ms":21600000,"max_tokens":100000000,"max_cost_usd_micros":null}}
 ```
 
 执行时限和 TTL 为正整数毫秒，搜索轮次、迭代和 Token 上限允许为零。费用用非负整数微美元，`null` 表示未设置，0 表示没有额度。超出 Web 安全整数范围或非法值返回 422。并发写入旧版本返回 `409 budget_revision_conflict`，请重新读取后再编辑。
 
-未手动设置时，新任务默认允许搜索 50 轮、迭代 100 次，执行时限和沙箱 TTL 各为 2 小时，Token 上限为 1 亿，费用未设上限。已保存的自定义配额优先。创建任务时保存当时的默认值，包括空白任务。后续自动澄清或手工首次建卡均沿用该值，升级前没有快照的空任务保留原默认值。修改默认配额不改变既有任务、冻结版本、外发次数或已发生的消耗。
+未手动设置时，新任务默认允许搜索 100 轮、迭代 300 次，执行时限和沙箱 TTL 各为 6 小时，Token 上限为 1 亿，费用未设上限。已保存的自定义配额优先。创建任务时保存当时的默认值，包括空白任务。后续自动澄清或手工首次建卡均沿用该值，升级前没有快照的空任务保留原默认值。修改默认配额不改变既有任务、冻结版本、外发次数或已发生的消耗。
+
+资源默认值为 2 核、4 GiB 内存、20 GiB 磁盘。CPU 用整数毫核（10 到 1,000,000），内存和磁盘用整数字节（至少 6 MiB 和 1 MiB），上限为 Web 安全整数。旧客户端省略 `resources` 时保留当前三项。磁盘额度与运行记录预算 `max_record_bytes` 分别生效。公开材料的原件、处理结果、清单和配方按工件 ID 去重，仍保留的未选中材料也占用磁盘。取材、暂存上传、方案调整与执行确认共用任务磁盘用量。
+
+## 任务资源审阅
+
+| 请求 | 响应 | 行为 |
+| --- | --- | --- |
+| `GET /api/resources/capabilities` | `200 Capacity` | 本地 Docker 与 Linux 共同可用的 CPU 和内存容量、当前可用内存、数据盘总量和剩余字节。可写层配额能力为 `layer_quota`。无法探测的项为 null。 |
+| `GET /api/tasks/{id}/resources` | `200 TaskResources` | 返回任务修订号 `revision`、当前方案引用 `reviewed`、创建时额度 `initial`、当前额度 `effective` 及已用磁盘 `disk_used_bytes`。 |
+| `PATCH /api/tasks/{id}/resources` | `200 TaskResources` | 提交 `command_id`、`expected_revision`、`reviewed` 和完整的 `resources`。返回新修订号和新方案引用。 |
+| `GET /api/tasks/{id}/runs/{run_id}` | `200 RunDetail` | `resources` 含冻结的三项额度、采样峰值 `peak_cpu`、`peak_memory`、`peak_disk`、`disk_mode` 和停止原因 `stop`。缺失的历史数据为 null。 |
+
+设置或调整超过已知主机总容量时返回 `422 host_capacity`。只有等待确认的当前方案可以调整。应用后生成新版草稿，保留候选、审阅材料和其他约束，不调用模型。只有发起该次调整的窗口可将已勾选项移到返回的新版引用，确认必须提交新版。修订冲突返回 `409 stale_revision`，仅重验的冻结修复返回 `409 repair_locked`，新磁盘额度不高于已用量返回 `409 disk_in_use`。已排队或执行的版本保持原额度。
+
+新方案在 `environment_spec` 中冻结三项数值。历史方案缺少 `disk_bytes` 时保持原摘要，界面标明历史未记录。旧任务首次编辑时使用原 CPU 和内存，缺失的磁盘以 20 GiB 为起点。复现包的 `run-manifest.json` 记录执行环境，实测有容器时附上 `disk_mode`，既有 v1/v2 包仍可读取。
 
 ## 本地沙箱
 
@@ -371,7 +395,9 @@ SSE 的 `id` 等于 `event_id`，客户端可通过标准 `message` 事件接收
 
 202 表示已登记指令。此时 `requested_action` 为 `stop` 或 `release`，`status` 仍是原状态。重新查询列表，等 Supervisor 或资源持有方回写后核对 `STOPPED` 或 `DESTROYED`。从未启动的容器、租约失效和超时清理可能直接销毁。停止与释放不直接修改任务状态或删除已发布报告。最近一次清理的原因和结果见 `cleanup_reason` 和 `cleanup_outcome`，`cleanup=retry` 表示尚待确认。
 
-时间戳统一为 UTC ISO 8601。`started_at` 和 `stopped_at` 分别记录首次进入活动状态和首次确认停止、过期或销毁的时间，旧记录缺失时为 null。`ttl_expires_at` 为到期时间。活动期间约每 5 秒采样 CPU 毫核和内存字节数，`sampled_at` 为最近采样时间。停用、尚未采样或样本超过 15 秒时 `usage` 为 null。缺失的配额或进程用量为 null。
+时间戳统一为 UTC ISO 8601。`started_at` 和 `stopped_at` 分别记录首次进入活动状态和首次确认停止、过期或销毁的时间，旧记录缺失时为 null。`ttl_expires_at` 为到期时间。活动期间约每 3 秒采样 CPU 毫核和内存字节数，`sampled_at` 为最近采样时间。停用、尚未采样或样本超过 15 秒时 `usage` 为 null。缺失的配额或进程用量为 null。
+
+含磁盘额度的沙箱在 `quota`、`usage` 和 `peak` 中按字节给出磁盘上限、任务总占用与采样峰值。容器可写层有强制限额时 `disk_mode=hard`，否则为 `monitor`。两种模式都监控总量。采样间隔内可能短暂超额。达到停止条件时 `resource_stop` 可以是 `TaskDiskLimit`、`TaskMemoryLimit` 或 `DiskMonitorUnavailable`。
 
 不存在返回 404。已过期、已销毁、状态不允许或已有待办指令时返回 `409 sandbox_conflict`，应刷新后核对。非法策略或请求字段返回 422。
 

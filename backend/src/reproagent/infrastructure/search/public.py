@@ -10,6 +10,7 @@ import json
 from os import getenv
 import re
 import socket
+import ssl
 from urllib.parse import unquote, urlencode, urljoin, urlsplit
 import zlib
 
@@ -78,6 +79,27 @@ async def _resolve(host: str, port: int) -> str:
     return addresses[0]
 
 
+def public_client(host: str, timeout: float) -> httpx.AsyncClient:
+    """One connection per vetted origin. Never inherit a user's credentials or shell proxy."""
+    proxy = getenv("REPROAGENT_PUBLIC_PROXY")
+    if not proxy:
+        return httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=timeout)
+    parsed = urlsplit(proxy)
+    if (parsed.scheme != "http" or not parsed.hostname or not parsed.port or parsed.username is not None
+            or parsed.path not in ("", "/") or parsed.query or parsed.fragment):
+        raise RunnerError("REPROAGENT_PUBLIC_PROXY must be an HTTP proxy host and port without credentials")
+
+    # httpcore uses the CONNECT target (our pinned IP) as the TLS name in a tunnel.
+    # Keep the IP for CONNECT, but verify the original host just as in direct mode.
+    class OriginTLS(ssl.SSLContext):
+        def wrap_bio(self, incoming, outgoing, server_side=False, server_hostname=None, session=None):
+            return super().wrap_bio(incoming, outgoing, server_side, host, session=session)
+
+    tls = OriginTLS(ssl.PROTOCOL_TLS_CLIENT)
+    tls.load_default_certs()
+    return httpx.AsyncClient(trust_env=False, proxy=proxy, verify=tls, timeout=timeout)
+
+
 class SourceNotFound(RunnerError):
     """A real HTTP 404, distinct from a denied or failed transfer."""
 
@@ -136,7 +158,7 @@ async def fetch_public_bytes(
             address = await _resolve(host, target.port or 443)
             # Pin the connection, retaining the original HTTP authority and TLS name.
             # No environment proxy, shared cookie jar or second hostname lookup.
-            async with httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=idle or timeout) as client:
+            async with public_client(host, idle or timeout) as client:
                 async with client.stream(
                     "GET", target.copy_with(host=address),
                     headers=headers,
@@ -146,7 +168,8 @@ async def fetch_public_bytes(
                             and (location := response.headers.get("location"))):
                         # Revalidate the absolute destination and pin its own DNS result. No header reuse.
                         return await fetch_public_bytes(urljoin(url, location), limit=limit, accept=accept,
-                                                        timeout=timeout, redirects=redirects - 1)
+                                                        timeout=timeout, redirects=redirects - 1,
+                                                        sink=sink, progress=progress, idle=idle)
                     return await _read_body(response, limit, sink=sink, progress=progress)
     except httpx.TimeoutException as exc:
         raise TimeoutError("Upstream connection or read timed out") from exc
@@ -240,6 +263,9 @@ def providers(query: str, sources=None) -> tuple[str, ...]:
 
 
 class CommunityResearch:
+    def __init__(self, *, supplied_urls: tuple[str, ...] = ()):
+        self.supplied_urls = supplied_urls
+
     async def search(self, query: str, *, limit: int, sources: tuple[str, ...] | None = None) -> list[dict[str, str]]:
         if not is_public_query(query):
             raise RunnerError("Expected public keywords without secrets or local paths")
@@ -275,8 +301,18 @@ class CommunityResearch:
         ):
             raise RunnerError("Invalid public page slice")
         page = _PageText()
-        page.feed(await fetch_public_text(url, page=True))
-        page.close()
+        # A discussion supplied by the user may identify one comment. Keep its Markdown
+        # links and exact reply scope instead of flattening the entire HTML page.
+        from .importer import PublicDiscussionImporter, UnsupportedSource, uses_legacy_import_api
+        if url in self.supplied_urls and uses_legacy_import_api(url):
+            try:
+                _, body = await PublicDiscussionImporter().load(url)
+            except UnsupportedSource as exc:
+                raise RunnerError("Could not identify the supplied discussion or reply.") from exc
+            page.parts.append(body)
+        else:
+            page.feed(await fetch_public_text(url, page=True))
+            page.close()
         return {"url": url, "excerpt": page.excerpt(offset, length, search_term)}
 
     async def _pypi(self, query: str, limit: int) -> list[dict[str, str]]:

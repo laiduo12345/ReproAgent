@@ -4,6 +4,7 @@ import { Box, ChevronLeft, ChevronRight, RefreshCw } from "lucide-react";
 import { Link } from "react-router-dom";
 import { sandboxes, sandboxLabels as labels, type Retention, type Sandbox, type SandboxAction } from "./api/resources";
 import { Button, EmptyState, ErrorNotice, Panel, Skeleton } from "./components";
+import { resourceStop } from "./RunResources";
 import { formatCPU, formatMemory, taskTitle } from "./display";
 import { Dialog } from "./Dialog";
 
@@ -78,6 +79,12 @@ function ResourceRow({ row, number, now, stale }: { row: Sandbox; number: number
         <span className="block text-ink-muted @min-[880px]/resources:hidden">用量 / 配额</span>
         <p>CPU {formatCPU(usage?.cpu_millicores)} / {formatCPU(quota.cpu_millicores)} 核</p>
         <p>内存 {formatMemory(usage?.memory_bytes)} / {formatMemory(quota.memory_bytes)}</p>
+        {quota.disk_bytes != null && <>
+          <p>磁盘 {formatMemory(usage?.disk_bytes)} / {formatMemory(quota.disk_bytes)}</p>
+          <p className="text-ink-secondary">{row.disk_mode === "hard" ? "容器磁盘强制限额" : "磁盘监控并停止"}</p>
+          {row.peak && <p className="text-ink-secondary">峰值 {formatCPU(row.peak.cpu_millicores)} 核 · {formatMemory(row.peak.memory_bytes)} · {formatMemory(row.peak.disk_bytes)}</p>}
+          {row.resource_stop && <p className="text-amber-200">{resourceStop(row.resource_stop)}</p>}
+        </>}
         <p>进程 {usage?.pids ?? "—"} / {quota.pids ?? "—"}</p>
       </td>
       <td>

@@ -16,6 +16,7 @@
 2. **两阶段版本化人工确认（ADR-03 / FR-11 / FR-12）**：
    - 门禁 1（目标确认）：用户点击确认按钮或**在对话中明确文字确认**具有同等效力，固化不可变 `GoalCardVersion`（含事实等级 `confirmed/inferred/unknown` 与来源引用）及 `Confirmation` 后才可进入研究。
    - 门禁 2（方案确认）：用户勾选候选方案并审阅环境、冻结判据、权限范围与预算后，固化不可变 `IssuePackageVersion`（带 `content_hash`）才可进入执行。
+   - 已确认方案可以在原授权内追加缺失的公开材料。研究端登记来源与不可变工件，Worker 核对旧输入及原条件并保留来源运行，验证端在新副本重建基线。自动追加不能更换已确认候选、验收判据、目标、权限或预算。具体字段见[公开材料契约](api.md#公开材料)。
    - 支持**指定方案验证**（修改核心方法须重新确认）与**多方案自动探索**两种模式（FR-10），候选方案须区分外部出处提炼与 Agent 推导依据。
 3. **隔离复现与独立只读验证（ADR-04 / ADR-05 / FR-16~FR-19）**：
    - 先复现并冻结 `BaselineExperiment`；同批选定方案从同一基线克隆独立沙箱副本执行，受主机资源与配额约束（默认并发 `1`，超额排队）。
@@ -133,7 +134,7 @@ flowchart LR
 | 对象 | 字段含义与写入方 |
 |---|---|
 | `jobs` | 编排器以 `QUEUED` 入队。Worker 领取时将状态改为 `RUNNING` 并同时写入 `worker_id` 和 `lease_expires_at`，续租只推进同一持有者的截止时间。Supervisor 扫描过期租约。重新排队或进入 `SUCCEEDED`、`FAILED`、`CANCELLED` 时同时清除两个租约字段。编排器通过 `cancel_requested_at` 记录已请求取消，等待运行中的作业退出。 |
-| `sandboxes` | `task_id` 标记归属，已关联时记录 `run_id`、`job_id`、`lease_owner`，容器创建后记录 `provider_ref`。Worker 记录 `step_expires_at` 和 `ttl_expires_at`。配额 `quota` 为 JSON 对象，包含 `cpu_millicores`、`memory_bytes` 和 `pids`。API 同时写入 `requested_action`（`stop` 或 `release`）和 `action_requested_at`。 |
+| `sandboxes` | `task_id` 标记归属，已关联时记录 `run_id`、`job_id`、`lease_owner`，容器创建后记录 `provider_ref`。Worker 记录 `step_expires_at` 和 `ttl_expires_at`。配额 `quota` 为 JSON 对象，包含 `cpu_millicores`、`memory_bytes` 和 `pids`。新任务另有 `disk_bytes` 和容器可写层的 `disk_mode`。资源采样和停止原因见[任务资源审阅](api.md#任务资源审阅)。API 同时写入 `requested_action`（`stop` 或 `release`）和 `action_requested_at`。 |
 | `sandbox_cleanups` | 记录任务、运行、作业、沙箱、原因、结果、请求及处置时间、TTL 和配额。关联运行时在同一事务追加系统日志。排队撤销且没有沙箱时记录 `queue_withdrawal / no_container`。 |
 
 [第 6 版迁移](../backend/src/reproagent/infrastructure/storage/migrations/0006_cleanup_claims.sql)为 v4、v5 升级的未销毁沙箱按任务、作业和运行匹配 `RUNNING` 作业，补齐缺失的 `lease_owner`。无法匹配的作业关联记录按失联或孤儿处理，未绑定作业的手动沙箱沿用取消、手动操作和 TTL 规则。

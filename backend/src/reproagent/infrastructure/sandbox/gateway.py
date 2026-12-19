@@ -1,6 +1,7 @@
 """One job's package broker. All pipe frames, including those from container root, are untrusted."""
 
 import asyncio
+from contextlib import asynccontextmanager
 from hashlib import sha256
 from io import BytesIO
 import json
@@ -14,7 +15,7 @@ from packaging.utils import parse_wheel_filename
 
 from reproagent.domain.ports import DownloadUsage, RunnerError, SandboxError
 from reproagent.infrastructure.search.public import SourceNotFound, fetch_public_bytes
-from .preflight import DEBIAN_MIRROR, EnvironmentUnsupported
+from .preflight import DEBIAN_MIRROR, EnvironmentUnsupported, docker_limits, helper_limits
 from .wheels import WheelIndex, _WHEEL, _RESOLVER, digest_of, download_file, send_frame
 
 _DIST = "dists/bookworm/"
@@ -31,7 +32,9 @@ if Path('/etc/apt').exists():
 
 
 class PackageBroker:
-    def __init__(self, docker, image, policy, directory: Path, local, check_owner, arch):
+    def __init__(self, docker, image, policy, directory: Path, local, check_owner, arch, spec=None):
+        self.spec = spec
+        self.container = None
         self.policy, self.image, self.docker = policy, image, docker
         self.check_owner, self.arch = check_owner, arch
         self.directory = directory
@@ -96,6 +99,24 @@ class PackageBroker:
             await asyncio.gather(transfer, return_exceptions=True)
             usage.seconds += clock() - start
 
+    @asynccontextmanager
+    async def _signature_limits(self):
+        # Unlike the inventory and seeding helpers, gpgv overlaps the experiment.
+        # Release its share from the main cgroup before starting the trusted verifier.
+        if not self.spec or not self.container:
+            yield helper_limits(self.spec, 96, 500)
+            return
+        memory, cpu = self.spec.memory_bytes, self.spec.cpu_millicores
+        helper_memory, helper_cpu = min(memory // 4, 96 << 20), min(cpu // 2, 500)
+        if helper_memory < 6 << 20 or helper_cpu < 10:
+            raise EnvironmentUnsupported("Insufficient resources to verify Debian signatures.")
+        name = self.container
+        await self.docker.run("update", *docker_limits(memory - helper_memory, cpu - helper_cpu), name)
+        try:
+            yield docker_limits(helper_memory, helper_cpu)
+        finally:
+            await self.docker.run("update", *docker_limits(memory, cpu), name)
+
     async def debian(self, path):
         if path in self.metadata:
             return self.metadata[path]
@@ -103,12 +124,13 @@ class PackageBroker:
         if path == _DIST + "InRelease":
             data = await self.fetch(self.debian_url + path, limit=512 * 1024)
             # Never use the experiment's keyring or its signature verdict.
-            await self.docker.run(
-                "run", "--rm", "-i", "--pull=never", "--network=none", "--read-only",
-                "--user=10001:10001", "--cap-drop=ALL", "--security-opt=no-new-privileges",
-                "--memory=96m", "--pids-limit=12", "--entrypoint=/usr/bin/gpgv", self.image,
-                "--keyring", "/usr/share/keyrings/debian-archive-keyring.gpg", "-", data=data, timeout=15,
-            )
+            async with self._signature_limits() as limits:
+                await self.docker.run(
+                    "run", "--rm", "-i", "--pull=never", "--network=none", "--read-only",
+                    "--user=10001:10001", "--cap-drop=ALL", "--security-opt=no-new-privileges",
+                    *limits, "--pids-limit=12", "--entrypoint=/usr/bin/gpgv", self.image,
+                    "--keyring", "/usr/share/keyrings/debian-archive-keyring.gpg", "-", data=data, timeout=15,
+                )
             if b"\nCodename: bookworm\n" not in data:
                 raise EnvironmentUnsupported("Unexpected Debian distribution.")
         elif path == _DIST + index:
@@ -186,6 +208,7 @@ class PackageBroker:
             await send_frame(writer, data, self.check_owner)
 
     async def start(self, box):
+        self.container = box.name
         self.ready.clear()
         await self.docker.run("exec", box.name, box.python, "-ISB", "-c", CONFIG)
         box.channel = asyncio.create_task(self.docker.run(

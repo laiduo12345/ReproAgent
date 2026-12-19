@@ -577,6 +577,97 @@ class ResearchReviewTests(TestCase):
         self.assertEqual(archive.status_code, 200)
         return history, report.content, archive.content
 
+    def test_material_processing_uses_shared_execution_budget_under_research_lease(self):
+        from reproagent.application.public_inputs import Materials
+        from reproagent.infrastructure.storage import LocalArtifactStore
+        worker = stub_worker(self.db)
+        job = worker.jobs.claim("test-worker", lease_ms=30000)
+        ledger = SQLiteBudgetLedger(self.db)
+        before = ledger.read(self.task)
+        service = Materials(self.db, LocalArtifactStore(self.db), self.task, job=job)
+        service.context = RunContext(task_id=self.task, run_id="research", approved_budget=before.limits,
+                                     emit_event=AsyncMock())
+
+        async def action():
+            async with service.timed("abc"):
+                await asyncio.sleep(0.01)
+
+        asyncio.run(action())
+        after = ledger.read(self.task)
+        self.assertGreater(after.used.execution_ms, before.used.execution_ms)
+        self.assertEqual(after.reserved.execution_ms, before.reserved.execution_ms)
+        self.assertLess(after.remaining.execution_ms, before.remaining.execution_ms)
+
+    def test_input_supplement_runs_with_original_selection_and_no_extra_human_confirmation(self):
+        from io import BytesIO
+        import tarfile
+        from reproagent.application.agents.research import ResearchAgent, _FailureDecision
+        from reproagent.application.public_inputs import Materials, can_supplement
+        from reproagent.domain.models import ExperimentPolicy, PublicInput
+        from reproagent.infrastructure.storage import LocalArtifactStore
+
+        worker = stub_worker(self.db)
+        agent = worker.workflow.research
+        research = agent.research
+        agent.autonomous = lambda **kwargs: True
+        agent.prepare_environment = AsyncMock()
+        store = LocalArtifactStore(self.db)
+        materials = Materials(self.db, store, self.task)
+        materials.enabled = True
+        analyst = ResearchAgent(AsyncMock(), AsyncMock(), store, materials=materials)
+
+        async def initial(context, goal):
+            draft = await research(context, goal)
+            return replace(draft, proposed_scope=ExecutionScope(experiment=ExperimentPolicy()),
+                           reproduction_steps=("python case.py",))
+
+        async def blocked(_context, _package, attempt):
+            return ExecutionOutcome(attempt=attempt.model_copy(update={"status": RunStatus.FAILED}),
+                                    blocker=ExecutionBlocker(attempt_id=attempt.attempt_id, description="Missing sample"))
+
+        async def build(*args):
+            async def archive():
+                data = BytesIO()
+                with tarfile.open(fileobj=data, mode="w:") as t:
+                    t.addfile(tarfile.TarInfo("missing.csv"))
+                yield data.getvalue()
+            ref = await store.publish(archive(), media_type="application/x-tar")
+            return PublicInput(target="missing.csv", source="https://example.org/missing.csv", purpose="data",
+                               file_count=1, unpacked_bytes=0, archive=ref), {}
+
+        async def choose(context, server, *args):
+            result = await server.call_tool("acquire_input", dict(
+                argv=["curl", "-o", "missing.csv", "https://example.org/missing.csv"], purpose="data"))
+            self.assertIsNone(result.error)
+            return _FailureDecision(action="supplement", reason="Missing CSV was available.")
+
+        materials.build = build
+        analyst._loop = choose
+        agent.research = initial
+        agent.run_attempt = blocked
+        agent.research_blocker = analyst._analyze
+        first = self.plan_command(worker)
+        approved = self.confirm(first)
+        self.assertEqual(approved.status_code, 200, approved.text)
+        self.work(worker)
+        self.work(worker)
+        task = self.get()
+        self.assertEqual(task["status"], "EXECUTING", task)
+        packages = self.get("/research/versions")["packages"]
+        self.assertEqual(len(packages), 2)
+        new, old = [p["package"] for p in packages]
+        self.assertEqual(new["selected_candidate_ids"], old["selected_candidate_ids"])
+        self.assertEqual(self.get("/runs/" + packages[0]["run_ids"][0])["source_run_id"], packages[1]["run_ids"][0])
+        self.assertEqual(new["budget"], old["budget"])
+        self.assertEqual(new["verification_oracle"]["public_inputs"][0]["target"], "missing.csv")
+        with closing(connect(self.db)) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM confirmations WHERE target_kind='package'").fetchone()[0], 1)
+            self.assertEqual(db.execute("SELECT count(*) FROM runs").fetchone()[0], 2)
+        from reproagent.domain.models import IssuePackageVersion
+        original = IssuePackageVersion.model_validate(old)
+        self.assertFalse(can_supplement(original.model_copy(update={"observed_behavior": "FileNotFoundError"}),
+                                        ExecutionBlocker(attempt_id=None, description="no file")))
+
     def test_goal_revision_after_archived_run_requires_fresh_execution_approval(self):
         old_worker = stub_worker(self.db)
         research = old_worker.workflow.research.research

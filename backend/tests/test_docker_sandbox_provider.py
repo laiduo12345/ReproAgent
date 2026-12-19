@@ -156,6 +156,51 @@ class DockerSandboxTests(unittest.IsolatedAsyncioTestCase):
     async def run_python(self, sandbox, code, **kwargs):
         return await self.provider.exec_cmd(sandbox, ("python", "-I", "-c", code), **kwargs)
 
+    async def test_resource_review_limits_and_writable_layer_guard(self):
+        from reproagent.domain.models import ExperimentPolicy
+        from reproagent.infrastructure.storage.resources import ResourceExceeded
+        from test_experiments import archive
+
+        spec = ENVIRONMENT.model_copy(update={"base_image":"python:3.12-slim-bookworm", "disk_bytes":32 << 20})
+        scope = ExecutionScope(experiment=ExperimentPolicy())
+        sid = await self.provider.open_experiment(spec, scope, archive(), ttl_ms=60_000)
+        await self.provider.prepare_repair(sid, scope, ())
+        config = await self.provider._docker.json("inspect", "--format", "{{json .HostConfig}}",
+                                                  self.provider._sandbox(sid).name)
+        self.assertEqual(config["NanoCpus"], 500_000_000)
+        self.assertEqual(config["Memory"], 256 << 20)
+        self.assertEqual(config["MemorySwap"], config["Memory"])
+        box = self.provider._sandbox(sid)
+        async with box.broker._signature_limits() as helper:
+            reduced = await self.provider._docker.json("inspect", "--format", "{{json .HostConfig}}", box.name)
+            self.assertEqual(reduced["Memory"], 192 << 20)
+            self.assertEqual(reduced["NanoCpus"], 250_000_000)
+            self.assertIn("--cpus=0.250", helper)
+            self.assertIn(f"--memory={64 << 20}", helper)
+        restored = await self.provider._docker.json("inspect", "--format", "{{json .HostConfig}}", box.name)
+        self.assertEqual(restored["Memory"], config["Memory"])
+        self.assertEqual(restored["NanoCpus"], config["NanoCpus"])
+        with closing(connect(self.database)) as db:
+            used, = db.execute("SELECT disk_bytes FROM sandboxes WHERE sandbox_id=?", (sid,)).fetchone()
+        amount = (31 << 20) - used
+        self.assertGreater(amount, 0)
+        cmd = f"open('/var/tmp/quota-sample', 'wb').write(b'x' * {amount})"
+        with self.assertRaisesRegex(ResourceExceeded, "TaskDiskLimit"):
+            await self.provider.exec_cmd(sid, ("python", "-c", cmd), timeout_ms=15000, repair=True)
+        with closing(connect(self.database)) as db:
+            limit, peak, reason = db.execute("""
+                SELECT json_extract(quota,'$.disk_bytes'),peak_disk,resource_stop FROM sandboxes
+                WHERE sandbox_id=?
+            """, (sid,)).fetchone()
+        self.assertEqual((limit, reason), (32 << 20, "TaskDiskLimit"))
+        self.assertGreaterEqual(peak, limit * 0.95)
+        self.assertEqual(await self.provider._inspect_state(self.provider._sandbox(sid)), "exited")
+        from reproagent.infrastructure.sandbox.reclaim import owns_input_volume
+        self.assertTrue(await owns_input_volume(self.provider._docker, sid))
+        await self.provider.destroy(sid)
+        self.assertFalse(await owns_input_volume(self.provider._docker, sid))
+        print(f"Disk monitor: {peak} bytes measured, {limit} bytes budget, {reason}")
+
     async def test_preflight_rejects_unavailable_resources_and_unapproved_image(self):
         for environment, message in (
             (ENVIRONMENT.model_copy(update={"cpu_millicores": 10**9}), "CPU"),
@@ -219,15 +264,25 @@ class DockerSandboxTests(unittest.IsolatedAsyncioTestCase):
         # Even a mistaken command grant must not override the prohibited program list.
         forbidden = (("sudo", "--version"), ("curl", "--version"))
 
+        from reproagent.application.resource_limits import ResourceUpdate, revise_resources
+        from reproagent.infrastructure.storage.resources import measure_resources
+        reviewed = dict(cpu_millicores=750, memory_bytes=192 << 20, disk_bytes=64 << 20)
+
         class GatewayWorkflow:
             async def draft_plan(self, context, goal):
-                draft = make_plan(goal, task_id=context.task_id, execution_scope=scope)
+                draft = make_plan(goal, task_id=context.task_id, execution_scope=scope, environment_spec=ENVIRONMENT)
                 return ResearchWork(
                     "reviewable", ResearchResult(evidence=draft.source_evidence, candidates=draft.candidates), draft,
                 )
 
             async def execute(self, context, package):
-                sandbox = await docker.create(ENVIRONMENT, package.execution_scope, ttl_ms=60_000)
+                spec = package.environment_spec
+                test.assertEqual(spec.model_dump(include=set(reviewed)), reviewed)
+                sandbox = await docker.create(spec, package.execution_scope, ttl_ms=60_000)
+                host = await docker._docker.json("inspect", "--format", "{{json .HostConfig}}",
+                                                  docker._sandbox(sandbox).name)
+                test.assertEqual(host["NanoCpus"], reviewed["cpu_millicores"] * 1_000_000)
+                test.assertEqual(host["Memory"], reviewed["memory_bytes"])
                 await docker.disable_network(sandbox)
                 gateway = ToolGateway(
                     context, PolicyGuard("execution", scope=package.execution_scope,
@@ -272,13 +327,19 @@ class DockerSandboxTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await worker.run_once())
         task = tasks.get_task(task.task_id)
         plan = tasks.get_plan_draft(task.task_id)
+        revise_resources(self.database, task.task_id, ResourceUpdate(
+            command_id="docker-review", expected_revision=task.revision, reviewed=plan.reference(), resources=reviewed,
+        ))
+        task = tasks.get_task(task.task_id)
+        plan = tasks.get_plan_draft(task.task_id)
         orchestrator.confirm_plan(task.task_id, review(task, plan), (plan.candidates[0].candidate_id,))
         job = jobs.claim("gateway-acceptance", lease_ms=90_000)
         self.assertEqual(job.kind, "execute")
         self.assertIsNotNone(job.run_id)
         owner = SandboxOwner(self.database, task.task_id, job.run_id, job.job_id, job.worker_id)
         async with DockerSandboxProvider(owner=owner) as docker:
-            await worker._dispatch(job, tasks.get_task(task.task_id))
+            with measure_resources(self.database, task.task_id, job.run_id, reviewed["disk_bytes"]):
+                await worker._dispatch(job, tasks.get_task(task.task_id))
             # Capture the tool audit before provider shutdown adds its own cleanup log.
             logs = [event for event in events.list_after(task.task_id) if event.type == "log"]
 
@@ -321,6 +382,15 @@ with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
         self.assertEqual(result.exit_code, 0, result.stderr)
         self.assertEqual(result.stdout.splitlines(), [b"uid 10001 EPERM", b"route ENETUNREACH"])
         print("Docker isolation: UID 10001, identity change EPERM, outbound route ENETUNREACH")
+
+    async def test_memory_limit_stops_an_active_experiment(self):
+        from reproagent.infrastructure.storage.resources import ResourceExceeded
+
+        spec = ENVIRONMENT.model_copy(update={"memory_bytes": 96 << 20, "disk_bytes": 128 << 20})
+        sid = await self.provider.create(spec, SCOPE, ttl_ms=60_000)
+        with self.assertRaisesRegex(ResourceExceeded, "TaskMemoryLimit"):
+            await self.run_python(sid, "bytearray(97 * 1024**2)", timeout_ms=8_000)
+        self.assertEqual(await self.provider._inspect_state(self.provider._sandbox(sid)), "exited")
 
     async def test_cgroup_throttles_cpu_and_enforces_memory_limit(self):
         # Use a small, dedicated cgroup. Check its bounds before starting either workload.

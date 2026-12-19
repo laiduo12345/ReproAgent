@@ -7,6 +7,7 @@ import { Link, useOutletContext, useSearchParams } from "react-router-dom";
 import { api, ApiRequestError } from "./api/client";
 import { goalReference, type Schema } from "./api/contracts";
 import { reportFileQuery, reportQuery } from "./api/execution-artifacts";
+import { RunResourcePanel } from "./RunResources";
 import { archivedAttempts, frozenOracle, frozenPackage, matchingPlan, reportDetails, sameVersion } from "./api/report";
 import { RunBill } from "./Billing";
 import { Button, EmptyState, ErrorNotice, Skeleton, StatusBadge, verdictDescriptions, verdictLabels } from "./components";
@@ -49,7 +50,7 @@ export function ReportWorkspace() {
   const runStatus = (item: Schema["RunSummary"]) =>
     task.status === "CANCELLING" && item.run_id === task.latest_run_id ? "等待停止" : runLabels[item.status];
   const active = runs.find((item) => item.run_id === runId);
-  const archived = useArchivedRun(task.id, history.isPending ? null : selection || (active?.report ? runId : null), active);
+  const archived = useArchivedRun(task.id, history.isPending ? null : selection || (active?.report || active?.status === "FAILED" ? runId : null), active);
   const selected = archived.isSuccess ? archived.data : undefined;
   const others = runs.filter(item => item.run_id !== runId && item.verdict);
   const compareId = params.get("compare");
@@ -101,6 +102,7 @@ export function ReportWorkspace() {
     if (executing && !summary.data) {
       return <EmptyState title="实验进行中">报告发布后将自动显示，可返回执行记录查看实时日志。</EmptyState>;
     }
+    if (selected?.resources?.stop && !selected.report) return <RunResourcePanel data={selected.resources} />;
     if (summary.isPending) return <Skeleton />;
     if (summary.isError) {
       const unpublished = summary.error instanceof ApiRequestError && summary.error.status === 404;
@@ -277,6 +279,7 @@ function RunReport({ task, report, archive, versions, runName, filesOpen }: {
             <dd className="whitespace-pre-wrap text-[13px] leading-relaxed"><ReportText text={expected || "未记录"} /></dd>
           </div>
         </dl>}
+        {archive?.resources && <RunResourcePanel data={archive.resources} />}
         {archive && <FrozenCriteria run={archive} versions={versions} goal={goal} />}
       </section>
       {removed ? <p className="text-amber-200">原始报告不可用，以下展示归档摘要与保留的验证记录。</p>

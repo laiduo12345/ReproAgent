@@ -1,3 +1,4 @@
+import { TaskResources } from "./TaskResources";
 import { ExperimentDetails } from "./ExperimentDetails";
 import { localKey } from "./api/session";
 import { formatFileSize } from "./display";
@@ -16,6 +17,7 @@ import { ReasoningPreview } from "./ReasoningPreview";
 import { useTaskEvents } from "./TaskEventProvider";
 import { comparisonPlan, PlanChanges } from "./PlanChanges";
 import { Transcript } from "./Transcript";
+import { FrozenInputs, InputActivity } from "./PublicInputs";
 
 type Task = Schema["TaskDetail"];
 type Plan = Schema["PlanDraft"];
@@ -56,17 +58,18 @@ function GoalChange({before, goal, pending, approve}: {
   </section>;
 }
 
-function executionSignature(item: Candidate, plan:Plan) {
+function executionSignature(item: Candidate, plan: Plan, includeLimits = true) {
+  const env = plan.environment_spec;
+  const environment = includeLimits ? env : { ...env, cpu_millicores: undefined, memory_bytes: undefined, disk_bytes: undefined };
   const lines = [item.steps, item.prerequisites,plan.reproduction_steps].map(group => group.map(s => s.trim()));
   const oracle = plan.verification_oracle;
-  return JSON.stringify([lines, item.target, oracle.rules, plan.goal_version, plan.environment_spec, plan.execution_scope,
+  return JSON.stringify([lines, item.target, oracle.rules, plan.goal_version, environment, plan.execution_scope,
     oracle.failure_assertions, oracle.acceptance_assertions, oracle.regression_assertions,
-    oracle.files.map(file => [file.path, file.artifact.sha256])]);
+    oracle.files.map(file => [file.path, file.artifact.sha256]), oracle.public_inputs]);
 }
 
-
-function PlanList({id, plan, previous, current, choose, canRun, confirm, pending}: {
-  id: string; plan: Plan; previous?: Plan; current: Candidate; choose: (c: Candidate) => void;
+function PlanList({id, revision, plan, previous, current, choose, canRun, confirm, pending}: {
+  id: string; revision: number; plan: Plan; previous?: Plan; current: Candidate; choose: (c: Candidate) => void;
   canRun: boolean; confirm: (ids: string[]) => void; pending: boolean;
 }) {
   const key = localKey("repro:selection:" + id);
@@ -74,10 +77,18 @@ function PlanList({id, plan, previous, current, choose, canRun, confirm, pending
     try { return JSON.parse(localStorage.getItem(key) || "{}") || {}; } catch { return {}; }
   });
   const [review, setReview] = useState("");
+  const [editing, setEditing] = useState("");
+  const [preserve, setPreserve] = useState<{hash:string;ids:string[]}>();
+  if (preserve?.hash === plan.reference.content_hash) {
+    mark(Object.fromEntries(plan.candidates.filter(c=>preserve.ids.includes(c.candidate_id))
+      .map(c=>[c.candidate_id,executionSignature(c,plan)])));
+    setPreserve(undefined);
+  }
+  const adjusting = editing === plan.reference.content_hash;
   const checked = plan.candidates.filter(c => marks[c.candidate_id] === executionSignature(c,plan));
   const version = plan.reference;
   const prior = (c: Candidate) => previous?.candidates.find(p => p.candidate_id === c.candidate_id);
-  const changed = (c: Candidate) => !!prior(c) && executionSignature(prior(c)!,previous!) !== executionSignature(c,plan);
+  const changed = (c: Candidate) => !!prior(c) && executionSignature(prior(c)!, previous!, false) !== executionSignature(c, plan, false);
   useEffect(() => {
     const valid = Object.fromEntries(checked.map(c => [c.candidate_id, executionSignature(c,plan)]));
     if (Object.keys(valid).length !== Object.keys(marks).length) mark(valid);
@@ -129,13 +140,19 @@ function PlanList({id, plan, previous, current, choose, canRun, confirm, pending
         <details key={e.evidence_id}><summary className="cursor-pointer break-all text-xs text-indigo-200">{e.source_url}</summary>
           <p className={muted}>{e.excerpt}</p></details>)}
     </div>
-    <footer className="space-y-2 border-t border-border p-4">
+    <footer className="max-h-[62%] shrink-0 space-y-3 overflow-y-auto border-t border-border bg-surface p-4">
+      <TaskResources key={version.content_hash} id={id} plan={plan} revision={revision}
+        disabled={pending || !canRun} onEditing={value=>{setEditing(value ? version.content_hash : "");setReview("")}}
+        onApplied={updated=>{
+          if (updated.reviewed) setPreserve({hash:updated.reviewed.content_hash, ids:checked.map(c=>c.candidate_id)});
+        }} />
       {review === version.content_hash && canRun ?
         <><p className="text-sm">确认执行 v{version.version} 的 {checked.map(c => c.title).join("、")}？</p>
           <div className="max-h-40 overflow-auto break-all text-sm">
             <p>基础镜像 · {plan.environment_spec.base_image}</p>
             <p>依赖 · {plan.environment_spec.dependencies.join("、") || "无需额外安装"}</p>
             <p>允许写入 · {plan.execution_scope.writable_paths.join("、") || "无"}</p>
+            <FrozenInputs oracle={plan.verification_oracle}/>
             {plan.execution_scope.experiment ? <ExperimentDetails plan={plan} /> : plan.execution_scope.setup_network_hosts.length ?
               <p className="text-amber-200">确认后允许准备阶段访问 {plan.execution_scope.setup_network_hosts.join("、")}
                 {plan.execution_scope.setup_network_hosts.some(host => host === "pypi.org" || host === "pypi.tuna.tsinghua.edu.cn") && " 下载依赖及其传递依赖的 wheel"}。实验阶段断网。</p>
@@ -143,7 +160,7 @@ function PlanList({id, plan, previous, current, choose, canRun, confirm, pending
           </div>
           <Button size="sm" disabled={pending} onClick={() => confirm(checked.map(c => c.candidate_id))}>确认并开始执行</Button>
           <button className="ml-4 text-xs" onClick={() => setReview("")}>返回审阅</button></> :
-        <Button disabled={!checked.length || !canRun || pending} onClick={() => setReview(version.content_hash)}>
+        <Button className="w-full" variant="primary" disabled={adjusting || !checked.length || !canRun || pending} onClick={() => setReview(version.content_hash)}>
           审阅并执行 · 已选 {checked.length} 项</Button>}
     </footer>
   </div>;
@@ -165,7 +182,7 @@ export function ResearchChat({task, details}: {task:Task; details:()=>void}) {
   const controller = useRef<AbortController | null>(null);
   const running = task.status === "RESEARCHING";
   const versions = useQuery({queryKey:["research-versions",id,revision], queryFn:()=>api.researchVersions(id),
-    placeholderData:keepPreviousData});
+    placeholderData:keepPreviousData,refetchInterval:running ? 2500 : false});
   const messages = useQuery({queryKey:["messages",id], queryFn:()=>api.messages(id)});
   const goal = useQuery({queryKey:["goal",id, revision], queryFn:()=>api.goal(id), enabled:reason==="confirm_goal"});
   const outcome = useQuery({queryKey:["research-outcome",id,revision], queryFn:()=>api.researchOutcome(id),
@@ -266,6 +283,7 @@ export function ResearchChat({task, details}: {task:Task; details:()=>void}) {
           <BookOpen size={14}/>研究详情与历史</button>
         <button className="text-xs text-indigo-200 md:hidden" onClick={()=>showPlans(true)}>方案 {plan?.candidates.length??0}</button>
       </header>
+      <InputActivity id={id} requests={data?.input_requests}/>
       <Transcript>
         <div className="mx-auto max-w-3xl space-y-6 p-5">
           {messages.data?.map(m=><article key={m.message_id} className={m.role==="user"?
@@ -332,7 +350,7 @@ export function ResearchChat({task, details}: {task:Task; details:()=>void}) {
         <h2 className="text-sm font-medium">候选方案</h2>
         <span className={"ml-auto "+muted}>目标 v{task.goal_version?.version}</span>
       </header>
-      {plan && current ? <PlanList id={id} plan={plan} previous={comparisonPlan(data)} current={current}
+      {plan && current ? <PlanList id={id} revision={revision} plan={plan} previous={comparisonPlan(data)} current={current}
         choose={choose} canRun={!!data?.drafts[0].confirmable && reason==="confirm_package" && ready}
         pending={busy} confirm={approve}/> : <p className="m-auto p-6 text-sm text-ink-secondary">{running?"研究完成后，方案将在这里展示。":"暂无可用方案"}</p>}
     </aside>
