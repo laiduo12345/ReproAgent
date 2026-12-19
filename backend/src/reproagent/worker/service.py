@@ -42,6 +42,7 @@ from reproagent.infrastructure.agent.turns import configured_for_tools
 from reproagent.infrastructure.agent.outbound import OutboundDenied, RequestLimitExceeded, grant_record
 from reproagent.infrastructure.agent.settings import CredentialUnavailable
 from reproagent.infrastructure.storage.artifacts import LocalArtifactStore
+from reproagent.infrastructure.storage.resources import ResourceExceeded, measure_resources
 from reproagent.infrastructure.storage.budget_ledger import (
     BudgetOperationReplay, SQLiteBudgetLedger, has_job_charges, job_operation,
 )
@@ -148,6 +149,7 @@ class Worker:
 
     async def _process(self, job: ClaimedJob) -> None:
         task = self.tasks.get_task(job.task_id)
+        usage = None
         if task.status is not _JOB_STAGES.get(job.kind):
             logger.warning("Job %s (%s) cannot run in task state %s", job.job_id, job.kind, task.status)
             self.jobs.finish(job, "FAILED")
@@ -162,8 +164,14 @@ class Worker:
                 else:
                     raise RequestLimitExceeded(grant["used"] + 1)
             live = publish(self.tasks.path, job, task.revision) if job.kind == "research" else nullcontext()
-            with live:
+            monitor = nullcontext()
+            if job.kind == "execute" and job.run_id and task.package_version:
+                spec = self.tasks.get_package_version(job.task_id, task.package_version).environment_spec
+                monitor = measure_resources(self.tasks.path, job.task_id, job.run_id, spec.disk_bytes)
+            with live, monitor as usage:
                 result = await self._dispatch(job, task)
+        except ResourceExceeded as error:
+            self._finish(job, task, FinishTask.FAIL, error=str(error))
         except RequestLimitExceeded as error:
             SQLiteBudgetLedger(self.tasks.path).stop_requests(job, error.minimum)
             return
@@ -188,6 +196,9 @@ class Worker:
             logger.error("Job %s (%s) failed: %s %s", job.job_id, job.kind, error.code, error)
             self._finish(job, task, FinishTask.FAIL, error=error.code)
         except Exception as error:
+            if usage and usage.stop:
+                self._finish(job, task, FinishTask.FAIL, error=usage.stop)
+                return
             logger.exception("Job %s (%s) failed", job.job_id, job.kind)
             if isinstance(error, OSError) and error.errno == errno.ENOSPC:
                 self._finish(job, task, FinishTask.FAIL, error="HostDiskFull")

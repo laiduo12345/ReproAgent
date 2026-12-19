@@ -22,6 +22,7 @@ from reproagent.domain.state_machine import (
     ApprovedVersion,
     ConfirmGoal,
     ConfirmPlan,
+    ConfirmationConflict,
     NotFound,
     ReviewDraft,
     StaleConfirmation,
@@ -32,6 +33,7 @@ from reproagent.domain.state_machine import (
 
 from .database import connect
 from .events import EventRepository
+from .resources import retained_bytes
 
 _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _MILLISECOND = timedelta(milliseconds=1)
@@ -162,6 +164,9 @@ class TaskRepository:
                 current_draft = _read_draft(db, task_id, "plan", PlanDraft)
 
             result = transition(task, change, at=_from_millis(now), current_draft=current_draft)
+            if isinstance(change, ConfirmPlan) and (limit := current_draft.environment_spec.disk_bytes):
+                if retained_bytes(db, task_id) >= limit:
+                    raise ConfirmationConflict("任务文件已达到磁盘上限，请先调整磁盘额度。")
             if result.draft is not None:
                 _write_draft(db, result.draft)
             if result.approved is not None:

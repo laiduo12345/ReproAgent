@@ -83,9 +83,10 @@ with tempfile.TemporaryDirectory(dir="/var/tmp") as tmp:
 """
 
 
-def installation(lock, directory, *, experiment=False):
+def installation(lock, directory, *, experiment=False, data=None):
     files = []
-    data = TemporaryFile()
+    if data is None:
+        data = TemporaryFile()
     try:
         for item in lock["files"]:
             name = item["filename"]

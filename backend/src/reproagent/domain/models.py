@@ -215,9 +215,9 @@ class ExperimentPolicy(_FrozenModel):
     identity: Literal["container-root"] = "container-root"
     sources: tuple[Literal["pypi", "debian-bookworm"], ...] = Field(default=(), max_length=2)
     variables: tuple[Annotated[str, Field(pattern=r"^[A-Z][A-Z0-9_]{0,63}$")], ...] = Field(default=(), max_length=24)
-    max_requests: int = Field(default=512, ge=1, le=2048)
+    max_requests: int = Field(default=1024, ge=1, le=2048)
     max_bytes: int = Field(default=2 << 30, ge=1, le=8 << 30)
-    max_seconds: int = Field(default=1800, ge=1, le=3600)
+    max_seconds: int = Field(default=3600, ge=1, le=3600)
 
     @model_validator(mode="after")
     def safe_settings(self) -> Self:
@@ -258,6 +258,13 @@ def _absent(value: object) -> bool:
     return value is None
 
 
+class ResourceLimits(_FrozenModel):
+    """User-owned sandbox limits. Integer units also round-trip through JS."""
+    cpu_millicores: int = Field(strict=True, ge=10, le=1_000_000)
+    memory_bytes: int = Field(strict=True, ge=6 << 20, le=2**53 - 1)
+    disk_bytes: int = Field(strict=True, ge=1 << 20, le=2**53 - 1)
+
+
 class EnvironmentSpec(_FrozenModel):
     fixed_dependencies: tuple[Annotated[str, Field(pattern=r"^[a-zA-Z0-9_.-]+==[a-zA-Z0-9.+_-]+$")], ...] = Field(
         default_factory=tuple, max_length=128, exclude_if=lambda pins: not pins,
@@ -267,6 +274,8 @@ class EnvironmentSpec(_FrozenModel):
     dependencies: tuple[NonEmptyStr, ...] = ()
     cpu_millicores: PositiveInt
     memory_bytes: PositiveInt
+    # Do not introduce a null field into previously signed snapshots.
+    disk_bytes: PositiveInt | None = Field(default=None, exclude_if=_absent)
 
 
 class ExecutionScope(_FrozenModel):

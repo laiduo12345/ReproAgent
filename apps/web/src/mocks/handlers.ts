@@ -19,6 +19,7 @@ import {
   rerunMock,
   versionFor,
   mockControls,
+  mockResources,
   controlMock,
   dashboardSummary,
   deleteTask,
@@ -324,6 +325,17 @@ export const handlers = [
   http.get(`${task}/research-outcome`, ({ params }) => {
     const current = taskFor(String(params.id));
     return current ? HttpResponse.json(current.outcome ?? null) : notFound();
+  }),
+  http.get(`${task}/resources`, ({params}) => {
+    const current = taskFor(String(params.id));
+    const values = current && mockResources(current);
+    return values ? HttpResponse.json(values) : notFound();
+  }),
+  http.patch(`${task}/resources`, async ({params, request}) => {
+    const current = taskFor(String(params.id));
+    const body = await request.json() as Schema["ResourceUpdate"];
+    const values = current && mockResources(current, body);
+    return values ? HttpResponse.json(values) : error(409, "stale_revision", "方案已更新，请刷新。");
   }),
   http.get(`${task}/plan`, ({ params }) => {
     const current = taskFor(String(params.id));

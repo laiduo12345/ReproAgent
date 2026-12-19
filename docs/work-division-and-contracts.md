@@ -131,7 +131,7 @@ flowchart LR
 | 对象 | 字段含义与写入方 |
 |---|---|
 | `jobs` | 编排器以 `QUEUED` 入队。Worker 领取时将状态改为 `RUNNING` 并同时写入 `worker_id` 和 `lease_expires_at`，续租只推进同一持有者的截止时间。Supervisor 扫描过期租约。重新排队或进入 `SUCCEEDED`、`FAILED`、`CANCELLED` 时同时清除两个租约字段。编排器通过 `cancel_requested_at` 记录已请求取消，等待运行中的作业退出。 |
-| `sandboxes` | `task_id` 标记归属，已关联时记录 `run_id`、`job_id`、`lease_owner`，容器创建后记录 `provider_ref`。Worker 记录 `step_expires_at` 和 `ttl_expires_at`。配额 `quota` 为 JSON 对象，包含 `cpu_millicores`、`memory_bytes` 和 `pids`。API 同时写入 `requested_action`（`stop` 或 `release`）和 `action_requested_at`。 |
+| `sandboxes` | `task_id` 标记归属，已关联时记录 `run_id`、`job_id`、`lease_owner`，容器创建后记录 `provider_ref`。Worker 记录 `step_expires_at` 和 `ttl_expires_at`。配额 `quota` 为 JSON 对象，包含 `cpu_millicores`、`memory_bytes` 和 `pids`。新任务另有 `disk_bytes` 和容器可写层的 `disk_mode`。资源采样和停止原因见[任务资源审阅](api.md#任务资源审阅)。API 同时写入 `requested_action`（`stop` 或 `release`）和 `action_requested_at`。 |
 | `sandbox_cleanups` | 记录任务、运行、作业、沙箱、原因、结果、请求及处置时间、TTL 和配额。关联运行时在同一事务追加系统日志。排队撤销且没有沙箱时记录 `queue_withdrawal / no_container`。 |
 
 [第 6 版迁移](../backend/src/reproagent/infrastructure/storage/migrations/0006_cleanup_claims.sql)为 v4、v5 升级的未销毁沙箱按任务、作业和运行匹配 `RUNNING` 作业，补齐缺失的 `lease_owner`。无法匹配的作业关联记录按失联或孤儿处理，未绑定作业的手动沙箱沿用取消、手动操作和 TTL 规则。

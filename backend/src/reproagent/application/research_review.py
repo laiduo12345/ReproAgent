@@ -10,6 +10,7 @@ from pydantic import Field, model_validator
 
 from reproagent.domain.models import GoalCardVersion, PlanDraft, TaskMessage, VersionRef
 from reproagent.infrastructure.agent.outbound import OutboundDenied
+from reproagent.infrastructure.storage.budget_defaults import task_resources
 from reproagent.infrastructure.storage.budget_ledger import _snapshot
 from reproagent.infrastructure.storage.database import connect
 from reproagent.infrastructure.storage.events import EventRepository
@@ -131,8 +132,14 @@ def submit_feedback(path, task_id, command: ResearchFeedback, scope):
 def next_plan(db, draft):
     latest, = db.execute("SELECT coalesce(max(version),0) FROM plan_history WHERE task_id=?",
                          (draft.task_id,)).fetchone()
-    if draft.version > latest:
+    limits = task_resources(db, draft.task_id)
+    # A verification-only plan must retain the previously approved repair binding.
+    if draft.verification_oracle.recheck:
+        limits = None
+    if not limits and draft.version > latest:
         return draft
     fields = draft.model_dump(exclude={"content_hash"})
-    fields["version"] = latest + 1
+    fields["version"] = max(draft.version, latest + 1)
+    if limits:
+        fields["environment_spec"].update(limits.model_dump())
     return PlanDraft.freeze(**fields)
