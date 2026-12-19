@@ -158,7 +158,13 @@ function executionSamples(task: MockTask) {
     };
     add("solution_execution", "正在执行修复方案 · " + candidate.candidate_title, { ...candidate, kind: "stage", status: "started" });
     add("independent_verification", "正在核对 id.dtype 和缺失值位置", { ...candidate, kind: "stage", status: "started" });
-    add("independent_verification", index ? "未取得此方案的断言结果。" : "两项独立检查均通过。", {
+    if (task.detail.id === "demo-4") {
+      add("independent_verification", "正在独立验证整数精度和缺失值位置。", {
+        ...candidate, kind: "assertions", status: "started",
+      });
+      return;
+    }
+    add("independent_verification", index ? "未取得此方案的断言结果。" : "已验证整数精度和缺失值位置。", {
       ...candidate, kind: "attempt_result", status: index ? "warning" : "completed",
       verdict: index ? "INCONCLUSIVE" : "VERIFIED_CONDITIONAL", ...(!index && { passed: 2, total: 2 }),
     });

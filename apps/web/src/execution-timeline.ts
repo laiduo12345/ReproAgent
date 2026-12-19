@@ -121,7 +121,7 @@ export function projectExecution(events: TaskEvent[]) {
     }
     if (a.kind === "attempt_result" || a.kind === "baseline_result") {
       const summary = a.verdict ? verdictLabels[a.verdict] :
-        a.kind === "baseline_result" && a.status === "completed" ? "已确认原故障并冻结基线" : message;
+        a.kind === "baseline_result" && a.status === "completed" ? "已冻结基线" : message;
       stop(group, time, a.verdict ? verdictTone(a.verdict) : tone, summary);
     } else if (a.kind === "retry") stop(group, time, "warn", message);
   }
@@ -166,6 +166,7 @@ export function executionView(
   if (!structured && running && phase) focus = titles.get(phase)!;
   const displayed = groups.map(g => {
     if (g.end != null || running) return g;
+    if (!structured) return { ...g, end: last };
     return { ...g, tone, summary: focus, end: last,
       steps: g.steps.map(s => s.tone === "running" ? { ...s, tone: "info" as const } : s) };
   });

@@ -78,7 +78,8 @@ it("keeps old phase transitions navigable without inventing successful checks", 
   const events = phases.map((stage, i): TaskEvent => ({
     ...log(i + 1, {}), type: "execution.stage_changed", payload: { stage, status: "RUNNING" },
   }));
-  const result = view(events, "COMPLETED");
+  const result = executionView(projectExecution(events), { status: "COMPLETED" } as Schema["TaskDetail"],
+    null, "VERIFIED_CONDITIONAL");
   expect(result.structured).toBe(false);
   expect(result.pipeline.slice(2).map(item => item.groupId)).toEqual(["event-1", "event-2"]);
   expect(result.groups.every(g => !g.steps.length && g.tone === "info")).toBe(true);

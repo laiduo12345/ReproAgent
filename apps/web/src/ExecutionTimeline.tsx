@@ -79,8 +79,8 @@ function StepRow({ step, taskId, file }: { step: Step; taskId: string; file?: Sc
   const extra = a.status === "denied" ? "已拒绝" : a.status === "failed" && !a.verdict ? "操作失败" :
     a.exit_code != null && a.kind !== "trigger" && !a.verdict ? "退出码 " + a.exit_code : null;
   const title = a.kind !== "baseline_result" ? step.title : a.verdict
-    ? verdictLabels[a.verdict] : a.status === "completed" ? "已确认原故障并冻结基线" : step.title;
-  const hasDetail = file || a.elapsed_ms != null || a.total != null;
+    ? verdictLabels[a.verdict] : a.status === "completed" ? "已确认原始输入可触发目标故障" : step.title;
+  const hasDetail = file || a.elapsed_ms != null;
   return <li className="min-w-0">
     <div className="flex items-start gap-2.5">
       <StatusMark small tone={step.tone} />
@@ -99,7 +99,6 @@ function StepRow({ step, taskId, file }: { step: Step; taskId: string; file?: Sc
     </div>
     {open && hasDetail && <div className="mt-2 ml-6 space-y-2 rounded-lg border border-border bg-terminal p-3 text-xs leading-5">
       {a.elapsed_ms != null && <p>命令耗时 {a.elapsed_ms} ms{a.exit_code != null && " · 退出码 " + a.exit_code}</p>}
-      {a.total != null && <p>共检查 {a.total} 项，通过 {a.passed} 项。</p>}
       {file && <Output taskId={taskId} file={file} />}
     </div>}
   </li>;
@@ -131,7 +130,8 @@ function GroupSteps({ taskId, run, group }: Props & { group: Group }) {
       {checks.map((c, i) => <div key={i} className="mt-2 flex items-start gap-2 break-all">
         <StatusMark small tone={c.passed ? "done" : "failed"} />
         <div className="leading-5">{typeof c.rule?.basis === "string" ? c.rule.basis : c.assertion_id}
-          {!c.passed && <p>预期 {c.expected ?? "无记录"} · 实际 {c.observed ?? "无记录"}</p>}
+          {(c.expected != null || c.observed != null) &&
+            <p className="text-ink-muted">预期 {c.expected ?? "无记录"} · 实际 {c.observed ?? "无记录"}</p>}
         </div>
       </div>)}
     </details>}
