@@ -1,11 +1,13 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Box, RefreshCw } from "lucide-react";
+import { Box, ChevronLeft, ChevronRight, RefreshCw } from "lucide-react";
 import { Link } from "react-router-dom";
 import { sandboxes, sandboxLabels as labels, type Retention, type Sandbox, type SandboxAction } from "./api/resources";
 import { Button, EmptyState, ErrorNotice, Panel, Skeleton } from "./components";
 import { formatCPU, formatMemory, taskTitle } from "./display";
 import { Dialog } from "./Dialog";
+
+const pageSizes = [5, 10, 20];
 
 function duration(ms: number) {
   const seconds = Math.max(0, Math.floor(ms / 1000));
@@ -141,6 +143,10 @@ export function SandboxPanel() {
     },
   });
   const [now, setNow] = useState(Date.now);
+  const [showDestroyed, setShowDestroyed] = useState(false);
+  const [pageSize, setPageSize] = useState(pageSizes[0]);
+  const [page, setPage] = useState(1);
+  const tableRef = useRef<HTMLTableElement>(null);
   const previous = useRef(new Map<string, Sandbox["status"]>());
   useEffect(() => {
     if (!query.data) return;
@@ -167,26 +173,86 @@ export function SandboxPanel() {
     return () => clearInterval(timer);
   }, [client, query.data]);
 
+  const visible = useMemo(() => {
+    const rows = query.data ?? [];
+    // Keep the same sandbox number in the list and confirmation dialog across filters and pages.
+    return rows.map((row, index) => ({ row, number: rows.length - index }))
+      .filter(({ row }) => showDestroyed || row.status !== "DESTROYED");
+  }, [query.data, showDestroyed]);
+  const pageCount = Math.max(1, Math.ceil(visible.length / pageSize));
+  // A refresh can remove the last visible sandbox on this page.
+  if (page > pageCount) setPage(pageCount);
+  const start = (page - 1) * pageSize;
+
+  function changePage(next: number) {
+    setPage(next);
+    const table = tableRef.current;
+    if (table && table.getBoundingClientRect().top < 0) table.scrollIntoView({ block: "start" });
+  }
+
+  const pagination = visible.length > pageSizes[0] && (
+    <nav aria-label="沙箱分页" className="flex flex-wrap items-center justify-between gap-2 text-xs tabular-nums text-ink-secondary">
+      <div className="flex w-full items-center justify-between gap-3 @min-[440px]/resources:w-auto">
+        <span>共 {visible.length} 条</span>
+        <select aria-label="每页沙箱数" value={pageSize}
+          className="h-8 rounded-lg border border-border-strong bg-surface px-2 text-ink"
+          onChange={(event) => {
+            setPageSize(Number(event.target.value));
+            changePage(1);
+          }}>
+          {pageSizes.map(size => <option key={size} value={size}>每页 {size} 条</option>)}
+        </select>
+      </div>
+      <div className="flex w-full items-center justify-between gap-3 @min-[440px]/resources:w-auto">
+        <Button size="sm" disabled={page === 1} onClick={() => changePage(page - 1)}>
+          <ChevronLeft className="size-3.5" />上一页
+        </Button>
+        <span aria-live="polite">第 {page} / {pageCount} 页</span>
+        <Button size="sm" disabled={page === pageCount} onClick={() => changePage(page + 1)}>
+          下一页<ChevronRight className="size-3.5" />
+        </Button>
+      </div>
+    </nav>
+  );
+
   return (
     <Panel title="本地沙箱" icon={<Box className="size-4" />} accentBar noPadding
-      className="@container/resources"
-      headerRight={<Button size="sm" variant="ghost" disabled={query.isFetching}
-        onClick={() => void query.refetch()}><RefreshCw className="size-3.5" />刷新</Button>}>
+      className="@container/resources" footer={pagination}
+      headerRight={<>
+        <label className="flex cursor-pointer items-center gap-1.5 text-xs text-ink-secondary">
+          <input type="checkbox" className="size-3.5 accent-indigo-400" checked={showDestroyed}
+            onChange={(event) => {
+              setShowDestroyed(event.target.checked);
+              setPage(1);
+            }} />
+          显示已销毁
+        </label>
+        <Button size="sm" variant="ghost" disabled={query.isFetching} aria-label="刷新"
+          onClick={() => void query.refetch()}>
+          <RefreshCw className="size-3.5" /><span className="hidden @min-[320px]/resources:inline">刷新</span>
+        </Button>
+      </>}>
       {query.isError && <ErrorNotice message="沙箱状态读取失败。已暂停操作，请重新查询。" retry={() => void query.refetch()} />}
       {query.isPending && <Skeleton />}
-      {query.data && (query.data.length === 0
-        ? <EmptyState title="暂无本地沙箱" />
-        : <table aria-label="沙箱列表" className="block w-full text-left text-xs tabular-nums @min-[880px]/resources:table">
-            <thead className="hidden bg-canvas/60 text-[11px] text-ink-secondary @min-[880px]/resources:table-header-group">
-              <tr className="[&>th]:py-2.5 [&>th]:font-medium">
-                <th className="pl-4">归属任务 / 沙箱</th><th>状态</th><th>用量 / 配额</th>
-                <th>运行时长</th><th>剩余时间 / 到期时间</th><th className="pr-4 text-right">操作</th>
-              </tr>
-            </thead>
-            <tbody className="block @min-[880px]/resources:table-row-group">
-              {query.data.map((row, index) => <ResourceRow number={query.data.length - index} key={row.sandbox_id} row={row} now={now} stale={query.isError} />)}
-            </tbody>
-          </table>)}
+      {query.data?.length === 0 && <EmptyState title="暂无本地沙箱" />}
+      {query.data && query.data.length > 0 && visible.length === 0 && (
+        <EmptyState title="暂无可显示的沙箱">勾选「显示已销毁」可查看 {query.data.length} 条历史记录。</EmptyState>
+      )}
+      {visible.length > 0 && (
+        <table ref={tableRef} aria-label="沙箱列表" className="block w-full scroll-mt-16 text-left text-xs tabular-nums @min-[880px]/resources:table">
+          <thead className="hidden bg-canvas/60 text-[11px] text-ink-secondary @min-[880px]/resources:table-header-group">
+            <tr className="[&>th]:py-2.5 [&>th]:font-medium">
+              <th className="pl-4">归属任务 / 沙箱</th><th>状态</th><th>用量 / 配额</th>
+              <th>运行时长</th><th>剩余时间 / 到期时间</th><th className="pr-4 text-right">操作</th>
+            </tr>
+          </thead>
+          <tbody className="block @min-[880px]/resources:table-row-group">
+            {visible.slice(start, start + pageSize).map(({ row, number }) => (
+              <ResourceRow key={row.sandbox_id} number={number} row={row} now={now} stale={query.isError} />
+            ))}
+          </tbody>
+        </table>
+      )}
     </Panel>
   );
 }
