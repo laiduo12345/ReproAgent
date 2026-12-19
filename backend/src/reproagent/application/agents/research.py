@@ -346,7 +346,7 @@ class ResearchAgent:
             {"role": "user", "content": json.dumps(data, ensure_ascii=False, default=str)},
         ]
         agent = AgentLoop(self._backend, ContextBuilder(self._artifacts, threshold=32768),
-                          max_steps=48, bound=True, reply_stream=stream, answer=answer)
+                          max_steps=300, bound=True, reply_stream=stream, answer=answer)
         try:
             return (await agent.run(context, server, messages, terminals=[terminal])).value
         except TransientModelError:

@@ -2357,14 +2357,14 @@
             "type": "integer"
           },
           "max_requests": {
-            "default": 512,
+            "default": 1024,
             "maximum": 2048.0,
             "minimum": 1.0,
             "title": "Max Requests",
             "type": "integer"
           },
           "max_seconds": {
-            "default": 1800,
+            "default": 3600,
             "maximum": 3600.0,
             "minimum": 1.0,
             "title": "Max Seconds",

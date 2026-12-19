@@ -175,7 +175,7 @@ URL 导入支持公开 HTTPS 页面（`web/page`）、GitHub PR 和 Discussion�
 | `version`、`identity` | 新方案为 3、`container-root`，仅限准备和候选实验。已确认的版本 2 沿用原授权 |
 | `sources` | `pypi` 与 `debian-bookworm` 的无重复子集，默认空。版本 3 对应 `pypi.tuna.tsinghua.edu.cn` 和 `mirrors.tuna.tsinghua.edu.cn`，版本 2 沿用 PyPI 官方站和 deb.debian.org |
 | `variables` | 允许的非敏感变量名，最多 24 项，禁止控制解释器和凭据的名称 |
-| `max_requests`、`max_bytes`、`max_seconds` | 同一作业累计，默认 512 次、2 GiB、1800 秒，策略上限 2048 次、8 GiB、3600 秒 |
+| `max_requests`、`max_bytes`、`max_seconds` | 同一作业累计，默认 1024 次、2 GiB、3600 秒，策略上限 2048 次、8 GiB、3600 秒 |
 
 `environment_spec.dependencies` 描述原始环境。`fixed_dependencies` 保存修复也不得改动的 Python 包精确版本，解释器使用 `python_version`。授权范围内的试装无需重复确认。作业内提高下载额度使用 `budget_exhausted`，保持已批准的来源。更换来源仍需重新审阅。基线与候选可各有 `environment_lock`。纯环境修复的 `patch` 可为空。报告按尝试编号返回 `environment_changes`。ZIP v2 的 `baseline_lock`、`candidate_lock` 及对应的 SHA-256 保存两套环境。无完整重建条件时 `replayable=false`。
 
@@ -331,12 +331,12 @@ SSE 的 `id` 等于 `event_id`，客户端可通过标准 `message` 事件接收
 `GET /api/settings/defaults` 返回 `revision`（初始为 1）和完整的 `budget`。用当前修订号提交 `PUT /api/settings/defaults`，成功返回 200 和递增后的版本。例如
 
 ```json
-{"expected_revision":1,"budget":{"max_record_bytes":2147483648,"max_search_rounds":50,"max_iterations":100,"max_execution_ms":7200000,"sandbox_ttl_ms":7200000,"max_tokens":100000000,"max_cost_usd_micros":null}}
+{"expected_revision":1,"budget":{"max_record_bytes":2147483648,"max_search_rounds":100,"max_iterations":300,"max_execution_ms":21600000,"sandbox_ttl_ms":21600000,"max_tokens":100000000,"max_cost_usd_micros":null}}
 ```
 
 执行时限和 TTL 为正整数毫秒，搜索轮次、迭代和 Token 上限允许为零。费用用非负整数微美元，`null` 表示未设置，0 表示没有额度。超出 Web 安全整数范围或非法值返回 422。并发写入旧版本返回 `409 budget_revision_conflict`，请重新读取后再编辑。
 
-未手动设置时，新任务默认允许搜索 50 轮、迭代 100 次，执行时限和沙箱 TTL 各为 2 小时，Token 上限为 1 亿，费用未设上限。已保存的自定义配额优先。创建任务时保存当时的默认值，包括空白任务。后续自动澄清或手工首次建卡均沿用该值，升级前没有快照的空任务保留原默认值。修改默认配额不改变既有任务、冻结版本、外发次数或已发生的消耗。
+未手动设置时，新任务默认允许搜索 100 轮、迭代 300 次，执行时限和沙箱 TTL 各为 6 小时，Token 上限为 1 亿，费用未设上限。已保存的自定义配额优先。创建任务时保存当时的默认值，包括空白任务。后续自动澄清或手工首次建卡均沿用该值，升级前没有快照的空任务保留原默认值。修改默认配额不改变既有任务、冻结版本、外发次数或已发生的消耗。
 
 ## 本地沙箱
 
