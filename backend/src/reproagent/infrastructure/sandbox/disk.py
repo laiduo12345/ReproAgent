@@ -8,6 +8,7 @@ import sqlite3
 
 from reproagent.domain.ports import SandboxError
 from reproagent.infrastructure.storage.database import connect
+from reproagent.infrastructure.storage.live_budget import active_timeout
 from reproagent.infrastructure.storage.resources import ResourceExceeded, current_run, retained_bytes
 
 
@@ -70,14 +71,27 @@ class DiskMonitor:
         if self.control:
             self.control.record_disk(box.id, layer, total, reason)
 
+    async def _inspect_layer(self):
+        args = ("container", "inspect", "--size", "--format",
+                "[{{.SizeRw}},{{.State.OOMKilled}}]", self.box.name)
+        # containerd can lose a temporary file between readdir and lstat while
+        # pip installs wheels. Require a fresh reading within the same deadline.
+        async with active_timeout(8):
+            try:
+                return await self.docker.run(*args, timeout=8)
+            except SandboxError as exc:
+                detail = str(exc)
+                if not all(part in detail for part in (
+                    "snapshotter.Usage failed", "lstat ", "no such file or directory",
+                )):
+                    raise
+                return await self.docker.run(*args, timeout=8)
+
     async def check(self):
         async with self.lock:
             if not self.failure:
                 try:
-                    result = await self.docker.run(
-                        "container", "inspect", "--size", "--format",
-                        "[{{.SizeRw}},{{.State.OOMKilled}}]", self.box.name, timeout=8,
-                    )
+                    result = await self._inspect_layer()
                     layer, oom = json.loads(result.stdout)
                     if not isinstance(layer, int) or layer < 0:
                         raise ValueError("Invalid Docker writable layer size.")
