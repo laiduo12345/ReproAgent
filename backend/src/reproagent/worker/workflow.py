@@ -136,7 +136,7 @@ class Workflow:
             )))
         # Raw agent command logs stay private. Only independent measurements and the submitted
         # patch are eligible for masked, task-bound reads during autonomous failure analysis.
-        allowed = {key for d in blocker.diagnostics if d.get("failure_kind")
+        allowed = {key for d in blocker.diagnostics if d.get("failure_kind") or d.get("kind") == "baseline_reproduction"
                    for key in (*d.get("logs", ()), d.get("patch_artifact"))}
         evidence = tuple(ref for ref in blocker.artifacts if autonomous and ref.artifact_id in allowed)
         summary = ("Independent verification failed." if blocker.kind == "verification_failed"
@@ -163,7 +163,7 @@ class Workflow:
             environment_spec=result.environment_spec if autonomous else package.environment_spec,
             source_evidence=result.evidence, candidates=result.candidates,
             execution_scope=result.proposed_scope if autonomous else package.execution_scope,
-            budget=context.approved_budget or package.budget,
+            budget=package.budget if result.supplemented else (context.approved_budget or package.budget),
             verification_oracle=oracle,
         )
         return ResearchWork("reviewable", result, draft)
@@ -308,7 +308,8 @@ class Workflow:
         chosen = next((attempt for attempt in attempts if attempt.attempt_id == primary.attempt_id), None)
         oracle = package.verification_oracle
         manifest = RunManifest(
-            schema_version=2 if package.execution_scope.experiment else 1,
+            schema_version=3 if oracle.public_inputs else (2 if package.execution_scope.experiment else 1),
+            input_disk_bytes=self.sandbox.input_limit if oracle.public_inputs else None,
             baseline_lock=baseline.experiment.environment_lock,
             candidate_lock=chosen.environment_lock if chosen else None,
             task_id=context.task_id,

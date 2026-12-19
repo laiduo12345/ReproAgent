@@ -161,6 +161,8 @@ export const api = {
   confirmGoal: (id: string, body: Schema["ConfirmationRequest"]) =>
     request<Schema["ConfirmationResponse"]>(`${taskUrl(id)}/goal/confirm`, post(body)),
   plan: (id: string) => request<Schema["PlanDraft"]>(`${taskUrl(id)}/plan`),
+  cancelInput: (id: string, key: string) =>
+    submit<Schema["InputRequest"]>(`${taskUrl(id)}/research/inputs/${key}/cancel`, post({})),
   researchVersions: (id: string) => request<Schema["ResearchVersions"]>(`${taskUrl(id)}/research/versions`),
   retryResearch: (id:string, job:string, body: Schema["RetryResearch"]) =>
     submit<Schema["ResearchReceipt"]>(`${taskUrl(id)}/research/jobs/${encodeURIComponent(job)}/retry`,post(body)),

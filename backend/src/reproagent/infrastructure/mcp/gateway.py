@@ -21,7 +21,8 @@ EXECUTION_TOOLS = frozenset({
     "set_variable", "reset_environment",
 })
 _ROLE_TOOLS = {
-    "research": frozenset({"search_public", "fetch_public", "read_artifact_slice", "inspect_environment",
+    "research": frozenset({"acquire_input", "inspect_input", "process_input", "select_input",
+                           "search_public", "fetch_public", "read_artifact_slice", "inspect_environment",
                            "list_task_inputs", "validate_plan_environment", "update_plan", "update_goal_facts", "set_direction"}),
     "execution": EXECUTION_TOOLS,
 }

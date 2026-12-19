@@ -2,6 +2,7 @@ import { taskTitle } from "./display";
 import { comparisonPlan, PlanChanges } from "./PlanChanges";
 import { ResearchChat } from "./ResearchChat";
 import { ResearchReviewActions, ReviewHistory } from "./ResearchReviewActions";
+import { InputActivity } from "./PublicInputs";
 import { ResearchActivity } from "./ResearchActivity";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { ArrowRight, BookOpen, Lock, Package, ScanSearch } from "lucide-react";
@@ -122,6 +123,7 @@ function ResearchDetails({task}: {task: Schema["TaskDetail"]}) {
         {goal.isError && (
           <ErrorNotice message={goal.error.message} retry={() => void goal.refetch()} />
         )}
+        <InputActivity id={task.id} requests={versions?.input_requests}/>
         <ResearchActivity revision={task.revision} />
         <div
           role="status"

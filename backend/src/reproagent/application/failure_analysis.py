@@ -59,6 +59,9 @@ def failed_stages(package, run_id, results, attempts, blockers):
             assertions=[dict(id=_summary(a.assertion_id), expected=_summary(a.expected), observed=_summary(a.observed))
                         for a in stage.assertions if not a.passed][:12],
         )
+        if kind == "baseline_reproduction" and not stage.failure_kind:
+            diagnostic["logs"] = [a.artifact_id for a in stage.artifacts]
+            evidence.extend(stage.artifacts)
         if stage.failure_kind:
             diagnostic["failure_kind"] = stage.failure_kind
             diagnostic["system_passed"] = [a.assertion_id for a in stage.assertions if a.layer == "system" and a.passed]

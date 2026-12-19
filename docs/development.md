@@ -338,6 +338,27 @@ REPROAGENT_DOCKER_TESTS=1 uv run --locked python -m unittest discover -s tests -
 
 在 Ubuntu 22.04（WSL 2、Python 3.12.13、Docker Engine 29.1.3）验收时，从发送 SIGKILL 到确认容器销毁耗时 8.573 秒。设置 4 秒单步时限且保持心跳时，从收到命令就绪信号到确认销毁耗时 4.059 秒。两类用例均核实对应容器已消失。手动停止后 Docker 确认负载停止，后续主动释放和 TTL 到期各有销毁审计，重启并重复扫描未新增清理记录。
 
+## 公开仓库与数据
+
+在仓库根目录用运行 Worker 的 Docker 引擎构建一次材料镜像。Worker 按本机镜像 ID 创建临时容器。每次下载和处理都不挂载宿主目录。回放只需实验所用的镜像与依赖，材料镜像不参与回放。
+
+```bash
+docker build -f backend/Dockerfile.inputs -t reproagent-inputs:1 backend
+docker run --rm --pull=never --network=none --entrypoint=bash reproagent-inputs:1 -c 'git --version && curl --version && python --version'
+```
+
+`REPROAGENT_INPUT_IMAGE` 可指定已构建的镜像。`REPROAGENT_INPUT_SOURCES` 默认值为 `pypi,debian-bookworm`，用逗号分隔，设为空字符串可禁用处理工具安装。安装阶段支持 Python wheel 和 Debian Bookworm 包，沿用实验代理的镜像源与摘要检查。安装后关闭包代理并重启容器，处理脚本以 UID 10001 运行。对系统工具和运行库的修改随临时容器回收。
+
+用 Linux 或 WSL 运行下列验收。先准备 `python:3.11-slim-bookworm` 和上面的工具镜像。测试使用固定网络响应、脚本化模型、真实 Docker 与独立回放进程。大容量用例会创建 1 GiB 数据和 8300 个模拟源码文件，请将 `TMPDIR` 指向有足够空间的磁盘，并给 Docker 数据盘留出多份副本空间。
+
+```bash
+cd backend
+REPROAGENT_INPUT_TESTS=1 uv run --locked python -m unittest discover -s tests -p test_public_inputs.py
+TMPDIR="$HOME/.cache" REPROAGENT_LARGE_INPUTS=1 REPROAGENT_INPUT_TESTS=1 uv run --locked python -m unittest discover -s tests -p test_public_inputs.py
+```
+
+实际体验时可在新任务中粘贴公开 Issue、仓库或数据直链，写明期望使用的版本与样本。确认目标后在研究对话查看材料操作，勾选候选前检查材料摘要与相对路径。旧任务保留当时的外发授权范围。如果需要新增公开获取权限，在对话中重新选择模型。请勿向任务提交密码、Cookie 或签名下载地址。
+
 ## Docker 沙箱运行时
 
 `DockerSandboxProvider` 实现 [SandboxProvider 端口](../backend/src/reproagent/domain/ports.py#L229)。运行需要 Linux 或 WSL 2、Python 3.12+、Git，以及可访问本地 Docker socket 的 Docker Engine。主机体检核对 cgroup v2、默认 seccomp、资源控制、可用 CPU、内存及 Docker 数据目录和实验临时目录的磁盘空间。体检不通过时抛出带具体原因的 `EnvironmentUnsupported`，其裁决值为 `ENVIRONMENT_UNSUPPORTED`。

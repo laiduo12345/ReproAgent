@@ -146,7 +146,8 @@ async def fetch_public_bytes(
                             and (location := response.headers.get("location"))):
                         # Revalidate the absolute destination and pin its own DNS result. No header reuse.
                         return await fetch_public_bytes(urljoin(url, location), limit=limit, accept=accept,
-                                                        timeout=timeout, redirects=redirects - 1)
+                                                        timeout=timeout, redirects=redirects - 1,
+                                                        sink=sink, progress=progress, idle=idle)
                     return await _read_body(response, limit, sink=sink, progress=progress)
     except httpx.TimeoutException as exc:
         raise TimeoutError("Upstream connection or read timed out") from exc

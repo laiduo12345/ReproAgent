@@ -58,6 +58,10 @@ class LocalArtifactStore:
         self._temporary_dir = self._root / "tmp"
         self._artifact_dir = self._root / "artifacts"
 
+    @property
+    def artifact_dir(self) -> Path:
+        return self._artifact_dir
+
     async def publish(self, data: AsyncIterable[bytes], *, media_type: str) -> ArtifactRef:
         """Index an artifact only after the file has been fully written and renamed."""
 

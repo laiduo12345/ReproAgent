@@ -1,7 +1,7 @@
 """Trusted workspace helper executed as the container's unprivileged user."""
 
 import base64
-import io
+import shutil
 import fnmatch
 import json
 import os
@@ -47,18 +47,18 @@ def workspace_files(directory):
             raise ValueError("Snapshots support regular files and directories only.")
 
 
-def snapshot():
+def snapshot(limit=MAX_BYTES):
     size = 0
     with tarfile.open(fileobj=sys.stdout.buffer, mode="w|", dereference=True) as archive:
         for count, path in enumerate(workspace_files(ROOT), 1):
             size += path.stat().st_size if path.is_file() else 0
-            if count > MAX_FILES or size > MAX_BYTES:
+            if count > (MAX_FILES if limit == MAX_BYTES else 500000) or size > limit:
                 raise ValueError("Workspace exceeds the snapshot limit.")
             archive.add(path, arcname=path.relative_to(ROOT).as_posix(), recursive=False)
 
 
 def restore():
-    with tarfile.open(fileobj=io.BytesIO(sys.stdin.buffer.read()), mode="r:") as archive:
+    with tarfile.open(fileobj=sys.stdin.buffer, mode="r|") as archive:
         for member in archive:
             # The source is a provider snapshot, but never follow archive links on restore.
             path = within_workspace(member.name)
@@ -67,7 +67,7 @@ def restore():
             elif member.isfile():
                 path.parent.mkdir(parents=True, exist_ok=True)
                 with path.open("xb") as output:
-                    output.write(archive.extractfile(member).read())
+                    shutil.copyfileobj(archive.extractfile(member), output, 1024 * 1024)
                 path.chmod(0o755 if member.mode & 0o111 else 0o644)
             else:
                 raise ValueError("Unsupported workspace archive entry.")
@@ -293,7 +293,7 @@ def main():
             sys.exit(66)
         print(json.dumps([entry.relative_to(ROOT).as_posix() for entry in workspace_files(directory) if entry.is_file()]))
     elif operation == "snapshot":
-        snapshot()
+        snapshot(*map(int, args))
     elif operation == "restore":
         restore()
     elif operation == "apply":

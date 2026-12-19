@@ -34,6 +34,7 @@ function fields(plan: Plan) {
     "可配置变量": scope.experiment?.variables.join("、") || "无",
     "下载上限": scope.experiment ? [scope.experiment.max_requests + " 次",
       scope.experiment.max_bytes + " B", scope.experiment.max_seconds + " 秒"].join(" · ") : "",
+    "公开材料": oracle.public_inputs?.map(item => [item.target, item.commit || item.source, item.archive.sha256].join(" · ")).join("\n") || "",
     "复现命令": plan.reproduction_steps.join("\n"),
     "可写路径": scope.writable_paths.join("\n"),
     "环境准备联网主机": scope.setup_network_hosts.join("\n"),

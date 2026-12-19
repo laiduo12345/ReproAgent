@@ -85,7 +85,9 @@ def real_worker(database: Path) -> Worker:
             artifacts=artifacts, owner=owner, wheelhouse=wheelhouse, docker_executable=docker, cache_dir=cache_dir,
         ) as sandbox:
             with recording(database, job.task_id, job):
-                analyst = ResearchAgent(research, search, artifacts, inputs=inputs,
+                from reproagent.application.public_inputs import Materials
+                materials = Materials(database, artifacts, job.task_id, job=job)
+                analyst = ResearchAgent(research, search, artifacts, inputs=inputs, materials=materials,
                                         planner=sandbox.environment_planner())
                 yield Workflow(
                     research=analyst,

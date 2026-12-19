@@ -425,7 +425,25 @@ def business_ids(rules):
     return tuple(f"business.{i}" for i in range(1, len(rules) + 1))
 
 
+class PublicInput(_FrozenModel):
+    """The archive is immutable. Source material and generated data keep separate identities."""
+    target: RelativePath
+    source: NonEmptyStr
+    purpose: NonEmptyStr
+    archive: ArtifactRef
+    file_count: PositiveInt
+    unpacked_bytes: NonNegativeInt
+    commit: str | None = None
+    requested_ref: str = ""
+    file_manifest: ArtifactRef | None = Field(default=None, exclude_if=_absent)
+    image: str = ""
+    parents: tuple[ArtifactRef, ...] = ()
+    recipe: ArtifactRef | None = None
+    selected: bool = True
+
+
 class OracleSpec(_FrozenModel):
+    public_inputs: tuple[PublicInput, ...] = Field(default_factory=tuple, exclude_if=lambda items: not items)
     recheck: tuple[FrozenRepair, ...] = Field(default_factory=tuple, exclude_if=lambda items: not items)
     rules: tuple[BusinessRule, ...] = Field(default_factory=tuple, exclude_if=lambda items: not items)
 
@@ -548,6 +566,8 @@ class IssuePackageVersion(_PlanContent, _HashedModel):
             **self.model_dump(mode="json", include={"task_id", "goal_version", "reproduction_steps",
                                                     "environment_spec", "execution_scope"}),
             "candidate": candidate.model_dump(mode="json"), "inputs": inputs,
+            **({"public_inputs": [i.model_dump(mode="json") for i in self.verification_oracle.public_inputs]}
+               if self.verification_oracle.public_inputs else {}),
         })
 
 
@@ -557,7 +577,7 @@ class Confirmation(_FrozenModel):
     target_kind: Literal["goal", "package"]
     target: VersionRef
     confirmed_at: UtcDatetime
-    channel: Literal["button", "conversation"]
+    channel: Literal["button", "conversation", "automatic"]
 
     def matches(self, snapshot: GoalCardVersion | IssuePackageVersion) -> bool:
         kind = "goal" if isinstance(snapshot, GoalCardVersion) else "package"
@@ -663,7 +683,8 @@ class VerificationResult(_FrozenModel):
 
 
 class RunManifest(_FrozenModel):
-    schema_version: Literal[1, 2] = 1
+    schema_version: Literal[1, 2, 3] = 1
+    input_disk_bytes: PositiveInt | None = Field(default=None, exclude_if=_absent)
     baseline_lock: EnvironmentLock | None = Field(default=None, exclude_if=_absent)
     candidate_lock: EnvironmentLock | None = Field(default=None, exclude_if=_absent)
     task_id: NonEmptyStr

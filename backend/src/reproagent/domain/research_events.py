@@ -4,6 +4,10 @@ import re
 from typing import Literal, get_args
 
 TOOL_SUMMARIES = {
+    "acquire_input": "正在获取公开实验材料。",
+    "inspect_input": "正在检查材料文件。",
+    "process_input": "正在断网处理实验材料。",
+    "select_input": "正在更新实验输入。",
     "search_public": "正在搜索公开资料。",
     "fetch_public": "正在阅读公开文档。",
     "read_artifact_slice": "正在读取已授权的附件。",
@@ -37,6 +41,7 @@ TOOL_SUMMARIES = {
 }
 
 ResearchAuditTool = Literal[
+    "acquire_input", "inspect_input", "process_input", "select_input",
     "search_public", "fetch_public", "inspect_environment", "read_artifact_slice",
     "list_task_inputs", "validate_plan_environment", "update_goal_facts", "set_direction",
     "update_plan", "unknown",
