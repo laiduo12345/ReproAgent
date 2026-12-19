@@ -5,7 +5,10 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from fastapi.exceptions import RequestValidationError
+from fastapi.exception_handlers import request_validation_exception_handler
 from pydantic import BaseModel
 
 from reproagent.application.agents.research import ResearchAgent
@@ -25,6 +28,7 @@ from reproagent.infrastructure.agent.settings import CredentialUnavailable
 from reproagent.infrastructure.agent.catalog import Unavailable
 from reproagent.infrastructure.agent.turns import bind_turn
 from reproagent.infrastructure.search.importer import PublicDiscussionImporter
+from reproagent.infrastructure.search.clarification import attach_reader
 from reproagent.infrastructure.search.public import CommunityResearch
 from reproagent.infrastructure.storage import LocalArtifactStore
 from reproagent.infrastructure.storage.database import migrate, resolve_database_path
@@ -41,6 +45,7 @@ from .model_settings import router as model_router
 from .controls import router as controls_router
 from .research import router as research_router
 from .services import ApiServices
+from .session import AccessGate, Sessions, router as session_router
 from .tasks import router as task_router
 from .runs import router as run_router
 from .approvals import router as approval_router
@@ -88,6 +93,7 @@ async def adapter_failed(request: Request, error: RunnerError) -> JSONResponse:
 def create_app(
     database: str | Path | None = None, *, importer: PublicDiscussionImporter | None = None,
     clarify=clarify_offline, sandbox_capacity: int | None = None,
+    origins: str | None = None, web_dist: str | Path | None = None,
 ) -> FastAPI:
     @asynccontextmanager
     async def lifespan(application: FastAPI):
@@ -106,7 +112,13 @@ def create_app(
             async def clarify_task(context, messages, *, goal, policy):
                 model = await asyncio.to_thread(bind_turn, path, context.task_id, "research", model_backend,
                                                 policy=policy)
-                agent = ResearchAgent(model, CommunityResearch(), LocalArtifactStore(path))
+                source = CommunityResearch()
+                agent = ResearchAgent(
+                    model, source, LocalArtifactStore(path),
+                    clarification_reader=None if getenv("REPROAGENT_DISABLE_CLARIFICATION_LINKS") == "1" else (
+                        lambda tools, history: attach_reader(tools, history, source, policy, context.task_id, importer)
+                    ),
+                )
                 async with model_session():
                     with recording(path, context.task_id), live_session(live_approver(path, context.task_id)):
                         try:
@@ -121,6 +133,9 @@ def create_app(
         if mode == "real":
             OutboundPolicy.request_limit()
         migrate(path)
+        application.state.sessions = Sessions(
+            path, origins if origins is not None else getenv("REPROAGENT_PUBLIC_ORIGINS", "")
+        )
         await asyncio.to_thread(LocalArtifactStore(path).reap_abandoned_temporary_files)
         capacity = sandbox_capacity if sandbox_capacity is not None else int(getenv("REPROAGENT_SANDBOX_CAPACITY", "1"))
         configure_capacity(path, capacity)
@@ -132,6 +147,16 @@ def create_app(
             await stream.close()
 
     application = FastAPI(title="ReproAgent", lifespan=lifespan)
+    application.add_middleware(AccessGate)
+    application.include_router(session_router)
+
+    @application.exception_handler(RequestValidationError)
+    async def validation_error(request: Request, error: RequestValidationError):
+        if request.url.path.rstrip("/") in {"/api/session", "/api/extension/session", "/api/settings/access-password"}:
+            return JSONResponse(status_code=422, content={"detail": {
+                "code": "invalid_password_input", "message": "请检查密码输入。",
+            }})
+        return await request_validation_exception_handler(request, error)
     application.add_exception_handler(TransitionError, transition_error)
     application.add_exception_handler(ArtifactNotFound, missing_artifact)
     application.add_exception_handler(WorkspaceInputError, invalid_workspace)
@@ -151,6 +176,21 @@ def create_app(
     application.include_router(controls_router)
     application.include_router(research_router)
 
+    if web_dist:
+        root = Path(web_dist).resolve()
+        if not (root / "index.html").is_file():
+            raise ValueError("REPROAGENT_WEB_DIST must point to the built Web app")
+        application.mount("/assets", StaticFiles(directory=root / "assets"))
+
+        @application.get("/", include_in_schema=False)
+        @application.get("/login", include_in_schema=False)
+        @application.get("/tasks", include_in_schema=False)
+        @application.get("/tasks/{rest:path}", include_in_schema=False)
+        @application.get("/settings", include_in_schema=False)
+        @application.get("/settings/models", include_in_schema=False)
+        async def workbench():
+            return FileResponse(root / "index.html", headers={"Cache-Control": "no-store"})
+
     @application.exception_handler(Unavailable)
     async def unavailable(request, error):
         return JSONResponse(status_code=409, content={"detail": {
@@ -166,4 +206,4 @@ def create_app(
     return application
 
 
-app = create_app(clarify=None)
+app = create_app(clarify=None, web_dist=getenv("REPROAGENT_WEB_DIST"))

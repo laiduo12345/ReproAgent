@@ -22,6 +22,7 @@ from reproagent.domain.state_machine import (
     ConfirmationConflict, ConfirmGoal, NotFound, StaleConfirmation, TaskChange, Transition,
 )
 from reproagent.infrastructure.agent.outbound import OutboundDenied, OutboundPolicy
+from reproagent.infrastructure.search.clarification import supplied_links
 from reproagent.domain.ports import ApprovalUnavailable
 from reproagent.infrastructure.agent.settings import CredentialUnavailable
 from reproagent.infrastructure.storage.budget_defaults import freeze_task_defaults, initial_budget
@@ -82,14 +83,18 @@ class TaskCommands:
                     text="服务重启，本轮澄清已中断。请在本对话中继续。", retry_of=retry_of,
                 ))
 
-    def create(self, prompt: str | None, *, outbound: OutboundPolicy | None, task_id: str):
+    def create(self, prompt: str | None, *, outbound: OutboundPolicy | None, task_id: str,
+               receipt: str | None = None):
         at = datetime.now(UTC)
         message = TaskMessage(
             message_id=uuid4().hex, role="user", text=prompt, created_at=at,
         ) if prompt is not None else None
         with self._transaction() as tx:
-            if tx.db.execute("SELECT 1 FROM tasks WHERE task_id=?", (task_id,)).fetchone():
+            if (tx.db.execute("SELECT 1 FROM tasks WHERE task_id=?", (task_id,)).fetchone()
+                    or tx.db.execute("SELECT 1 FROM extension_receipts WHERE submission_id=?", (task_id,)).fetchone()):
                 raise ConfirmationConflict("该任务已保存，请重新读取。")
+            if receipt:
+                tx.db.execute("INSERT INTO extension_receipts VALUES (?,?,?)", (task_id, receipt, _at_to_millis(at)))
             task = self.tasks.create_task(task_id, at=at, connection=tx.db)
             freeze_task_defaults(tx.db, task_id, _at_to_millis(at))
             if outbound:
@@ -383,7 +388,9 @@ class _TaskWrite:
             confirmation = result.approved.confirmation
             put(self.db, "goal-inputs:" + confirmation.confirmation_id,
                 {"files": [item.model_dump(mode="json") for item in confirmed_inputs],
-                 "imports": [m.message_id for m in messages if m.role == "user" and m.source]}, _at_to_millis(at))
+                 "imports": [m.message_id for m in messages if m.role == "user" and m.source],
+                 "supplied_urls": supplied_links([_conversation_message(m) for m in messages])},
+                _at_to_millis(at))
         if isinstance(result.draft, GoalCardVersion):
             self.emit(task_id, "goal.updated", {"version": result.draft.reference().model_dump()}, at)
         if result.approved is not None:
@@ -522,7 +529,7 @@ def _next_goal(
 def _conversation_message(message: TaskMessage) -> ConversationMessage:
     return ConversationMessage(
         message_id=message.message_id, role=message.role, text=message.text,
-        attachments=tuple(message.attachments),
+        attachments=tuple(message.attachments), imported=message.source is not None,
     )
 
 

@@ -67,6 +67,7 @@ jobs:
           npm ci
           npm run build
           npm test
+          node --test ../../tests/extension.test.mjs
 
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
@@ -84,6 +85,8 @@ jobs:
         working-directory: backend
         run: |
           uv run --locked python -m unittest discover -s tests -p test_task_api.py
+          uv run --locked python -m unittest discover -s tests -p test_client_access.py
+          uv run --locked python -m unittest discover -s tests -p test_supplied_links.py
           uv run --locked python -m unittest discover -s tests -p test_api_contract.py
           uv run --locked python -m unittest discover -s tests -p test_worker.py
           uv run --locked python -m unittest discover -s tests -p test_research_agent.py

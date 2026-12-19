@@ -263,6 +263,9 @@ def providers(query: str, sources=None) -> tuple[str, ...]:
 
 
 class CommunityResearch:
+    def __init__(self, *, supplied_urls: tuple[str, ...] = ()):
+        self.supplied_urls = supplied_urls
+
     async def search(self, query: str, *, limit: int, sources: tuple[str, ...] | None = None) -> list[dict[str, str]]:
         if not is_public_query(query):
             raise RunnerError("Expected public keywords without secrets or local paths")
@@ -298,8 +301,18 @@ class CommunityResearch:
         ):
             raise RunnerError("Invalid public page slice")
         page = _PageText()
-        page.feed(await fetch_public_text(url, page=True))
-        page.close()
+        # A discussion supplied by the user may identify one comment. Keep its Markdown
+        # links and exact reply scope instead of flattening the entire HTML page.
+        from .importer import PublicDiscussionImporter, UnsupportedSource, uses_legacy_import_api
+        if url in self.supplied_urls and uses_legacy_import_api(url):
+            try:
+                _, body = await PublicDiscussionImporter().load(url)
+            except UnsupportedSource as exc:
+                raise RunnerError("Could not identify the supplied discussion or reply.") from exc
+            page.parts.append(body)
+        else:
+            page.feed(await fetch_public_text(url, page=True))
+            page.close()
         return {"url": url, "excerpt": page.excerpt(offset, length, search_term)}
 
     async def _pypi(self, query: str, limit: int) -> list[dict[str, str]]:

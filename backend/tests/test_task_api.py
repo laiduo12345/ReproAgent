@@ -547,9 +547,10 @@ class TaskApiTests(unittest.TestCase):
         settled(client, path)
         review = _goal_review(client.get(path + "/goal").json(), client.get(path).json())
         self.assertEqual(client.post(path + "/goal/confirm", json=review).status_code, 200)
-        files, imports = confirmed_materials(self.database, TaskRepository(self.database), task["id"])
+        files, imports, urls = confirmed_materials(self.database, TaskRepository(self.database), task["id"])
         self.assertFalse(files)
         self.assertEqual([m.source.url for m in imports], [url])
+        self.assertFalse(urls)
         self.assertIn("https://example.org/data.csv", imports[0].text)
 
     def test_public_imports_keep_body_and_origin(self):

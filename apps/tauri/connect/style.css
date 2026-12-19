@@ -1,0 +1,16 @@
+:root{color-scheme:dark;font:16px system-ui,"Microsoft Yahei",sans-serif;background:#0d1119;color:#f1f4ff}
+*{box-sizing:border-box}
+body{margin:0;display:grid;place-items:center;min-height:100dvh;padding:24px;background:radial-gradient(ellipse at 50% 0,#1d2442,transparent 68%)}
+main{width:min(100%,420px)}
+.brand{display:flex;align-items:center;gap:12px;font-weight:650;color:#b5c0ff;font-size:21px}
+h1{letter-spacing:-.05em;font-size:30px;margin:40px 0 12px}
+p,footer{font-size:14px;line-height:1.8;color:#a2aec6}
+form{margin-top:30px}
+label{font-size:14px}
+input,button{width:100%;border-radius:10px;padding:14px 16px;font:inherit;margin-top:10px}
+input{border:1px solid #394052;background:#10141f;outline-color:#93a2ff}
+button{margin-top:20px;cursor:pointer;color:#fff;background:#5757d9;border:none;font-weight:600}
+button:disabled{opacity:.6}
+span{float:right}
+#message{min-height:26px;color:#ffccab;margin:8px 0}
+footer{border-top:1px solid #303644;padding-top:16px;font-size:13px}

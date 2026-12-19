@@ -1,4 +1,4 @@
-"""Local model administration and one-shot host diagnostics."""
+"""Instance model administration and one-shot host diagnostics."""
 
 from contextlib import closing
 from typing import Literal

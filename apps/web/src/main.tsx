@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { BrowserRouter } from "react-router-dom";
 import { App } from "./App";
+import { InstanceSession } from "./InstanceSession";
 import "./styles.css";
 async function start() {
   if (import.meta.env.VITE_API_MODE === "mock") {
@@ -13,7 +14,7 @@ async function start() {
     <StrictMode>
       <QueryClientProvider client={new QueryClient()}>
         <BrowserRouter>
-          <App />
+          {import.meta.env.VITE_API_MODE === "mock" ? <App /> : <InstanceSession><App /></InstanceSession>}
         </BrowserRouter>
       </QueryClientProvider>
     </StrictMode>,

@@ -370,7 +370,8 @@ function Shell({
   };
 
   return (
-    <div className="flex h-dvh flex-col overflow-hidden bg-[#090B10] text-[#F3F4F6] md:flex-row">
+    <div className="flex h-dvh flex-col overflow-hidden bg-[#090B10] text-[#F3F4F6] md:flex-row"
+      style={{ padding: "env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)" }}>
       <a
         href="#main"
         className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-lg focus:border focus:border-indigo-400 focus:bg-[#11151E] focus:px-3.5 focus:py-2 focus:text-xs focus:font-medium focus:text-white"

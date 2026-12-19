@@ -12,7 +12,7 @@ _MIGRATIONS = ("0001_initial.sql", "0002_review_drafts.sql", "0003_message_sourc
                "0004_research_outcomes.sql", "0005_sandbox_supervision.sql", "0006_cleanup_claims.sql",
                "0007_sandbox_metrics.sql", "0008_budget_operations.sql", "0009_plan_history.sql",
                "0010_budget_settled_cost.sql", "0011_clarifications.sql", "0012_clarification_retries.sql",
-               "0013_uploads.sql", "0014_resources.sql")
+               "0013_uploads.sql", "0014_resources.sql", "0015_access.sql")
 
 
 def resolve_database_path(path: str | Path | None = None) -> Path:
@@ -58,6 +58,43 @@ def _enable_wal(connection: sqlite3.Connection) -> str:
             sleep(0.025)
 
 
+def _pending_migrations(connection: sqlite3.Connection, version: int) -> tuple[str, ...]:
+    if version != 14:
+        return _MIGRATIONS[version:]
+
+    # Two pre-merge builds shipped different schemas with user_version 14.
+    # Identify complete signatures under the migration transaction before executing DDL.
+    resource_columns = {
+        "sandboxes": {"disk_bytes", "layer_bytes", "peak_cpu", "peak_memory", "peak_disk", "resource_stop"},
+        "runs": {"peak_disk", "resource_stop"},
+        "run_artifacts": {"run_id", "artifact_id"},
+    }
+    access_columns = {
+        "instance_access": {"singleton", "instance_id", "password_hash"},
+        "client_sessions": {"digest", "origin", "expires"},
+        "extension_receipts": {"submission_id", "payload_hash", "created_at"},
+    }
+    def installed(signature):
+        found = set()
+        expected = {(table, column) for table, columns in signature.items() for column in columns}
+        for table in signature:
+            found.update((table, name) for name, in connection.execute(
+                "SELECT name FROM pragma_table_info(?)", (table,)
+            ))
+        if expected <= found:
+            return True
+        if found & expected or any(name not in {"sandboxes", "runs"} for name, _ in found):
+            raise sqlite3.OperationalError("Incomplete schema version 14. Restore the database backup.")
+        return False
+
+    resources = installed(resource_columns)
+    access = installed(access_columns)
+    if not resources and not access:
+        raise sqlite3.OperationalError("Unknown schema version 14. Restore the database backup.")
+    missing = () if resources and access else (_MIGRATIONS[14 if resources else 13],)
+    return missing + _MIGRATIONS[15:]
+
+
 def migrate(path: str | Path | None = None) -> int:
     """Create the database directory and upgrade its schema to the latest version."""
     database = resolve_database_path(path)
@@ -76,7 +113,7 @@ def migrate(path: str | Path | None = None) -> int:
             )
 
         migrations = files(__package__).joinpath("migrations")
-        for migration in _MIGRATIONS[version:]:
+        for migration in _pending_migrations(connection, version):
             # autocommit=True lets executescript run inside the explicit transaction.
             # Migration files contain DDL and data changes only, with no transaction control.
             connection.executescript(migrations.joinpath(migration).read_text(encoding="utf-8"))

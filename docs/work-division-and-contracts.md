@@ -56,7 +56,7 @@ flowchart LR
 - **Part 1（交互工作台与多端接入）**：
   - 沉淀 `apps/web/DESIGN.md`（严格对齐 `UI-01~UI-09` 的冷静工程风与语义状态色，落实 4.5:1 对比度与键盘导航）；
   - 实现 6 大 Web 核心页面（Dashboard、Task Chat & Goal Card、Research Workspace、Execution Monitor、Verification Report、Resources & Model Settings）及 HITL 决策弹窗、历史事件分页 + SSE 断线补拉去重、首次外发提示；
-  - M3 扩展 `apps/extension`（MV3 一键导入帖子/选中内容）与 `apps/tauri`（Tauri 2 桌面及移动端单列响应式封装，支持远程 HTTPS 鉴权接入）。
+  - `apps/extension` 提供 Chrome、Edge 共用的 MV3 弹窗。编辑提示词、网址和可选摘录后仅新建任务。`apps/tauri` 为 Windows 与 Android 提供服务器选择和文件交互，加载服务器发布的完整工作台。
 - **Part 2（领域核心、任务编排与控制平面）**：
   - 维护 `domain/` 不可变版本实体、任务主状态（含 `waiting_reason`）与三维正交状态（Run 状态、Sandbox 状态、5 种 `VerificationVerdict`）；
   - 实现纯函数状态机 + 乐观锁 `commit_transition(expected_revision)`、两阶段版本/哈希绑定校验、四维预算预留与账单统计、基于 `operation_id` 的断点恢复协调；
@@ -78,6 +78,8 @@ flowchart LR
 ## 3. 五大核心契约与依赖边界
 
 ### 契约 A：前后端通信（Part 1 ↔ Part 2）
+
+- API 统一验证[实例会话](api.md#实例访问)。Web 与两端 WebView 的操作权限相同。扩展用单独的短期凭据创建任务、核对回执。所有客户端遵守同一外发、预算和确认规则。
 - 载体：[API 契约](api.md) 与 FastAPI 自动导出的 `openapi.json`（Part 1 用 `openapi-typescript` 生成类型）。
 - 实时与分页约定：
   - 历史操作以任务、运行和冻结引用定位。重跑校验当前授权、输入完整性及任务余额，按命令编号只创建一个新 Run。克隆直接复制可用用户输入并回读来源，新任务仍需审阅目标。两者均不改写历史运行，见 [重跑和克隆](api.md#重跑和克隆)。
@@ -88,7 +90,7 @@ flowchart LR
   - Web 预分配提交编号并乐观写入消息，回执按编号合并。任务流通过 `clarifications=true` 另收命名事件 `clarification`，按轮次快照和增量渲染，详见 [历史分页和 SSE](api.md#历史分页和-sse)。
 - 并行方式：Part 1 基于 MSW 模拟 REST 与 SSE，独立完成全部页面开发。
 
-- 浏览器用 IndexedDB 按任务和页面保存草稿、原始文件与暂存回执，发送成功后清除。用户可单独移除或重传失败项。确认目标时服务端按确认编号快照实验输入，Worker 只读取对应版本，旧任务按确认时间回溯。
+- 浏览器用 IndexedDB 按实例、任务和页面保存草稿、原始文件与暂存回执，发送成功后清除。用户可单独移除或重传失败项。确认目标时服务端按确认编号快照实验输入，Worker 只读取对应版本，旧任务按确认时间回溯。
 - 研究恢复绑定失败作业、当前目标和任务修订。Worker 保留已用预算，按有效断点继续。前端可用 `/research/jobs/{job_id}/retry` 重试，或用 `/research/versions/{version}/revalidate` 校验旧方案并重新审阅。
 - 研究对话使用 `/research/messages`。左栏接收当前作业的进度和回复，右栏独立保存浏览、引用与执行选择。步骤、前提、执行环境、权限或 Oracle 变化后须重新勾选。旧版仅供查看，执行确认始终校验当前草稿。
 - 主动补研通过 `POST /api/tasks/{id}/research/feedback` 绑定任务修订、冻结目标与当前草稿或追问作业。Part 2 负责回执、作业、历史版本和任务总账，Part 3 消费旧稿、反馈与保留候选，Part 1 通过 `GET /api/tasks/{id}/research/versions` 回读正式选择。每次换版须重新审阅。

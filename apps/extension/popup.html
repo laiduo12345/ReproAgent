@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>新建 ReproAgent 任务</title>
+  <link rel="stylesheet" href="popup.css">
+  <script type="module" src="popup.js"></script>
+</head>
+<body>
+  <header><strong>ReproAgent</strong><span>新建任务</span></header>
+  <form>
+    <label>目标实例<input type="url" id="site" placeholder="https://repro.example.org" required></label>
+    <label id="auth">实例密码<input type="password" id="password" autocomplete="off"></label>
+    <section id="compose">
+      <label>网页地址<input type="url" id="link" placeholder="粘贴网页或回复的永久链接"></label>
+      <small id="notice">请检查网址中是否包含私人信息。</small>
+      <label>提示词<textarea id="instruction" rows="4" placeholder="希望 Agent 帮你解决什么问题？"></textarea></label>
+      <label id="selection" hidden>网页摘录 · 可修改或清空<textarea id="quote" rows="3"></textarea></label>
+    </section>
+    <section id="review" hidden><label>上次提交<textarea id="preview" readonly rows="5"></textarea></label></section>
+    <p role="status" id="status"></p>
+    <footer><button type="button" id="cancel">取消</button><button id="send" disabled>发送并新建</button></footer>
+  </form>
+</body></html>

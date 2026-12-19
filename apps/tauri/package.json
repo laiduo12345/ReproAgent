@@ -1,0 +1,10 @@
+{
+  "name": "reproagent-clients",
+  "private": true,
+  "version": "0.1.0",
+  "scripts": {
+    "tauri": "tauri",
+    "test": "cargo test --locked --manifest-path src-tauri/Cargo.toml --lib"
+  },
+  "devDependencies": { "@tauri-apps/cli": "^2.13.1" }
+}

@@ -6,6 +6,23 @@
 
 API 启动后可在 FastAPI 的交互式文档中查看接口结构并发起请求。[开发指南](development.md) · [FastAPI 接口文档](http://127.0.0.1:8010/docs)
 
+## 实例访问
+
+未配置远程访问的开发实例只接受本机回环访问。设置密码和 `REPROAGENT_PUBLIC_ORIGINS` 后，所有工作台使用相同的 HTTPS 地址和权限。静态页面、静态资源、健康检查及登录入口允许匿名访问。其余接口（含文档、设置、上传、工件和事件流）均须登录。连接页对健康检查的跨域 GET 可获得 `workbench: 1` 兼容标识，响应不含实例数据。
+
+| 请求 | 行为 |
+| --- | --- |
+| `POST /api/session` | 请求体 `{"password":"…"}`。返回 `mode`、`instance_id`、`expires`（Unix 秒）和 `csrf`。设置 7 天有效的 Secure、HttpOnly、SameSite=Lax 主机 Cookie |
+| `GET /api/session` | 返回当前会话信息。开发实例返回 `{"mode":"local"}` |
+| `DELETE /api/session` | 撤销当前会话，关闭其事件流，返回 `{"signed_out":true}` |
+| `PUT /api/settings/access-password` | 请求体含 `password` 和 `new_password`。更新后换发新会话并撤销所有旧会话和插件凭据 |
+| `POST /api/extension/session` | 同一实例密码，携带扩展 Origin。返回 `instance_id`、`expires` 和有效期 8 小时的 `token` |
+| `GET /api/extension/submissions/{uuid}` | 仅扩展可核对。返回 `task_id` 和 `payload_hash`，无回执为 404 |
+
+工作台的写请求须同源，登录后附上 `X-CSRF-Token`。401 表示未登录、密码错误或会话过期，403 表示来源、操作或 CSRF 校验失败，429 表示短期登录次数过多。客户端恢复后先重读会话和最新业务版本，禁止自动重放确认操作。
+
+扩展后台用 `Authorization: Bearer …` 和 `X-ReproAgent-Extension`（扩展自身来源）调用创建和回执接口，不发送 Cookie。创建时 `POST /api/tasks` 仅传 `prompt`，附 `X-Submission-ID` UUID，使用默认模型。回执摘要为去除首尾空白后提示词 UTF-8 的 SHA-256。任务 ID 为提交 UUID 的无连字符小写形式。重复提交返回 409。结果未知先核对编号和摘要，确认无回执后才可用原编号重发。删除任务不删除回执。
+
 ## 任务生命周期
 
 任务、对话、进度、报告和事件均可通过真实 API 查询。启动 API 与离线 Worker 后，可从创建任务走通两阶段确认、报告与复现包下载。[启动方式](development.md#启动离线-worker) · [Web 联调 #20](https://github.com/laiduo12345/ReproAgent/issues/20)
@@ -388,7 +405,7 @@ SSE 的 `id` 等于 `event_id`，客户端可通过标准 `message` 事件接收
 
 ### 供应商目录
 
-本机管理接口使用 `/api/settings` 前缀。目录初始值来自原角色设置和宿主环境，首次写入时保留原凭据来源和可匹配的任务授权。保存配置不联网。请求体中的 `expected_revision` 取自 `catalog.revision`，过期返回 409。
+实例管理接口使用 `/api/settings` 前缀。目录初始值来自原角色设置和宿主环境，首次写入时保留原凭据来源和可匹配的任务授权。保存配置不联网。请求体中的 `expected_revision` 取自 `catalog.revision`，过期返回 409。
 
 | 接口 | 约定 |
 | --- | --- |
@@ -429,7 +446,7 @@ SSE 的 `id` 等于 `event_id`，客户端可通过标准 `message` 事件接收
 
 PUT 请求示例为 `{"expected_revision":1,"provider":"openai-compatible","model":"local","endpoint":"http://127.0.0.1:9000/v1","credential":"clear"}`，返回版本递增的配置。只允许 HTTPS 或回环 HTTP，禁止 URL 内凭据、查询串和片段。`keep` 仅保留同角色、提供方及完全相同端点的凭据，`replace` 须额外提交只写字段 `api_key`，`clear` 清除引用且不会再继承环境密钥。`provider` 仅接受 `openai-compatible`。保存不探测。版本过期返回 409 model_revision_conflict，非法输入返回 422 invalid_model_settings，不回显输入，凭据库不可用返回 503 credential_unavailable。
 
-真实模式向同一路径追加 `/test` 并 POST 相同草稿，即向目标模型发送一次固定的 `ping`，可能产生费用。测试不附带任务内容，不保存草稿，无需授权头或重试。离线模式及非本机请求返回 403，版本过期返回 409。探测不使用任务额度。200 示例为 `{"result":"connected"}`，未分类的服务故障报告 `provider_error`。其他结果见[模型错误](#模型错误)。
+真实模式向同一路径追加 `/test` 并 POST 相同草稿，即向目标模型发送一次固定的 `ping`，可能产生费用。测试不附带任务内容，不保存草稿，无需单独的外发授权头。离线模式返回 403，版本过期返回 409。探测不使用任务额度。200 示例为 `{"result":"connected"}`，未分类的服务故障报告 `provider_error`。其他结果见[模型错误](#模型错误)。
 
 ## 导出 OpenAPI 和生成类型
 

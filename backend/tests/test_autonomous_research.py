@@ -25,6 +25,7 @@ from reproagent.infrastructure.mcp.research import EvidenceRegistry
 from reproagent.infrastructure.sandbox.planning import Image, Inventory
 from reproagent.infrastructure.search.importer import PublicDiscussionImporter, UnsupportedSource
 from reproagent.infrastructure.search.public import CommunityResearch
+from reproagent.infrastructure.search.clarification import attach_reader
 
 from test_domain_contracts import ARTIFACT, PASSED, make_goal, make_package
 
@@ -59,6 +60,27 @@ class AutonomousTests(unittest.IsolatedAsyncioTestCase):
         self.artifacts = AsyncMock()
         self.artifacts.publish.return_value = ARTIFACT
         self.source = AsyncMock()
+
+    async def test_clarification_model_decides_whether_to_read_only_the_supplied_link(self):
+        url = "https://docs.python.org/3/library/pathlib.html"
+        for read in (False, True):
+            policy = Mock()
+            source = AsyncMock()
+            source.fetch.return_value = {"excerpt": "fixture page"}
+            model = Model()
+            calls = [AgentTurn(None, (ToolCall("read", "fetch_public", json.dumps({"url": url})),))] if read else []
+            model.complete = AsyncMock(side_effect=[*calls, AgentTurn("Which version?")])
+            agent = ResearchAgent(model, source, self.artifacts, clarification_reader=lambda tools, history:
+                                  attach_reader(tools, history, source, policy, self.context.task_id))
+            result = await agent.clarify(self.context, (
+                ConversationMessage(message_id="input", role="user", text="See " + url),
+            ))
+            tools = {t["function"]["name"] for t in model.complete.call_args.kwargs["tools"]}
+            self.assertIn("fetch_public", tools)
+            self.assertNotIn("search_public", tools)
+            self.assertEqual(result.questions, ("Which version?",))
+            self.assertEqual(source.fetch.await_count, int(read))
+            self.assertEqual(policy.reserve.call_count, int(read))
 
     async def test_clarification_stream_displays_only_reply_fragments(self):
         frames = []

@@ -2,6 +2,7 @@ import { isMock } from "./api/client";
 import { Link } from "react-router-dom";
 import { Bot, ChevronRight } from "lucide-react";
 import { BudgetPanel } from "./BudgetPanel";
+import { AccessSettings } from "./InstanceSession";
 import { SandboxPanel } from "./SandboxPanel";
 
 export function SettingsWorkspace() {
@@ -15,10 +16,11 @@ export function SettingsWorkspace() {
           资源与模型
         </h1>
         <p className="mt-1 text-[13px] text-[#8B94A8]">
-          {isMock ? "MSW 演示 · 仅使用测试数据，请勿输入真实密钥。刷新页面后重置。" : "管理本机沙箱与新任务设置。更改配置前，请核对角色和生效范围。"}
+          {isMock ? "MSW 演示 · 仅使用测试数据，请勿输入真实密钥。刷新页面后重置。" : "管理实例的沙箱与新任务设置。更改配置前，请核对角色和生效范围。"}
         </p>
       </header>
 
+      <AccessSettings />
       <SandboxPanel />
 
       <Link to="/settings/models" className="flex items-center gap-3 rounded-xl border border-border bg-surface p-5 hover:border-border-strong hover:bg-elevated">

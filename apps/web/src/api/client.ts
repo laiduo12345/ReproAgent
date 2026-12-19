@@ -1,4 +1,5 @@
 import { clearDraft, draftKey } from "../draftStorage";
+import { authorized, expired, isShell } from "./session";
 import type { Schema, TaskStatus } from "./contracts";
 import type { DemoAction } from "./demo";
 
@@ -15,7 +16,8 @@ export class ApiRequestError extends Error {
 }
 
 export async function fetchOk(path: string, init?: RequestInit) {
-  const response = await fetch(path, init);
+  const response = await fetch(path, authorized(init));
+  if (response.status === 401) expired();
   if (!response.ok) {
     const error: Schema["ApiError"] | Schema["HTTPValidationError"] | undefined =
       await response.json().catch(() => undefined);
@@ -72,6 +74,13 @@ const runUrl = (id: string, runId: string) =>
   `${taskUrl(id)}/runs/${encodeURIComponent(runId)}`;
 
 async function download(path: string, fallbackName: string) {
+  if (isShell()) {
+    const anchor = document.createElement("a");
+    anchor.href = path;
+    anchor.download = fallbackName;
+    anchor.click();
+    return;
+  }
   const response = await fetchOk(path);
   const filename = response.headers.get("Content-Disposition")?.match(/filename="([^"]+)"/i)?.[1];
   const url = URL.createObjectURL(await response.blob());

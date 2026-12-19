@@ -1,5 +1,6 @@
 import { TaskResources } from "./TaskResources";
 import { ExperimentDetails } from "./ExperimentDetails";
+import { localKey } from "./api/session";
 import { formatFileSize } from "./display";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, BookOpen, FileText, MessageSquare, X } from "lucide-react";
@@ -71,7 +72,7 @@ function PlanList({id, revision, plan, previous, current, choose, canRun, confir
   id: string; revision: number; plan: Plan; previous?: Plan; current: Candidate; choose: (c: Candidate) => void;
   canRun: boolean; confirm: (ids: string[]) => void; pending: boolean;
 }) {
-  const key = "repro:selection:" + id;
+  const key = localKey("repro:selection:" + id);
   const [marks, mark] = useState<Record<string, string>>(() => {
     try { return JSON.parse(localStorage.getItem(key) || "{}") || {}; } catch { return {}; }
   });

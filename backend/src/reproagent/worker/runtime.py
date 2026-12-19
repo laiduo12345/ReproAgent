@@ -42,7 +42,7 @@ def confirmed_materials(database, tasks, task_id):
     with closing(connect(database)) as db:
         goal = tasks.get_task(task_id, connection=db).goal_version
         if not goal:
-            return (), ()
+            return (), (), ()
         row = db.execute("""SELECT confirmation_id,confirmed_at FROM confirmations
             WHERE task_id=? AND goal_id=? AND target_version=? AND target_content_hash=?""",
             (task_id, goal.object_id, goal.version, goal.content_hash)).fetchone()
@@ -53,9 +53,10 @@ def confirmed_materials(database, tasks, task_id):
             ids = set(frozen.get("imports", ()))
             imports = tuple(m for m in tasks.list_messages(task_id, connection=db)
                             if m.message_id in ids and m.role == "user" and m.source) if ids else ()
-            return tuple(OracleFile.model_validate(item) for item in frozen["files"]), imports
+            return (tuple(OracleFile.model_validate(item) for item in frozen["files"]), imports,
+                    tuple(frozen.get("supplied_urls", ())))
         return workspace_inputs(m for m in tasks.list_messages(task_id, connection=db)
-                                if m.role == "user" and int(m.created_at.timestamp() * 1000) <= row[1]), ()
+                                if m.role == "user" and int(m.created_at.timestamp() * 1000) <= row[1]), (), ()
 
 
 def real_worker(database: Path) -> Worker:
@@ -83,8 +84,9 @@ def real_worker(database: Path) -> Worker:
     async def workflow_for_job(job):
         research = JobTurns(database, job, "research", model_backend)
         execution = JobTurns(database, job, "execution", model_backend)
-        inputs, imports = confirmed_materials(database, tasks, job.task_id) if job.kind == "research" else ((), ())
-        search = MeteredSearch(TaskSearch(CommunityResearch(), research, job.task_id), job)
+        inputs, imports, urls = (confirmed_materials(database, tasks, job.task_id)
+                                 if job.kind == "research" else ((), (), ()))
+        search = MeteredSearch(TaskSearch(CommunityResearch(supplied_urls=urls), research, job.task_id), job)
         owner = SandboxOwner(
             database=database, task_id=job.task_id, run_id=job.run_id, job_id=job.job_id, worker_id=job.worker_id,
         )
@@ -96,7 +98,7 @@ def real_worker(database: Path) -> Worker:
                 from reproagent.application.public_inputs import Materials
                 materials = Materials(database, artifacts, job.task_id, job=job)
                 analyst = ResearchAgent(research, search, artifacts, inputs=inputs, materials=materials, imports=imports,
-                                        planner=sandbox.environment_planner())
+                                        planner=sandbox.environment_planner(), supplied_urls=urls)
                 yield Workflow(
                     research=analyst,
                     execution=ExecutionAgent(
