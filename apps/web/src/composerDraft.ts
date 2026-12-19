@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { del, get, set } from "idb-keyval";
 import { api, type Submission } from "./api/client";
 
-export type Upload = { file: File; token?: string; at?: number; error?: string };
+export type Upload = { file: File; example?: boolean; token?: string; at?: number; error?: string };
 export type Draft = {
   text: string; url?: string; files: Upload[];
   reference?: { id: string; version: number; hash: string; title: string } | null;
@@ -36,8 +36,8 @@ export function useDraft(key: string, value: Draft, restore: (draft: Draft) => v
   return error;
 }
 
-export function appendFiles(current: Upload[], list: FileList | null) {
-  const items = [...current, ...Array.from(list || [], file => ({ file }))];
+export function appendFiles(current: Upload[], list: FileList | File[] | null, source?: "example") {
+  const items = [...current, ...Array.from(list || [], file => ({ file, example: source === "example" }))];
   if (items.length > 126 || items.reduce((n, i) => n + i.file.size, 0) > 16 * 1024 * 1024)
     throw Error("附件不能超过 16 MiB。");
   if (new Set(items.map(i => i.file.name)).size !== items.length)
@@ -54,9 +54,9 @@ export async function prepareUploads(task: string, items: Upload[], update: (ite
     if (item.token && item.at && Date.now() - item.at < 23 * 3600_000) continue;
     try {
       const { upload_id } = await api.stageFile(task, item.file, input);
-      next[i] = { file: item.file, token: upload_id, at: Date.now() };
+      next[i] = { file: item.file, example: item.example, token: upload_id, at: Date.now() };
     } catch (err) {
-      next[i] = { file: item.file, error: (err as Error).message };
+      next[i] = { file: item.file, example: item.example, error: (err as Error).message };
     }
     update([...next]);
   }
