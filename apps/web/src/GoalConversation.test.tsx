@@ -481,6 +481,22 @@ it("follows new summary lines until the reader scrolls back and preserves their 
   expect(screen.getByRole("button", { name: "回到底部" })).toBeTruthy();
 });
 
+it("fills an editable example from home without sending or confirming a task", async () => {
+  mountApp(["/"]);
+  const input = screen.getByLabelText<HTMLTextAreaElement>("补充问题");
+  for (const [tag, symptom] of [
+    ["数据处理", "id 留空"], ["配置排错", "9100"], ["编码异常", "找不到 id"], ["依赖冲突", "cv2 导入失败"],
+  ]) {
+    await userEvent.click(screen.getByRole("button", { name: new RegExp(tag) }));
+    expect(input.value).toContain(symptom);
+    expect(input.value).not.toMatch(/^(目标|实际|预期|限制)：/m);
+  }
+  expect(input.value).toContain("这两个版本最好都不要动");
+  expect(input.value).toContain("尽量用最小的改动");
+  expect(creates).toHaveLength(0);
+  expect(confirmations).toHaveLength(0);
+});
+
 it("creates once from home via Enter key, seamlessly navigates to /tasks/:id/chat, and restores on reload", async () => {
   const user = userEvent.setup();
   const { view } = mountApp(["/"]);

@@ -114,6 +114,10 @@ class ResearchAgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([update.fact.value for update in result.fact_updates], ["Int64"])
         self.assertEqual(result.questions, ("Which pandas version?",))
         self.assertFalse(result.confirms_goal)
+        prompt = self.model.run.await_args.args[0]
+        self.assertIn("Do not analyze or speculate about causes", prompt)
+        self.assertIn("Do not propose, compare, rank or choose solutions", prompt)
+        self.assertNotIn("update_goal_facts", prompt)
 
     async def test_no_sources_cannot_invent_a_candidate(self):
         self.source.search.return_value = []

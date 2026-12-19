@@ -223,7 +223,16 @@ uv run --locked python -m reproagent.infrastructure.agent.connection_check resea
 - `pypi` 仅支持预编译 wheel。`debian-bookworm` 支持 Bookworm main 的签名索引和二进制包。Agent 可运行 pip 和 apt-get。网络由 Worker 经专用通道代理，容器本身始终没有外部网卡。禁止任意 URL、上传、源码构建及额外凭据。
 - 可持久化的范围为受控包文件、允许的配置变量和合规项目补丁。一次性系统改动不进入交付物。若重建材料不全，只发布带有局限说明的证据。旧任务继续使用原来的准备期授权。
 
-回归 NumPy 2.1 案例时，上传 [reproduce.py](../tests/e2e_cases/case_numpy_opencv_compat/reproduce.py) 和 [requirements.txt](../tests/e2e_cases/case_numpy_opencv_compat/requirements.txt)，描述「升级到 NumPy 2.1 后 import cv2 就失败了，希望保留 OpenCV 4.9.0.80，在 Python 3.11 下正常导入并转换灰度图」。原始环境应安装声明的两个版本，候选只能调整 NumPy。缺少 NumPy 导致的提前退出不能作为 OpenCV 导入故障的复现证据。
+回归 OpenCV 澄清时，使用[示例原文](../tests/e2e_cases/case_numpy_opencv_compat/prompt.txt)，上传 [reproduce.py](../tests/e2e_cases/case_numpy_opencv_compat/reproduce.py) 和 [requirements.txt](../tests/e2e_cases/case_numpy_opencv_compat/requirements.txt)。核对流式回复和目标卡片，保留“最好”和“尽量”的语气，追问“这两个版本”具体指什么。此时不应诊断、推荐方案或启动研究。只测澄清时停在这里。
+
+也可在仓库根目录用以下命令单独复测澄清。设置 `SETTINGS_DB` 指向已配置研究模型的本地数据库，确保当前环境能访问相应凭据。脚本只读该库的模型目录，向所选模型发送示例原文和两个附件，可能消耗额度。每次使用新的输出目录。检查 `messages.json` 和 `goal-draft.json`，脚本会检查没有生成确认版本或研究任务。省略 `--clarification-only` 会进入完整验收流程。
+
+```bash
+REPROAGENT_API_MODE=real uv run --locked --project backend python tests/e2e_cases/verify_live.py \
+  opencv var/clarify-opencv --settings-db "$SETTINGS_DB" --clarification-only
+```
+
+完整复现测试另行明确固定 Python 3.11 和 OpenCV 4.9.0.80，再确认目标。原始环境应安装声明的两个版本，候选只能调整 NumPy。缺少 NumPy 导致的提前退出不能作为 OpenCV 导入故障的复现证据。
 
 第二阶段只拟定修复验收和回归判据。第三阶段取得完整触发结果后，Execution 模型用一个计费回合判断现象并选出可复核的故障特征。验证器释放首次运行的容器，在同一镜像和相同输入的新沙箱中独立重跑。核对报告中的 `baseline.trigger`、`baseline.confirm` 两份命令日志和 [故障判断](api.md#故障判断)。通过后所有候选共享同一份基线。修复后验证器执行 `fix` 脚本并重跑原触发步骤，请使用可重复执行的命令。ZIP 重演核对两份日志及其摘要，无需访问模型。离线黄金案例和有预设故障断言的旧方案仍保留 `baseline` 脚本。
 

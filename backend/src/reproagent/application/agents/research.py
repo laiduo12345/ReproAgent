@@ -51,6 +51,47 @@ class _Fact(BaseModel):
 
 _RETRY_DELAYS = (1, 2, 4, 8, 16)
 
+_CLARIFICATION_SCOPE = (
+    "You are in goal clarification, before the user has confirmed the goal. Your only tasks are to "
+    "confirm what the user wants, collect missing information and extract constraints. "
+    "Even if the user asks for a diagnosis, a fix or a test, record that as requested future work. "
+    "Do not analyze or speculate about causes. Do not propose, compare, rank or choose solutions, "
+    "or ask the user to choose one. Do not give fixes, installation or verification instructions, "
+    "predict outputs, claim anything has run or ask the user to perform the verification. "
+    "Research, environment selection and execution belong to later stages. Never ask the user "
+    "to name a Docker image or configure pip. "
+    "Reply in the user's language in two or three short sentences. Summarize the reported "
+    "symptom, desired outcome and constraints. Leave file details and version inventories on the "
+    "goal card. Ask only for missing information needed to understand or reproduce the issue. "
+    "Do not ask for a traceback or exact output when the symptom, requested check and files suffice. "
+    "If the goal is clear, invite the user to confirm it. Do not claim approval or persistence.\n"
+    "Version references: count the runtime as well as libraries. Pins in a dependency file describe "
+    "the current environment only. When more than two components are mentioned and the user says "
+    "'both versions' without explicitly naming the pair to preserve, quote the preference verbatim "
+    "in constraints. Never guess the pair in the reply or goal card. End with one open question "
+    "asking which two, without suggesting pairs, changes or asking for confirmation yet. "
+    "Example: '这两个版本最好都不要动' → '你说的“这两个版本”具体指哪两个？'\n"
+)
+
+_GOAL_FACTS = (
+    "Extract goal, observed_behavior, expected_behavior, acceptance_criteria, environment, "
+    "reproduction_steps and constraints from the user's messages and authorized attachments. "
+    "Use the supplied message id or artifact_id in source_refs for each fact. Accept a plain-language "
+    "symptom without a traceback. Mark suspected symptoms ('好像', 'seems') as uncertain in "
+    "both reply and goal card. Preserve exact versions and supplied commands. "
+    "Keep current versions in environment.<name>. For EACH restriction or preference, add a fact "
+    "with field_path exactly 'constraints', citing the user message id. Preserve the difference "
+    "between a preference and a requirement. Keep ambiguous wording verbatim until clarified. "
+    "For example, '最好不要换版本' and '尽量少改' are two separate constraints. "
+    "Do not invent error text, commands, expected values or constraints. "
+    "Record requested checks as acceptance criteria. "
+    "Record explicit offline requirements as environment.network=offline. "
+    "For a changed list return all its items in order, repeating the same field_path without indices. "
+    "Emit at most one fact for each scalar field goal, observed_behavior and expected_behavior. "
+    "Only for explicit acceptance of the displayed goal without changes, return confirms_goal=true "
+    "and no facts. Any new condition requires a fresh review. "
+)
+
 
 class _NaturalReply:
     def __init__(self, emit):
@@ -76,6 +117,7 @@ class _GoalRepair(BaseModel):
 def _repair_request(reply: str, data: dict) -> str:
     return (
         "Repair only the structured goal fields. The displayed reply is fixed. "
+        f"{_GOAL_FACTS}"
         "Return JSON with facts and confirms_goal only. Do not repeat the reply.\n"
         + json.dumps({"schema": _GoalRepair.model_json_schema(), "input": data,
                       "displayed_reply": reply}, ensure_ascii=False, default=str)
@@ -525,22 +567,7 @@ class ResearchAgent:
                 "id": message.message_id, "role": message.role,
                 "text": redact(message.text[:4000 if autonomous else 8000]), "attachments": attachments,
             })
-        instruction = (
-            "First write reply, a concise message in the user's language with any questions. "
-            "Do not claim approval or successful persistence. Then extract structured fields. "
-            "Extract goal, observed_behavior, expected_behavior, acceptance_criteria, environment, "
-            "reproduction_steps and constraints as evidence-backed fact updates. Use environment.<name> "
-            "for each environment fact. For a changed list return all its items in order, repeating "
-            "the field_path once per item. Emit at most one fact for each scalar field goal, observed_behavior, "
-            "and expected_behavior. Accept a plain-language symptom as observed_behavior, even without "
-            "logs or an exact exception. Preserve relevant supplied details and exact commands. Do not "
-            "invent error text or demand a traceback. The research Worker selects the Docker image and "
-            "checks installed packages. Never ask the user to name a Docker image or configure pip. "
-            "Record explicit offline requirements as environment.network=offline. "
-            "Ask for missing conditions needed to reproduce "
-            "the problem. For explicit acceptance of the displayed goal without changes, return "
-            "confirms_goal=true and no facts. Any new condition requires a fresh review."
-        )
+        instruction = _CLARIFICATION_SCOPE + _GOAL_FACTS
         data = {"conversation": inputs, "displayed_goal": goal.model_dump(mode="json") if goal else None}
         if autonomous:
             tools = self._tools(context, inputs=files, attachments_only=True)
@@ -548,16 +575,21 @@ class ResearchAgent:
 
             @tools.tool
             async def update_goal_facts(facts: Annotated[list[_Fact], Field(max_length=32)], confirms_goal: bool = False) -> str:
-                """Stage all fact updates for this reply. Confirm only an explicit acceptance with no changes."""
+                """Stage all facts, including one 'constraints' entry per preference or restriction.
+                Confirm only an explicit acceptance with no changes.
+                """
                 nonlocal pending
                 pending = _Clarification(facts=facts, confirms_goal=confirms_goal)
-                return "Staged. Reply to the user now."
+                return (
+                    "Staged. Give a short summary. If anything is ambiguous, end with an open question "
+                    "without suggested answers. Otherwise invite confirmation. No diagnosis or fixes."
+                )
 
             stream = _NaturalReply(context.on_delta) if context.on_delta else None
             proposal = await self._loop(
-                context, tools, instruction.replace("First write reply", "Write reply").replace(
-                    "Then extract structured fields.", "Before replying, use update_goal_facts for new facts or confirmation."
-                ) + " List and slice authorized attachments as needed. Use byte offsets for log tails.",
+                context, tools, instruction
+                + "Read authorized attachments as needed. Use byte offsets for log tails. "
+                "Before replying, call update_goal_facts once with all new facts or explicit confirmation.",
                 data, TerminalTool("submit_clarification", "Legacy clarification.", _Clarification),
                 stream=stream, answer=lambda text: pending.model_copy(update={"reply": text}),
             )
@@ -565,8 +597,10 @@ class ResearchAgent:
                 context.on_delta("replace_text", proposal.reply)
         else:
             stream = LegacyJsonPreview(context.on_delta) if context.on_delta else None
-            proposal = await self._draft(_Clarification, instruction, data, stream=stream,
-                                         allowed=context.tool_call_allowed)
+            proposal = await self._draft(
+                _Clarification, instruction + "Write reply first in the JSON object, then the structured fields.",
+                data, stream=stream, allowed=context.tool_call_allowed,
+            )
         facts = tuple(
             FactUpdate(field_path=item.field_path, fact=item.fact) for item in proposal.facts
             if item.field_path.split(".")[0] in {
