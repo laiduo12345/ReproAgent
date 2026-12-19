@@ -28,7 +28,69 @@ npm run dev
 
 PowerShell 中使用 `$env:REPROAGENT_API_MODE = "stub"`，再运行 uvicorn 命令。双进程（Web + API）可建单并确认目标。加入第三个独立进程 Worker 后，才会消费研究和执行作业。
 
-更新后先备份数据库与工件目录，再同步后端和前端依赖，重启同一版本的 API、Worker 和 Web。若用静态站点，重新执行 `npm run build`，并让站点指向新生成的 `apps/web/dist`。启动时会应用 SQLite 迁移 0013，保留既有澄清轮次，增加任务附件暂存表。澄清任务和实时订阅共享 API 进程内存，开发与部署均使用一个 API 进程。重启会中断未完成的生成，已提交的用户消息和已停止的部分回复可回读。
+更新后先备份数据库与工件目录，再同步后端和前端依赖，重启同一版本的 API、Worker 和 Web。若用静态站点，重新执行 `npm run build`，并让站点指向新生成的 `apps/web/dist`。启动时会应用 SQLite 迁移 0014，保留既有任务、澄清轮次和附件，增加实例密码、会话和插件回执表。澄清任务和实时订阅共享 API 进程内存，开发与部署均使用一个 API 进程。重启会中断未完成的生成，已提交的用户消息和已停止的部分回复可回读。
+
+## 远程工作台与客户端
+
+首版面向单人自托管。主机运行 API、Worker 和 Resource Supervisor，客户端只需连接可达的 HTTPS 站点。局域网和公网使用相同的密码和权限。公网还需要可达的地址、正确的证书和防火墙规则。项目不提供内网穿透。用户可自行接入已有网络服务。
+
+### 首次部署和升级
+
+以下示例从仓库根目录开始，适用于 Linux 或 WSL 的服务账户。先关闭对外入口，停止旧进程，备份数据库及工件。保留已有实例的数据库路径。使用同一个服务账户启动三个进程。
+
+```sh
+(cd apps/web && npm ci && npm run build)
+export REPROAGENT_WEB_DIST="$PWD/apps/web/dist"
+export REPROAGENT_DB_PATH="$PWD/var/reproagent.sqlite3"
+export REPROAGENT_PUBLIC_ORIGINS="https://lab.example.org"
+cd backend
+uv sync --locked
+uv run --locked python -m reproagent.access init
+```
+
+`init` 仅执行一次。在终端或 SSH 输入 12 至 256 个字符的实例密码。自动部署可用 `--password-file` 读取受保护的 UTF-8 文件。请勿将密码放进命令行参数、仓库或日志。已经有密码时可从设置修改。忘记时在主机上指定同一数据库，执行 `uv run --locked python -m reproagent.access reset`。改密会注销旧会话，任务和模型凭据保留。
+
+`REPROAGENT_PUBLIC_ORIGINS` 用逗号分隔完整的 HTTPS 来源，包含非默认端口，不含路径。例如局域网可用 `https://192.168.1.20:8443`。地址须与客户端输入一致。已设密码但缺少来源，或仅配置来源而没有初始化密码时 API 拒绝启动。两者都未设置时仅支持回环开发。切勿将开发服务器转发到外网。
+
+### 无桌面服务器的模型密钥
+
+已有可用系统密钥库或 Windows 凭据桥接时可以沿用。无桌面主机可选用服务器加密凭据库。下面两项变量须同步给 API 和 Worker，指向互相独立的绝对路径。生产环境建议由部署系统挂载独立密钥文件。下列命令只在首次配置时生成新密钥，已有文件会拒绝覆盖。
+
+```sh
+umask 077
+export REPROAGENT_VAULT_DIR="$HOME/.local/share/reproagent/vault"
+export REPROAGENT_VAULT_KEY_FILE="$HOME/.config/reproagent/master.key"
+mkdir -p "$(dirname "$REPROAGENT_VAULT_KEY_FILE")"
+uv run --locked python -c 'from cryptography.fernet import Fernet; import os; open(os.environ["REPROAGENT_VAULT_KEY_FILE"],"xb").write(Fernet.generate_key())'
+```
+
+主密钥在 Linux 上须仅允许服务用户访问，单独保管备份。切换凭据库不会自动搬运原有秘密。密钥文件缺失、损坏或权限不符时仍可登录排查，模型调用可能无法继续。优先恢复原主密钥和对应凭据库。无法恢复时创建新库并在工作台重新录入各供应商密钥，再检查旧任务的模型绑定。
+
+### 提供工作台
+
+在 `backend/` 下用不同终端或服务管理器启动以下进程，继承上述环境。真实实验还需准备本文的 Docker 运行环境并在工作台选择两个角色的默认模型。
+
+```sh
+uv run --locked uvicorn reproagent.api.main:app --host 127.0.0.1 --port 8010 --proxy-headers --forwarded-allow-ips=127.0.0.1
+uv run --locked python -m reproagent.worker --mode real
+uv run --locked python -m reproagent.supervisor
+```
+
+同机 Caddy 可使用[配置示例](../deploy/Caddyfile)。在仓库根目录运行 `REPROAGENT_SITE=lab.example.org caddy run --config deploy/Caddyfile`。反向代理应保留 Host，覆盖外部传入的转发头、支持分块上传和下载，避免缓存或缓冲 SSE。只开放 HTTPS 入口。局域网可使用设备信任的内部 CA 和匹配证书名称的地址。WSL 需核对从其他设备到代理的系统防火墙及转发。已有证书时也可直接用 Uvicorn 的 `--ssl-certfile`、`--ssl-keyfile`、`--no-proxy-headers` 及实际监听地址替代代理。
+
+连接后先访问 `/api/health`，确认未登录的 `/api/tasks` 返回 401，再登录检查 `/settings/models` 和任务深链接。只验证交互时将 API 改用 `REPROAGENT_API_MODE=stub` 并配套[离线 Worker](#启动离线-worker)。如需停用扩展或澄清时读网页，分别设置 `REPROAGENT_DISABLE_EXTENSION=1`、`REPROAGENT_DISABLE_CLARIFICATION_LINKS=1` 并重启 API。回退时先关闭外部入口，再恢复匹配的服务、数据库和工件备份。
+
+### 安装与使用
+
+- Windows x64 安装 NSIS 包，客户端需要 WebView2。Android ARM64 安装 APK，测试包使用调试签名。两端填入 HTTPS 站点根地址，在服务器登录页输入实例密码。设置页可退出、改密或更换服务器。远程端可以管理全部设置。实验在部署主机执行，客户端不需要 Docker。
+- Chrome 打开 `chrome://extensions`，Edge 打开 `edge://extensions`。开启开发者模式，选择“加载已解压的扩展程序”，选中包含 `manifest.json` 的 `apps/extension/` 或解压目录。首次发送需授权访问指定实例。检查当前网址，必要时粘贴回复的永久链接。选区可修改或删除。发送后在任一工作台继续，插件不会打开新标签页。插件凭据与待核对请求只在浏览器会话内保留。结果未知先核对回执，浏览器已重启时先查看工作台。
+- 任务发送后由 Agent 决定是否读取明确提供的公开 HTTPS 链接。可在提示词中要求仅记录网址。长摘录最多保留前 12000 个字符，首次澄清对每条消息仅展示开头 4000 个字符。重要要求请放在前面。工作台的显式导入操作仍会请求网页。
+
+### 构建和联测
+
+在 `apps/tauri/` 执行 `npm ci`，安装 Rust、相应平台构建工具和 SDK。Windows 使用 `npm run tauri -- build --bundles nsis --ci`。Android 使用 JDK 17、SDK 36、NDK 和 `aarch64-linux-android` Rust 目标，运行 `npm run tauri -- android build --apk --target aarch64 --debug`。项目已包含 Android 工程，自定义文件选择和下载处理应随源码保留。正式分发需配置自己的签名。Web 构建更新后刷新工作台即可加载，原生变更需要重装或升级客户端。
+
+仓库根目录运行 `node --test tests/extension.test.mjs`。完成后端依赖同步和 Web 构建后，在独立的测试 Python 环境安装 `cryptography`、`playwright` 并运行 `python -m playwright install chromium`。用 `python tests/smoke_clients.py` 或 `python tests/smoke_clients.py msedge` 在临时 HTTPS 实例上验证。`CHROMIUM_EXECUTABLE` 可指向 Chrome for Testing。脚本只给测试副本预授权回环地址，使用临时浏览器配置和仅对本次证书生效的公钥指纹。测试从扩展页面手填链接，验证单次建单、回执核对、窄屏任务刷新、密码轮换和退出。详见[多端验收记录](clients-verification.md)。
 
 ## 前端 M0 演示与契约生成
 
@@ -56,7 +118,7 @@ TanStack Query 管理请求和缓存，Zustand 保存任务列表的搜索和筛
 
 ### UI-06 资源与模型
 
-在 `/settings` 管理本机沙箱和新任务默认配额，进入 `/settings/models` 统一管理供应商、模型、凭据及两个 Agent 的默认值。仅从可信本机管理连接。使用合成数据和回环服务，勿将凭据写入 URL。核对[浏览器及 Docker 验收记录](m2-e2e/part1-settings-consent.md)时关闭 MSW。
+在 `/settings` 管理实例沙箱和新任务默认配额，进入 `/settings/models` 统一管理供应商、模型、凭据及两个 Agent 的默认值。远程管理需要登录实例。使用合成数据和回环服务，勿将凭据写入 URL。核对[浏览器及 Docker 验收记录](m2-e2e/part1-settings-consent.md)时关闭 MSW。
 
 `npm run dev:mock` 用于演示交互。沙箱指令约 1.2 秒后模拟回写，过期示例保留 30 秒。模型目录与任务改选仅保存在内存，禁用真实密钥输入。
 

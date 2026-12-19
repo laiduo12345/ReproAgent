@@ -13,7 +13,7 @@ from reproagent.infrastructure.storage import connect, migrate
 
 
 TABLES = {
-    "pending_uploads",
+    "pending_uploads", "instance_access", "client_sessions", "extension_receipts",
     "tasks", "messages", "goal_versions", "package_versions", "confirmations", "runs",
     "jobs", "sandboxes", "events", "artifacts", "budget_ledger", "settings", "review_drafts", "research_outcomes", "plan_history",
     "sandbox_cleanups", "clarification_turns",
@@ -42,7 +42,7 @@ class SQLiteStorageTests(unittest.TestCase):
         ]
         first = subprocess.run(command, capture_output=True, text=True, timeout=15)
         self.assertEqual(first.returncode, 0, first.stderr)
-        self.assertIn("schema version 13", first.stdout)
+        self.assertIn("schema version 14", first.stdout)
 
         with closing(connect(self.database)) as db:
             self.assertEqual(table_names(db), TABLES)
@@ -52,7 +52,7 @@ class SQLiteStorageTests(unittest.TestCase):
         second = subprocess.run(command, capture_output=True, text=True, timeout=15)
         self.assertEqual(second.returncode, 0, second.stderr)
         with closing(connect(self.database)) as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (13,))
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (14,))
             self.assertEqual(db.execute("SELECT value_json FROM settings").fetchall(), [("true",)])
 
     def test_v1_upgrade_preserves_tasks_and_adds_review_drafts(self) -> None:
@@ -63,7 +63,7 @@ class SQLiteStorageTests(unittest.TestCase):
             db.execute("INSERT INTO tasks (task_id, revision, created_at, updated_at) VALUES ('old', 4, 10, 30)")
             db.execute("PRAGMA user_version = 1")
 
-        self.assertEqual(migrate(self.database), 13)
+        self.assertEqual(migrate(self.database), 14)
         with closing(connect(self.database)) as db:
             self.assertEqual(db.execute("SELECT task_id, revision FROM tasks").fetchall(), [("old", 4)])
             self.assertEqual(db.execute("SELECT count(*) FROM review_drafts").fetchone(), (0,))
@@ -113,7 +113,7 @@ class SQLiteStorageTests(unittest.TestCase):
                 INSERT INTO sandboxes (sandbox_id,task_id,status,quota,ttl_expires_at,created_at,updated_at,retained_at)
                 VALUES ('active','task','ACTIVE','{}',100,1,30,NULL), ('kept','task','STOPPED','{}',100,1,40,20)
             """)
-        self.assertEqual(migrate(self.database), 13)
+        self.assertEqual(migrate(self.database), 14)
         with closing(connect(self.database)) as db:
             self.assertEqual(db.execute(
                 "SELECT sandbox_id, started_at, stopped_at FROM sandboxes ORDER BY sandbox_id"
@@ -135,7 +135,7 @@ class SQLiteStorageTests(unittest.TestCase):
                                            reserved_at,settled_at,category,cost_known)
                 VALUES ('ticket','task','op','{"tokens":5}','{"tokens":4}',1,2,'model',0)
             """)
-        self.assertEqual(migrate(self.database), 13)
+        self.assertEqual(migrate(self.database), 14)
         bill = SQLiteBudgetLedger(self.database).read("task")
         self.assertEqual(bill.used.tokens, 4)
         self.assertIsNone(bill.used.cost_usd_micros)
@@ -254,7 +254,7 @@ class SQLiteStorageTests(unittest.TestCase):
             self.assertEqual(db.execute("SELECT original FROM events").fetchall(), [("preserve",)])
             self.assertEqual(db.execute("SELECT name FROM sqlite_schema WHERE type = 'index'").fetchall(), [])
             db.execute("DROP TABLE events")
-        self.assertEqual(migrate(self.database), 13)
+        self.assertEqual(migrate(self.database), 14)
 
     def test_v11_failed_replies_keep_their_user_input_after_migration(self):
         migrations = files("reproagent.infrastructure.storage").joinpath("migrations")
@@ -268,7 +268,7 @@ class SQLiteStorageTests(unittest.TestCase):
             db.execute("""INSERT INTO messages(message_id,task_id,role,text,created_at)
                           VALUES ('user','task','user','test',1), ('reply','task','assistant','error',2)""")
             db.execute("INSERT INTO clarification_turns VALUES ('user','task','reply','failed')")
-        self.assertEqual(migrate(self.database), 13)
+        self.assertEqual(migrate(self.database), 14)
         with closing(connect(self.database)) as db:
             self.assertEqual(db.execute(
                 "SELECT turn_id,input_id,reply_id,status FROM clarification_turns"
@@ -278,11 +278,11 @@ class SQLiteStorageTests(unittest.TestCase):
     def test_newer_schema_is_rejected(self) -> None:
         migrate(self.database)
         with closing(connect(self.database)) as db:
-            db.execute("PRAGMA user_version = 14")
-        with self.assertRaisesRegex(sqlite3.OperationalError, "Unsupported database schema version 14"):
+            db.execute("PRAGMA user_version = 15")
+        with self.assertRaisesRegex(sqlite3.OperationalError, "Unsupported database schema version 15"):
             migrate(self.database)
         with closing(connect(self.database)) as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (14,))
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone(), (15,))
 
     def test_concurrent_initializers_serialize_migration(self) -> None:
         def initialize(database: Path, barrier: Barrier) -> int:
@@ -294,6 +294,6 @@ class SQLiteStorageTests(unittest.TestCase):
                 database = self.temp / str(trial) / "var" / "reproagent.sqlite3"
                 barrier = Barrier(2)
                 attempts = [pool.submit(initialize, database, barrier) for _ in range(2)]
-                self.assertEqual([attempt.result(timeout=15) for attempt in attempts], [13, 13])
+                self.assertEqual([attempt.result(timeout=15) for attempt in attempts], [14, 14])
                 with closing(connect(database)) as db:
                     self.assertEqual(table_names(db), TABLES)

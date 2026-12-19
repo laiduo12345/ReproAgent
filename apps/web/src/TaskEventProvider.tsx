@@ -236,6 +236,7 @@ function useTaskStream(task: Task) {
     };
     source.onerror = () => {
       if (closed) return;
+      window.dispatchEvent(new Event("repro:check"));
       flush();
       setConnection(source.readyState === EventSource.CLOSED ? "连接已关闭" : "连接中断，等待自动重连");
     };
@@ -252,8 +253,16 @@ function useTaskStream(task: Task) {
       if (error) retryHistory();
       if (!stopped && connection !== "已连接") reconnect();
     }
+    function resume() {
+      retryHistory();
+      if (!stopped) reconnect();
+    }
     window.addEventListener("online", online);
-    return () => window.removeEventListener("online", online);
+    window.addEventListener("repro:resume", resume);
+    return () => {
+      window.removeEventListener("online", online);
+      window.removeEventListener("repro:resume", resume);
+    };
   }, [error, stopped, connection]);
 
   return { live: live?.revision === task.revision ? live : undefined, events, connection, stopped, loading, error, retryHistory, reconnect };

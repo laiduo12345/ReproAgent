@@ -14,6 +14,7 @@ from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query
 from fastapi.responses import StreamingResponse
 
 from reproagent.application import uploads
+from reproagent.infrastructure.storage.access import digest
 from reproagent.application.orchestrator import ReviewContext
 from reproagent.application.workspace_inputs import upload_capacity
 from reproagent.application.task_control import controls
@@ -130,9 +131,12 @@ def check_submission_scope(policy: OutboundPolicy | None, consent: str | None) -
 
 @router.post("/tasks", status_code=201, responses={403: OUTBOUND_DENIED, 409: CONFIRMATION_CONFLICT})
 async def create_task(
-    body: TaskCreateRequest, services: Services, submission: Submission = None,
+    body: TaskCreateRequest, services: Services, request: Request, submission: Submission = None,
     consent: Annotated[str | None, Header(alias="X-ReproAgent-Consent")] = None,
 ) -> TaskDetail:
+    extension = request.state.extension
+    if extension and (not submission or not body.prompt or body.model_selection):
+        raise _error(400, "invalid_submission", "扩展需要提交标识和提示词，使用实例默认模型。")
     policy = services.outbound
     if policy and body.model_selection:
         policy = OutboundPolicy.resolve(services.tasks.path, Directory.read(services.tasks.path),
@@ -143,7 +147,8 @@ async def create_task(
         if body.expected_model_fingerprints != actual:
             raise _error(409, "model_revision_conflict", "模型配置已变更，请重新选择模型后发送。")
     task_id = (submission or uuid4()).hex
-    message = services.commands.create(body.prompt, task_id=task_id, outbound=policy)
+    message = services.commands.create(body.prompt, task_id=task_id, outbound=policy,
+                                       receipt=digest(body.prompt) if extension and body.prompt else None)
     return _detail(services.queries.overview(task_id)).model_copy(update={
         "initial_message": message, "clarification_id": message.message_id if message else None,
     })

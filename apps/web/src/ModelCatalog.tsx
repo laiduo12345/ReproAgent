@@ -64,7 +64,7 @@ export function ModelCatalog() {
         <h1 className="mt-1 text-2xl font-semibold tracking-tight text-ink">模型配置</h1>
         <p className="mt-1 text-[13px] text-ink-secondary">{isMock ? "MSW 演示 · 请勿填写真实凭据"
           : data?.offline ? "离线模式 · 可保存配置，获取列表与连接测试需要以 real 模式启动 API。"
-          : "管理本机模型连接，在对话框底部切换当前任务的模型。"}</p>
+          : "管理实例的模型连接，在对话框底部切换当前任务的模型。"}</p>
       </div>
       <Button variant="primary" disabled={!data || !!creating} onClick={() => change()}><Plus className="size-4" />添加供应商</Button>
     </header>

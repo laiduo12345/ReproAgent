@@ -12,6 +12,7 @@ from time import time_ns
 from typing import Literal
 
 import keyring
+from .server_vault import ServerVault
 from keyring.errors import InitError, KeyringLocked, NoKeyringError
 
 from reproagent.domain.ports import RunnerError
@@ -67,6 +68,12 @@ _STORES = {
 
 
 def _vault():
+    directory = getenv("REPROAGENT_VAULT_DIR")
+    key_file = getenv("REPROAGENT_VAULT_KEY_FILE")
+    if directory or key_file:
+        if not (directory and key_file):
+            raise CredentialUnavailable("credential_unavailable")
+        return ServerVault(directory, key_file)
     interpreter = getenv("REPROAGENT_WINDOWS_VAULT_PYTHON")
     if interpreter:
         return WindowsVault(interpreter)
@@ -98,6 +105,8 @@ def vault_label() -> str:
         backend = _vault()
     except Exception as error:
         raise _failure(error, "credential_unavailable") from None
+    if isinstance(backend, ServerVault):
+        return "服务器加密凭据库"
     if isinstance(backend, WindowsVault):
         return "Windows 凭据管理器（WSL）"
     return _STORES.get(type(backend).__module__, "系统凭据库")

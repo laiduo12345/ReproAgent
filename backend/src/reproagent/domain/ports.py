@@ -123,6 +123,7 @@ class ConversationMessage:
     role: Literal["user", "assistant"]
     text: str
     attachments: tuple[ArtifactRef, ...] = ()
+    imported: bool = False
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

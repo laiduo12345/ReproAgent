@@ -1,0 +1,6 @@
+# Set REPROAGENT_SITE to the DNS name or LAN IP used by the clients.
+{$REPROAGENT_SITE} {
+    reverse_proxy 127.0.0.1:8010 {
+        flush_interval -1
+    }
+}

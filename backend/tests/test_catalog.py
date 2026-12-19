@@ -367,22 +367,24 @@ class CatalogTests(TestCase):
                 for client in (offline, remote):
                     response = client.post(url, json={"expected_revision": revision, **fields})
                     self.assertEqual(response.status_code, 403)
-                    self.assertEqual(response.json()["detail"]["code"], "outbound_denied")
+                    expected = "access_denied" if client is remote else "outbound_denied"
+                    self.assertEqual(response.json()["detail"]["code"], expected)
                 stale = self.client.post(url, json={"expected_revision": revision - 1, **fields})
                 self.assertEqual(stale.status_code, 409)
         self.assertFalse(self.calls)
 
-    def test_only_local_clients_manage_connections_and_remote_options_are_redacted(self):
+    def test_anonymous_development_instance_denies_all_remote_catalog_access(self):
         with TestClient(create_app(self.path, clarify=None), client=("192.0.2.3", 51000)) as remote:
             self.assertEqual(remote.get(ADMIN + "/model-catalog").status_code, 403)
             self.assertEqual(remote.get(ADMIN + "/models/research").status_code, 403)
             self.assertEqual(remote.put(ADMIN + "/providers/first", json={}).status_code, 403)
-            response = remote.get("/api/model-options")
-            self.assertEqual(response.status_code, 200)
-            self.assertNotIn(self.receiver, response.text)
-            self.assertNotIn(SECRET, response.text)
-            self.assertNotIn("default_key", response.text)
-            self.assertEqual(response.json()["selected"]["research"], "a")
+            self.assertEqual(remote.get("/api/model-options").status_code, 403)
+        response = self.client.get("/api/model-options")
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn(self.receiver, response.text)
+        self.assertNotIn(SECRET, response.text)
+        self.assertNotIn("default_key", response.text)
+        self.assertEqual(response.json()["selected"]["research"], "a")
 
     def test_switch_scope_becomes_invalid_when_credential_is_rotated(self):
         task = self.create()
