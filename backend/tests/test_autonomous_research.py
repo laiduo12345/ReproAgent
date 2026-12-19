@@ -82,6 +82,58 @@ class AutonomousTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(source.fetch.await_count, int(read))
             self.assertEqual(policy.reserve.call_count, int(read))
 
+    async def test_incomplete_confirmation_can_stage_missing_issue_facts_in_same_turn(self):
+        url = "https://github.com/example/repo/issues/1"
+        goal = make_goal(observed_behavior={"value": None, "level": "unknown"},
+                         expected_behavior={"value": None, "level": "unknown"})
+        facts = [{"field_path": field, "fact": {"value": value, "level": "inferred", "source_refs": ["link"]}}
+                 for field, value in (("observed_behavior", "raises"), ("expected_behavior", "empty rows"))]
+
+        def stage(i, **kwargs):
+            return AgentTurn(None, (ToolCall(str(i), "update_goal_facts", json.dumps(kwargs)),))
+
+        model = Model()
+        model.complete = AsyncMock(side_effect=[
+            stage(1, facts=[], confirms_goal=True),
+            stage(2, facts=[facts[0], {**facts[1], "fact": {**facts[1]["fact"], "source_refs": [url]}}]),
+            stage(3, facts=facts), AgentTurn("Please review the goal."),
+        ])
+        agent = ResearchAgent(model, self.source, self.artifacts, clarification_reader=lambda *args: [url])
+        result = await agent.clarify(self.context, (
+            ConversationMessage(message_id="link", role="user", text=url),
+            ConversationMessage(message_id="summary", role="assistant", text="It raises instead of empty rows?"),
+            ConversationMessage(message_id="yes", role="user", text="Yes, that's accurate."),
+        ), goal=goal)
+        history = model.complete.call_args.args[0]
+        self.assertIn("observed_behavior, expected_behavior", str(history))
+        self.assertIn("Unknown source_refs discarded", str(history))
+        self.assertIn("Missing expected_behavior", str(history))
+        self.assertFalse(result.confirms_goal)
+        self.assertEqual([u.fact.value for u in result.fact_updates], ["raises", "empty rows"])
+        self.assertEqual(result.questions, ("Please review the goal.",))
+
+    async def test_confirmation_text_cannot_claim_an_incomplete_card_is_approved(self):
+        for complete in (False, True):
+            model = Model()
+            model.complete = AsyncMock(side_effect=[
+                AgentTurn(None, (ToolCall("1", "update_goal_facts", '{"facts":[],"confirms_goal":true}'),)),
+                AgentTurn("Done."),
+            ])
+            goal = make_goal() if complete else make_goal(expected_behavior={"value": None, "level": "unknown"})
+            deltas = []
+            result = await ResearchAgent(model, self.source, self.artifacts).clarify(
+                replace(self.context, on_delta=lambda *args: deltas.append(args)),
+                (ConversationMessage(message_id="m", role="user", text="Yes."),), goal=goal,
+            )
+            self.assertEqual(result.confirms_goal, complete)
+            self.assertEqual(result.fact_updates, ())
+            self.assertEqual(deltas[-1], ("replace_text", result.questions[0]))
+            if complete:
+                self.assertEqual(result.questions, ("Done.",))
+            else:
+                self.assertIn("请补充预期结果", result.questions[0])
+                self.assertNotIn("Done.", result.questions[0])
+
     async def test_clarification_stream_displays_only_reply_fragments(self):
         frames = []
         for fragment in ("Test", " reply"):

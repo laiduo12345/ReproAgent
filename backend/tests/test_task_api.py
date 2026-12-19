@@ -358,6 +358,9 @@ class TaskApiTests(unittest.TestCase):
         without_review = client.post(path + "/messages", json={"text": "确认目标"})
         self.assertEqual(without_review.status_code, 201)
         self.assertIsNone(settled(client, path)["goal_version"])
+        reply = client.get(path + "/messages").json()[-1]["text"]
+        self.assertIn("请补充预期结果", reply)
+        self.assertNotIn("点击", reply)
         edited = client.patch(path + "/goal", json={
             "expected_revision": client.get(path).json()["revision"], "expected_behavior": "id 列应为 Int64",
         })

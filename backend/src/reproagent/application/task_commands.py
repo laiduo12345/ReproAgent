@@ -30,7 +30,7 @@ from reproagent.infrastructure.storage.database import connect
 from reproagent.infrastructure.storage.events import EventRepository
 from reproagent.infrastructure.storage.task_repository import TaskRepository, _at_to_millis
 
-from .clarification import is_confirmation
+from .clarification import incomplete_goal_hint, is_confirmation
 from .clarification_stream import ClarificationStream, Turn
 from .commands import put, setting
 from .orchestrator import ReviewContext, TaskOrchestrator
@@ -323,7 +323,7 @@ class TaskCommands:
                         goal_version = result_task.draft.reference().model_dump(mode="json")
                     text = turn.text or "\n".join(result.questions)
                     if not turn.text and result.confirms_goal and not result.fact_updates:
-                        text = "请核对目标卡片，确认无误后点击「确认目标」。"
+                        text = incomplete_goal_hint(goal) or "请核对目标卡片，确认无误后点击「确认目标」。"
                     if not text.strip():
                         text = ("已更新目标卡片，请审阅。" if goal_version else "已记录这条补充，当前目标没有变化。")
                     status = "completed"
