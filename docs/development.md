@@ -349,6 +349,15 @@ docker run --rm --pull=never --network=none --entrypoint=bash reproagent-inputs:
 
 `REPROAGENT_INPUT_IMAGE` 可指定已构建的镜像。`REPROAGENT_INPUT_SOURCES` 默认值为 `pypi,debian-bookworm`，用逗号分隔，设为空字符串可禁用处理工具安装。安装阶段支持 Python wheel 和 Debian Bookworm 包，沿用实验代理的镜像源与摘要检查。安装后关闭包代理并重启容器，处理脚本以 UID 10001 运行。对系统工具和运行库的修改随临时容器回收。
 
+公开讨论、检索和材料下载默认直连。需要代理时，在启动 API 和 Worker 前设置 `REPROAGENT_PUBLIC_PROXY`，只接受不带凭据的 HTTP 代理地址。WSL 2 的 NAT 模式下，如果 Windows 代理已允许 WSL 访问，可按实际端口设置，例如
+
+```bash
+gateway=$(ip -4 route show default | awk 'NR==1 {print $3}')
+export REPROAGENT_PUBLIC_PROXY="http://${gateway}:7890"
+```
+
+应用仍会逐跳检查公网地址，向代理发起目标 IP 的 CONNECT 隧道，并用原主机名校验证书。模型连接和实验容器不继承这项设置。停用时执行 `unset REPROAGENT_PUBLIC_PROXY` 并重启服务。
+
 用 Linux 或 WSL 运行下列验收。先准备 `python:3.11-slim-bookworm` 和上面的工具镜像。测试使用固定网络响应、脚本化模型、真实 Docker 与独立回放进程。大容量用例会创建 1 GiB 数据和 8300 个模拟源码文件，请将 `TMPDIR` 指向有足够空间的磁盘，并给 Docker 数据盘留出多份副本空间。
 
 ```bash

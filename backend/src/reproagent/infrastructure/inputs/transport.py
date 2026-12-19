@@ -2,11 +2,11 @@
 import json
 import re
 from dataclasses import dataclass
-from urllib.parse import urljoin, urlsplit, unquote
+from urllib.parse import parse_qs, urljoin, urlsplit, unquote
 
 import httpx
 
-from reproagent.infrastructure.search.public import is_public_documentation_url, _resolve
+from reproagent.infrastructure.search.public import is_public_documentation_url, _resolve, public_client
 
 
 @dataclass(frozen=True)
@@ -56,21 +56,42 @@ def parse_command(argv: list[str], extract: bool, sha256: str) -> Request:
     raise ValueError("请使用 git clone [--branch REF] URL DIR 或 curl --fail --output FILE URL")
 
 
+def redirect(source: str, location: str) -> str:
+    # GitHub issues serve public files via one temporary, signed object URL.
+    # Accept only the service-issued redirect for this file ID, never a supplied signed URL.
+    url = urljoin(source, location)
+    origin, target = urlsplit(source), urlsplit(url)
+    match = re.fullmatch(r"/user-attachments/files/(\d+)/[^/]+", origin.path)
+    if (origin.hostname == "github.com" and match and not origin.query
+            and target.netloc == "objects.githubusercontent.com" and not target.fragment
+            and re.fullmatch(r"/github-production-repository-file-[a-f0-9]+/\d+/" + match[1], target.path)
+            and len(url) <= 8192 and not re.search(r"[\s\x00-\x1f\x7f\\]", url)):
+        destination(target._replace(query="").geturl())
+        keys = parse_qs(target.query, keep_blank_values=True)
+        if ("X-Amz-Signature" in keys and keys.keys() <= {
+            "X-Amz-Signature", "X-Amz-Algorithm", "X-Amz-Credential", "X-Amz-Date", "X-Amz-Expires",
+            "X-Amz-SignedHeaders", "X-Amz-Security-Token", "response-content-disposition", "response-content-type",
+        }):
+            return url
+    return destination(url)
+
+
 async def upstream(url, *, body, headers, charge):
     # Pinned TLS with a fresh client on each hop. Never forward credentials or arbitrary headers.
+    destination(url)
     for attempt in range(6):
-        target = httpx.URL(destination(url))
+        target = httpx.URL(url)
         host = target.raw_host.decode()
         await charge()
         ip = await _resolve(host, 443)
-        async with httpx.AsyncClient(trust_env=False, timeout=60) as client:
+        async with public_client(host, 60) as client:
             async with client.stream(
                 "GET" if body is None else "POST", target.copy_with(host=ip), content=body,
                 headers={"Host": target.netloc.decode(), "Accept-Encoding": "identity",
                          "User-Agent": "git/2.39 (ReproAgent)", **headers}, extensions={"sni_hostname": host}
             ) as response:
                 if response.status_code in {301, 302, 303, 307, 308} and body is None and response.headers.get("location"):
-                    url = urljoin(url, response.headers["location"])
+                    url = redirect(url, response.headers["location"])
                     continue
                 if response.status_code != 200 or response.headers.get("content-encoding", "identity") != "identity":
                     raise ValueError(f"公开来源响应异常 (HTTP {response.status_code})")

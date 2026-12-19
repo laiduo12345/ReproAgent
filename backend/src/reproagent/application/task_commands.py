@@ -382,7 +382,8 @@ class _TaskWrite:
         if confirmed_inputs is not None:
             confirmation = result.approved.confirmation
             put(self.db, "goal-inputs:" + confirmation.confirmation_id,
-                {"files": [item.model_dump(mode="json") for item in confirmed_inputs]}, _at_to_millis(at))
+                {"files": [item.model_dump(mode="json") for item in confirmed_inputs],
+                 "imports": [m.message_id for m in messages if m.role == "user" and m.source]}, _at_to_millis(at))
         if isinstance(result.draft, GoalCardVersion):
             self.emit(task_id, "goal.updated", {"version": result.draft.reference().model_dump()}, at)
         if result.approved is not None:

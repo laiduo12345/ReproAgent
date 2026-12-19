@@ -117,6 +117,44 @@ class Inputs(unittest.TestCase):
 
 
 class Redirects(unittest.IsolatedAsyncioTestCase):
+    async def test_only_github_can_redirect_to_its_signed_attachment(self):
+        from reproagent.infrastructure.inputs.transport import destination, redirect
+
+        src = "https://github.com/user-attachments/files/123/data.csv"
+        cdn = ("https://objects.githubusercontent.com/github-production-repository-file-abcd/7/123"
+               "?X-Amz-Credential=temp&X-Amz-Signature=test")
+        self.assertEqual(redirect(src, cdn), cdn)
+        with self.assertRaises(ValueError):
+            destination(cdn)
+        for origin, target in [
+            (src.replace("github.com", "example.org"), cdn), (src, cdn.replace("/123", "/456")),
+            (src, cdn.replace("objects.githubusercontent.com", "127.0.0.1")),
+            (src, cdn.replace("https:", "http:")), (src, cdn + "&token=x"), (src, cdn + "#x"),
+        ]:
+            with self.subTest(origin=origin, target=target), self.assertRaises(ValueError):
+                redirect(origin, target)
+
+    async def test_proxy_keeps_the_origin_certificate_check(self):
+        import ssl
+        from reproagent.domain.ports import RunnerError
+        from reproagent.infrastructure.search.public import public_client
+
+        with patch.dict(os.environ, REPROAGENT_PUBLIC_PROXY="http://localhost:7890"), patch(
+            "httpx.AsyncClient"
+        ) as client:
+            public_client("example.org", 3)
+            options = client.call_args.kwargs
+            self.assertFalse(options["trust_env"])
+            self.assertEqual(options["proxy"], "http://localhost:7890")
+            ctx = options["verify"]
+            self.assertEqual(ctx.verify_mode, ssl.CERT_REQUIRED)
+            self.assertTrue(ctx.check_hostname)
+            stream = ctx.wrap_bio(ssl.MemoryBIO(), ssl.MemoryBIO(), False, "1.1.1.1", None)
+            self.assertEqual(stream.server_hostname, "example.org")
+        with patch.dict(os.environ, REPROAGENT_PUBLIC_PROXY="http://user:secret@localhost:7890"):
+            with self.assertRaises(RunnerError):
+                public_client("example.org", 3)
+
     async def test_each_redirect_rechecks_dns_and_charges_without_leaking_headers(self):
         import httpx
         from reproagent.domain.ports import RunnerError
@@ -203,6 +241,7 @@ class DockerInputs(unittest.IsolatedAsyncioTestCase):
         (repo / "src/demo").chmod(0o755)
         (repo / ".sample").write_bytes(bytes(range(256)))
         git("add", ".")
+        git("update-index", "--add", "--cacheinfo", "160000", "ab" * 20, "sample-files")
         git("-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "-qm", "fixture")
         commit = git("rev-parse", "HEAD").decode().strip()
         git("tag", "v1")
@@ -240,6 +279,7 @@ class DockerInputs(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(self.materials.selected())
             item = await self.tool("acquire_input", **args)
         frozen, = self.materials.selected()
+        self.assertEqual((item["kind"], item["process_path"]), ("directory", "/inputs/project"))
         self.assertEqual(frozen.parents[0].sha256, sha256(source.getvalue()).hexdigest())
         index = json.loads((self.store.artifact_dir / frozen.file_manifest.artifact_id).read_bytes())
         self.assertEqual(index["path"], "project/nested/file.txt")
@@ -253,6 +293,7 @@ class DockerInputs(unittest.IsolatedAsyncioTestCase):
         req = dict(argv=["curl", "-o", "raw.csv", "https://example.org/sample.csv"], selected=False, purpose="raw data")
         with patch("reproagent.infrastructure.inputs.transport.upstream", response):
             raw = await self.tool("acquire_input", **req)
+        self.assertEqual((raw["kind"], raw["workspace_path"]), ("file", "/workspace/raw.csv"))
         self.assertEqual(raw, await self.tool("acquire_input", **req))
         self.assertEqual(self.materials.selected(), ())
         large = os.getenv("REPROAGENT_LARGE_INPUTS") == "1"

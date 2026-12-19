@@ -10,6 +10,7 @@ import json
 from os import getenv
 import re
 import socket
+import ssl
 from urllib.parse import unquote, urlencode, urljoin, urlsplit
 import zlib
 
@@ -78,6 +79,27 @@ async def _resolve(host: str, port: int) -> str:
     return addresses[0]
 
 
+def public_client(host: str, timeout: float) -> httpx.AsyncClient:
+    """One connection per vetted origin. Never inherit a user's credentials or shell proxy."""
+    proxy = getenv("REPROAGENT_PUBLIC_PROXY")
+    if not proxy:
+        return httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=timeout)
+    parsed = urlsplit(proxy)
+    if (parsed.scheme != "http" or not parsed.hostname or not parsed.port or parsed.username is not None
+            or parsed.path not in ("", "/") or parsed.query or parsed.fragment):
+        raise RunnerError("REPROAGENT_PUBLIC_PROXY must be an HTTP proxy host and port without credentials")
+
+    # httpcore uses the CONNECT target (our pinned IP) as the TLS name in a tunnel.
+    # Keep the IP for CONNECT, but verify the original host just as in direct mode.
+    class OriginTLS(ssl.SSLContext):
+        def wrap_bio(self, incoming, outgoing, server_side=False, server_hostname=None, session=None):
+            return super().wrap_bio(incoming, outgoing, server_side, host, session=session)
+
+    tls = OriginTLS(ssl.PROTOCOL_TLS_CLIENT)
+    tls.load_default_certs()
+    return httpx.AsyncClient(trust_env=False, proxy=proxy, verify=tls, timeout=timeout)
+
+
 class SourceNotFound(RunnerError):
     """A real HTTP 404, distinct from a denied or failed transfer."""
 
@@ -136,7 +158,7 @@ async def fetch_public_bytes(
             address = await _resolve(host, target.port or 443)
             # Pin the connection, retaining the original HTTP authority and TLS name.
             # No environment proxy, shared cookie jar or second hostname lookup.
-            async with httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=idle or timeout) as client:
+            async with public_client(host, idle or timeout) as client:
                 async with client.stream(
                     "GET", target.copy_with(host=address),
                     headers=headers,

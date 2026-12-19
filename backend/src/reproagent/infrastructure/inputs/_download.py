@@ -120,6 +120,9 @@ def main():
         for row in listing.split(b"\0")[:-1]:
             meta, name = row.split(b"\t", 1)
             mode, kind, key = meta.split()
+            if mode == b"160000" and kind == b"commit":
+                # Match a non-recursive clone. Never resolve URLs from .gitmodules.
+                continue
             path = Path(name.decode())
             if (mode not in (b"100644", b"100755") or path.is_absolute() or ".." in path.parts or
                     ".git" in path.parts or "\\" in str(path)):

@@ -95,7 +95,11 @@ def retained(db, task_id):
 
 
 def item_info(item):
+    # Extracted archives retain the original as a parent. The mounted target is a directory.
+    tree = bool(item.commit or item.parents or item.source == "processed")
     return dict(id=item.archive.artifact_id, target=item.target, source=item.source, purpose=item.purpose,
+                kind="directory" if tree else "file", process_path="/inputs/" + item.target,
+                workspace_path="/workspace/" + item.target,
                 commit=item.commit, files=item.file_count, bytes=item.unpacked_bytes,
                 sha256=item.archive.sha256, selected=item.selected)
 
@@ -199,7 +203,8 @@ class Materials:
             extract: bool = False, sha256: str = "", selected: bool = True,
         ) -> dict:
             """Fetch public HTTPS material. git clone [--branch NAME|--commit SHA] URL DIR or curl --fail --output PATH URL.
-            extract=true expands ZIP or tar.gz into PATH. selected=true puts it in /workspace at PATH.
+            Git exports the main tree only. Submodule contents require separate approved public sources.
+            extract=true expands ZIP or tar.gz into a directory PATH. Do not unpack it again. selected=true puts it in /workspace at PATH.
             Use selected=false for source data to process first. Never send private text or secrets."""
             try:
                 request = parse_command(argv, extract, sha256)
@@ -216,7 +221,8 @@ class Materials:
         ) -> dict:
             """Process named public inputs offline with Bash or Python. Read /inputs/<target>. Write only
             files intended for the experiment under /outputs. They appear under /workspace/<target>/.
-            Optional Python wheels and Debian packages are installed first in an isolated environment."""
+            Only output files are returned, so save any diagnostics to /outputs and inspect_input afterwards.
+            The container starts clean each time. Declare required wheels and Debian packages on each call."""
             try:
                 validate_packages(python_packages or [], system_packages or [])
                 req = Request("processed", safe_path(target), extract=True)
@@ -287,7 +293,7 @@ class Materials:
                 self.save(key, status="cancelled")
                 raise
             except (ValueError, OSError, TimeoutError, tarfile.TarError, httpx.HTTPError, SandboxError, RunnerError, EOFError) as exc:
-                detail = redact(str(exc))[:480] if isinstance(exc, (SandboxError, ValueError, RunnerError)) else type(exc).__name__
+                detail = redact(str(exc))[-480:] if isinstance(exc, (SandboxError, ValueError, RunnerError)) else type(exc).__name__
                 self.save(key, status="cancelled" if "用户已取消" in detail else "failed", error=detail)
                 raise ToolExecutionError("材料准备失败 " + detail) from exc
 

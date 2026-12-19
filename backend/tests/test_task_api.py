@@ -419,6 +419,23 @@ class TaskApiTests(unittest.TestCase):
         for suffix in ("", "/messages", "/goal", "/events", "/artifacts/" + ref["artifact_id"]):
             self.assertEqual(client.get(draft + suffix).status_code, 404)
 
+    def test_confirmed_issue_is_frozen_as_research_evidence_only(self):
+        from reproagent.worker.runtime import confirmed_materials
+
+        url = "https://github.com/example/project/issues/7"
+        importer = PublicDiscussionImporter(lambda _: json.dumps({"body": _PROMPT + "\nhttps://example.org/data.csv"}))
+        client = self._app_client(importer=importer)
+        task, path = self._create(client)
+        reply = client.post(path + "/imports", json={"url": url})
+        self.assertEqual(reply.status_code, 201, reply.text)
+        settled(client, path)
+        review = _goal_review(client.get(path + "/goal").json(), client.get(path).json())
+        self.assertEqual(client.post(path + "/goal/confirm", json=review).status_code, 200)
+        files, imports = confirmed_materials(self.database, TaskRepository(self.database), task["id"])
+        self.assertFalse(files)
+        self.assertEqual([m.source.url for m in imports], [url])
+        self.assertIn("https://example.org/data.csv", imports[0].text)
+
     def test_public_imports_keep_body_and_origin(self):
         fixtures = {
             "https://api.github.com/repos/pandas-dev/pandas/issues/123":
