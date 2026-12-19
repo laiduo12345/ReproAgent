@@ -481,19 +481,61 @@ it("follows new summary lines until the reader scrolls back and preserves their 
   expect(screen.getByRole("button", { name: "回到底部" })).toBeTruthy();
 });
 
-it("fills an editable example from home without sending or confirming a task", async () => {
+it("switches home examples with their files, preserving user files without sending", async () => {
+  const stage = vi.spyOn(api, "stageFile");
   mountApp(["/"]);
   const input = screen.getByLabelText<HTMLTextAreaElement>("补充问题");
-  for (const [tag, symptom] of [
-    ["数据处理", "id 留空"], ["配置排错", "9100"], ["编码异常", "找不到 id"], ["依赖冲突", "cv2 导入失败"],
+  await userEvent.upload(screen.getByLabelText("上传附件"), new File(["info"], "log.txt"));
+  for (const [tag, symptom, ...names] of [
+    ["数据处理", "id 留空", "sample.csv"],
+    ["配置排错", "9100", ".env", "config.yaml"],
+    ["编码异常", "找不到 id", "orders.csv"],
+    ["依赖冲突", "cv2 导入失败", "requirements.txt"],
+    ["依赖冲突", "cv2 导入失败", "requirements.txt"],
   ]) {
     await userEvent.click(screen.getByRole("button", { name: new RegExp(tag) }));
     expect(input.value).toContain(symptom);
+    expect(screen.getAllByLabelText("移除待发送附件")).toHaveLength(names.length + 2);
+    for (const name of ["log.txt", "reproduce.py", ...names]) expect(screen.getByText(name)).toBeTruthy();
     expect(input.value).not.toMatch(/^(目标|实际|预期|限制)：/m);
   }
   expect(input.value).toContain("这两个版本最好都不要动");
   expect(input.value).toContain("尽量用最小的改动");
+  await userEvent.click(screen.getAllByLabelText("移除待发送附件").at(-1)!);
+  expect(screen.queryByText("requirements.txt")).toBeNull();
+  expect(stage).not.toHaveBeenCalled();
   expect(creates).toHaveLength(0);
+  expect(confirmations).toHaveLength(0);
+});
+
+it("leaves the draft intact if an example would overwrite a user's attachment", async () => {
+  mountApp(["/"]);
+  const input = screen.getByLabelText<HTMLTextAreaElement>("补充问题");
+  await userEvent.type(input, "我的程序");
+  await userEvent.upload(screen.getByLabelText("上传附件"), new File(["original"], "reproduce.py"));
+  await userEvent.click(screen.getByRole("button", { name: /依赖冲突/ }));
+  expect(input.value).toBe("我的程序");
+  expect(screen.getByText("附件重名，请修改文件名后添加。")).toBeTruthy();
+  expect(screen.getAllByLabelText("移除待发送附件")).toHaveLength(1);
+  expect(screen.queryByText("requirements.txt")).toBeNull();
+});
+
+it("batches the selected example files with the edited prompt only on send", async () => {
+  const user = userEvent.setup();
+  const stage = vi.spyOn(api, "stageFile").mockImplementation(async (_, file) => ({upload_id: file.name}));
+  mountApp(["/"]);
+  await user.click(screen.getByRole("button", { name: /配置排错/ }));
+  await user.click(screen.getByRole("button", { name: /依赖冲突/ }));
+  const input = screen.getByLabelText<HTMLTextAreaElement>("补充问题");
+  fireEvent.change(input, {target: {value: input.value + " 附件见下。"}});
+  const prompt = input.value;
+  expect(stage).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button", {name: "发送"}));
+  await ready();
+  expect(creates).toHaveLength(1);
+  expect(creates[0]).not.toHaveProperty("prompt");
+  expect(stage.mock.calls.map(([, file]) => file.name)).toEqual(["reproduce.py", "requirements.txt"]);
+  expect(posts).toEqual([{text: prompt, attachment_ids: ["reproduce.py", "requirements.txt"]}]);
   expect(confirmations).toHaveLength(0);
 });
 

@@ -36,6 +36,8 @@ PowerShell 中使用 `$env:REPROAGENT_API_MODE = "stub"`，再运行 uvicorn 命
 
 在 `/` 对话首页或 `/tasks` 传统表单创建演示任务，都会出现在左侧历史会话与 `/tasks`。首页发起对话后无缝跳转至 `/tasks/:id/chat`，也可以直接打开 `/tasks/demo-flow/chat`，通过顶部紧凑四阶段切换条与目标/方案确认按钮完成全流程。确认资料包后，执行页自动接收演示事件并结束运行。报告页可下载验证报告和复现 ZIP。Mock 任务记录保存在当前页面内存，刷新后重新初始化。
 
+首页示例的提示词和输入文件在 [apps/web/src/examples](../apps/web/src/examples/) 中。点击卡片会把文字和文件一起放入本地草稿，发送时才上传。切换示例会替换上个示例的文件，保留手动添加的附件。若文件重名，原草稿不变。回归时核对配置示例中的 `.env` 以及编码示例中 `orders.csv` 的 UTF-8 BOM。
+
 在两个入口分别用合成文本、公开 URL 或样本文件建单。发送后只提交一次 `POST /api/tasks`，不弹出授权框。任务顶栏的“外发记录”显示演示记录，预置离线任务没有记录。演示模式关闭 MSW 请求日志，不要输入真实敏感信息。
 
 在 `/tasks/demo-4/execution` 检查自动接收、筛选、暂停跟随和复制。打开 `/tasks/demo-8/execution`，切换两次尝试并核对不同补丁。打开 `/tasks/demo-9/execution`，确认失败任务仍能回看日志，报告未发布时可重新查询。打开 `/tasks/waiting-0/execution` 可检查返回研究页的入口。
