@@ -556,6 +556,25 @@ print(json.dumps({
             b"false",
         )
 
+    async def test_private_umask_allows_nested_readonly_mount_and_keeps_host_root_private(self):
+        self.addCleanup(os.umask, os.umask(0o077))
+        sandbox = await self.provider.create(ENVIRONMENT, SCOPE, ttl_ms=60_000)
+
+        async def data():
+            yield b"approved"
+
+        artifact = await self.artifacts.publish(data(), media_type="text/plain")
+        await self.provider.mount_readonly(sandbox, "deep/tests/oracle.txt", artifact)
+        self.assertEqual(self.provider._root.stat().st_mode & 0o077, 0)
+        self.assertEqual(os.umask(0o077), 0o077)
+        result = await self.run_python(
+            sandbox, "from pathlib import Path; p=Path('/oracle/deep/tests/oracle.txt'); "
+            "print(p.read_text()); p.write_text('different')", timeout_ms=5_000,
+        )
+        self.assertEqual(result.stdout, b"approved\n", result.stderr)
+        self.assertNotEqual(result.exit_code, 0)
+        self.assertIn(b"Read-only file system", result.stderr)
+
     async def test_snapshot_clones_readonly_artifacts_and_replayable_binary_patch(self):
         configure_capacity(self.database, 3)
         baseline = await self.provider.create(ENVIRONMENT, SCOPE, ttl_ms=60_000)

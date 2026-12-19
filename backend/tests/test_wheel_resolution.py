@@ -3,6 +3,7 @@
 import asyncio
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
@@ -67,8 +68,13 @@ class ResolutionTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(EnvironmentUnsupported):
             self.index.freeze(self.root / "frozen")
         self.index.selected = {NAME: DIGEST}
+        if os.name == "posix":
+            self.addCleanup(os.umask, os.umask(0o077))
         self.index.freeze(self.root / "frozen")
         self.assertEqual((self.root / "frozen" / NAME).read_bytes(), b"wheel")
+        if os.name == "posix":
+            self.assertEqual((self.root / "frozen").stat().st_mode & 0o777, 0o755)
+            self.assertEqual((self.root / "frozen" / NAME).stat().st_mode & 0o777, 0o444)
 
     async def test_tuna_relative_links_keep_the_mirror_and_hash_boundary(self):
         index = WheelIndex(self.root, None, mirror=True)

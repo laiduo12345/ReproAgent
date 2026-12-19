@@ -57,11 +57,13 @@ uv run --locked python -m reproagent.access init
 已有可用系统密钥库或 Windows 凭据桥接时可以沿用。无桌面主机可选用服务器加密凭据库。下面两项变量须同步给 API 和 Worker，指向互相独立的绝对路径。生产环境建议由部署系统挂载独立密钥文件。下列命令只在首次配置时生成新密钥，已有文件会拒绝覆盖。
 
 ```sh
-umask 077
 export REPROAGENT_VAULT_DIR="$HOME/.local/share/reproagent/vault"
 export REPROAGENT_VAULT_KEY_FILE="$HOME/.config/reproagent/master.key"
+(
+umask 077
 mkdir -p "$(dirname "$REPROAGENT_VAULT_KEY_FILE")"
 uv run --locked python -c 'from cryptography.fernet import Fernet; import os; open(os.environ["REPROAGENT_VAULT_KEY_FILE"],"xb").write(Fernet.generate_key())'
+)
 ```
 
 主密钥在 Linux 上须仅允许服务用户访问，单独保管备份。切换凭据库不会自动搬运原有秘密。密钥文件缺失、损坏或权限不符时仍可登录排查，模型调用可能无法继续。优先恢复原主密钥和对应凭据库。无法恢复时创建新库并在工作台重新录入各供应商密钥，再检查旧任务的模型绑定。

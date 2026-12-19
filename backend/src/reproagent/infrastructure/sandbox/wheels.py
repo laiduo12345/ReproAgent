@@ -178,7 +178,9 @@ class WheelIndex:
         for name, digest in self.selected.items():
             if not _WHEEL.fullmatch(name) or digest_of(self.staging / name) != digest:
                 raise EnvironmentUnsupported("Selected wheel differs from the verified download.")
-        target.mkdir(mode=0o755)
+        target.mkdir()
+        # This is a private copy mounted read-only for the sandbox UID.
+        target.chmod(0o755)
         for name in self.selected:
             file = self.staging / name
             file.chmod(0o444)
