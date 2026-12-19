@@ -98,6 +98,9 @@ class TaskApiTests(unittest.TestCase):
         endpoint = "/api/settings/defaults"
         with TestClient(create_app(self.database)) as api:
             initial = api.get(endpoint).json()
+            self.assertEqual(initial["resources"], {
+                "cpu_millicores": 2000, "memory_bytes": 4 << 30, "disk_bytes": 20 << 30,
+            })
             self.assertEqual(initial["budget"], {
                 "max_record_bytes": 2 << 30, "max_search_rounds": 100, "max_iterations": 300, "max_execution_ms": 21_600_000,
                 "sandbox_ttl_ms": 21_600_000, "max_tokens": 100_000_000, "max_cost_usd_micros": None,
@@ -150,7 +153,7 @@ class TaskApiTests(unittest.TestCase):
         self.assertEqual(api.put(settings, json=body).json()["resources"], limits)
         task, path = self._create(api, _PROMPT)
         _, other = self._create(api)
-        # A test DB may live on a tmpfs smaller than the initial 8 GiB suggestion.
+        # A test DB may live on a tmpfs smaller than the initial 20 GiB suggestion.
         replacement = {"cpu_millicores": 250, "memory_bytes": 256 << 20, "disk_bytes": 256 << 20}
         body.update(expected_revision=defaults["revision"] + 1, resources=replacement)
         self.assertEqual(api.put(settings, json=body).status_code, 200)

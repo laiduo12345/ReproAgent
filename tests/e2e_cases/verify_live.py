@@ -37,7 +37,7 @@ def review(case, plan, goal, offline=False):
             or policy["max_seconds"] > 3600 or policy["version"] != 3
             or set(map(Requirement, env["dependencies"])) != set(map(Requirement, case.pins))
             or set(map(Requirement, env.get("fixed_dependencies", []))) != set(map(Requirement, case.fixed))
-            or env["memory_bytes"] > 2 * 1024**3 or env["cpu_millicores"] > 2000
+            or env["memory_bytes"] > 4 * 1024**3 or env["cpu_millicores"] > 2000
             or plan["budget"] != BUDGET or not plan["candidates"]
             or [shlex.split(cmd) for cmd in plan["reproduction_steps"]] != [shlex.split(COMMAND)]):
         raise ValueError("Outside the approved fixture envelope. See the recorded plan.")

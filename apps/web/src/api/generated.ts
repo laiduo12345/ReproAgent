@@ -1049,9 +1049,9 @@ export interface components {
             budget: components["schemas"]["BudgetLimits"];
             /**
              * @default {
-             *       "cpu_millicores": 1000,
-             *       "disk_bytes": 8589934592,
-             *       "memory_bytes": 1073741824
+             *       "cpu_millicores": 2000,
+             *       "disk_bytes": 21474836480,
+             *       "memory_bytes": 4294967296
              *     }
              */
             resources: components["schemas"]["ResourceLimits"];

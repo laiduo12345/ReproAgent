@@ -15,6 +15,7 @@ function change(label: string, value: string) {
 
 it("freezes the task defaults at creation and distinguishes zero from no cost ceiling", async () => {
   const before = await settings.defaults();
+  expect(before.resources).toEqual({ cpu_millicores: 2000, memory_bytes: 4 * 2 ** 30, disk_bytes: 20 * 2 ** 30 });
   expect(before.budget).toEqual({
     max_search_rounds: 100, max_iterations: 300, max_execution_ms: 21_600_000,
     sandbox_ttl_ms: 21_600_000, max_record_bytes: 2 ** 31, max_tokens: 100_000_000, max_cost_usd_micros: null,
@@ -28,7 +29,7 @@ it("freezes the task defaults at creation and distinguishes zero from no cost ce
   expect((screen.getByLabelText("费用上限（美元）") as HTMLInputElement).value).toBe("");
   change("CPU", "1.375");
   change("内存单位", "MiB");
-  expect((screen.getByLabelText("内存") as HTMLInputElement).value).toBe("1024");
+  expect((screen.getByLabelText("内存") as HTMLInputElement).value).toBe("4096");
   change("内存", "1536");
   change("磁盘", "12");
   change("执行时限（秒）", "1.009");

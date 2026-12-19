@@ -357,7 +357,7 @@ export function planFor(task: MockTask) {
   if (waiting_reason !== "confirm_package" && !latest_run_id) return;
   if (task.publishedPlan) return task.publishedPlan;
   const plan = samplePlan(id);
-  Object.assign(plan.environment_spec, task.resources ?? task.initialResources ?? {disk_bytes: 8 * 2 ** 30});
+  Object.assign(plan.environment_spec, task.resources ?? task.initialResources ?? {disk_bytes: 20 * 2 ** 30});
   if (task.detail.goal_version) plan.goal_version = task.detail.goal_version;
   if (task.draftHistory?.length) {
     plan.reference.version += task.draftHistory.length;
@@ -375,7 +375,7 @@ export function mockResources(task: MockTask, update?: Schema["ResourceUpdate"])
   }
   const initial = task.initialResources ??= {
     cpu_millicores: plan.environment_spec.cpu_millicores, memory_bytes: plan.environment_spec.memory_bytes,
-    disk_bytes: plan.environment_spec.disk_bytes ?? 8 * 2 ** 30,
+    disk_bytes: plan.environment_spec.disk_bytes ?? 20 * 2 ** 30,
   };
   if (update) {
     if (task.detail.waiting_reason !== "confirm_package" || update.expected_revision !== task.detail.revision ||

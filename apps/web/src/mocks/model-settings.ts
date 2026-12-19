@@ -13,7 +13,7 @@ function initial(role: Role): ModelSettings {
 const models = { research: initial("research"), execution: initial("execution") };
 const scopes = new Map<string, string>();
 const initialDefaults: Defaults = {
-  resources: { cpu_millicores: 1000, memory_bytes: 2 ** 30, disk_bytes: 8 * 2 ** 30 },
+  resources: { cpu_millicores: 2000, memory_bytes: 4 * 2 ** 30, disk_bytes: 20 * 2 ** 30 },
   revision: 1,
   budget: {
     max_search_rounds: 100, max_iterations: 300, max_execution_ms: 21_600_000,

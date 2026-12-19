@@ -17,7 +17,7 @@ class BudgetRevisionConflict(TransitionError):
     code = "budget_revision_conflict"
 
 
-DEFAULT_RESOURCES = ResourceLimits(cpu_millicores=1000, memory_bytes=1 << 30, disk_bytes=8 << 30)
+DEFAULT_RESOURCES = ResourceLimits(cpu_millicores=2000, memory_bytes=4 << 30, disk_bytes=20 << 30)
 
 
 class BudgetDefaults(BaseModel, frozen=True):

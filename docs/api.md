@@ -331,14 +331,14 @@ SSE 的 `id` 等于 `event_id`，客户端可通过标准 `message` 事件接收
 `GET /api/settings/defaults` 返回 `revision`（初始为 1）、`budget` 和 `resources`。用当前修订号提交 `PUT /api/settings/defaults`，成功返回 200 和递增后的版本。例如
 
 ```json
-{"expected_revision":1,"resources":{"cpu_millicores":1000,"memory_bytes":1073741824,"disk_bytes":8589934592},"budget":{"max_record_bytes":2147483648,"max_search_rounds":100,"max_iterations":300,"max_execution_ms":21600000,"sandbox_ttl_ms":21600000,"max_tokens":100000000,"max_cost_usd_micros":null}}
+{"expected_revision":1,"resources":{"cpu_millicores":2000,"memory_bytes":4294967296,"disk_bytes":21474836480},"budget":{"max_record_bytes":2147483648,"max_search_rounds":100,"max_iterations":300,"max_execution_ms":21600000,"sandbox_ttl_ms":21600000,"max_tokens":100000000,"max_cost_usd_micros":null}}
 ```
 
 执行时限和 TTL 为正整数毫秒，搜索轮次、迭代和 Token 上限允许为零。费用用非负整数微美元，`null` 表示未设置，0 表示没有额度。超出 Web 安全整数范围或非法值返回 422。并发写入旧版本返回 `409 budget_revision_conflict`，请重新读取后再编辑。
 
 未手动设置时，新任务默认允许搜索 100 轮、迭代 300 次，执行时限和沙箱 TTL 各为 6 小时，Token 上限为 1 亿，费用未设上限。已保存的自定义配额优先。创建任务时保存当时的默认值，包括空白任务。后续自动澄清或手工首次建卡均沿用该值，升级前没有快照的空任务保留原默认值。修改默认配额不改变既有任务、冻结版本、外发次数或已发生的消耗。
 
-资源默认值为 1 核、1 GiB 内存、8 GiB 磁盘。CPU 用整数毫核（10 到 1,000,000），内存和磁盘用整数字节（至少 6 MiB 和 1 MiB），上限为 Web 安全整数。旧客户端省略 `resources` 时保留当前三项。磁盘额度与运行记录预算 `max_record_bytes` 分别生效。
+资源默认值为 2 核、4 GiB 内存、20 GiB 磁盘。CPU 用整数毫核（10 到 1,000,000），内存和磁盘用整数字节（至少 6 MiB 和 1 MiB），上限为 Web 安全整数。旧客户端省略 `resources` 时保留当前三项。磁盘额度与运行记录预算 `max_record_bytes` 分别生效。
 
 ## 任务资源审阅
 
@@ -351,7 +351,7 @@ SSE 的 `id` 等于 `event_id`，客户端可通过标准 `message` 事件接收
 
 设置或调整超过已知主机总容量时返回 `422 host_capacity`。只有等待确认的当前方案可以调整。应用后生成新版草稿，保留候选、审阅材料和其他约束，不调用模型。只有发起该次调整的窗口可将已勾选项移到返回的新版引用，确认必须提交新版。修订冲突返回 `409 stale_revision`，仅重验的冻结修复返回 `409 repair_locked`，新磁盘额度不高于已用量返回 `409 disk_in_use`。已排队或执行的版本保持原额度。
 
-新方案在 `environment_spec` 中冻结三项数值。历史方案缺少 `disk_bytes` 时保持原摘要，界面标明历史未记录。旧任务首次编辑时使用原 CPU 和内存，缺失的磁盘以 8 GiB 为起点。复现包的 `run-manifest.json` 记录执行环境，实测有容器时附上 `disk_mode`，既有 v1/v2 包仍可读取。
+新方案在 `environment_spec` 中冻结三项数值。历史方案缺少 `disk_bytes` 时保持原摘要，界面标明历史未记录。旧任务首次编辑时使用原 CPU 和内存，缺失的磁盘以 20 GiB 为起点。复现包的 `run-manifest.json` 记录执行环境，实测有容器时附上 `disk_mode`，既有 v1/v2 包仍可读取。
 
 ## 本地沙箱
 
