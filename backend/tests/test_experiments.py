@@ -231,7 +231,7 @@ assert all(socket.socket().connect_ex((addr, 443)) != 0
                 provider.configure_variable(sid, "PATH", "modified")
             provider.configure_variable(sid, "APP_MODE", "discard")
             await provider.exec_cmd(sid, ("touch", "outside"), timeout_ms=5000, repair=True)
-            with self.assertRaises(SandboxError):
+            with self.assertRaisesRegex(WorkspaceInputError, "outside the authorized writable scope"):
                 await provider.freeze_experiment(sid)
             sid = await provider.reset_experiment(sid)
             with self.assertRaisesRegex(EnvironmentUnsupported, "Provide a patch"):

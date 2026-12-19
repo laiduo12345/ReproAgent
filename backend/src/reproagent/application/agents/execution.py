@@ -18,7 +18,7 @@ from reproagent.domain.models import ArtifactRef, IssuePackageVersion, SolutionA
 from reproagent.domain.ports import (
     ApprovalBridge, ApprovalRequest, ApprovalRevisionRequired,
     ArtifactIntegrityError, ArtifactNotFound, ArtifactStore, CommandOutput, ExecutionBlocker, ExecutionOutcome, RunContext, RunnerError,
-    RunnerEvent, SandboxError, SandboxProvider,
+    RunnerEvent, SandboxError, SandboxProvider, WorkspaceInputError,
 )
 from reproagent.infrastructure.agent.adapters import AgentBackendAdapter, AgentBackendError, ModelAdapter, begin_turn
 from reproagent.infrastructure.mcp.execution import create_execution_server
@@ -64,7 +64,8 @@ fails as expected. If a required package is unavailable call report_blocker(reas
 _EXPERIMENT = _ENVIRONMENT + """Repair the approved candidate from the original environment.
 Follow approved_candidate.target exactly. Modify all and only target.files and apply each specified
 dependency change. Never substitute a different repair. If infeasible, report_blocker with the reason. Use run_shell for pipelines in /workspace. Read inputs,
-try fixes, and rerun the real trigger. To discard ALL changes and start over, call reset_environment. You can change packages and approved settings without source edits.
+try fixes, and rerun the real trigger. If it writes generated files, test a copy in /tmp so only the
+approved edits remain in the workspace. To discard ALL changes and start over, call reset_environment. You can change packages and approved settings without source edits.
 Keep requirements.txt consistent with installed packages. For a version change, edit the declaration
 and actually install that version. Change only writable paths. Use file tools to request additional scope.
 Call finish_attempt(summary) alone to submit reproducible changes. Explain failed or skipped tests.
@@ -321,6 +322,14 @@ class ExecutionAgent:
                 try:
                     artifacts.append(await self._check_installed(context, sid))
                     patch, lock = await self._provider.freeze_experiment(sid)
+                except WorkspaceInputError as error:
+                    # The provider rejected the snapshot and resumed this sandbox. Never
+                    # discard files or widen the approved scope on the agent's behalf.
+                    return (
+                        "Snapshot rejected. Undo only your own out-of-scope changes (including generated "
+                        "outputs) or reset_environment and reapply approved edits. Retry finish_attempt. "
+                        + redact(str(error))[:300]
+                    )
                 except (EnvironmentUnsupported, ValueError) as error:
                     return str(error)[:300]
                 return None

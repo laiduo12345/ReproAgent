@@ -3,14 +3,55 @@ from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 from reproagent.application.uploads import stage
 from reproagent.application.workspace_inputs import WorkspaceLimitExceeded
+from reproagent.domain.ports import SandboxError
+from reproagent.infrastructure.sandbox.disk import DiskMonitor
 from reproagent.infrastructure.storage import LocalArtifactStore, connect, migrate
 from reproagent.infrastructure.storage.budget_defaults import freeze_task_defaults
 from reproagent.infrastructure.storage.resources import (
     ResourceExceeded, account_archive, current_run, measure_resources, retained_bytes, stage_file,
 )
+
+
+class DiskMonitorTests(unittest.IsolatedAsyncioTestCase):
+    missing = "snapshotter.Usage failed for abc: lstat /deps/a.pyc.123: no such file or directory"
+
+    def monitor(self, *samples):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        box = SimpleNamespace(name="test", preparing=False, spec=SimpleNamespace(disk_bytes=1024))
+        docker = AsyncMock()
+        docker.run.side_effect = samples
+        return DiskMonitor(docker, root, None, None, box)
+
+    async def test_disappearing_install_file_requires_fresh_sample(self):
+        monitor = self.monitor(SandboxError(self.missing), SimpleNamespace(stdout=b"[12,false]"))
+        await monitor.check()
+        self.assertEqual(monitor.docker.run.await_count, 2)
+        self.assertEqual(*monitor.docker.run.await_args_list)
+        self.assertIsNone(monitor.failure)
+
+    async def test_size_retry_never_hides_overages_or_unavailable_monitor(self):
+        for sample, reason in (
+            (SimpleNamespace(stdout=b"[1024,false]"), "TaskDiskLimit"),
+            (SimpleNamespace(stdout=b"[12,true]"), "TaskMemoryLimit"),
+            (SandboxError(self.missing), "DiskMonitorUnavailable"),
+        ):
+            with self.subTest(reason=reason):
+                monitor = self.monitor(SandboxError(self.missing), sample)
+                with self.assertRaisesRegex(ResourceExceeded, reason):
+                    await monitor.check()
+                self.assertEqual(monitor.docker.run.await_count, 2)
+
+    async def test_unrelated_inspect_failure_stops_without_retry(self):
+        for error in ("no such file or directory", "snapshotter.Usage failed: lstat /deps: permission denied"):
+            monitor = self.monitor(SandboxError(error))
+            with self.assertRaisesRegex(ResourceExceeded, "DiskMonitorUnavailable"):
+                await monitor.check()
+            monitor.docker.run.assert_awaited_once()
 
 
 class StorageQuotaTests(unittest.IsolatedAsyncioTestCase):

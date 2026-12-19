@@ -1041,7 +1041,9 @@ class DockerSandboxProvider:
         if not any(
             root == "." or path == root or path.startswith(root + "/") for root in sandbox.scope.writable_paths
         ):
-            raise SandboxError("Path is outside the authorized writable scope.")
+            raise WorkspaceInputError(
+                "Path is outside the authorized writable scope. Untrusted path: " + json.dumps(path[:180])
+            )
 
     async def _query(self, sandbox: Sandbox, *args: str, limit: int) -> bytes:
         result = await self._helper(sandbox, *args, limit=limit, check=False)
