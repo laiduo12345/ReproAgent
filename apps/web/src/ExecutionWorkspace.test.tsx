@@ -250,11 +250,15 @@ it("renders a live candidate, separates exit codes from tool status and retains 
   act(() => {
     stream.emit(activity(6, "执行修复", { candidate_index: 1, candidate_count: 2, candidate_title: "修改读取方式" }));
     stream.emit(activity(7, "正在运行测试。", { kind: "exec_cmd" }));
-    stream.emit(activity(8, "execution exec_cmd completed", { kind: "exec_cmd", step_id: "id7", status: "warning", exit_code: 1 }));
+    stream.emit(activity(8, "execution exec_cmd completed", {
+      kind: "exec_cmd", step_id: "id7", status: "warning", exit_code: 1, elapsed_ms: 120,
+    }));
     stream.emit(activity(9, "正在修改文件。", { kind: "edit_file" }));
   });
   await screen.findByText("方案 1 · 修改读取方式");
   expect(screen.getByText("退出码 1")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "查看记录" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "查看输出" })).toBeNull();
   expect(screen.queryByText("查看改动")).toBeNull();
   await user.click(screen.getByRole("button", { name: "原始日志" }));
   await user.type(screen.getByLabelText("筛选日志"), "exec_cmd");

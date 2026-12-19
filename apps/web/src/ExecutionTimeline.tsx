@@ -80,7 +80,6 @@ function StepRow({ step, taskId, file }: { step: Step; taskId: string; file?: Sc
     a.exit_code != null && a.kind !== "trigger" && !a.verdict ? "退出码 " + a.exit_code : null;
   const title = a.kind !== "baseline_result" ? step.title : a.verdict
     ? verdictLabels[a.verdict] : a.status === "completed" ? "已确认原始输入可触发目标故障" : step.title;
-  const hasDetail = file || a.elapsed_ms != null;
   return <li className="min-w-0">
     <div className="flex items-start gap-2.5">
       <StatusMark small tone={step.tone} />
@@ -92,14 +91,14 @@ function StepRow({ step, taskId, file }: { step: Step; taskId: string; file?: Sc
         {a.total != null && a.passed != null && a.kind !== "system_checks" &&
           <span className="ml-2 text-xs">检查通过 {a.passed}/{a.total}</span>}
       </div>
-      {hasDetail && <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}
+      {file && <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}
         className="shrink-0 text-xs leading-5 text-indigo-300 hover:underline">
-        {open ? "收起" : file ? "查看输出" : "查看记录"}
+        {open ? "收起" : "查看输出"}
       </button>}
     </div>
-    {open && hasDetail && <div className="mt-2 ml-6 space-y-2 rounded-lg border border-border bg-terminal p-3 text-xs leading-5">
+    {open && file && <div className="mt-2 ml-6 space-y-2 rounded-lg border border-border bg-terminal p-3 text-xs leading-5">
       {a.elapsed_ms != null && <p>命令耗时 {a.elapsed_ms} ms{a.exit_code != null && " · 退出码 " + a.exit_code}</p>}
-      {file && <Output taskId={taskId} file={file} />}
+      <Output taskId={taskId} file={file} />
     </div>}
   </li>;
 }
