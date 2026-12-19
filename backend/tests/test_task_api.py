@@ -150,8 +150,12 @@ class TaskApiTests(unittest.TestCase):
         self.assertEqual(api.put(settings, json=body).json()["resources"], limits)
         task, path = self._create(api, _PROMPT)
         _, other = self._create(api)
-        body.update(expected_revision=defaults["revision"] + 1, resources=defaults["resources"])
+        # A test DB may live on a tmpfs smaller than the initial 8 GiB suggestion.
+        replacement = {"cpu_millicores": 250, "memory_bytes": 256 << 20, "disk_bytes": 256 << 20}
+        body.update(expected_revision=defaults["revision"] + 1, resources=replacement)
         self.assertEqual(api.put(settings, json=body).status_code, 200)
+        _, newest = self._create(api)
+        self.assertEqual(api.get(newest + "/resources").json()["initial"], replacement)
         goal = api.get(path + "/goal").json()
         self.assertEqual(api.post(path + "/goal/confirm", json=_goal_review(goal, task)).status_code, 200)
         _run_worker(self.database)
@@ -174,7 +178,7 @@ class TaskApiTests(unittest.TestCase):
         self.assertEqual(api.patch(path + "/resources", json={**update, "command_id": "stale"}).status_code, 409)
         self.assertEqual(updated["initial"], limits)
         self.assertEqual(api.get(other + "/resources").json()["effective"], limits)
-        self.assertEqual(api.get(settings).json()["resources"], defaults["resources"])
+        self.assertEqual(api.get(settings).json()["resources"], replacement)
         history = api.get(path + "/research/versions").json()["drafts"]
         self.assertEqual([item["confirmable"] for item in history], [True, False])
         self.assertEqual(history[0]["draft"]["reference"], updated["reviewed"])

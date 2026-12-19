@@ -2,12 +2,13 @@
 import { expect, it, vi } from "vitest";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { http, HttpResponse } from "msw";
 import { api } from "./api/client";
 import { goalReference } from "./api/contracts";
 import { mountResource, useMockServer } from "./mocks/resource-test";
 import { TaskResources } from "./TaskResources";
 
-useMockServer();
+const server = useMockServer();
 
 async function setup() {
   const { id } = await api.createTask({});
@@ -48,4 +49,14 @@ it("cancels local edits, previews the initial values and applies a new reviewed 
   expect(next.reference.version).toBe(plan.reference.version + 1);
   expect(next.environment_spec).toEqual({ ...plan.environment_spec, disk_bytes: 12 * 2 ** 30 });
   expect(next.candidates).toEqual(plan.candidates);
+});
+
+it("warns before approval if the creation snapshot exceeds the current host", async () => {
+  server.use(http.get("*/api/resources/capabilities", () => HttpResponse.json({
+    cpu_millicores: 2000, memory_bytes: 4 * 2 ** 30, available_bytes: 2 ** 30, layer_quota: false,
+    disk_free_bytes: 2 * 2 ** 30, disk_total_bytes: 4 * 2 ** 30,
+  })));
+  const { user } = await setup();
+  await user.click(screen.getByText("取消"));
+  expect((await screen.findByRole("alert")).textContent).toContain("磁盘额度超过当前主机容量");
 });
