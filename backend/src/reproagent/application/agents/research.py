@@ -254,6 +254,13 @@ _PLAN_INSTRUCTION = (
     "or activate a venv, install packages, download files or append version diagnostics. Do not use "
     "a project .venv in commands or the Oracle. Use sys.executable for child Python processes. "
     "If the user's instructions include setup, separate it from the actual trigger. "
+    "After repair the top-level trigger MUST exit 0 at the same step and lose the original fault feature. "
+    "For an intentional error path (such as invalid CLI arguments) where the correct child exit is "
+    "nonzero, freeze a separate read-only Python driver as input. Run the exact original invocation "
+    "as a subprocess. Relay its real stdout, stderr and returncode on both runs. Fail on an unexpected "
+    "status, crash or missing executable. Check the child's required exit code AND the actual diagnostic "
+    "in independent business rules. Never suppress errors with '|| true' or change the subject to exit 0. "
+    "If the exact top-level command is mandatory and incompatible, report the conflict. "
     "observed_behavior is a user's description, "
     "not a required substring. Trigger the real symptom and expose diagnostic output at the first "
     "failing step or the last successful step for incorrect results. Never echo a description or "
@@ -296,7 +303,7 @@ Specify candidate.target as the exact set of changed files (files), changed dire
 (dependencies, exact name==new_version pins only), remove_dependencies and changed variable pairs.
 Omit unchanged items. Reject candidates contradicting fixed pins. Require the declaration file AND
 the installed dependency for version edits. Only propose genuinely distinct, feasible methods.
-The system itself verifies environment, changes, original exit status and disappearance of the fault.
+The system verifies environment, changes, a zero trigger exit and disappearance of the fault.
 oracle contains ONLY business correctness and regression rules, each with input and an independent
 basis in the user's language. Use mode reference by default. Use explicit only for user-supplied
 answers or existing trusted fixtures. Never mentally calculate or hard-code derived results.
@@ -538,6 +545,9 @@ class ResearchAgent:
                 "Reproduction runs offline AFTER package setup in the active /deps environment. "
                 "A second install or new virtualenv in the trigger is a plan error: choose research "
                 "and remove those setup commands. Never recommend enabling network in verification. "
+                "If an invalid-input case legitimately requires nonzero exit after repair but system.trigger "
+                "requires zero, choose research to revise the trigger driver, preserving the child command, "
+                "expected status and diagnostics. Do not change business requirements or mask an actual crash. "
                 "Distinguish candidate drift, environment, persistent fault, incorrect repair, incorrect rule, "
                 "protocol exception and insufficient evidence. Inspect original inputs, independent trigger logs, "
                 "patch, expected and observed code and results using read_artifact_slice as needed. "

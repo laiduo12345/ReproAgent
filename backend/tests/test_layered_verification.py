@@ -99,6 +99,7 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
         self.outputs = {"expected": b"[42]", "observed": b"[42]"}
         self.sources = []
         self.exits = 0
+        self.trigger_stderr = b""
 
         async def invoke(sid, argv, **kwargs):
             if argv[-1] in self.outputs:
@@ -106,7 +107,7 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
                 return fixtures.result(self.outputs[argv[-1]])
             if argv[-1] == "reproduce.py":
                 self.sequence.append("trigger")
-                return fixtures.result(b"value=42", code=self.exits)
+                return fixtures.result(b"value=42", code=self.exits, stderr=self.trigger_stderr)
             return await original(sid, argv, **kwargs)
 
         async def clone(snapshot, scope, **kwargs):
@@ -121,6 +122,26 @@ class PipelineTests(unittest.IsolatedAsyncioTestCase):
 
     async def verify(self):
         return await self.verifier.verify_attempt(self.context, self.package, self.baseline, self.attempt)
+
+    async def test_nonzero_without_fault_requires_revised_trigger_not_a_pass(self):
+        await self.setup_case()
+        self.exits = 2
+        self.trigger_stderr = b"missing argument, use --help"
+        result = await self.verify()
+        self.assertEqual(result.verdict, VerificationVerdict.REPRODUCED_UNRESOLVED)
+        self.assertIn("退出码为 2", result.fix_verification.detail)
+        self.assertIn("子进程", result.fix_verification.detail)
+        self.assertFalse(result.fix_verification.assertions[-1].passed)
+        self.assertEqual(self.sequence, ["trigger"])
+
+    async def test_fault_still_present_does_not_suggest_changing_exit_status(self):
+        await self.setup_case()
+        self.trigger_stderr = b"original failure"
+        result = await self.verify()
+        self.assertEqual(result.verdict, VerificationVerdict.REPRODUCED_UNRESOLVED)
+        self.assertIn("特征仍然存在", result.fix_verification.detail)
+        self.assertNotIn("子进程", result.fix_verification.detail)
+        self.assertEqual(self.sequence, ["trigger"])
 
     async def test_wrong_fix_rejected_despite_successful_exit(self):
         await self.setup_case()
