@@ -294,12 +294,17 @@ URL 导入支持公开 HTTPS 页面（`web/page`）、GitHub PR 和 Discussion�
 | `plan.updated` | `version`（`VersionRef`） | 刷新方案草案详情。 |
 | `research.outcome` | `job_id`、`status` | 研究结束但没有发布可执行草稿时，读取研究结果。发布草稿时由 `plan.updated` 通知。 |
 | `execution.stage_changed` | `stage`、`status`（`RunStatus`） | 更新该运行的执行阶段。 |
-| `log` | `message`、`channel`（可选） | 追加该运行的日志片段。 |
+| `log` | `message`、可选的 `channel` 和 `activity` | 追加该运行的日志片段。结构化系统日志可同时更新执行时间线。 |
 | `report.ready` | `report`（`ArtifactRef`） | 使用信封的 `run_id` 读取报告。 |
 
 研究进度只公开固定摘要和允许的工具名、结果枚举。历史分页和 SSE 共用同一套校验规则，支持 `update_goal_facts`（更新目标信息）、`set_direction`（确定讨论方向）和 `update_plan`（更新计划）的审计事件。工具调用期间租约过期仍保留审计记录，普通进度和草稿仅在租约有效时发布。旧版无运行编号的系统日志仅在符合研究工具审计格式时读为 `research.progress`，保留原事件编号、顺序和时间，无法回填的 `job_id` 为 null。执行日志仍要求有效运行编号。
 
-执行阶段 `solution_execution` 在工作台显示为“执行修复方案”。系统日志按实际工具调用显示文件操作、依赖安装或移除、测试和命令异常退出等进展。工具审计保留原始操作名和结果，工作台显示中文摘要。命令调用结束不代表修复通过。分层独立验证会按快照记录实际变更的文件、依赖版本及环境变量名称，日志只展示前几项，完整差异见报告。
+执行系统日志在 `payload.activity` 中提供可选的 `ExecutionActivity`。历史分页与 SSE 使用同一条持久化记录。旧任务没有该字段时仍能查看原始日志和已记录的阶段切换。
+
+- 在同一 `run_id` 内按 `group_id` 分组。准备环境、复现基线每次重新进入都单独记录。一个方案的修复、自测与独立验证共用 `attempt_id` 作为组号。阶段记录可携带 `candidate_id`、`candidate_title`、从 1 开始的 `candidate_index` 和已选方案数 `candidate_count`。仅复验时 `recheck` 为真。
+- `kind` 表示操作类型。同一调用的开始和结果共用 `step_id`，允许并发、单条通知或只有开始记录。状态包括 `started`、`completed`、`warning`、`denied`、`failed`、`skipped` 和 `info`。未知操作仍可显示 `message`。命令可记录 `elapsed_ms` 和 `exit_code`，退出码不决定复现或修复是否成功。
+- `baseline_result` 和 `attempt_result` 描述实际结果，可附带 `passed`、`total` 和 `verdict`。生成报告的日志使用 `stage=report`，不增加 `ExecutionStage` 枚举值。报告以 `report.ready` 为发布信号，最终结论以报告为准。
+- 工具审计保留操作名和结果。进度事件不附带完整命令、环境变量值、文件内容或命令输出。日志仅摘要列出变更。可选的 `log_artifact_id` 用来关联报告内的命令记录。报告发布后，工作台按本次运行的基线或匹配的方案与尝试编号查找工件，按需校验并展示输出和补丁。
 
 ```text
 id: evt-101

@@ -8,6 +8,7 @@ from typing import Annotated, Callable, Literal
 from fastmcp.exceptions import ToolError
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model
 
+from reproagent.domain.execution_events import ExecutionActivity
 from reproagent.domain.ports import RunnerEvent, WorkspaceInputError
 from reproagent.domain.research_events import TOOL_SUMMARIES
 from reproagent.infrastructure.mcp.inputs import redact
@@ -121,6 +122,8 @@ class ToolExecutor:
     async def call_tool(self, name, arguments=None, *, before=None):
         spec = self.tools[name]
         status = "denied"
+        activity = ExecutionActivity(kind=name, status="started") if self.guard.role == "execution" else None
+        facts = {}
         try:
             if self.context.tool_call_allowed and not self.context.tool_call_allowed():
                 raise LeaseAbort("Task or job lease no longer authorizes tools.")
@@ -134,16 +137,19 @@ class ToolExecutor:
             self.guard.authorize(name, values)
             if self.guard.role == "execution":
                 await self.context.emit_event(RunnerEvent(
-                    type="tool_start", message=execution_start(name, values, self.guard.scope),
+                    type="tool_start", message=execution_start(name, values, self.guard.scope), activity=activity,
                 ))
                 if self.context.tool_call_allowed and not self.context.tool_call_allowed():
                     raise LeaseAbort("Task or job lease no longer authorizes tools.")
             status = "failed"
             result = await spec.handler(**values)
             status = "completed"
-            if name in {"exec_cmd", "run_shell"} and result["exit_code"] != 0:
+            if name in {"exec_cmd", "run_shell"}:
+                facts = {key: result[key] for key in ("exit_code", "elapsed_ms", "log_artifact_id") if key in result}
+            if facts.get("exit_code"):
                 await self.context.emit_event(RunnerEvent(
                     type="command_result", message=f"命令退出码为 {result['exit_code']}，请查看命令日志。",
+                    activity=activity.model_copy(update={**facts, "status": "warning"}) if activity else None,
                 ))
             return ToolOutcome(result)
         except ToolExecutionError as exc:
@@ -154,6 +160,10 @@ class ToolExecutor:
             return ToolOutcome(error={"code": "policy_denied" if status == "denied" else "tool_rejected",
                                       "message": detail[:600], "retryable": True})
         finally:
+            if activity:
+                activity = activity.model_copy(update={
+                    **facts, "status": "warning" if facts.get("exit_code") else status,
+                })
             await self.context.emit_event(RunnerEvent(
-                type="tool_audit", message=f"{self.guard.role} {name} {status}",
+                type="tool_audit", message=f"{self.guard.role} {name} {status}", activity=activity,
             ))

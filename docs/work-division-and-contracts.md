@@ -83,6 +83,7 @@ flowchart LR
   - 历史事件支持分页查询（`GET /api/tasks/{id}/events?cursor=...&limit=...`）；
   - 实时流（`GET /api/tasks/{id}/events/stream`）采用统一信封 `{event_id, seq, task_id, run_id?, type, timestamp, payload}`，支持 `Last-Event-ID` / `after_seq` 补拉与客户端按 `event_id` 幂等去重。
   - 历史分页和 SSE 共享首轮核心 `TaskEvent` 类型，按 `type` 区分 `payload`。目标、方案草案和报告更新事件携带引用，前端收到通知后通过 REST 读取详情。
+  - 执行器和验证器通过 `RunnerEvent.activity` 提供公开操作事实。Worker 绑定运行阶段及方案尝试，把可选的 `ExecutionActivity` 随系统日志持久化。Web 按运行、分组和步骤编号重建进度，保留原始日志，并在报告发布后按尝试关联证据。字段见[历史分页和 SSE](api.md#历史分页和-sse)。
   - Web 预分配提交编号并乐观写入消息，回执按编号合并。任务流通过 `clarifications=true` 另收命名事件 `clarification`，按轮次快照和增量渲染，详见 [历史分页和 SSE](api.md#历史分页和-sse)。
 - 并行方式：Part 1 基于 MSW 模拟 REST 与 SSE，独立完成全部页面开发。
 

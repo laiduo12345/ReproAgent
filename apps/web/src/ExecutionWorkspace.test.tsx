@@ -9,7 +9,8 @@ import { http, HttpResponse } from "msw";
 import { setupServer } from "msw/node";
 import { App } from "./App";
 import { useWorkspace } from "./store";
-import { sampleReport } from "./mocks/pandas";
+import { sampleReport, sampleVersion } from "./mocks/pandas";
+import { buildReport } from "./mocks/report";
 import type { Schema, TaskEvent } from "./api/contracts";
 
 let task: Schema["TaskDetail"];
@@ -236,6 +237,84 @@ it("shows the repair stage and readable tool audits without modifying program ou
   await user.click(screen.getByRole("button", { name: "复制" }));
   expect(await navigator.clipboard.readText()).toBe("[1] " + time + " 修改文件 · 已完成");
 });
+it("renders a live candidate, separates exit codes from tool status and retains raw filters", async () => {
+  const user = userEvent.setup();
+  mount();
+  const stream = await connected();
+  const activity = (seq: number, message: string, props: Partial<Schema["ExecutionActivity"]>): Schema["LogEvent"] => ({
+    ...log(seq, message), payload: { channel: "system", message, activity: {
+      group_id: "attempt-1", step_id: "id" + seq, attempt_id: "attempt-1", candidate_id: "candidate-1",
+      kind: "stage", status: "started", stage: "solution_execution", ...props,
+    } },
+  });
+  act(() => {
+    stream.emit(activity(6, "执行修复", { candidate_index: 1, candidate_count: 2, candidate_title: "修改读取方式" }));
+    stream.emit(activity(7, "正在运行测试。", { kind: "exec_cmd" }));
+    stream.emit(activity(8, "execution exec_cmd completed", { kind: "exec_cmd", step_id: "id7", status: "warning", exit_code: 1 }));
+    stream.emit(activity(9, "正在修改文件。", { kind: "edit_file" }));
+  });
+  await screen.findByText("方案 1 · 修改读取方式");
+  expect(screen.getByText("退出码 1")).toBeTruthy();
+  expect(screen.queryByText("查看改动")).toBeNull();
+  await user.click(screen.getByRole("button", { name: "原始日志" }));
+  await user.type(screen.getByLabelText("筛选日志"), "exec_cmd");
+  expect(screen.getByText("execution exec_cmd completed")).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: "执行进度" }));
+  await user.click(screen.getByRole("button", { name: "操作说明" }));
+  expect(screen.getByText(/每个方案的自测/)).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: "原始日志" }));
+  expect(screen.getByDisplayValue("exec_cmd")).toBeTruthy();
+});
+
+it("only previews matching evidence on request, without command headers or variable values", async () => {
+  const user = userEvent.setup();
+  task.status = "COMPLETED";
+  task.package_version = sampleVersion(task.id, "package");
+  progress.status = "FINISHED";
+  const { files, response, attempts } = await buildReport(task.id, progress.run_id);
+  const { attempt_id, candidate_id } = attempts[0];
+  const command = '{"argv":["hidden-arg"]}\n--- stdout ---\n2 tests passed\n--- stderr ---\n';
+  const doc = JSON.parse(files.get("report.json")!);
+  doc.attempts[0].artifacts = [ref("command", command)];
+  doc.environment_changes = { [attempt_id]: ["环境变量 LANG  private-before → private-after"] };
+  files.set("command", command);
+  files.set("report.json", JSON.stringify(doc));
+  response.report = ref("report.json", files.get("report.json")!);
+  const record = (seq: number, data: Partial<Schema["ExecutionActivity"]>): Schema["LogEvent"] => ({
+    ...log(seq, "运行测试"), payload: { channel: "system", message: "运行测试", activity: {
+      attempt_id, candidate_id, group_id: attempt_id, step_id: "step" + seq, stage: "solution_execution",
+      kind: "exec_cmd", status: "completed", ...data,
+    } },
+  });
+  const items = [
+    record(1, { kind: "stage", candidate_index: 1, candidate_count: 2, status: "started" }),
+    record(2, { log_artifact_id: "command" }),
+    record(3, { log_artifact_id: attempts[1].artifacts[0].artifact_id }),
+    record(4, { kind: "attempt_result", verdict: "VERIFIED_CONDITIONAL" }),
+  ];
+  server.use(
+    http.get("*/api/tasks/task-19/events", () => HttpResponse.json({ items, next_cursor: null })),
+    http.get("*/api/tasks/task-19/runs/run-19/report", () => HttpResponse.json(response)),
+    http.get("*/api/tasks/task-19/research/versions", () => HttpResponse.json({ packages: [] })),
+    http.get("*/api/tasks/task-19/artifacts/:id", ({ params }) => {
+      requests.push(String(params.id));
+      return new HttpResponse(files.get(String(params.id)), { headers: { "Content-Type": "application/octet-stream" } });
+    }),
+  );
+  mount();
+  const output = await screen.findByRole("button", { name: "查看输出" });
+  expect(requests).toEqual(["report.json"]);
+  expect(screen.getAllByText("环境变量 LANG").length).toBeGreaterThan(0);
+  expect(document.body.textContent).not.toContain("private-after");
+  expect(screen.getByText(/查看验证结果 · 2\/2 通过/)).toBeTruthy();
+  await user.click(output);
+  await screen.findByText("2 tests passed");
+  expect(document.body.textContent).not.toContain("hidden-arg");
+  await user.click(screen.getByRole("button", { name: "查看改动" }));
+  await screen.findByText("reproduce.py");
+  expect(requests).toEqual(["report.json", "command", "read-int64.patch"]);
+});
+
 it("keeps native reconnect behavior and reopens manually after the last accepted event", async () => {
   mount();
   const stream = await connected();

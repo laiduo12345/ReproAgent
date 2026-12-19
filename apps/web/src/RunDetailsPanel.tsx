@@ -1,14 +1,11 @@
-import { Activity, Check, FileDiff, PanelRightClose, X } from "lucide-react";
+import { Activity, FileDiff, Layers, PanelRightClose } from "lucide-react";
 import type { Schema } from "./api/contracts";
 import { TaskControls } from "./TaskControls";
 import type { ExecutionRun } from "./useExecutionRun";
 
-const stages = [
-  ["environment_setup", "准备原始环境"],
-  ["baseline_reproduction", "复现原故障"],
-  ["solution_execution", "执行修复方案"],
-  ["independent_verification", "独立验证"],
-] as const;
+import { stages } from "./execution-timeline";
+import { Elapsed, StatusMark } from "./ExecutionTimeline";
+import { verdictLabels } from "./components";
 
 const runLabels: Record<Schema["RunStatus"], string> = {
   QUEUED: "排队中",
@@ -21,67 +18,34 @@ const runLabels: Record<Schema["RunStatus"], string> = {
 
 function currentStage(run: ExecutionRun) {
   const latest = run.stream.events.filter((e) => e.type === "execution.stage_changed").at(-1);
-  return run.progress?.stage ?? latest?.payload.stage;
+  return run.timeline.groups.length ? run.timeline.current : run.progress?.stage ?? latest?.payload.stage;
 }
 
-export function ExecutionPipeline({ run }: { run: ExecutionRun }) {
+export function ExecutionPipeline({ run, jump }: { run: ExecutionRun; jump: (id: string) => void }) {
   const current = currentStage(run);
-  const seen = new Set(
-    run.stream.events
-      .filter((e) => e.type === "execution.stage_changed")
-      .map((e) => e.payload.stage),
-  );
+  const { timeline: view } = run;
   return (
-    <ol
-      aria-label="执行阶段"
-      className="flex shrink-0 items-center border-b border-border bg-sidebar px-2 py-3 text-xs @min-[650px]/task:px-[6%]"
-    >
+    <ol aria-label="执行阶段" className="flex shrink-0 items-center border-b border-border bg-sidebar px-2 py-3 text-xs @min-[650px]/task:px-[5%]">
       {stages.map(([id, label], index) => {
-        const active = id === current;
-        const failed = active && run.progress?.status === "FAILED";
-        const color = failed
-          ? "bg-rose-500/15 text-rose-300"
-          : active && !run.terminal
-            ? "bg-accent text-white"
-            : seen.has(id) || active
-              ? "bg-indigo-400/15 text-indigo-200"
-              : "bg-hover text-ink-secondary";
+        const { state, groupId } = view.pipeline[index];
+        const active = id === current && !view.ended && state !== "skipped" && view.active?.phase !== "report";
+        const tone = !view.structured && active ? view.tone : state;
+        const plan = view.plan?.candidate;
         return (
-          <li
-            key={id}
-            aria-current={active ? "step" : undefined}
-            className="flex min-w-0 flex-1 items-center @min-[560px]/task:first:flex-none"
-          >
-            {index > 0 && (
-              <span className="mx-3 hidden h-px flex-1 bg-border-strong @min-[560px]/task:block" />
-            )}
-            <span
-              className={
-                "flex flex-1 flex-col items-center gap-1.5 @min-[560px]/task:flex-none @min-[560px]/task:flex-row " +
-                (failed
-                  ? "text-rose-300"
-                  : active
-                    ? "font-medium text-indigo-200"
-                    : "text-ink-secondary")
-              }
-            >
-              <span
-                aria-hidden="true"
-                className={"grid size-5 place-items-center rounded-full font-mono " + color}
-              >
-                {failed ? (
-                  <X className="size-3.5" />
-                ) : (!active && seen.has(id)) || (active && run.progress?.status === "FINISHED") ? (
-                  <Check className="size-3.5" />
-                ) : (
-                  index + 1
-                )}
-              </span>
-              {label}
-              <span className="sr-only">
-                {active ? "当前记录" : seen.has(id) ? "已进入" : "暂无记录"}
-              </span>
-            </span>
+          <li key={id} aria-current={active ? "step" : undefined}
+            className="flex min-w-0 flex-1 items-center @min-[560px]/task:first:flex-none">
+            {index > 0 && <span className={"mx-3 hidden h-0.5 flex-1 rounded @min-[560px]/task:block " +
+              (view.pipeline[index - 1].state === "done" && tone !== "idle" ? "bg-emerald-400/35" : "bg-border-strong")} />}
+            <button type="button" disabled={!groupId} onClick={() => groupId && jump(groupId)}
+              className={"flex flex-1 flex-col items-center gap-1.5 rounded px-1 py-0.5 enabled:hover:bg-hover @min-[560px]/task:flex-none @min-[560px]/task:flex-row " +
+                (active ? "font-medium text-ink" : "text-ink-secondary")}>
+              <StatusMark tone={tone} index={index} />
+              <span>{label}</span>
+              {active && index >= 2 && plan && (plan.candidate_count ?? 0) > 1 &&
+                <span className="hidden rounded bg-indigo-400/10 px-1 font-mono text-indigo-200 @min-[650px]/task:inline">
+                  {plan.candidate_index}/{plan.candidate_count}
+                </span>}
+            </button>
           </li>
         );
       })}
@@ -93,11 +57,14 @@ type Props = {
   task: Schema["TaskDetail"];
   run: ExecutionRun;
   close: () => void;
+  jump: (id: string) => void;
 };
 
-export function RunDetailsPanel({ task, run, close }: Props) {
+export function RunDetailsPanel({ task, run, close, jump }: Props) {
   const latest = run.stream.events.at(-1);
   const stage = currentStage(run);
+  const plans = run.timeline.groups.filter(g => g.candidate);
+  const changes = [...(run.evidence.data?.changes.values() ?? [])].flat();
   const facts = [
     [
       "实验资料包",
@@ -105,6 +72,8 @@ export function RunDetailsPanel({ task, run, close }: Props) {
     ],
     [
       "运行状态",
+      task.status === "PAUSED" ? "已暂停" :
+      task.status === "WAITING_USER" && !run.timeline.ended ? "等待确认" :
       task.status === "CANCELLING" ? "已撤销排队，等待停止" :
       run.progress
         ? runLabels[run.progress.status]
@@ -113,8 +82,9 @@ export function RunDetailsPanel({ task, run, close }: Props) {
           : "暂无进度记录",
     ],
     [
-      run.terminal ? "最后阶段" : "当前阶段",
-      stages.find(([id]) => id === stage)?.[1] ?? "尚无记录",
+      run.timeline.ended ? "最后阶段" : "当前阶段",
+      run.timeline.active?.phase === "report" && !run.timeline.ended ? "生成报告" :
+        stages.find(([id]) => id === stage)?.[1] ?? "尚无记录",
     ],
     ["最近更新", latest ? new Date(latest.timestamp).toLocaleTimeString() : "暂无记录"],
   ];
@@ -142,14 +112,25 @@ export function RunDetailsPanel({ task, run, close }: Props) {
             <dd className="break-all text-ink">{value}</dd>
           </div>
         ))}
+        {run.timeline.start != null && <>
+          <dt>已记录时长</dt><dd><Elapsed start={run.timeline.start} end={run.timeline.running ? undefined : run.timeline.last} /></dd>
+        </>}
       </dl>
+      {!!plans.length && <section className="space-y-2 border-t border-border py-4">
+        <h3 className="flex items-center gap-2 font-medium text-ink"><Layers className="size-4 text-indigo-300" />修复方案</h3>
+        {plans.map(group => <button key={group.id} type="button" onClick={() => jump(group.id)}
+          title={group.title} className="flex w-full items-center justify-between gap-2 rounded py-1.5 text-left hover:bg-hover">
+          <span className="shrink-0">方案 {group.candidate?.candidate_index}</span>
+          <span className="flex items-center gap-1.5"><StatusMark small tone={group.tone} />{group.summary}</span>
+        </button>)}
+      </section>}
       <section className="space-y-2 border-t border-border py-4 leading-5">
         <h3 className="flex items-center gap-2 font-medium text-ink">
           <FileDiff className="size-4 text-indigo-300" />
-          文件变更
+          变更记录
         </h3>
-        <p>
-          {run.noPatch
+        <p className="[overflow-wrap:anywhere]">
+          {changes.length ? changes.slice(0, 6).join(" · ") : run.noPatch
             ? "报告没有可预览的补丁，验证结论请查阅原始报告。"
             : run.attempts.isError
               ? "无法读取报告内容，请检查原始报告或重试。"
@@ -160,6 +141,10 @@ export function RunDetailsPanel({ task, run, close }: Props) {
                   : "报告发布后可查看补丁，运行期间不提供差异快照。"}
         </p>
       </section>
+      {run.report.data?.verification && <section className="space-y-1 border-t border-border py-4">
+        <h3 className="text-ink">报告结论</h3>
+        <p>{verdictLabels[run.report.data.verification.verdict]}</p>
+      </section>}
       <div className="mt-auto border-t border-border py-4 empty:hidden">
         <TaskControls task={task} inline />
       </div>

@@ -9,6 +9,7 @@ from uuid import uuid4
 
 from reproagent.infrastructure.storage.live_budget import active_timeout
 from reproagent.application.agents.failure import FailureMatcher
+from reproagent.domain.execution_events import ExecutionActivity
 from reproagent.domain.enums import ExecutionStage, RunStatus, VerificationStageStatus as Stage, VerificationVerdict as Verdict
 from reproagent.domain.models import (
     ArtifactRef, AssertionResult, BaselineExperiment, ExecutionScope, IssuePackageVersion, SolutionAttempt, VerificationResult,
@@ -61,11 +62,24 @@ def reproduction_argv(steps: tuple[str, ...]) -> tuple[tuple[str, ...], ...]:
     return commands
 
 
-async def _trigger(sandbox, artifacts, sandbox_id, commands, deadline, evidence, label):
+async def _trigger(context, sandbox, artifacts, sandbox_id, commands, deadline, evidence, label):
+    operation = {
+        "baseline.trigger": "运行原触发命令", "baseline.confirm": "在干净环境中再次复现",
+        "system.repeat": "按补充规则重新执行",
+    }.get(label, "独立重跑原触发命令")
     for step, argv in enumerate(commands, 1):
+        activity = ExecutionActivity(kind="trigger", status="started")
+        title = operation + (f" · 第 {step}/{len(commands)} 步" if len(commands) > 1 else "")
+        await context.emit_event(RunnerEvent(type="trigger", message="正在" + title, activity=activity))
         result = await sandbox.exec_cmd(sandbox_id, argv, timeout_ms=deadline.remaining_ms())
         log = await publish_command(artifacts, label, argv, result)
         evidence.append(log)
+        # A non-zero exit may be the expected symptom. Only the verifier decides the verdict.
+        await context.emit_event(RunnerEvent.progress(
+            "trigger", f"{title}已结束，退出码 {result.exit_code}。", step_id=activity.step_id,
+            status="warning" if result.truncated else "info", exit_code=result.exit_code,
+            elapsed_ms=result.elapsed_ms, log_artifact_id=log.artifact_id,
+        ))
         if result.truncated:
             raise OracleEvidenceError("The reproduction output is incomplete.")
         if result.exit_code or step == len(commands):
@@ -148,7 +162,7 @@ class BaselineRunner:
 
             pristine = await self._sandbox.snapshot(sandbox_id) if package.execution_scope.experiment else None
             step, result, log = await _trigger(
-                self._sandbox, self._artifacts, sandbox_id, commands, deadline, evidence, "baseline.trigger",
+                context, self._sandbox, self._artifacts, sandbox_id, commands, deadline, evidence, "baseline.trigger",
             )
             exit_code = result.exit_code
             if previous:
@@ -160,6 +174,9 @@ class BaselineRunner:
                 assessment = signal.model_copy(update={"evidence": log, "confirmation": None})
                 observed = True
             elif self._matcher:
+                await context.emit_event(RunnerEvent.progress(
+                    "match", "正在核对原故障特征。", status="info",
+                ))
                 async with active_timeout(deadline.remaining_ms() / 1000):
                     assessment = await self._matcher.assess(package, step, result, log)
                 if assessment.decision == "uncertain":
@@ -194,7 +211,7 @@ class BaselineRunner:
                     raise OracleEvidenceError("独立复现使用的镜像与首次运行不一致。")
                 await self._prepare(sandbox_id, frozen, deadline)
                 second_step, repeat, confirmation = await _trigger(
-                    self._sandbox, self._artifacts, sandbox_id, commands, deadline, evidence, "baseline.confirm",
+                    context, self._sandbox, self._artifacts, sandbox_id, commands, deadline, evidence, "baseline.confirm",
                 )
                 exit_code = repeat.exit_code
                 check = failure_assertion(assessment.model_dump(), second_step, repeat.exit_code,
@@ -273,6 +290,11 @@ class BaselineRunner:
             }[reproduction.status]
         await context.emit_event(RunnerEvent(
             type="verification.baseline", message=message,
+            activity=ExecutionActivity(
+                kind="baseline_result", status="completed" if snapshot_id else "warning",
+                verdict=verdict, passed=sum(item.passed for item in assertions) if assertions else None,
+                total=len(assertions) or None,
+            ),
             artifacts=tuple(evidence),
         ))
         if not snapshot_id and assessment and assessment.decision == "same" and not package.verification_oracle.failure_assertions:
@@ -344,11 +366,13 @@ class LayeredVerification:
                                  supplements=tuple(self.supplements),
                                  failure_kind=None if status == Stage.PASSED else self.kind)
 
-    async def trigger(self, label):
+    async def trigger(self, context, label):
         failure = self.baseline.assessment
         commands = reproduction_argv(self.package.reproduction_steps)[:failure.step]
         async with self.clean(self.snapshot) as sid:
-            step, result, log = await _trigger(self.provider, self.store, sid, commands, self.deadline, self.logs, label)
+            step, result, log = await _trigger(
+                context, self.provider, self.store, sid, commands, self.deadline, self.logs, label,
+            )
         check = trigger_check(failure.model_dump(), step, result.exit_code, result.stdout, result.stderr)
         self.checks.append(AssertionResult(layer="system", assertion_id=label, evidence=log,
                                           **{k: v for k, v in check.items() if k != "id"}))
@@ -380,6 +404,11 @@ class LayeredVerification:
                                   self.attempt.environment_lock.model_dump(mode="json"),
                                   target.model_dump(mode="json"), paths):
             self.checks.append(AssertionResult(layer="system", assertion_id=item.pop("id"), **item))
+        passed = sum(item.passed for item in self.checks)
+        await context.emit_event(RunnerEvent.progress(
+            "system_checks", f"环境与变更范围检查通过 {passed}/{len(self.checks)} 项。",
+            status="completed" if passed == len(self.checks) else "failed", passed=passed, total=len(self.checks),
+        ))
         if not all(c.passed for c in self.checks[:2]):
             return self.stage(Stage.FAILED, "运行环境或固定依赖发生变化。", 1)
         if not all(c.passed for c in self.checks):
@@ -387,11 +416,12 @@ class LayeredVerification:
             return self.stage(Stage.FAILED, "实际文件、依赖或设置变更与所选候选声明不一致。", 1)
 
         self.kind = "original_fault"
-        result, log = await self.trigger("system.trigger")
+        result, log = await self.trigger(context, "system.trigger")
         if not self.checks[-1].passed:
             return self.stage(Stage.FAILED, "原故障仍存在或原始命令未正常退出。", result.exit_code)
         self.kind = "rule_error"
         spec = self.frozen.specification
+        await context.emit_event(RunnerEvent.progress("expected", "正在独立计算验收预期。", status="info"))
         expected, _ = await self.measure("expected")
         if any(rule.mode == "exploratory" for rule in spec.rules):
             self.kind = "insufficient_evidence"
@@ -413,11 +443,14 @@ class LayeredVerification:
             self.supplements.append(supplement)
             self.logs.extend([supplement.source, supplement.observation])
             self.kind = "original_fault"
-            result, log = await self.trigger("system.repeat")
+            result, log = await self.trigger(context, "system.repeat")
             if not self.checks[-1].passed:
                 return self.stage(Stage.FAILED, "补充规则冻结后复跑原程序失败。", result.exit_code)
 
         self.kind = "rule_error"
+        await context.emit_event(RunnerEvent.progress(
+            "observed", f"正在核对 {len(spec.rules)} 项业务规则。", status="info",
+        ))
         observed, evidence = await self.measure("observed", log)
         for name, rule, left, right in zip(spec.acceptance_assertions, spec.rules, expected, observed, strict=True):
             check = comparison(name, left, right)
@@ -500,6 +533,9 @@ class IndependentVerifier:
                 await self._sandbox.disable_network(sandbox_id)
                 await self._oracle.mount(sandbox_id, frozen)
                 deadline = Deadline(package.budget.max_execution_ms)
+                await context.emit_event(RunnerEvent.progress(
+                    "assertions", "正在独立执行验收与回归检查。", status="info",
+                ))
                 assertions = await self._oracle.run(sandbox_id, frozen, "fix", deadline, evidence)
                 passed = all(item.passed for item in assertions)
                 detail = "All approved assertions passed." if passed else "An approved acceptance or regression assertion failed."
@@ -509,7 +545,7 @@ class IndependentVerifier:
                     failure = baseline.assessment
                     commands = reproduction_argv(package.reproduction_steps)[:failure.step]
                     step, result, _ = await _trigger(
-                        self._sandbox, self._artifacts, sandbox_id, commands, deadline, evidence, "fix.trigger",
+                        context, self._sandbox, self._artifacts, sandbox_id, commands, deadline, evidence, "fix.trigger",
                     )
                     if not trigger_fixed(failure.model_dump(), step, result.exit_code, result.stdout, result.stderr):
                         passed = False

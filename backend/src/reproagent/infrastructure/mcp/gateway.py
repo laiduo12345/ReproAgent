@@ -7,18 +7,23 @@ from fastmcp.exceptions import ToolError
 from fastmcp.server.middleware import Middleware
 from pydantic import TypeAdapter, ValidationError
 
+from reproagent.domain.execution_events import ExecutionActivity
 from reproagent.domain.models import ExecutionScope, WorkspacePath
+from reproagent.domain.research_events import TOOL_SUMMARIES
 from reproagent.domain.ports import RunContext, RunnerEvent, WorkspaceInputError
 from reproagent.infrastructure.sandbox.patch_v4a import parse
 from reproagent.infrastructure.search.public import is_public_documentation_url, is_public_query
 
 Role = Literal["research", "execution"]
+EXECUTION_TOOLS = frozenset({
+    "exec_cmd", "read_file", "write_file", "edit_file", "apply_patch", "list_files", "list_dir",
+    "delete_file", "read_log_slice", "run_shell", "update_plan", "grep_files", "export_diff",
+    "set_variable", "reset_environment",
+})
 _ROLE_TOOLS = {
     "research": frozenset({"search_public", "fetch_public", "read_artifact_slice", "inspect_environment",
                            "list_task_inputs", "validate_plan_environment", "update_plan", "update_goal_facts", "set_direction"}),
-    "execution": frozenset({"exec_cmd", "read_file", "write_file", "edit_file", "apply_patch",
-                            "list_files", "list_dir", "delete_file", "read_log_slice", "run_shell", "update_plan",
-                            "grep_files", "export_diff", "set_variable", "reset_environment"}),
+    "execution": EXECUTION_TOOLS,
 }
 _PATH = TypeAdapter(WorkspacePath)
 _PROTECTED_ROOTS = (".git", "tests", "oracle")
@@ -203,16 +208,31 @@ class ToolGateway(Middleware):
         tool = context.message.name
         label = tool if tool in _ROLE_TOOLS[self.guard.role] else "unknown"
         status = "denied"
+        activity = ExecutionActivity(kind=label, status="started") if self.guard.role == "execution" else None
+        facts = {}
         try:
             active = self.context.tool_call_allowed
             if active is not None and not active():
                 raise ToolError("Task or job lease no longer authorizes tool calls")
             self.guard.authorize(tool, context.message.arguments or {})
+            if activity:
+                await self.context.emit_event(RunnerEvent(
+                    type="tool_start", message=TOOL_SUMMARIES.get(label, "正在调用工具。"), activity=activity,
+                ))
+                if active is not None and not active():
+                    raise ToolError("Task or job lease no longer authorizes tool calls")
             status = "failed"
             result = await call_next(context)
+            data = getattr(result, "structured_content", None)
+            if label in {"exec_cmd", "run_shell"} and isinstance(data, dict):
+                facts = {key: data[key] for key in ("exit_code", "elapsed_ms") if key in data}
             status = "completed"
             return result
         finally:
+            if activity:
+                activity = activity.model_copy(update={
+                    **facts, "status": "warning" if facts.get("exit_code") else status,
+                })
             await self.context.emit_event(RunnerEvent(
-                type="tool_audit", message=f"{self.guard.role} {label} {status}",
+                type="tool_audit", message=f"{self.guard.role} {label} {status}", activity=activity,
             ))

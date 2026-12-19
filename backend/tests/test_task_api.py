@@ -516,6 +516,15 @@ class TaskApiTests(unittest.TestCase):
                 ["environment_setup", "baseline_reproduction", "solution_execution", "independent_verification"],
             )
             self.assertEqual(events[-2]["type"], "report.ready")
+            activities = [e["payload"]["activity"] for e in events if e["type"] == "log" and e["payload"].get("activity")]
+            self.assertEqual(activities[-1]["kind"], "report")
+            candidate = [a for a in activities if a.get("candidate_id")]
+            self.assertEqual({a["candidate_index"] for a in candidate if a["kind"] == "stage"}, {1})
+            self.assertEqual({a["group_id"] for a in candidate}, {candidate[0]["attempt_id"]})
+            self.assertEqual(candidate[-1]["verdict"], "INCONCLUSIVE")
+            self.assertEqual(candidate[-1]["status"], "skipped")
+            with client.stream("GET", path + "/events/stream", params={"after_seq": events[-4]["seq"]}) as replay:
+                self.assertEqual(_next_event(replay.iter_lines()), events[-3])
 
     @patch("reproagent.api.tasks._HEARTBEAT_SECONDS", 0.05)
     def test_long_research_and_execution_resume_without_lost_or_repeated_events(self):

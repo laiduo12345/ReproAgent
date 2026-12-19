@@ -169,7 +169,7 @@ class FakeAgentRunner:
         )
 
     async def run_attempt(self, context, package, attempt):
-        await context.emit_event(RunnerEvent(type="stub", message="Simulating a solution attempt."))
+        await context.emit_event(RunnerEvent(type="stub", message="离线演示：模拟执行修复方案。"))
         await self._sandbox.exec_cmd(
             attempt.sandbox_id, ("stub-attempt",), timeout_ms=package.budget.max_execution_ms,
         )
@@ -182,7 +182,7 @@ class FakeVerifier:
 
     async def run_baseline(self, context, package):
         await context.emit_event(RunnerEvent(
-            type=ExecutionStage.ENVIRONMENT_SETUP, message="Preparing the stub environment.",
+            type=ExecutionStage.ENVIRONMENT_SETUP, message="准备离线演示环境。",
         ))
         sandbox_id = await self._sandbox.create(
             package.environment_spec, package.execution_scope, ttl_ms=package.budget.sandbox_ttl_ms,
@@ -190,7 +190,7 @@ class FakeVerifier:
         try:
             await self._sandbox.disable_network(sandbox_id)
             await context.emit_event(RunnerEvent(
-                type=ExecutionStage.BASELINE_REPRODUCTION, message="Simulating baseline reproduction.",
+                type=ExecutionStage.BASELINE_REPRODUCTION, message="离线演示：模拟复现原故障。",
             ))
             await self._sandbox.exec_cmd(
                 sandbox_id, ("stub-baseline",), timeout_ms=package.budget.max_execution_ms,
@@ -213,7 +213,7 @@ class FakeVerifier:
         )
 
     async def verify_attempt(self, context, package, baseline, attempt):
-        await context.emit_event(RunnerEvent(type="stub", message="Recording the stub verification result."))
+        await context.emit_event(RunnerEvent(type="stub", message="离线演示：记录模拟结果，不运行真实验收脚本。"))
         return VerificationResult(
             verification_id=uuid4().hex, baseline_id=attempt.baseline_id, attempt_id=attempt.attempt_id,
             verdict=VerificationVerdict.INCONCLUSIVE,

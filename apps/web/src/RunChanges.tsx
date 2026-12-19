@@ -73,7 +73,7 @@ export function RunChanges({ taskId, report, attempts, candidates }: Props) {
   );
 }
 
-function PatchPreview({
+export function PatchPreview({
   taskId,
   label,
   artifact,

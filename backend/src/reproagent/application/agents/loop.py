@@ -11,6 +11,7 @@ from fastmcp.exceptions import ToolError
 from pydantic import BaseModel
 
 from reproagent.infrastructure.storage.live_budget import current
+from reproagent.infrastructure.mcp.gateway import EXECUTION_TOOLS
 from reproagent.domain.models import ArtifactRef, ContextPolicy, canonical_json_sha256
 from reproagent.domain.ports import (
     ApprovalBridge, ApprovalRequest, ApprovalUnavailable, RunContext, RunnerError, RunnerEvent,
@@ -202,8 +203,10 @@ class AgentLoop:
                 elif call.name not in final and call.name not in exposed:
                     data = {"error": {"code": "unavailable_tool"}}
                 else:
-                    # Local execution describes the actual operation after authorization.
-                    if not local or client.guard.role != "execution" or call.name in final:
+                    # The execution gateway announces authorized calls. Research progress
+                    # and terminal actions still originate in the loop.
+                    execution = client.guard.role == "execution" if local else call.name in EXECUTION_TOOLS
+                    if call.name in final or not execution:
                         await context.emit_event(RunnerEvent(
                             type="tool_start", message=TOOL_SUMMARIES.get(call.name, "正在调用工具。"),
                         ))

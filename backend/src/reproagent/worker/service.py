@@ -29,6 +29,7 @@ from reproagent.application.research_review import next_plan, reviewed_plan
 from reproagent.application.task_control import park_if_requested, park_uncertain, reconcile, verify_output_artifacts
 
 from reproagent.domain import research_events
+from reproagent.worker.execution_log import ExecutionLog
 from reproagent.domain.models import BudgetLimits
 from reproagent.domain.enums import ExecutionStage, RunStatus, TaskStatus
 from reproagent.domain.models import BudgetUsage, PlanDraft, Task, VersionRef
@@ -280,6 +281,8 @@ class Worker:
             )
             await ledger.settle(ticket, usage)
 
+        execution_log = ExecutionLog()
+
         async def emit(event: RunnerEvent) -> None:
             if job.kind == "research":
                 progress = research_events.research_progress(event.type, event.message, job.job_id)
@@ -300,12 +303,13 @@ class Worker:
                     with self.jobs.active_lease(job) as (db, now):
                         self._append(job, "research.progress", progress, db, now)
                 return
+            log = execution_log.payload(event)
             if event.type == "tool_audit":
                 # A denial must remain visible even when the job's lease has expired.
                 self.events.append(
                     event_id=uuid4().hex, task_id=job.task_id, run_id=job.run_id,
                     type="log", timestamp=time_ns() // 1_000_000,
-                    payload={"message": event.message, "channel": "system"},
+                    payload=log,
                 )
                 return
             with self.jobs.active_lease(job) as (db, now):
@@ -313,9 +317,7 @@ class Worker:
                     self._append(job, "execution.stage_changed", {
                         "stage": event.type, "status": RunStatus.RUNNING,
                     }, db, now)
-                self._append(
-                    job, "log", {"message": event.message, "channel": "system"}, db, now,
-                )
+                self._append(job, "log", log, db, now)
 
         payload = json.loads(job.payload_json)
         context = RunContext(

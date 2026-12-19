@@ -1,7 +1,7 @@
 import { lazy, Suspense, useLayoutEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { taskStage } from "./api/task-navigation";
-import { FileDiff, FileText, PanelRight, RefreshCw, Terminal } from "lucide-react";
+import { Clock3, FileDiff, FileText, PanelRight, RefreshCw, Terminal } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { Schema } from "./api/contracts";
 import { Button, EmptyState, ErrorNotice } from "./components";
@@ -9,6 +9,7 @@ import { ReportDownload, RunChanges } from "./RunChanges";
 import { ExecutionPipeline, RunDetailsPanel } from "./RunDetailsPanel";
 import { useExecutionRun, type ExecutionRun } from "./useExecutionRun";
 import { useWorkspace } from "./store";
+import { Elapsed, ExecutionTimeline } from "./ExecutionTimeline";
 
 const TerminalLogViewer = lazy(() => import("./TerminalLogViewer"));
 
@@ -129,7 +130,26 @@ function RunWorkspace({ task, runId }: { task: Task; runId: string }) {
   const { runPanelOpen, setRunPanelOpen } = useWorkspace();
   const [width, setWidth] = useState(1120);
   const [mobileOpen, setMobileOpen] = useState(false);
-  const [pane, setPane] = useState<"log" | "changes">("log");
+  const [pane, setPane] = useState<"progress" | "log" | "changes">();
+  const [overrides, setOverrides] = useState<Map<string, boolean>>(new Map());
+  const view = run.timeline;
+  const structured = view.structured;
+  const hasProgress = view.groups.length > 0;
+  const opened = new Set(view.groups.filter(group =>
+    overrides.get(group.id) ?? (group.end == null || group.tone === "failed" || group.tone === "warn" ||
+      (view.ended && group.id === view.plan?.id)),
+  ).map(g => g.id));
+  const expanded = opened.size === view.groups.length;
+  function jump(id: string) {
+    setPane("progress");
+    setMobileOpen(false);
+    setOverrides(old => new Map(old).set(id, true));
+    requestAnimationFrame(() => {
+      const target = document.getElementById("activity-" + id);
+      target?.scrollIntoView?.({ block: "nearest" });
+      target?.querySelector("button")?.focus({ preventScroll: true });
+    });
+  }
   useLayoutEffect(() => {
     const observer = new ResizeObserver(([entry]) => {
       setWidth(entry.contentRect.width);
@@ -140,9 +160,10 @@ function RunWorkspace({ task, runId }: { task: Task; runId: string }) {
   }, []);
   const compact = width < 810;
   const details = compact ? mobileOpen : runPanelOpen;
-  const split = width >= (details ? 1120 : 900);
-  const showLog = !run.showReview || split || pane === "log";
+  const split = !structured && pane !== "progress" && width >= (details ? 1120 : 900);
   const showChanges = run.showReview && (split || pane === "changes");
+  const showProgress = hasProgress && (pane === "progress" || (structured && pane !== "log" && !showChanges));
+  const showLog = !showProgress && (!showChanges || split);
   const fullDetails = compact && details;
 
   function close() {
@@ -161,38 +182,23 @@ function RunWorkspace({ task, runId }: { task: Task; runId: string }) {
         if (e.key === "Escape" && details) close();
       }}
     >
-      <ExecutionPipeline run={run} />
+      <ExecutionPipeline run={run} jump={jump} />
       <div className="flex min-h-0 flex-1">
         <div className={fullDetails ? "hidden" : "flex min-w-0 flex-1 flex-col"}>
           <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border bg-sidebar px-3 py-2">
-            <div className="flex items-center gap-2">
-              {run.showReview && !split ? (
-                <>
-                  <Button
-                    size="sm"
-                    variant={showLog ? "secondary" : "ghost"}
-                    aria-pressed={showLog}
-                    onClick={() => setPane("log")}
-                  >
-                    <Terminal className="size-3.5" />
-                    日志
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant={showChanges ? "secondary" : "ghost"}
-                    aria-pressed={showChanges}
-                    onClick={() => setPane("changes")}
-                  >
-                    <FileDiff className="size-3.5" />
-                    文件变更
-                  </Button>
-                </>
-              ) : (
-                <h2 className="flex items-center gap-2 text-xs font-medium">
-                  <Terminal className="size-4 text-indigo-300" />
-                  {run.showReview ? "日志与文件变更" : "执行日志"}
-                </h2>
-              )}
+            <div className="flex flex-wrap items-center gap-2">
+              <div role="group" aria-label="执行视图" className="flex items-center gap-0.5 rounded-lg border border-border-strong bg-surface p-0.5">
+                {hasProgress && <Button size="sm" variant={showProgress ? "secondary" : "ghost"}
+                  aria-pressed={showProgress} onClick={() => setPane("progress")}>执行进度</Button>}
+                <Button size="sm" variant={showLog ? "secondary" : "ghost"}
+                  aria-pressed={showLog} onClick={() => setPane("log")}>
+                  {!structured && <Terminal className="size-3.5" />}原始日志
+                </Button>
+                {run.showReview && !split && <Button size="sm" variant={showChanges ? "secondary" : "ghost"}
+                  aria-pressed={showChanges} onClick={() => setPane("changes")}>
+                  <FileDiff className="size-3.5" />文件变更
+                </Button>}
+              </div>
               {compact && (
                 <Button
                   size="sm"
@@ -210,6 +216,16 @@ function RunWorkspace({ task, runId }: { task: Task; runId: string }) {
               )}
             </div>
             <div className="flex flex-wrap items-center gap-2">
+              {showProgress && <>
+                <button type="button" className="text-xs text-indigo-300 hover:underline"
+                  onClick={() => setOverrides(new Map(view.groups.map(g => [g.id, !expanded])))}>
+                  {expanded ? "全部收起" : "全部展开"}
+                </button>
+                <span className="flex items-center gap-1.5 text-ink-secondary" title="从本次运行首条记录开始的时长">
+                  <Clock3 className="size-3.5" />
+                  <Elapsed start={view.start} end={view.running ? undefined : view.last} />
+                </span>
+              </>}
               {report.data && (
                 <Link
                   className="flex items-center gap-1 text-xs text-indigo-300 hover:underline"
@@ -231,17 +247,22 @@ function RunWorkspace({ task, runId }: { task: Task; runId: string }) {
           </div>
           <RunNotices taskId={task.id} run={run} />
           <div className="flex min-h-0 flex-1">
+            {(showProgress || structured) && <div hidden={!showProgress} className="min-w-0 flex-1">
+              <ExecutionTimeline taskId={task.id} run={run} opened={opened}
+                toggle={id => setOverrides(old => new Map(old).set(id, !opened.has(id)))} />
+            </div>}
             <div hidden={!showLog} className="min-w-0 flex-1">
               <Suspense fallback={<p className="p-3 text-xs text-ink-secondary">正在加载终端…</p>}>
                 <TerminalLogViewer
                   events={stream.events}
+                  raw={structured}
                   loading={stream.loading}
                   failed={!!stream.error}
                   visible={showLog && !fullDetails}
                 />
               </Suspense>
             </div>
-            {run.showReview && report.data && (
+            {run.showReview && report.data && (!structured || showChanges) && (
               <section
                 hidden={!showChanges}
                 aria-label="文件变更"
@@ -264,7 +285,7 @@ function RunWorkspace({ task, runId }: { task: Task; runId: string }) {
               compact ? "min-w-0 flex-1" : "w-[260px] shrink-0 @min-[1250px]/task:w-[300px]"
             }
           >
-            <RunDetailsPanel task={task} run={run} close={close} />
+            <RunDetailsPanel task={task} run={run} close={close} jump={jump} />
           </div>
         )}
       </div>
