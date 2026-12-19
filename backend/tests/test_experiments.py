@@ -61,6 +61,21 @@ class Controls(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await self.broker.get("/simple/sample/"), b"")
             fetch.assert_not_called()
 
+    async def test_source_version_preserves_reviewed_origins(self):
+        for policy, pypi, debian in (
+            (ExperimentPolicy(sources=("pypi", "debian-bookworm")), "pypi.tuna.tsinghua.edu.cn", "mirrors.tuna.tsinghua.edu.cn"),
+            (ExperimentPolicy(version=2, sources=("pypi", "debian-bookworm")), "pypi.org", "deb.debian.org"),
+        ):
+            broker = PackageBroker(AsyncMock(), "image", policy, self.root, None, self.owner, "amd64")
+            with patch("reproagent.infrastructure.sandbox.gateway.fetch_public_bytes",
+                       side_effect=[b'{"files":[]}', b"Origin: Debian\nCodename: bookworm\n"]) as fetch:
+                await broker.get("/simple/example/")
+                await broker.get("/debian/dists/bookworm/InRelease")
+                self.assertEqual([call.args[0] for call in fetch.await_args_list], [
+                    f"https://{pypi}/simple/example/", f"https://{debian}/debian/dists/bookworm/InRelease",
+                ])
+                self.assertIn("/usr/bin/gpgv", " ".join(broker.docker.run.await_args.args))
+
     async def test_download_cap_and_revocation(self):
         with patch("reproagent.infrastructure.sandbox.gateway.fetch_public_bytes", return_value=b'{"files":[]}') as fetch:
             await self.broker.get("/simple/example/")

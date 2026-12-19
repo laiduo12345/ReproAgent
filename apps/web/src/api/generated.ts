@@ -1511,10 +1511,10 @@ export interface components {
             variables: string[];
             /**
              * Version
-             * @default 2
-             * @constant
+             * @default 3
+             * @enum {integer}
              */
-            version: 2;
+            version: 2 | 3;
         };
         /**
          * FactLevel

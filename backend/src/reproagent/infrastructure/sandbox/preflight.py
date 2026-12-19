@@ -19,6 +19,10 @@ from reproagent.infrastructure.storage.quota import HostResources
 
 from .docker_client import DockerClient
 
+DOCKER_MIRROR = "docker.m.daocloud.io"
+DOCKER_HOSTS = frozenset({"docker.io", DOCKER_MIRROR})
+PYPI_MIRROR = "pypi.tuna.tsinghua.edu.cn"
+DEBIAN_MIRROR = "mirrors.tuna.tsinghua.edu.cn"
 PYPI_HOSTS = frozenset({"pypi.org", "files.pythonhosted.org"})
 SYSTEM_PATH = "/usr/local/bin:/usr/bin:/bin"
 PYTHON_PATH = re.compile(r"/(?:usr/local/bin|usr/bin|bin)/python(?:3(?:\.\d+)?)?")
@@ -37,11 +41,13 @@ def registry(image: str) -> str:
 
 def permits_pypi(hosts: tuple[str, ...], dependencies: tuple[str, ...]) -> bool:
     approved = set(hosts)
-    if approved - PYPI_HOSTS - {"docker.io"} or len(hosts) != len(approved):
+    if (approved - PYPI_HOSTS - DOCKER_HOSTS - {PYPI_MIRROR} or len(hosts) != len(approved)
+            or len(approved & DOCKER_HOSTS) > 1):
         raise EnvironmentUnsupported("Unsupported or duplicate setup network host.")
-    if approved & PYPI_HOSTS:
-        if not dependencies or not PYPI_HOSTS <= approved:
-            raise EnvironmentUnsupported("Wheel downloads require both pypi.org and files.pythonhosted.org.")
+    indexes = approved - DOCKER_HOSTS
+    if indexes:
+        if not dependencies or indexes not in (PYPI_HOSTS, {PYPI_MIRROR}):
+            raise EnvironmentUnsupported("Wheel downloads require one approved index and its file host.")
         return True
     return False
 

@@ -128,7 +128,7 @@ function PlanList({id, plan, previous, current, choose, canRun, confirm, pending
             <p>允许写入 · {plan.execution_scope.writable_paths.join("、") || "无"}</p>
             {plan.execution_scope.experiment ? <ExperimentDetails plan={plan} /> : plan.execution_scope.setup_network_hosts.length ?
               <p className="text-amber-200">确认后允许准备阶段访问 {plan.execution_scope.setup_network_hosts.join("、")}
-                {plan.execution_scope.setup_network_hosts.includes("pypi.org") && " 下载依赖及其传递依赖的 wheel"}。实验阶段断网。</p>
+                {plan.execution_scope.setup_network_hosts.some(host => host === "pypi.org" || host === "pypi.tuna.tsinghua.edu.cn") && " 下载依赖及其传递依赖的 wheel"}。实验阶段断网。</p>
               : <p>准备与实验阶段均断网。</p>}
           </div>
           <Button size="sm" disabled={pending} onClick={() => confirm(checked.map(c => c.candidate_id))}>确认并开始执行</Button>

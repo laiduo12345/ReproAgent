@@ -2019,8 +2019,11 @@
             "type": "array"
           },
           "version": {
-            "const": 2,
-            "default": 2,
+            "default": 3,
+            "enum": [
+              2,
+              3
+            ],
             "title": "Version",
             "type": "integer"
           }
