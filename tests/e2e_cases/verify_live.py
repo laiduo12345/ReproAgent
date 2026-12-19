@@ -50,7 +50,7 @@ def checked(response):
     return response.json()
 
 
-def run(case, output, settings, *, offline=False):
+def run(case, output, settings, *, offline=False, clarification_only=False):
     output.mkdir(parents=True, exist_ok=False)
     database = output / "tasks.sqlite3"
     migrate(database)
@@ -67,9 +67,10 @@ def run(case, output, settings, *, offline=False):
                 if not row:
                     raise ValueError("A configured model catalog is required.")
                 db.execute("INSERT INTO settings VALUES (?,?,?)", row)
-        models = {role: read_role(db, role).resolved() for role in ("research", "execution")}
+        roles = ("research",) if clarification_only else ("research", "execution")
+        models = {role: read_role(db, role).resolved() for role in roles}
         if any(config.kind != "openai-compatible" for config in models.values()):
-            raise ValueError("Select an API model for both roles.")
+            raise ValueError(f"Select an API model for {', '.join(roles)}.")
         record("models", {role: config.destination for role, config in models.items()})
 
     with TestClient(create_app(database, clarify=None), client=("127.0.0.1", 50020)) as api:
@@ -87,12 +88,9 @@ def run(case, output, settings, *, offline=False):
         inputs = [ROOT / case.folder / name for name in ("reproduce.py", case.data)]
         ids = [checked(api.post(path + "/uploads", files={"file": (p.name, p.read_bytes())}))["upload_id"]
                for p in inputs]
-        fields = case.goal()
-        if offline and case.dependency:
-            fields["environment"][-1]["value"] = "offline"
-            fields["constraints"][-1] += " 仅使用本机离线 wheel。"
         print(case.folder, task["id"], "clarification", flush=True)
-        post("/messages", attachment_ids=ids, text=fields["observed_behavior"] + fields["expected_behavior"] + f'现在用的是 Python {case.python}，先别换解释器。')
+        prompt = (ROOT / case.folder / "prompt.txt").read_text(encoding="utf-8").strip()
+        post("/messages", attachment_ids=ids, text=prompt)
         deadline = time.monotonic() + 240
         while (task := get())["clarification_id"]:
             if time.monotonic() > deadline:
@@ -101,7 +99,21 @@ def run(case, output, settings, *, offline=False):
         messages = record("messages", get("/messages"))
         if messages[-1]["role"] != "assistant" or messages[-1].get("generation_status"):
             raise RuntimeError("Model clarification did not finish")
+        if clarification_only:
+            record("goal-draft", get("/goal"))
+            record("task", task)
+            if (task["status"], task["waiting_reason"]) not in {("CREATED", None), ("WAITING_USER", "confirm_goal")}:
+                raise RuntimeError("Task left clarification unexpectedly")
+            with closing(connect(database)) as db:
+                for table in ("goal_versions", "package_versions", "jobs"):
+                    if db.execute(f"SELECT 1 FROM {table} WHERE task_id = ?", (task["id"],)).fetchone():
+                        raise RuntimeError(f"Unexpected {table} entry during clarification")
+            return
         # Supply the fixture owner's exact business contract and limits through the editable goal API.
+        fields = case.goal()
+        if offline and case.dependency:
+            fields["environment"][-1]["value"] = "offline"
+            fields["constraints"][-1] += " 仅使用本机离线 wheel。"
         goal = record("goal", checked(api.patch(path + "/goal", json={"expected_revision": task["revision"], **fields})))
         ref = dict(object_id=goal["goal_id"], version=goal["version"], content_hash=goal["content_hash"])
         task = get()
@@ -147,5 +159,7 @@ if __name__ == "__main__":
     parser.add_argument("case", choices=CASES)
     parser.add_argument("output", type=Path)
     parser.add_argument("--settings-db", type=Path)
+    parser.add_argument("--clarification-only", action="store_true",
+                        help="Save the original reply and draft without editing or confirming the goal or starting research.")
     args = parser.parse_args()
-    run(CASES[args.case], args.output.resolve(), args.settings_db)
+    run(CASES[args.case], args.output.resolve(), args.settings_db, clarification_only=args.clarification_only)

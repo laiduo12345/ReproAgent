@@ -1,7 +1,9 @@
 """Phase 2 exercises the real tool loop with deterministic model and public transports."""
 from dataclasses import replace
+from hashlib import sha256
 import json
 import os
+from pathlib import Path
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -73,6 +75,73 @@ class AutonomousTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.questions, ("Test reply",))
         self.assertEqual([s for k, s in deltas if k == "text"], ["Test", " reply"])
         self.assertNotIn("facts", str(deltas))
+
+    async def test_opencv_clarification_records_preferences_and_streams_only_the_question(self):
+        case = Path(__file__).resolve().parents[2] / "tests/e2e_cases/case_numpy_opencv_compat"
+        files = {name: (case / name).read_bytes() for name in ("requirements.txt", "reproduce.py")}
+        self.artifacts.read_slice.side_effect = lambda key, **kw: files[key][kw["start"]:kw["stop"]]
+        message = ConversationMessage(
+            message_id="request", role="user", text=(case / "prompt.txt").read_text(encoding="utf-8").strip(),
+            attachments=tuple(MessageAttachment(
+                artifact_id=name, filename=name, sha256=sha256(data).hexdigest(), size_bytes=len(data),
+            ) for name, data in files.items()),
+        )
+        facts = [
+            {"field_path": field, "fact": {"value": value, "level": "confirmed", "source_refs": [ref]}}
+            for field, value, ref in (
+                ("observed_behavior", "升级 NumPy 后启动报错，疑似 cv2 导入失败", "request"),
+                ("expected_behavior", "程序能正常启动并正确处理图像", "request"),
+                ("environment.python", "3.11", "request"),
+                ("environment.packages", "numpy==2.1.0, opencv-python-headless==4.9.0.80", "requirements.txt"),
+                ("constraints", "这两个版本最好都不要动", "request"),
+                ("constraints", "尽量用最小的改动解决", "request"),
+                ("acceptance_criteria", "实际运行并验证图像处理结果", "request"),
+            )
+        ]
+        reply = ["我理解你希望尽量少改动，恢复启动并验证图像处理结果。", "你说的“这两个版本”具体指哪两个？"]
+        deltas = []
+
+        async def respond(request):
+            body = json.loads(request.content)
+            self.assertTrue(body["stream"])
+            self.assertEqual({t["function"]["name"] for t in body["tools"]},
+                             {"list_task_inputs", "read_artifact_slice", "update_goal_facts"})
+            system, inputs, *history = body["messages"]
+            self.assertIn("Do not analyze or speculate about causes", system["content"])
+            self.assertIn("Do not propose, compare, rank or choose solutions", system["content"])
+            self.assertIn("Mark suspected symptoms", system["content"])
+            self.assertIn("Never guess the pair", system["content"])
+            self.assertIn("field_path exactly 'constraints'", system["content"])
+            self.assertIn("difference between a preference and a requirement", system["content"])
+            self.assertIn("Before replying, call update_goal_facts", system["content"])
+            if not history:
+                sent = json.loads(inputs["content"])["conversation"][0]
+                self.assertEqual(sent["text"], message.text)
+                self.assertEqual([a["untrusted_excerpt"] for a in sent["attachments"]],
+                                 [data.decode() for data in files.values()])
+                changes = [{"tool_calls": [{"index": 0, "id": "facts", "type": "function", "function": {
+                    "name": "update_goal_facts", "arguments": json.dumps({"facts": facts}),
+                }}]}]
+            else:
+                self.assertEqual(history[-1]["tool_call_id"], "facts")
+                self.assertIn("Staged", history[-1]["content"])
+                changes = [{"content": piece} for piece in reply]
+            frames = ["data: " + json.dumps({"choices": [{"delta": delta}]}) for delta in changes]
+            return httpx.Response(200, headers={"content-type": "text/event-stream"},
+                                  text="\n\n".join([*frames, "data: [DONE]", ""]))
+
+        model = OpenAICompatibleModel(base_url="https://model.example.org/v1", model="test")
+        with patch("httpx.AsyncHTTPTransport.handle_async_request", side_effect=respond) as send:
+            result = await ResearchAgent(model, self.source, self.artifacts).clarify(
+                replace(self.context, on_delta=lambda *args: deltas.append(args)), (message,),
+            )
+        self.assertEqual(send.await_count, 2)
+        self.assertEqual([v for k, v in deltas if k in ("text", "replace_text")], reply)
+        self.assertFalse(result.confirms_goal)
+        self.assertEqual(result.questions, ("".join(reply),))
+        self.assertEqual([(f.field_path, f.fact.value) for f in result.fact_updates],
+                         [(f["field_path"], f["fact"]["value"]) for f in facts])
+        self.source.search.assert_not_awaited()
 
     async def test_large_log_tail_and_env_slice_never_grant_search_or_cross_task_access(self):
         log = b"x" * 20000 + b"\npassword=private-value\nValueError: overflow"
