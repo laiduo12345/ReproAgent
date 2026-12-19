@@ -22,6 +22,7 @@ from reproagent.domain.ports import (
 )
 from reproagent.infrastructure.agent.adapters import AgentBackendAdapter, AgentBackendError, ModelAdapter, begin_turn
 from reproagent.infrastructure.mcp.execution import create_execution_server
+from reproagent.infrastructure.mcp.execution_summary import ExecutionHints
 from reproagent.infrastructure.mcp.gateway import PolicyGuard, ToolGateway
 
 from reproagent.infrastructure.mcp.inputs import redact
@@ -179,8 +180,9 @@ class ExecutionAgent:
 
             log_stack = ExitStack()
             logs = CommandLogs(log_stack, self._context, [], [])
+            gateway = ToolGateway(context, guard, hints=ExecutionHints.from_package(package, frozen.inputs))
             server = create_execution_server(
-                self._provider, sandbox_id=sid, gateway=ToolGateway(context, guard), local=True, preparing=True,
+                self._provider, sandbox_id=sid, gateway=gateway, local=True, preparing=True,
                 on_output=logs.capture, on_command=logs.publish, logs=logs,
             )
             loop = AgentLoop(self._backend, self._context, max_steps=budget.max_iterations)
@@ -233,6 +235,7 @@ class ExecutionAgent:
                 # Workspace copies may be patched only inside the approved execution scope.
                 # The Oracle code and its mounted bytes are protected separately.
                 protected = tuple(file.path for file in files if file not in inputs)
+                hints = ExecutionHints.from_package(package, inputs, candidate)
                 begin_turn(self._backend)
                 if isinstance(self._backend, ModelAdapter) and getattr(self._backend, "supports_tools", True):
                     guard = PolicyGuard(
@@ -241,7 +244,7 @@ class ExecutionAgent:
                     async with AsyncExitStack() as cleanup:
                         result = await self._debug(
                             context, package, attempt, candidate.model_dump(mode="json"),
-                            ToolGateway(context, guard), artifacts, diagnostics, cleanup,
+                            ToolGateway(context, guard, hints=hints), artifacts, diagnostics, cleanup,
                         )
                         if result.blocker is None:
                             cleanup.pop_all()  # The verifier takes ownership of the sealed sandbox.
@@ -257,7 +260,7 @@ class ExecutionAgent:
                         (".", command) for command in (*self._checks, *syntax.values())
                     ),
                 )
-                gateway = ToolGateway(context, guard)
+                gateway = ToolGateway(context, guard, hints=hints)
                 with SpooledTemporaryFile(max_size=65_536) as transcript:
                     return await self._repair(
                         context, package, attempt, candidate.model_dump(mode="json"), guard,

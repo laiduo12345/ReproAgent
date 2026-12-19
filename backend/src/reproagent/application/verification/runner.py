@@ -24,6 +24,7 @@ from .evidence import Deadline, publish_command
 from .oracle import OracleEvidenceError, OracleFreezer
 from .replay import comparison, failure_assertion, rule_argv, rule_values, system_checks, trigger_check, trigger_fixed
 from .report import chunks, environment_changes
+from reproagent.infrastructure.mcp.execution_summary import ExecutionHints, command_summary
 from reproagent.infrastructure.mcp.inputs import redact
 
 
@@ -62,14 +63,17 @@ def reproduction_argv(steps: tuple[str, ...]) -> tuple[tuple[str, ...], ...]:
     return commands
 
 
-async def _trigger(context, sandbox, artifacts, sandbox_id, commands, deadline, evidence, label):
+async def _trigger(context, sandbox, artifacts, sandbox_id, commands, deadline, evidence, label, hints):
     operation = {
-        "baseline.trigger": "运行原触发命令", "baseline.confirm": "在干净环境中再次复现",
+        "baseline.trigger": "复现原故障", "baseline.confirm": "用干净环境再次复现",
         "system.repeat": "按补充规则重新执行",
     }.get(label, "独立重跑原触发命令")
     for step, argv in enumerate(commands, 1):
         activity = ExecutionActivity(kind="trigger", status="started")
         title = operation + (f" · 第 {step}/{len(commands)} 步" if len(commands) > 1 else "")
+        summary = command_summary(argv, hints)
+        if summary:
+            title += " · " + summary
         await context.emit_event(RunnerEvent(type="trigger", message="正在" + title, activity=activity))
         result = await sandbox.exec_cmd(sandbox_id, argv, timeout_ms=deadline.remaining_ms())
         log = await publish_command(artifacts, label, argv, result)
@@ -131,6 +135,7 @@ class BaselineRunner:
                 raise self._sandbox.preparation_error
             commands = reproduction_argv(package.reproduction_steps)
             frozen = await self._oracle.freeze(package)
+            hints = ExecutionHints.from_package(package, frozen.inputs)
             derive = not frozen.specification.failure_assertions
             previous = frozen.specification.recheck
             if derive and not previous and not self._matcher:
@@ -162,7 +167,7 @@ class BaselineRunner:
 
             pristine = await self._sandbox.snapshot(sandbox_id) if package.execution_scope.experiment else None
             step, result, log = await _trigger(
-                context, self._sandbox, self._artifacts, sandbox_id, commands, deadline, evidence, "baseline.trigger",
+                context, self._sandbox, self._artifacts, sandbox_id, commands, deadline, evidence, "baseline.trigger", hints,
             )
             exit_code = result.exit_code
             if previous:
@@ -211,7 +216,7 @@ class BaselineRunner:
                     raise OracleEvidenceError("独立复现使用的镜像与首次运行不一致。")
                 await self._prepare(sandbox_id, frozen, deadline)
                 second_step, repeat, confirmation = await _trigger(
-                    context, self._sandbox, self._artifacts, sandbox_id, commands, deadline, evidence, "baseline.confirm",
+                    context, self._sandbox, self._artifacts, sandbox_id, commands, deadline, evidence, "baseline.confirm", hints,
                 )
                 exit_code = repeat.exit_code
                 check = failure_assertion(assessment.model_dump(), second_step, repeat.exit_code,
@@ -372,6 +377,7 @@ class LayeredVerification:
         async with self.clean(self.snapshot) as sid:
             step, result, log = await _trigger(
                 context, self.provider, self.store, sid, commands, self.deadline, self.logs, label,
+                ExecutionHints.from_package(self.package, self.frozen.inputs),
             )
         check = trigger_check(failure.model_dump(), step, result.exit_code, result.stdout, result.stderr)
         self.checks.append(AssertionResult(layer="system", assertion_id=label, evidence=log,
@@ -546,6 +552,7 @@ class IndependentVerifier:
                     commands = reproduction_argv(package.reproduction_steps)[:failure.step]
                     step, result, _ = await _trigger(
                         context, self._sandbox, self._artifacts, sandbox_id, commands, deadline, evidence, "fix.trigger",
+                        ExecutionHints.from_package(package, frozen.inputs),
                     )
                     if not trigger_fixed(failure.model_dump(), step, result.exit_code, result.stdout, result.stderr):
                         passed = False

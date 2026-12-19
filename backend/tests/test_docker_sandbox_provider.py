@@ -286,6 +286,7 @@ class DockerSandboxTests(unittest.IsolatedAsyncioTestCase):
         starts = [e.payload["activity"] for e in logs if e.payload["activity"]["status"] == "started"]
         audit = [e for e in logs if e.payload["activity"]["status"] != "started"]
         self.assertEqual([a["kind"] for a in starts], ["write_file", "apply_patch", "read_file", "exec_cmd"])
+        self.assertIn("正在运行 Python 脚本 case.py。", [e.payload["message"] for e in logs])
         self.assertEqual([a["step_id"] for a in starts], [e.payload["activity"]["step_id"] for e in audit[:4]])
         self.assertEqual(len({e.payload["activity"]["step_id"] for e in audit}), 10)
         self.assertNotIn("synthetic-private-audit-input", str(logs))

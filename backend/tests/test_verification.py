@@ -226,6 +226,11 @@ class VerificationTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(any(call[-1] == "baseline" for call in self.sandbox.calls if call[0] == "exec"))
         first, second = outcome.experiment.artifacts
         triggers = [event.activity for event in self.events if event.type == "trigger"]
+        titles = [event.message for event in self.events if event.type == "trigger" and event.activity.status == "started"]
+        self.assertEqual(titles, [
+            "正在复现原故障 · 运行 Python 脚本 reproduce.py",
+            "正在用干净环境再次复现 · 运行 Python 脚本 reproduce.py",
+        ])
         self.assertEqual([entry.status for entry in triggers], ["started", "info", "started", "info"])
         self.assertEqual([entry.log_artifact_id for entry in triggers[1::2]], [first.artifact_id, second.artifact_id])
         self.assertEqual(triggers[0].step_id, triggers[1].step_id)

@@ -9,7 +9,6 @@ from unittest.mock import AsyncMock, call
 from test_domain_contracts import make_package
 from reproagent.application.agents.context import ContextBuilder
 from reproagent.application.agents.execution import ExecutionAgent
-from reproagent.application.agents.tool_executor import execution_start
 from reproagent.domain.enums import RunStatus
 from reproagent.domain.models import ArtifactRef, ExecutionScope, SolutionAttempt
 from reproagent.domain.ports import (
@@ -17,6 +16,7 @@ from reproagent.domain.ports import (
     ArtifactStore, CommandOutput, CommandResult, RunContext, SandboxProvider,
 )
 from reproagent.infrastructure.agent.adapters import AgentBackendAdapter, AgentTurn, ModelAdapter, ToolCall
+from reproagent.infrastructure.mcp.execution_summary import ExecutionHints, execution_start
 from reproagent.infrastructure.storage import LocalArtifactStore, migrate
 
 PATCH = (
@@ -27,6 +27,75 @@ PATCH = (
 
 def decision(*tools):
     return AgentTurn(None, tuple(ToolCall(str(i), name, json.dumps(args)) for i, (name, args) in enumerate(tools)))
+
+
+class ExecutionSummaryTests(unittest.TestCase):
+    scope = ExecutionScope(writable_paths=("src/case.py", "requirements.txt"))
+    hints = ExecutionHints(paths=frozenset({"input data.csv"}), dependencies=frozenset({"numpy==1.26.4"}))
+
+    def describe(self, tool, **kwargs):
+        message = execution_start(tool, kwargs, self.scope, self.hints)
+        self.assertNotIn("hidden", message)
+        return message
+
+    def test_static_python_syntax_and_aliases_without_evaluating_or_echoing_source(self):
+        code = "import pandas as pd; df = pd.read_csv('input data.csv'); print(df.dtypes); raise ValueError('hidden')"
+        for tool, args in [
+            ("exec_cmd", {"argv": ["/deps/bin/python3.12", "-I", "-c", code]}),
+            ("run_shell", {"command": f'python -c "{code}"'}),
+            ("run_shell", {"command": f"python - <<'PY'\n{code}\nPY"}),
+        ]:
+            with self.subTest(tool=tool):
+                title = self.describe(tool, **args)
+                self.assertIn("读取 CSV input data.csv", title)
+                self.assertIn("查看数据类型", title)
+                self.assertNotIn("raise", title)
+        check = "import cv2, numpy as np; print(cv2.__version__, np.__version__, 'hidden')"
+        title = self.describe("exec_cmd", argv=["python", "-c", check])
+        self.assertIn("查询 cv2 版本", title)
+        self.assertIn("查询 numpy 版本", title)
+
+    def test_only_exact_command_and_directory_match_the_approved_reproduction(self):
+        package = make_package(reproduction_steps=("python -V", "python src/case.py 'hidden value'"))
+        hints = ExecutionHints.from_package(package, (), package.candidates[0])
+        argv = ["python", "src/case.py", "hidden value"]
+        for command, cwd, expected in [(argv, ".", True), (argv[:-1], ".", False), (argv, "other", False)]:
+            title = execution_start("exec_cmd", dict(argv=command, cwd=cwd), self.scope, hints)
+            self.assertEqual("重跑复现步骤 2/2" in title, expected)
+            self.assertNotIn("hidden", title)
+
+    def test_approved_paths_and_pins_only(self):
+        title = self.describe("exec_cmd", argv=["python", "-m", "pip", "install", "--index-url",
+                                               "https://user:hidden@repo.test", "numpy==1.26.4", "hidden==1.0"])
+        self.assertEqual(title, "正在用 pip 安装依赖 · numpy==1.26.4。")
+        for argv, expected in [
+            (["python", "-m", "pip", "install", "-r", "requirements.txt"], "按 requirements.txt 安装依赖"),
+            (["python", "-I", "-B", "-m", "ast", "./src/case.py"], "分析 Python 语法树 src/case.py"),
+            (["python", "-m", "pip", "check"], "检查 Python 依赖是否冲突"),
+            (["python", "-m", "pytest", "src/case.py::hidden"], "运行 pytest 测试 · src/case.py"),
+            (["git", "diff", "hidden"], "查看 Git 差异"),
+            (["hidden", "--token", "hidden"], "运行沙箱命令"),
+        ]:
+            self.assertEqual(self.describe("exec_cmd", argv=argv), f"正在{expected}。")
+        self.assertIn("src/case.py", self.describe("exec_cmd", argv=["python", "case.py"], cwd="src"))
+        self.assertNotIn("src/case.py", self.describe("exec_cmd", argv=["python", "case.py"], cwd="tmp"))
+
+    def test_only_static_shell_segments_and_bounded_inline_source(self):
+        title = self.describe("run_shell", command="head 'input data.csv' | grep hidden")
+        self.assertEqual(title, "正在执行 Shell 组合命令 · 查看文件开头 · input data.csv、搜索文本。")
+        for command in ["echo hidden", "cat 'hidden", "cat $(echo hidden)", "cat hidden > output",
+                        "python - <<PY\nprint('$hidden')\nPY", "pwd && hidden", "cat " + "hidden" * 2000]:
+            self.assertEqual(self.describe("run_shell", command=command), "正在运行 Shell 命令。")
+        for code in ["hidden(", "hidden" * 1000, "print('hidden')", "import hidden"]:
+            self.assertEqual(self.describe("exec_cmd", argv=["python", "-c", code]), "正在运行内联 Python 代码。")
+
+    def test_file_operations_do_not_leak_patterns_hunks_or_log_identifiers(self):
+        self.assertIn("第 42 行", self.describe("read_file", path="src/case.py", offset=42))
+        self.assertIn("代码块", self.describe("read_file", path="src/case.py", mode="indentation", anchor_line=7))
+        self.assertIn("Python 文件", self.describe("grep_files", pattern="hidden", include="*.py"))
+        self.assertIn("第 8 行", self.describe("read_log_slice", artifact_id="hidden", offset=8, grep="hidden"))
+        for patch in [PATCH, "*** Begin Patch\n*** Update File: src/case.py\n@@\n-pass\n+hidden\n*** End Patch"]:
+            self.assertEqual(self.describe("apply_patch", patch=patch), "正在应用补丁 · src/case.py。")
 
 
 class ExecutionAgentTests(unittest.IsolatedAsyncioTestCase):
@@ -242,7 +311,7 @@ class ExecutionAgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(result.blocker)
         messages = [e.args[0].message for e in self.ctx.emit_event.await_args_list]
         self.assertEqual(messages.count("正在修改 Python 源文件 src/case.py。"), 2)
-        self.assertEqual(messages.count("正在运行 Python 代码。"), 2)
+        self.assertEqual(messages.count("正在运行 Python 脚本 src/case.py。"), 2)
         self.assertEqual(messages.count("命令退出码为 1，请查看命令日志。"), 1)
         commands = [e.args[0].activity for e in self.ctx.emit_event.await_args_list
                     if e.args[0].activity and e.args[0].activity.kind == "exec_cmd"]
@@ -265,9 +334,9 @@ class ExecutionAgentTests(unittest.IsolatedAsyncioTestCase):
 
     def test_execution_progress_does_not_echo_commands_or_variable_values(self):
         for name, args, summary in [
-            ("exec_cmd", {"argv": ["python", "-m", "pip", "install", "hidden"]}, "正在安装依赖。"),
-            ("run_shell", {"command": "pip uninstall hidden"}, "正在移除依赖。"),
-            ("run_shell", {"command": "pytest -k hidden"}, "正在运行测试。"),
+            ("exec_cmd", {"argv": ["python", "-m", "pip", "install", "hidden"]}, "正在用 pip 安装依赖。"),
+            ("run_shell", {"command": "pip uninstall hidden"}, "正在用 pip 移除依赖。"),
+            ("run_shell", {"command": "pytest -k hidden"}, "正在按名称筛选并运行 pytest 测试。"),
             ("run_shell", {"command": "echo hidden"}, "正在运行 Shell 命令。"),
             ("edit_file", {"path": "requirements.txt", "new_text": "hidden"}, "正在修改依赖文件 requirements.txt。"),
             ("write_file", {"path": ".env", "content": "hidden"}, "正在写入配置文件 .env。"),

@@ -1,5 +1,5 @@
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import PurePosixPath
 from typing import Literal
 
@@ -9,8 +9,8 @@ from pydantic import TypeAdapter, ValidationError
 
 from reproagent.domain.execution_events import ExecutionActivity
 from reproagent.domain.models import ExecutionScope, WorkspacePath
-from reproagent.domain.research_events import TOOL_SUMMARIES
 from reproagent.domain.ports import RunContext, RunnerEvent, WorkspaceInputError
+from reproagent.infrastructure.mcp.execution_summary import ExecutionHints, execution_start
 from reproagent.infrastructure.sandbox.patch_v4a import parse
 from reproagent.infrastructure.search.public import is_public_documentation_url, is_public_query
 
@@ -200,9 +200,17 @@ class PolicyGuard:
 
 
 class ToolGateway(Middleware):
-    def __init__(self, context: RunContext, guard: PolicyGuard) -> None:
+    def __init__(self, context: RunContext, guard: PolicyGuard, *, hints: ExecutionHints = ExecutionHints()) -> None:
         self.context = context
         self.guard = guard
+        self.hints = hints
+
+    def describe(self, tool, arguments):
+        # A write to a new file in an approved directory already publishes its path.
+        # Later script runs can name that file, but arbitrary command arguments remain private.
+        if tool in {"write_file", "edit_file"}:
+            self.hints = replace(self.hints, paths=self.hints.paths | {arguments["path"]})
+        return execution_start(tool, arguments, self.guard.scope, self.hints)
 
     async def on_call_tool(self, context, call_next):
         tool = context.message.name
@@ -217,7 +225,8 @@ class ToolGateway(Middleware):
             self.guard.authorize(tool, context.message.arguments or {})
             if activity:
                 await self.context.emit_event(RunnerEvent(
-                    type="tool_start", message=TOOL_SUMMARIES.get(label, "正在调用工具。"), activity=activity,
+                    type="tool_start", activity=activity,
+                    message=self.describe(label, context.message.arguments or {}),
                 ))
                 if active is not None and not active():
                     raise ToolError("Task or job lease no longer authorizes tool calls")

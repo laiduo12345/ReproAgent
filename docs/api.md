@@ -305,6 +305,7 @@ URL 导入支持公开 HTTPS 页面（`web/page`）、GitHub PR 和 Discussion�
 - `kind` 表示操作类型。同一调用的开始和结果共用 `step_id`，允许并发、单条通知或只有开始记录。状态包括 `started`、`completed`、`warning`、`denied`、`failed`、`skipped` 和 `info`。未知操作仍可显示 `message`。命令可记录 `elapsed_ms` 和 `exit_code`，退出码不决定复现或修复是否成功。
 - `baseline_result` 和 `attempt_result` 描述实际结果，可附带 `passed`、`total` 和 `verdict`。生成报告的日志使用 `stage=report`，不增加 `ExecutionStage` 枚举值。报告以 `report.ready` 为发布信号，最终结论以报告为准。
 - 工具审计保留操作名和结果。进度事件不附带完整命令、环境变量值、文件内容或命令输出。日志仅摘要列出变更。可选的 `log_artifact_id` 用来关联报告内的命令记录。报告发布后，工作台按本次运行的基线或匹配的方案与尝试编号查找工件，按需校验并展示输出和补丁。
+- 执行工具获准后，后端根据工具参数、命令结构和已确认的资料包生成 `message`，不调用模型。命令中的文件名仅在与已知路径匹配时显示，依赖版本仅展示已声明的条目。修复时从工作区根目录执行的 `exec_cmd` 若与唯一一条复现命令的参数逐项相同，摘要会标出该步骤的序号。内联 Python 仅分析语法，复杂 Shell 表达式和未知工具保留通用说明。摘要描述调用内容，运行结果以同一 `step_id` 的后续状态为准。回放沿用原事件中保存的摘要。
 
 ```text
 id: evt-101

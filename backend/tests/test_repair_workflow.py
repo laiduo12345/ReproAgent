@@ -96,6 +96,11 @@ sys.exit(0 if passed else 1)
             output = await workflow.execute(context, package)
             self.assertEqual(output.verification.verdict, VerificationVerdict.VERIFIED_CONDITIONAL, output.verification)
             self.assertFalse(sandbox._sandboxes)
+        messages = [entry.args[0].message for entry in context.emit_event.await_args_list]
+        self.assertEqual(messages.count("正在重跑复现步骤 1/1 · 运行 Python 脚本 case.py。"), 2)
+        self.assertIn("正在独立重跑原触发命令 · 运行 Python 脚本 case.py", messages)
+        self.assertNotIn("optional failed", str(messages))
+        self.assertNotIn("Private handoff", str(messages))
         self.assertEqual(context.charge_iteration.await_args_list, [call("a", i) for i in range(1, 5)])
         initial, second, third, handoff, fourth = [item.args[0] for item in model.complete.await_args_list]
         self.assertIn("factual handoff", handoff[-1]["content"])
