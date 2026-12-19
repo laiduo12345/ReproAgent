@@ -16,8 +16,8 @@ const initialDefaults: Defaults = {
   resources: { cpu_millicores: 1000, memory_bytes: 2 ** 30, disk_bytes: 8 * 2 ** 30 },
   revision: 1,
   budget: {
-    max_search_rounds: 50, max_iterations: 100, max_execution_ms: 7_200_000,
-    sandbox_ttl_ms: 7_200_000, max_record_bytes: 2 ** 31, max_tokens: 100_000_000, max_cost_usd_micros: null,
+    max_search_rounds: 100, max_iterations: 300, max_execution_ms: 21_600_000,
+    sandbox_ttl_ms: 21_600_000, max_record_bytes: 2 ** 31, max_tokens: 100_000_000, max_cost_usd_micros: null,
   },
 };
 

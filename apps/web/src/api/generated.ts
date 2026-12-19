@@ -1650,12 +1650,12 @@ export interface components {
             max_bytes: number;
             /**
              * Max Requests
-             * @default 512
+             * @default 1024
              */
             max_requests: number;
             /**
              * Max Seconds
-             * @default 1800
+             * @default 3600
              */
             max_seconds: number;
             /**

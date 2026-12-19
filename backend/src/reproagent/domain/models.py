@@ -215,9 +215,9 @@ class ExperimentPolicy(_FrozenModel):
     identity: Literal["container-root"] = "container-root"
     sources: tuple[Literal["pypi", "debian-bookworm"], ...] = Field(default=(), max_length=2)
     variables: tuple[Annotated[str, Field(pattern=r"^[A-Z][A-Z0-9_]{0,63}$")], ...] = Field(default=(), max_length=24)
-    max_requests: int = Field(default=512, ge=1, le=2048)
+    max_requests: int = Field(default=1024, ge=1, le=2048)
     max_bytes: int = Field(default=2 << 30, ge=1, le=8 << 30)
-    max_seconds: int = Field(default=1800, ge=1, le=3600)
+    max_seconds: int = Field(default=3600, ge=1, le=3600)
 
     @model_validator(mode="after")
     def safe_settings(self) -> Self:
