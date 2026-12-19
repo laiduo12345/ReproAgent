@@ -16,15 +16,15 @@ function change(label: string, value: string) {
 it("freezes the task defaults at creation and distinguishes zero from no cost ceiling", async () => {
   const before = await settings.defaults();
   expect(before.budget).toEqual({
-    max_search_rounds: 50, max_iterations: 100, max_execution_ms: 7_200_000,
-    sandbox_ttl_ms: 7_200_000, max_record_bytes: 2 ** 31, max_tokens: 100_000_000, max_cost_usd_micros: null,
+    max_search_rounds: 100, max_iterations: 300, max_execution_ms: 21_600_000,
+    sandbox_ttl_ms: 21_600_000, max_record_bytes: 2 ** 31, max_tokens: 100_000_000, max_cost_usd_micros: null,
   });
   const task = await api.createTask({});
   const user = userEvent.setup();
   mountResource(<BudgetPanel />);
   await screen.findByText("保存默认配额");
-  expect((screen.getByLabelText("执行时限（秒）") as HTMLInputElement).value).toBe("7200");
-  expect((screen.getByLabelText("沙箱保留时长（秒）") as HTMLInputElement).value).toBe("7200");
+  expect((screen.getByLabelText("执行时限（秒）") as HTMLInputElement).value).toBe("21600");
+  expect((screen.getByLabelText("沙箱保留时长（秒）") as HTMLInputElement).value).toBe("21600");
   expect((screen.getByLabelText("费用上限（美元）") as HTMLInputElement).value).toBe("");
   change("执行时限（秒）", "1.009");
   change("费用上限（美元）", "0");
