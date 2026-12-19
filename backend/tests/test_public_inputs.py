@@ -22,7 +22,7 @@ from reproagent.application.agents.execution import ExecutionAgent
 from reproagent.application.agents.failure import FailureMatcher
 from reproagent.application.agents.tool_executor import ToolExecutor
 from reproagent.application.commands import put
-from reproagent.application.public_inputs import Materials, records, retained, task_limits
+from reproagent.application.public_inputs import Materials, records, task_limits
 from reproagent.application.verification.packager import ReproductionPackager
 from reproagent.application.verification.report import ReportBuilder
 from reproagent.application.verification.runner import IndependentVerifier
@@ -36,6 +36,7 @@ from reproagent.infrastructure.mcp.gateway import PolicyGuard, ToolGateway
 from reproagent.infrastructure.sandbox.provider import DockerSandboxProvider
 from reproagent.infrastructure.storage import LocalArtifactStore, migrate
 from reproagent.infrastructure.storage.database import connect
+from reproagent.infrastructure.storage.resources import retained_bytes
 from reproagent.worker.workflow import Workflow
 from test_domain_contracts import BUDGET, make_oracle, make_package
 from test_experiments import SPEC
@@ -106,9 +107,9 @@ class Inputs(unittest.TestCase):
                 default = task_limits(db, task)
                 self.assertEqual((default.cpu_millicores, default.memory_bytes, default.disk_bytes),
                                  (2000, 4 << 30, 20 << 30))
-                put(db, "resources:"+task, {"disk_bytes": 12345678}, 1)
+                put(db, "resources:"+task, {**default.model_dump(), "disk_bytes": 12345678}, 1)
                 self.assertEqual(task_limits(db, task).disk_bytes, 12345678)
-                self.assertEqual(retained(db, task), 0)
+                self.assertGreater(retained_bytes(db, task), 0)
                 db.commit()
             url = f"/api/tasks/{task}/research"
             response = client.get(url + "/versions")
@@ -353,7 +354,7 @@ with (root / "dataset").open("wb") as f:
         self.assertEqual(data["text"], "9007199254740993\n")
         with closing(connect(self.path)) as db:
             self.assertEqual(len(records(db, "task-1")), 2)
-            self.assertGreater(retained(db, "task-1"), 0)
+            self.assertGreaterEqual(retained_bytes(db, "task-1"), output["bytes"])
         files = []
         for path, text in {
             "verification.json": json.dumps({"schema_version": 1, "script": "judge.py", "inputs": []}),

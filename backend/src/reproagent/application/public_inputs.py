@@ -26,6 +26,8 @@ from reproagent.infrastructure.inputs.transport import Request, parse_command
 from reproagent.infrastructure.inputs.tree import EmptyTree, combine, inspect_tree, normalize_tree, safe_path, write_manifest
 from reproagent.infrastructure.mcp.inputs import redact
 from reproagent.infrastructure.storage.database import connect
+from reproagent.infrastructure.storage.budget_defaults import task_resources
+from reproagent.infrastructure.storage.resources import retained_bytes
 from reproagent.infrastructure.storage.budget_ledger import SQLiteBudgetLedger, job_operation
 from reproagent.infrastructure.storage.live_budget import active_timeout, clock
 
@@ -74,25 +76,7 @@ def records(db, task_id):
 
 
 def task_limits(db, task_id):
-    # Same snapshots as resource settings. Older tasks have no resource fields.
-    spec = setting(db, "resources:" + task_id)
-    for key in ("budget:", "legacy-resources:"):
-        spec = spec or (setting(db, key + task_id) or {}).get("resources")
-    return Limits(**{k: spec[k] for k in asdict(Limits()) if spec and k in spec})
-
-
-def retained(db, task_id):
-    refs = {r.artifact_id: r.size_bytes for r in references(
-        PublicInput.model_validate(entry["item"]) for entry in records(db, task_id).values() if "item" in entry)}
-    stored = db.execute("""
-        SELECT DISTINCT a.artifact_id, a.size_bytes FROM artifacts a WHERE a.artifact_id IN (
-            SELECT j.value FROM runs r,json_tree(r.result_json) j WHERE r.task_id=? AND j.key='artifact_id'
-            UNION SELECT json_extract(f.value,'$.artifact_id') FROM messages m,json_each(m.attachments_json) f
-            WHERE m.task_id=?
-        )
-    """, (task_id, task_id))
-    refs.update(dict(stored))
-    return sum(refs.values())
+    return task_resources(db, task_id) or Limits()
 
 
 def item_info(item):
@@ -274,7 +258,7 @@ class Materials:
             with closing(connect(self.path)) as db:
                 prev = records(db, self.task).get(key, {})
                 limits = task_limits(db, self.task)
-                left = limits.disk_bytes - retained(db, self.task)
+                left = limits.disk_bytes - retained_bytes(db, self.task)
             if prev.get("status") == "ready" and "item" not in prev and "diagnostic" in prev:
                 return prev["diagnostic"]
             if "item" in prev:

@@ -24,7 +24,7 @@ from reproagent.api.main import create_app
 from reproagent.application.agents.research import ResearchAgent
 from reproagent.application.clarification import clarify_offline
 from reproagent.domain.models import GoalCardVersion, GoalFact, canonical_json_sha256
-from reproagent.domain.ports import ClarificationResult, FactUpdate, RunnerError, RunnerEvent
+from reproagent.domain.ports import ClarificationResult, FactUpdate, RunContext, RunnerError, RunnerEvent
 from reproagent.infrastructure.agent.adapters import AgentTurn
 from reproagent.infrastructure.mcp.gateway import PolicyGuard, ToolGateway
 from reproagent.infrastructure.mcp.research import create_research_server
@@ -134,6 +134,53 @@ class TaskApiTests(unittest.TestCase):
             with closing(connect(self.database)) as db:
                 self.assertIsNone(db.execute("SELECT 1 FROM settings WHERE key=?", ("budget:" + new.split("/")[-1],)).fetchone())
             self.assertEqual(api.get(prompted + "/goal").json()["budget"], changed)
+
+    def test_public_input_trees_share_disk_with_staged_uploads_and_plan_review(self):
+        from reproagent.application.public_inputs import Materials
+        from reproagent.domain.models import PublicInput
+        from reproagent.infrastructure.inputs.transport import parse_command
+
+        api = self._app_client()
+        task, path = self._create(api, _PROMPT)
+        goal = api.get(path + "/goal").json()
+        self.assertEqual(api.post(path + "/goal/confirm", json=_goal_review(goal, task)).status_code, 200)
+        _run_worker(self.database)
+        store = LocalArtifactStore(self.database)
+        materials = Materials(self.database, store, task["id"])
+        materials.context = RunContext(task_id=task["id"], run_id="research", emit_event=AsyncMock())
+
+        async def blob(size):
+            async def data():
+                yield bytes(size)
+            return await store.publish(data(), media_type="application/octet-stream")
+
+        def usage():
+            return api.get(path + "/resources").json()["disk_used_bytes"]
+
+        before = usage()
+        refs = [asyncio.run(blob(size)) for size in (2 << 20, 512, 128, 64)]
+        item = PublicInput(target="sample", source="https://example.org/sample", purpose="test",
+                           archive=refs[0], parents=(refs[1],), file_manifest=refs[2], recipe=refs[3],
+                           file_count=1, unpacked_bytes=2 << 20, selected=False)
+        for key in ("original", "also-referenced"):
+            materials.save(key, status="ready", target=item.target, source=item.source,
+                           purpose=item.purpose, item=item.model_dump(mode="json"))
+        self.assertEqual(usage() - before, sum(ref.size_bytes for ref in refs))
+        snap = api.get(path + "/resources").json()
+        review = {"expected_revision": snap["revision"], "reviewed": snap["reviewed"]}
+        update = {**review, "command_id": "disk", "resources": {**snap["effective"], "disk_bytes": 1 << 20}}
+        refused = api.patch(path + "/resources", json=update)
+        self.assertEqual(refused.status_code, 409)
+        self.assertEqual(refused.json()["detail"]["code"], "disk_in_use")
+        update["resources"]["disk_bytes"] = 3 << 20
+        self.assertEqual(api.patch(path + "/resources", json={**update, "command_id": "larger"}).status_code, 200)
+        self.assertEqual(api.post(path + "/uploads", files={"file": ("big", bytes(1 << 20))}).status_code, 413)
+        self.assertEqual(api.post(path + "/uploads", files={"file": ("tiny", bytes(512 << 10))}).status_code, 201)
+        request = parse_command(["curl", "--fail", "--output", "b", "https://example.org/b"], False, "")
+        with patch.object(materials, "build", AsyncMock(return_value=(None, {"files": 0}))) as build:
+            asyncio.run(materials.obtain(request, "test", False))
+        self.assertEqual(build.await_args.args[3], (3 << 20) - usage())
+        self.assertLess(build.await_args.args[3], 512 << 10)
 
     def test_resource_defaults_review_and_execution_are_bound_to_one_version(self):
         api = self._app_client()
