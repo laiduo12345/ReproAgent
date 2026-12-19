@@ -18,6 +18,7 @@ from reproagent.infrastructure.storage.database import connect
 
 from .adapters import AgentBackendAdapter, AgentBackendError, AgentTurn, JSON, ModelAdapter
 from .catalog import Binding, Directory, Unavailable
+from .retry import attempt_number
 from .runtime import MODEL_ROLES, ModelRole, RuntimeConfigurationError
 from .settings import RoleSettings, runtime_roles
 
@@ -93,15 +94,19 @@ class OutboundPolicy:
             limit = cls.request_limit()
         roles = roles or runtime_roles(database)
         research, execution = (role.config for role in roles)
+        rule = ("失败和重试也计数。" if "失败和重试也计数" in prior_notice
+                else "模型按逻辑请求计数，同一请求的瞬态错误最多重试 5 次，每次实际用量均计入预算。")
         notice = (
             f"Research · {research.destination}\n"
             "用于澄清、研究和补研。发送对话、附件片段、目标与环境、公开资料、方案、反馈、阻塞描述和工件摘录。\n\n"
             f"Execution · {execution.destination}\n"
             "用于执行与修复。发送候选方案、目标与环境、复现步骤、验收条件、可写文件路径与片段、检查输出和工件引用。\n\n"
             f"{_PUBLIC_NOTICE}\n\n"
-            f"模型请求使用各自的鉴权信息。本任务最多使用 {limit} 次模型调用或资料请求，失败和重试也计数。"
+            f"模型请求使用各自的鉴权信息。本任务最多使用 {limit} 次模型调用或资料请求。{rule}"
             "该额度仅统计请求次数。"
         )
+        if "失败和重试也计数" in prior_notice:
+            notice = notice.replace("资料请求。失败", "资料请求，失败")
         # Rebuild the old hash with only the frozen public paragraph. Recompute the
         # destinations, model identities, request ceiling and catalog fingerprints.
         if legacy := _LEGACY_DOCUMENTS.search(prior_notice):
@@ -126,7 +131,8 @@ class OutboundPolicy:
             selected = pinned.model_id if pinned else changes.get(role, directory.catalog.defaults[role])
             bindings[role] = directory.bind(role, selected, pinned=pinned)
         roles = tuple(directory.settings(role, bindings[role]) for role in MODEL_ROLES)
-        policy = cls.configured(path, roles, prior_notice="" if changes else record.get("notice", ""),
+        policy = cls.configured(path, roles, prior_notice=(record.get("notice", "") if not changes else
+                                    "失败和重试也计数" if "失败和重试也计数" in record.get("notice", "") else ""),
                                 limit=cls.task_limit(record))
         # Existing grants use the original public scope until their first explicit switch.
         scope = policy.scope
@@ -282,7 +288,11 @@ class TaskModel:
         return await self._request(lambda: backend.complete(messages, tools=tools, tool_choice=tool_choice))
 
     async def _request(self, invoke: Callable[[], Awaitable[AgentTurn]]) -> AgentTurn:
-        self.policy.reserve(self.task_id)
+        retry = attempt_number.get() and "按逻辑请求计数" in self.policy.notice
+        if retry:
+            self.policy.reserve(self.task_id, 0)
+        else:
+            self.policy.reserve(self.task_id)
         started = perf_counter_ns()
         try:
             turn = await invoke()

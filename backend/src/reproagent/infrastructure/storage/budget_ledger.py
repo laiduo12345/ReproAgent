@@ -45,6 +45,7 @@ def has_job_charges(db: Connection, job: ClaimedJob) -> bool:
 
 
 class Amounts(BaseModel):
+    record_bytes: int = 0
     search_rounds: int
     iterations: int
     execution_ms: int
@@ -120,7 +121,7 @@ def effective_limits(db: Connection, task_id: str) -> BudgetLimits:
     if not row:
         raise NotFound("The task does not exist.")
     raw = row[1] or row[0]
-    return BudgetLimits.model_validate_json(raw) if raw else initial_budget(db, task_id)
+    return (BudgetLimits.model_validate_json(raw) if raw else initial_budget(db, task_id)).resolved()
 
 
 def _sum(charges: list[Charge], status: str) -> Amounts:
@@ -278,7 +279,7 @@ class SQLiteBudgetLedger:
 
     async def settle(self, reservation_id: str, usage: BudgetUsage, *, estimate_basis: str | None = None,
                      elapsed_ms: int | None = None, download_ms: int | None = None,
-                     scheduling_ms: int | None = None, timed_out: bool = False,
+                     scheduling_ms: int | None = None, timed_out: bool = False, records_exhausted: bool = False,
                      cost_known: bool | None = None, reported_model: str | None = None) -> None:
         with closing(connect(self.path)) as db:
             db.execute("BEGIN IMMEDIATE")
@@ -312,6 +313,8 @@ class SQLiteBudgetLedger:
                   cost_known, reservation_id))
             # Keep a provider overrun in full. It cannot be erased by rejecting the bill.
             budget = _snapshot(db, task_id, None)
+            if records_exhausted:
+                self._stop(db, task_id, "record_bytes", now)
             if timed_out:
                 self._stop(db, task_id, "execution_ms", now)
             for key, amount in usage.model_dump().items():

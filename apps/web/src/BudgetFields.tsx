@@ -8,6 +8,7 @@ export const budgetFields = [
   ["max_iterations", "迭代次数", 0],
   ["max_execution_ms", "执行时限（秒）", 3],
   ["sandbox_ttl_ms", "沙箱保留时长（秒）", 3],
+  ["max_record_bytes", "运行记录上限（MiB）", 0],
   ["max_tokens", "Token 上限", 0],
   ["max_cost_usd_micros", "费用上限（美元）", 6],
 ] as const;
@@ -16,14 +17,15 @@ export function readBudget(form: FormData, initial: Limits, extend = false): Lim
   const budget = { ...initial };
   let increased = false;
   for (const [name, label, places] of budgetFields) {
-    const old = initial[name];
+    const old = name === "max_record_bytes" ? initial[name] ?? 2 ** 30 : initial[name];
     if (extend && (name === "sandbox_ttl_ms" || old == null)) continue;
     const text = String(form.get(name) ?? "").trim();
     if (!extend && !text && name === "max_cost_usd_micros") {
       budget[name] = null;
       continue;
     }
-    const value = parseUnits(text, places);
+    const value = parseUnits(text, places) * (name === "max_record_bytes" ? 2 ** 20 : 1);
+    if (name === "max_record_bytes" && value < 1) throw new Error(label + "应为正整数。");
     if (!Number.isSafeInteger(value) || (places === 3 && !value)) {
       const limit = places === 3 ? "正数，最多三位小数" : places === 6 ? "非负数，最多六位小数" : "非负整数";
       throw new Error(label + "应为" + limit + "，换算结果须在安全整数范围内。");
@@ -38,7 +40,7 @@ export function readBudget(form: FormData, initial: Limits, extend = false): Lim
 
 export function BudgetFields({ limits, extend = false }: { limits: Limits; extend?: boolean }) {
   return budgetFields.map(([name, label, places]) => {
-    const value = limits[name];
+    const value = name === "max_record_bytes" ? (limits[name] ?? 2 ** 30) / 2 ** 20 : limits[name];
     const locked = extend && (name === "sandbox_ttl_ms" || value == null);
     const original = value == null ? "" : formatUnits(value, places);
     return (

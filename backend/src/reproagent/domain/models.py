@@ -158,7 +158,18 @@ class VersionRef(_FrozenModel):
     content_hash: Sha256
 
 
+DEFAULT_RECORD_BYTES = 1024**3
+
+
 class BudgetLimits(_FrozenModel):
+    # Old, hash-bound goal and plan snapshots must serialize byte-for-byte unchanged.
+    max_record_bytes: PositiveInt | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    def resolved(self):
+        if self.max_record_bytes is None:
+            return self.model_copy(update={"max_record_bytes": DEFAULT_RECORD_BYTES})
+        return self
+
     max_search_rounds: NonNegativeInt
     max_iterations: NonNegativeInt
     max_execution_ms: PositiveInt
@@ -175,6 +186,7 @@ class BudgetLimits(_FrozenModel):
 
 
 class BudgetUsage(_FrozenModel):
+    record_bytes: NonNegativeInt = 0
     search_rounds: NonNegativeInt = 0
     iterations: NonNegativeInt = 0
     execution_ms: NonNegativeInt = 0

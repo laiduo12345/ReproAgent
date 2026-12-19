@@ -301,9 +301,9 @@ class LedgerTests(TestCase):
         cancelled.model_total_tokens = 8
         backend.complete.side_effect = [TransientModelError("interrupted", total_tokens=13), cancelled]
         model = MeteredModel(TaskModel(backend, policy, self.task), job)
-        for error in (TransientModelError, asyncio.CancelledError):
-            with self.assertRaises(error):
-                asyncio.run(model.complete([], tools=[{"type": "function"}]))
+        policy.notice = "失败和重试也计数"
+        with self.assertRaises(asyncio.CancelledError):
+            asyncio.run(model.complete([], tools=[{"type": "function"}]))
         bill = self.ledger.read(self.task)
         self.assertEqual((bill.used.tokens, bill.reserved.tokens, policy.reserve.call_count), (21, 0, 2))
         self.assertEqual(len(bill.charges), 2)

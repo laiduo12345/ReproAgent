@@ -216,6 +216,7 @@ def _check_extension(previous, proposed, dimension, used: Amounts, *, execution:
         raise CommandConflict("invalid_transition", "追加预算不能改变沙箱保留时间。")
     if any(n is not None and n > 2**53 - 1 for n in proposed.model_dump().values()):
         raise CommandConflict("invalid_transition", "预算上限超出支持范围。")
+    previous, proposed = previous.resolved(), proposed.resolved()
     increased = set()
     for key, amount in previous.model_dump().items():
         new = getattr(proposed, key)
@@ -227,7 +228,7 @@ def _check_extension(previous, proposed, dimension, used: Amounts, *, execution:
     if not increased or (dimension and "max_" + dimension not in increased):
         raise CommandConflict("invalid_transition", "请提高耗尽维度的上限并确保各项额度可用。")
     # A single settlement can exhaust multiple limits, but the stop records only the first.
-    required = {"tokens", "cost_usd_micros", "iterations", "execution_ms" if execution else "search_rounds"}
+    required = {"record_bytes", "tokens", "cost_usd_micros", "iterations", "execution_ms" if execution else "search_rounds"}
     for key, consumed in used.model_dump().items():
         limit = getattr(proposed, "max_" + key)
         if limit is None:

@@ -100,7 +100,7 @@ class AutonomousTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("ValueError: overflow", str(model.history[-1]))
         self.assertNotIn("private", str(model.history))
         self.assertIn("media_type", str(model.history[-1]))
-        async with Client(agent._tools(self.context, inputs=TaskInputs(self.artifacts, references=(env,)))) as client:
+        async with Client(agent._tools(self.context, local=False, inputs=TaskInputs(self.artifacts, references=(env,)))) as client:
             with self.assertRaises(ToolError):
                 await client.call_tool("read_artifact_slice", dict(artifact_id="log", start=0, stop=5))
 
@@ -206,7 +206,7 @@ class AutonomousTests(unittest.IsolatedAsyncioTestCase):
         with patch.dict(os.environ, {"REPROAGENT_BRAVE_API_KEY": ""}), patch(
             "reproagent.infrastructure.search.public.fetch_public_text", side_effect=fetch,
         ):
-            async with Client(agent._tools(self.context, registry=registry)) as client:
+            async with Client(agent._tools(self.context, local=False, registry=registry)) as client:
                 async def search(provider, query="parser"):
                     return (await client.call_tool("search_public", dict(
                         query=query, sources=[provider], insufficient=True,

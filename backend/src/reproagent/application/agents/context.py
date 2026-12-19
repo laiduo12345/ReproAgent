@@ -5,6 +5,7 @@ import json
 from typing import BinaryIO
 
 from reproagent.domain.models import ArtifactRef
+from reproagent.infrastructure.storage.runtime_records import Record
 from reproagent.domain.ports import ArtifactStore, RunnerError
 
 
@@ -20,6 +21,10 @@ class ContextBuilder:
             raise ValueError("Context threshold must be at least 16 bytes")
         self._artifacts = artifacts
         self._threshold = threshold
+
+    async def publish_log(self, chunks):
+        # CommandLogs has already reserved and measured both streams.
+        return await self._artifacts.publish(chunks, media_type="text/plain")
 
     async def fit_history(
         self, messages: list[dict], *, prefix: int, max_bytes: int,
@@ -72,7 +77,14 @@ class ContextBuilder:
             while chunk := stream.read(65_536):
                 yield chunk
 
-        artifact = await self._artifacts.publish(chunks(), media_type=media_type)
+        record = Record()
+        await record.start(length)
+        record.size = length
+        artifact = None
+        try:
+            artifact = await self._artifacts.publish(chunks(), media_type=media_type)
+        finally:
+            await record.finish(artifact is not None)
         text = self.preview(stream, limit=self._threshold, marker=f"artifact_id={artifact.artifact_id}")
         return ContextOutput(text, artifact)
 

@@ -14,6 +14,9 @@ from reproagent.application.clarification import clarify_offline
 from reproagent.application.workspace_inputs import WorkspaceInputError, WorkspaceLimitExceeded
 from reproagent.domain.ports import ArtifactNotFound, RunnerError
 from reproagent.domain.state_machine import NotFound, TransitionError
+from reproagent.infrastructure.agent.openai_compatible import model_session
+from reproagent.infrastructure.storage.runtime_records import recording
+from reproagent.domain.ports import BudgetExceeded
 from reproagent.infrastructure.agent.outbound import OutboundDenied, OutboundPolicy
 from reproagent.infrastructure.agent.runtime import RuntimeConfigurationError, model_backend
 from reproagent.infrastructure.agent.settings import CredentialUnavailable
@@ -99,7 +102,12 @@ def create_app(
                 model = await asyncio.to_thread(bind_turn, path, context.task_id, "research", model_backend,
                                                 policy=policy)
                 agent = ResearchAgent(model, CommunityResearch(), LocalArtifactStore(path))
-                return await agent.clarify(context, messages, goal=goal)
+                async with model_session():
+                    with recording(path, context.task_id):
+                        try:
+                            return await agent.clarify(context, messages, goal=goal)
+                        except BudgetExceeded as error:
+                            raise OutboundDenied("澄清所需的运行记录额度不足。") from error
 
             return ApiServices.build(path, stream=stream, importer=importer or PublicDiscussionImporter(),
                                      clarify=clarify_task, outbound=policy)

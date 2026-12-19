@@ -60,7 +60,7 @@ async def check_connection(
 async def probe_connection(config: ModelConfiguration) -> ConnectionCheck:
     """Send one fixed ping without attaching any task data."""
     try:
-        model = OpenAICompatibleModel(base_url=config.base_url, model=config.model, api_key=config.api_key, timeout=10)
+        model = OpenAICompatibleModel(base_url=config.base_url, model=config.model, api_key=config.api_key, timeout=10, probe=True)
     except ValueError:
         return ConnectionCheck("invalid_configuration", "请检查模型端点配置。")
     try:

@@ -99,7 +99,7 @@ class TaskApiTests(unittest.TestCase):
         with TestClient(create_app(self.database)) as api:
             initial = api.get(endpoint).json()
             self.assertEqual(initial["budget"], {
-                "max_search_rounds": 20, "max_iterations": 20, "max_execution_ms": 3_600_000,
+                "max_record_bytes": 1024**3, "max_search_rounds": 20, "max_iterations": 20, "max_execution_ms": 3_600_000,
                 "sandbox_ttl_ms": 3_600_000, "max_tokens": 100_000_000, "max_cost_usd_micros": None,
             })
             _, old = self._create(api)

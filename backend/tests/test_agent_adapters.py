@@ -154,16 +154,16 @@ class ModelAdapterTests(unittest.IsolatedAsyncioTestCase):
         model = OpenAICompatibleModel(
             base_url="https://models.example/custom/v1/", model="custom-model", api_key="fake-key",
         )
-        with patch("urllib.request.OpenerDirector.open", return_value=io.BytesIO(
+        with patch("httpx.AsyncHTTPTransport.handle_async_request", return_value=httpx.Response(200, content=
             b'{"choices":[{"message":{"content":"model reply"}}]}'
         )) as open_request:
             self.assertEqual((await ModelAgentBackend(model).run("hello")).text, "model reply")
 
         request = open_request.call_args.args[0]
-        self.assertEqual(request.full_url, "https://models.example/custom/v1/chat/completions")
-        self.assertEqual(request.get_header("Authorization"), "Bearer fake-key")
-        self.assertEqual(json.loads(request.data), {
-            "model": "custom-model", "messages": [{"role": "user", "content": "hello"}],
+        self.assertEqual(str(request.url), "https://models.example/custom/v1/chat/completions")
+        self.assertEqual(request.headers["Authorization"], "Bearer fake-key")
+        self.assertEqual(json.loads(request.content), {
+            "model": "custom-model", "stream": True, "stream_options": {"include_usage": True}, "messages": [{"role": "user", "content": "hello"}],
         })
 
     async def test_function_call_round_trip(self):
@@ -174,27 +174,27 @@ class ModelAdapterTests(unittest.IsolatedAsyncioTestCase):
         }
         model = OpenAICompatibleModel(base_url="http://127.0.0.1:8000/v1", model="local")
         messages = [{"role": "user", "content": "hello"}]
-        with patch("urllib.request.OpenerDirector.open", return_value=io.BytesIO(
+        with patch("httpx.AsyncHTTPTransport.handle_async_request", return_value=httpx.Response(200, content=
             json.dumps({"choices": [{"message": {"content": None, "tool_calls": [call]}}]}).encode()
         )) as open_request:
             result = await model.complete(messages, tools=[tool])
 
         self.assertIsNone(result.text)
         self.assertEqual(result.tool_calls, (call,))
-        self.assertEqual(json.loads(open_request.call_args.args[0].data)["tools"], [tool])
+        self.assertEqual(json.loads(open_request.call_args.args[0].content)["tools"], [tool])
 
-    async def test_json_tool_choice_and_usage_are_preserved_on_nonstreaming_path(self):
+    async def test_json_tool_choice_and_usage_are_preserved_on_json_fallback(self):
         model = OpenAICompatibleModel(base_url="http://127.0.0.1/v1", model="fixture")
         tool = {"type": "function", "function": {"name": "lookup"}}
         example = {"id": "abc", "function": {"name": "lookup", "arguments": "{}"}}
         body = {"choices": [{"message": {"tool_calls": [example], "reasoning_content": "preview"}}],
                 "usage": {"total_tokens": 21}}
-        with patch("urllib.request.OpenerDirector.open", return_value=io.BytesIO(json.dumps(body).encode())) as send:
+        with patch("httpx.AsyncHTTPTransport.handle_async_request", return_value=httpx.Response(200, content=json.dumps(body).encode())) as send:
             result = await ModelAgentBackend(model).complete([], tools=[tool], tool_choice=tool)
-        self.assertEqual(json.loads(send.call_args.args[0].data)["tool_choice"], tool)
+        self.assertEqual(json.loads(send.call_args.args[0].content)["tool_choice"], tool)
         self.assertEqual((result.reasoning, result.tool_calls[0].name), ("preview", "lookup"))
         body["choices"][0]["message"]["tool_calls"].append(example)
-        with patch("urllib.request.OpenerDirector.open", return_value=io.BytesIO(json.dumps(body).encode())):
+        with patch("httpx.AsyncHTTPTransport.handle_async_request", return_value=httpx.Response(200, content=json.dumps(body).encode())):
             with self.assertRaises(AgentBackendError) as rejected:
                 await model.complete([], tools=[tool])
         self.assertEqual(rejected.exception.total_tokens, 21)
@@ -205,13 +205,13 @@ class ModelAdapterTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(raw=raw):
                 choice = {"message": {"content": "reply"}, "finish_reason": "stop"}
                 usage = {"total_tokens": raw}
-                with patch("urllib.request.OpenerDirector.open", return_value=io.BytesIO(
+                with patch("httpx.AsyncHTTPTransport.handle_async_request", return_value=httpx.Response(200, content=
                     json.dumps({"choices": [choice], "usage": usage}).encode()
                 )):
                     self.assertEqual((await ModelAgentBackend(model).run("hello")).total_tokens, expected)
 
         choice["finish_reason"] = "length"
-        with patch("urllib.request.OpenerDirector.open", return_value=io.BytesIO(
+        with patch("httpx.AsyncHTTPTransport.handle_async_request", return_value=httpx.Response(200, content=
             json.dumps({"choices": [choice], "usage": {"total_tokens": 33}}).encode()
         )):
             with self.assertRaises(AgentBackendError) as rejected:
@@ -220,8 +220,8 @@ class ModelAdapterTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_http_error_omits_provider_body(self):
         model = OpenAICompatibleModel(base_url="https://models.example/v1", model="custom")
-        failure = HTTPError("", 401, "Unauthorized", {}, io.BytesIO(b"sensitive details"))
-        with patch("urllib.request.OpenerDirector.open", side_effect=failure):
+        failure = httpx.Response(401, content=b"sensitive details")
+        with patch("httpx.AsyncHTTPTransport.handle_async_request", return_value=failure):
             with self.assertRaisesRegex(AgentBackendError, "^Model endpoint returned HTTP 401$"):
                 await ModelAgentBackend(model).run("hello")
 

@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import signal
 import stat
+import subprocess
 import sys
 import tarfile
 import time
@@ -204,13 +205,36 @@ def main():
         print(json.dumps(grep_files(*args, json.load(sys.stdin))))
     elif operation == "reap":
         reap_debuggers()
-    elif operation == "debug":
+    elif operation in {"debug", "experiment"}:
         os.chdir(within_workspace(args[0]))
-        os.execvpe(args[1], args[1:], {
+        env = os.environ if operation == "experiment" else {
             "PATH": os.environ["PATH"], "HOME": "/tmp", "TMPDIR": "/tmp", "LANG": "C.UTF-8",
             "PYTHONDONTWRITEBYTECODE": "1", "OPENBLAS_NUM_THREADS": "1",
             "PYTEST_ADDOPTS": "-o cache_dir=/tmp/pytest-cache",
-        })
+        }
+        try:
+            child = subprocess.Popen(args[2:], env=env, start_new_session=True)
+        except OSError as exc:
+            print(exc.strerror, file=sys.stderr)
+            sys.exit(127)
+        try:
+            rc = child.wait(timeout=int(args[1]) / 1000)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(child.pid, signal.SIGTERM)
+                child.wait(timeout=2)
+            except (ProcessLookupError, subprocess.TimeoutExpired):
+                pass
+            rc = 124
+            print("Command timed out after " + args[1] + " ms", file=sys.stderr)
+        finally:
+            # Kill remaining descendants even if the group leader exited on TERM.
+            try:
+                os.killpg(child.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            child.wait()
+        sys.exit(rc if rc >= 0 else 128 - rc)
     elif operation == "exec":
         os.chdir(within_workspace(args[0]))
         os.execvp(args[1], args[1:])

@@ -56,6 +56,14 @@ class JobTurns(TurnBackend):
         self.current = ContextVar(f"model:{role}")
 
     def begin_turn(self):
+        if current := self.current.get(None):
+            with closing(connect(self.path)) as db:
+                db.execute("BEGIN")
+                grant = grant_record(db, self.job.task_id)
+                policy = current.model.policy
+                if grant and grant["scope"] == policy.scope and grant.get("revision", 1) == policy.selection_revision:
+                    policy.check_current(db, self.job.task_id)
+                    return
         self.current.set(bind_turn(self.path, self.job.task_id, self.role, self.factory, self.job, self.sequence))
 
     @property

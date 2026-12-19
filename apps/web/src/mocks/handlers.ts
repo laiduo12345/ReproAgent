@@ -361,9 +361,9 @@ export const handlers = [
         .filter(item => item.detail.status === "COMPLETED").map(item => item.detail.latest_run_id!);
       return HttpResponse.json(demoBudget(limits, finished.reverse(), run_id));
     }
-    const empty = { search_rounds: 0, iterations: 0, execution_ms: 0, tokens: 0, cost_usd_micros: 0 };
+    const empty = { record_bytes: 0, search_rounds: 0, iterations: 0, execution_ms: 0, tokens: 0, cost_usd_micros: 0 };
     return HttpResponse.json({ task_id: current.detail.id, run_id, limits, used: empty, reserved: empty,
-      remaining: { search_rounds: limits.max_search_rounds, iterations: limits.max_iterations,
+      remaining: { record_bytes: limits.max_record_bytes ?? 2 ** 30, search_rounds: limits.max_search_rounds, iterations: limits.max_iterations,
         execution_ms: limits.max_execution_ms, tokens: limits.max_tokens, cost_usd_micros: limits.max_cost_usd_micros ?? null },
       exhausted: [], charges: [],
     } satisfies Schema["TaskBudget"]);

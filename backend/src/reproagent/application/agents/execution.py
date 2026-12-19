@@ -20,10 +20,11 @@ from reproagent.domain.ports import (
     RunnerEvent, SandboxError, SandboxProvider,
 )
 from reproagent.infrastructure.agent.adapters import AgentBackendAdapter, AgentBackendError, ModelAdapter, begin_turn
-from reproagent.infrastructure.agent.outbound import RequestLimitExceeded
 from reproagent.infrastructure.mcp.execution import create_execution_server
 from reproagent.infrastructure.mcp.gateway import PolicyGuard, ToolGateway
 
+from reproagent.infrastructure.mcp.inputs import redact
+from reproagent.infrastructure.agent.outbound import OutboundDenied
 from .command_logs import CommandLogs
 from .context import ContextBuilder
 from .loop import AgentLoop, RepairPolicy
@@ -173,7 +174,12 @@ class ExecutionAgent:
                 if tool in ("apply_patch", "edit_file", "write_file"):
                     raise EnvironmentUnsupported("Original inputs are read-only during setup.")
 
-            server = create_execution_server(self._provider, sandbox_id=sid, gateway=ToolGateway(context, guard))
+            log_stack = ExitStack()
+            logs = CommandLogs(log_stack, self._context, [], [])
+            server = create_execution_server(
+                self._provider, sandbox_id=sid, gateway=ToolGateway(context, guard), local=True, preparing=True,
+                on_output=logs.capture, on_command=logs.publish,
+            )
             loop = AgentLoop(self._backend, self._context, max_steps=budget.max_iterations)
             data = dict(environment=package.environment_spec.model_dump(mode="json"),
                         policy=scope.experiment.model_dump(mode="json"), inputs=[item.path for item in frozen.inputs],
@@ -184,9 +190,9 @@ class ExecutionAgent:
                     "Rebuild the original environment. Check package ownership from the supplied evidence. "
                     "Do not assume an import name is a safe package name."
                 )
-            async with Client(server) as client:
+            with log_stack:
                 result = await loop.run(
-                    context, client, [{"role": "system", "content": _PREPARE},
+                    context, server, [{"role": "system", "content": _PREPARE},
                                       {"role": "user", "content": json.dumps(data, ensure_ascii=False)}],
                     terminals=(TerminalTool("finish_environment", "Freeze the original environment alone.",
                                             RepairSummary, finish), report_blocker),
@@ -195,7 +201,7 @@ class ExecutionAgent:
             if result.terminal == "report_blocker":
                 raise EnvironmentUnsupported(result.value.description)
             await context.emit_event(RunnerEvent(type="tool_audit", message="原始环境已锁定，正在独立复现原故障。"))
-        except RequestLimitExceeded:
+        except OutboundDenied:
             raise
         except (SandboxError, TimeoutError, RunnerError, ToolError, AgentBackendError) as error:
             self._provider.preparation_error = EnvironmentUnsupported(str(error)[:500])
@@ -256,11 +262,11 @@ class ExecutionAgent:
                     )
         except TimeoutError:
             return self._blocked(attempt, artifacts, "Repair exceeded its execution time budget", diagnostics, "TimeoutError")
-        except RequestLimitExceeded:
+        except OutboundDenied:
             raise
         except (SandboxError, ToolError, AgentBackendError, ValidationError, ArtifactIntegrityError, ArtifactNotFound,
                 RunnerError) as error:
-            return self._blocked(attempt, artifacts, "Sandbox or model rejected the repair step",
+            return self._blocked(attempt, artifacts, f"{type(error).__name__}: {redact(str(error))[:350]}",
                                  diagnostics, type(error).__name__)
 
     async def _debug(
@@ -319,35 +325,35 @@ class ExecutionAgent:
         with ExitStack() as stack:
             logs = CommandLogs(stack, self._context, artifacts, diagnostics)
             server = create_execution_server(
-                self._provider, sandbox_id=sid, gateway=gateway, on_output=logs.capture, on_command=logs.publish,
+                self._provider, sandbox_id=sid, gateway=gateway, local=True, on_output=logs.capture, on_command=logs.publish,
                 reset=reset if guard.scope.experiment else None,
             )
-            async with Client(server) as client:
-                listing = (await client.call_tool("list_files")).data or []
-                overview = await self._context.retain(json.dumps(listing, ensure_ascii=False).encode())
-                if overview.artifact:
-                    artifacts.append(overview.artifact)
-                data = self._inputs(context, package, candidate)
-                data["untrusted_workspace_overview"] = overview.text
-                data["max_iterations"] = approved.max_iterations
-                if guard.scope.experiment:
-                    data["policy"] = guard.scope.experiment.model_dump(mode="json")
-                    data["baseline_lock"] = self._provider.baseline_lock.model_dump(mode="json")
-                if context.confirmed_goal and context.confirmed_goal.reference() == package.goal_version:
-                    data["confirmed_goal"] = context.confirmed_goal.model_dump(mode="json")
-                messages = [
-                    {"role": "system", "content": _EXPERIMENT if guard.scope.experiment else _DEBUG_PROMPT},
-                    {"role": "user", "content": json.dumps(data, ensure_ascii=False)},
-                ]
-                loop = AgentLoop(
-                    self._backend, self._context, bound=True, max_steps=approved.max_iterations,
-                    max_context_bytes=256 * 1024,
-                )
-                result = await loop.run(
-                    context, client, messages, terminals=repair_terminals(finish),
-                    repair=RepairPolicy(attempt.candidate_id, check_scope,
-                                        (lambda: self._downloads(context, package)) if guard.scope.experiment else None),
-                )
+            client = server
+            listing = (await client.call_tool("list_files")).data or []
+            overview = await self._context.retain(json.dumps(listing, ensure_ascii=False).encode())
+            if overview.artifact:
+                artifacts.append(overview.artifact)
+            data = self._inputs(context, package, candidate)
+            data["untrusted_workspace_overview"] = overview.text
+            data["max_iterations"] = approved.max_iterations
+            if guard.scope.experiment:
+                data["policy"] = guard.scope.experiment.model_dump(mode="json")
+                data["baseline_lock"] = self._provider.baseline_lock.model_dump(mode="json")
+            if context.confirmed_goal and context.confirmed_goal.reference() == package.goal_version:
+                data["confirmed_goal"] = context.confirmed_goal.model_dump(mode="json")
+            messages = [
+                {"role": "system", "content": _EXPERIMENT if guard.scope.experiment else _DEBUG_PROMPT},
+                {"role": "user", "content": json.dumps(data, ensure_ascii=False)},
+            ]
+            loop = AgentLoop(
+                self._backend, self._context, bound=True, max_steps=approved.max_iterations,
+                max_context_bytes=256 * 1024,
+            )
+            result = await loop.run(
+                context, client, messages, terminals=repair_terminals(finish),
+                repair=RepairPolicy(attempt.candidate_id, check_scope,
+                                    (lambda: self._downloads(context, package)) if guard.scope.experiment else None),
+            )
         artifacts.extend(result.artifacts)
         if result.terminal == "report_blocker":
             return self._blocked(attempt, artifacts, result.value.description, diagnostics)

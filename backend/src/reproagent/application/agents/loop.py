@@ -18,6 +18,7 @@ from reproagent.infrastructure.agent.adapters import (
 )
 from reproagent.infrastructure.research_live import current as research_preview
 from reproagent.application.research_attempts import attempts
+from .tool_executor import ToolExecutor
 from .context import ContextBuilder
 from .terminals import TerminalTool
 
@@ -88,7 +89,7 @@ class AgentLoop:
         self._max_context_bytes = max_context_bytes
 
     async def run(
-        self, context: RunContext, client: Client, messages: Sequence[JSON], *,
+        self, context: RunContext, client: Client | ToolExecutor, messages: Sequence[JSON], *,
         terminals: Sequence[TerminalTool], review: ToolReview | None = None,
         repair: RepairPolicy | None = None,
     ) -> LoopResult:
@@ -110,6 +111,10 @@ class AgentLoop:
         remaining = self._max_steps
         if not self._bound:
             begin_turn(self._backend)
+        failures = 0
+        denials = 0
+        repeats = 0
+        previous = None
         while remaining:
             _active(context)
             archived = await self._builder.fit_history(history, prefix=prefix, max_bytes=available)
@@ -163,6 +168,23 @@ class AgentLoop:
                         data = {"error": value}
                     else:
                         data = await self._dispatch(context, client, call, review, artifacts, repair, decision)
+                error = data.get("error")
+                if error:
+                    data["is_error"] = True
+                    key = (error["code"], call.name, canonical_json_sha256(call.arguments_json))
+                    failures = failures + 1 if previous and key[0] == previous[0] else 1
+                    repeats = repeats + 1 if key == previous else 1
+                    denials = denials + 1 if key[0] == "policy_denied" else 0
+                    previous = key
+                    if failures >= 3:
+                        data["reminder"] = "<system_reminder>Change strategy or report a blocker.</system_reminder>"
+                    if repeats >= 4 or denials >= 6:
+                        remaining = min(remaining, 1)
+                        tools = [t for t in tools if t["function"]["name"] in final]
+                        exposed.clear()
+                else:
+                    failures = denials = repeats = 0
+                    previous = None
                 history.append({
                     "role": "tool", "tool_call_id": call.id, "content": json.dumps(data, ensure_ascii=False),
                 })
@@ -198,7 +220,7 @@ class AgentLoop:
             self._backend.check_continuation()
 
     async def _dispatch(
-        self, context: RunContext, client: Client, call: ToolCall, review: ToolReview | None,
+        self, context: RunContext, client: Client | ToolExecutor, call: ToolCall, review: ToolReview | None,
         artifacts: list[ArtifactRef], repair: RepairPolicy | None, decision: int,
     ) -> JSON:
         try:
@@ -209,21 +231,29 @@ class AgentLoop:
             return {"error": {"code": "invalid_arguments"}}
         self._check_continuation()
         request = None
-        if repair and call.name in _REVIEWED:
-            await repair.check_scope(call.name, arguments, decision)
-        elif call.name in _REVIEWED:
-            if review is None:
-                raise ApprovalUnavailable("Missing sandbox review.")
-            request = await review.admit(context, call, self._check_continuation)
+        async def admit():
+            nonlocal request
+            if repair and call.name in _REVIEWED:
+                await repair.check_scope(call.name, arguments, decision)
+            elif call.name in _REVIEWED:
+                if review is None:
+                    raise ApprovalUnavailable("Missing sandbox review.")
+                request = await review.admit(context, call, self._check_continuation)
+            _active(context)
+
         _active(context)
         try:
-            result = await client.call_tool(call.name, arguments)
-        except ToolError as error:
+            if isinstance(client, ToolExecutor):
+                result = await client.call_tool(call.name, arguments, before=admit)
+                _active(context)
+                if result.is_error:
+                    return {"is_error": True, "error": result.error}
+            else:
+                await admit()
+                result = await client.call_tool(call.name, arguments)
+        except ToolError:
             _active(context)
-            if repair and str(error).startswith("Repair input: "):
-                return {"error": {"code": "tool_rejected", "message": str(error).removeprefix("Repair input: ")}}
-            # The MCP boundary can mask a budget or lease failure. Do not continue the batch.
-            raise RunnerError("Tool was denied or failed. See the gateway audit.") from None
+            return {"is_error": True, "error": {"code": "tool_rejected", "message": "See gateway policy."}}
         finally:
             if repair and repair.check_downloads:
                 await repair.check_downloads()

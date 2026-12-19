@@ -196,13 +196,15 @@ class AgentLoopTests(IsolatedAsyncioTestCase):
         self.assertFalse((self.workspace / "source.py").exists())
 
     async def test_gateway_denies_path_escape_even_with_host_review(self):
-        self.model.complete.return_value = turn(call("read_file", {"path": "../outside.txt"}))
+        self.model.complete.side_effect = [
+            turn(call("read_file", {"path": "../outside.txt"})),
+            turn(call("report_blocker", {"description": "No access."})),
+        ]
         async with self.execution() as client:
-            with self.assertRaises(RunnerError):
-                await self.loop.run(self.context, client, PROMPT, terminals=[report_blocker], review=self.review)
-        self.assertEqual(self.events[-1].message, "execution read_file denied")
+            await self.loop.run(self.context, client, PROMPT, terminals=[report_blocker], review=self.review)
+        self.assertIn("execution read_file denied", [e.message for e in self.events])
         self.assertNotIn("outside.txt", str(self.events))
-        self.model.complete.assert_awaited_once()
+        self.assertTrue(json.loads(self.model.complete.await_args.args[0][-1]["content"])["is_error"])
 
     async def test_lease_ends_during_approval_before_claim(self):
         async def approve(*_):

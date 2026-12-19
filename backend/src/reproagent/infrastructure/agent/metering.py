@@ -15,6 +15,7 @@ from reproagent.domain.ports import BudgetExceeded
 from reproagent.infrastructure.storage.budget_ledger import SQLiteBudgetLedger, job_operation
 from reproagent.infrastructure.storage.jobs import ClaimedJob
 
+from .retry import run_with_retry
 from .adapters import AgentBackendError, AgentTurn, JSON, chat_payload
 from .outbound import OutboundDenied, RequestLimitExceeded, TaskModel, TaskSearch
 
@@ -48,6 +49,15 @@ class MeteredModel:
         )
 
     async def _measure(self, input_tokens: int, invoke: Callable[[], Awaitable[AgentTurn]]) -> AgentTurn:
+        def check():
+            if self.job:
+                from reproagent.infrastructure.storage.jobs import JobRepository
+                with JobRepository(self.model.policy.database).active_lease(self.job) as (db, _):
+                    self.model.policy.check_current(db, self.job.task_id)
+
+        return await run_with_retry(lambda: self._attempt(input_tokens, invoke), check)
+
+    async def _attempt(self, input_tokens: int, invoke: Callable[[], Awaitable[AgentTurn]]) -> AgentTurn:
         ledger = SQLiteBudgetLedger(self.model.policy.database)
         rate = getenv("REPROAGENT_MODEL_USD_MICROS_PER_1K_TOKENS")
         price = int(rate) if rate and rate.isdecimal() else None

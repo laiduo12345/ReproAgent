@@ -178,13 +178,6 @@ class PolicyGuard:
         return tuple(missing)
 
 
-class RepairInputError(ToolError):
-    """Only explicitly sanitized, retryable errors may be returned to the model."""
-
-    def __init__(self, detail: str):
-        super().__init__("Repair input: " + detail)
-
-
 class ToolGateway(Middleware):
     def __init__(self, context: RunContext, guard: PolicyGuard) -> None:
         self.context = context
@@ -198,12 +191,7 @@ class ToolGateway(Middleware):
             active = self.context.tool_call_allowed
             if active is not None and not active():
                 raise ToolError("Task or job lease no longer authorizes tool calls")
-            try:
-                self.guard.authorize(tool, context.message.arguments or {})
-            except ToolError as error:
-                if self.guard.autonomous:
-                    raise RepairInputError(str(error)) from None
-                raise
+            self.guard.authorize(tool, context.message.arguments or {})
             status = "failed"
             result = await call_next(context)
             status = "completed"

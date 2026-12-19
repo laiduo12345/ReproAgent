@@ -1,3 +1,4 @@
+from reproagent.application.agents.tool_executor import ToolExecutor
 from dataclasses import asdict
 from datetime import UTC, datetime
 from typing import Annotated, Literal, Protocol
@@ -57,9 +58,10 @@ def create_research_server(
     registry: EvidenceRegistry | None = None,
     validate_environment=None,
     attachments_only: bool = False,
-) -> FastMCP:
+    local: bool = False,
+) -> FastMCP | ToolExecutor:
     """Create a tool server bound to a read-only research grant."""
-    server = FastMCP("research-mcp", middleware=[gateway], mask_error_details=True)
+    server = ToolExecutor(gateway) if local else FastMCP("research-mcp", middleware=[gateway], mask_error_details=True)
 
     cache = {}
     primary_checked = False

@@ -1,5 +1,6 @@
 import json
 import os
+import httpx
 import subprocess
 import sys
 from contextlib import closing
@@ -151,8 +152,7 @@ class ModelSettingsTests(TestCase):
         self.assertNotEqual(self.calls[0][0], self.calls[-1][0])
         self.assertEqual(self.vault, {})
         self.assertEqual(self.client.get(_RESEARCH).json()["revision"], 1)
-        with patch("reproagent.infrastructure.agent.openai_compatible.build_opener") as opener:
-            opener.return_value.open.side_effect = ConnectionRefusedError()
+        with patch("httpx.AsyncHTTPTransport.handle_async_request", side_effect=httpx.ConnectError("refused")):
             self.assertEqual(self.probe(self.body), "unreachable")
 
     def test_task_notice_distinguishes_models_and_private_paths_without_disclosing_them(self):

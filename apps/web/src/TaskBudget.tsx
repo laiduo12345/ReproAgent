@@ -10,7 +10,7 @@ import { Dialog } from "./Dialog";
 
 const labels = {
   search_rounds: "搜索轮次", iterations: "迭代", execution_ms: "执行时间（秒）",
-  tokens: "Token", cost_usd_micros: "费用（美元）",
+  record_bytes: "运行记录（MiB）", tokens: "Token", cost_usd_micros: "费用（美元）",
 };
 
 const columns = ["上限", "预留", "已用", "剩余"];
@@ -44,6 +44,7 @@ export function TaskBudget({ task }: { task: Schema["TaskDetail"] }) {
               const limit = data.limits[`max_${key}`];
               const value = (n?: number | null) => {
                 if (n == null) return "未知";
+                if (key === "record_bytes") return (n / 2 ** 20).toLocaleString(undefined, {maximumFractionDigits: 3});
                 if (key === "execution_ms") return formatUnits(n, 3);
                 if (key === "cost_usd_micros") return formatUnits(n, 6);
                 return amount(n);

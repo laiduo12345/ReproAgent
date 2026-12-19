@@ -55,7 +55,8 @@ function usage(entries: Charge[]) {
   switch (entries[0].category) {
     case "model": return amount(total("tokens")) + " Token · " + cost;
     case "search": return amount(total("search_rounds")) + " 轮检索 · " + cost;
-    case "compute": return amount(total("iterations")) + " 次迭代 · 执行 " + formatDuration(total("execution_ms")) + " · " + cost;
+    case "compute": return (total("record_bytes") ? amount(total("record_bytes")) + " 字节运行记录 · " : "") +
+      amount(total("iterations")) + " 次迭代 · 执行 " + formatDuration(total("execution_ms")) + " · " + cost;
   }
 }
 
