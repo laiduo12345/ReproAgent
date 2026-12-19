@@ -326,7 +326,8 @@ def sandbox(private, image, environment, lock=None, *, expose=True, hidden=()):
         if image != "sha256:" + lock["image_digest"]:
             raise ValueError("Locked image differs from replay image.")
         pending = private / name
-        pending.mkdir(mode=0o755)
+        pending.mkdir()
+        pending.chmod(0o755)
         args[args.index("--mount") + 1] = bind(pending, "/oracle")
         args.remove("--read-only")
         args.extend("--cap-add=" + c for c in INSTALL_CAPS)
@@ -399,13 +400,20 @@ def oracle_configuration(root, private, manifest, plan):
     if sha256(encoded).hexdigest() != recorded or recorded != manifest["oracle_bundle_hash"]:
         raise ValueError("The frozen Oracle bundle hash does not match the manifest.")
     destination = private / "oracle"
-    destination.mkdir(mode=0o755)
+    # Keep the host's temporary root private. The container UID must traverse
+    # the mounted subtree even when the replay process inherits umask 077.
+    destination.mkdir()
+    destination.chmod(0o755)
     expected = {}
     for item in oracle["files"]:
         name, ref = item["path"], item["artifact"]
         digest = ref["sha256"]
         target = destination / relative(name)
-        target.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
+        directory = destination
+        for part in target.relative_to(destination).parts[:-1]:
+            directory = directory / part
+            directory.mkdir(exist_ok=True)
+            directory.chmod(0o755)
         shutil.copyfile(verified(root / "artifacts" / digest, digest, ref["size_bytes"]), target)
         target.chmod(0o444)
         expected[name] = digest
@@ -637,12 +645,14 @@ def replay(root):
         private = Path(directory)
         oracle, config, digests = oracle_configuration(root, private, manifest, plan)
         wheels = private / "wheels"
-        wheels.mkdir(mode=0o755)
+        wheels.mkdir()
+        wheels.chmod(0o755)
         for name, digest in manifest["wheel_sha256"].items():
             path = relative(name)
             if path.parent != PurePosixPath("wheels") or not path.name.endswith(".whl"):
                 raise ValueError("Invalid wheel path in the manifest.")
             shutil.copyfile(verified(root / path, digest), wheels / path.name)
+            (wheels / path.name).chmod(0o444)
 
         baseline = candidate = manifest.get("environment_lock")
         if manifest["schema_version"] >= 2:

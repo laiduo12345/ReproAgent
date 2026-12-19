@@ -45,6 +45,8 @@ async def chunks(content):
 )
 class DockerRepairWorkflowTests(unittest.IsolatedAsyncioTestCase):
     async def test_debug_then_submit_despite_optional_failure_verify_and_replay(self):
+        # The server vault setup and the standalone replay can both inherit umask 077.
+        self.addCleanup(os.umask, os.umask(0o077))
         asyncio.get_running_loop().slow_callback_duration = 1.0
         root = Path(self.enterContext(TemporaryDirectory()))
         db = root / "repair.db"

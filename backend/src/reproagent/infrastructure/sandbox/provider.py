@@ -679,7 +679,10 @@ class DockerSandboxProvider:
             ttl_ms = max(ttl_ms, self._ttl) if not baseline else ttl_ms
         sandbox_id = uuid4().hex
         oracle_dir = self._root / sandbox_id
-        oracle_dir.mkdir(mode=0o755)
+        oracle_dir.mkdir()
+        # The private TemporaryDirectory stays 0700. Only its read-only bind mount
+        # must be traversable by the container's distinct UID, even under umask 077.
+        oracle_dir.chmod(0o755)
         sandbox = Sandbox(
             sandbox_id, environment, scope, image, python, version, now_ms() + ttl_ms,
             oracle_dir, wheels, baseline, repair, preparing=preparing, lock=lock,
@@ -1173,7 +1176,11 @@ class DockerSandboxProvider:
                 raise SandboxError("Duplicate or oversized Oracle mount.")
             if await self._artifacts.verify_integrity(artifact.artifact_id) != artifact:
                 raise ArtifactIntegrityError("Mounted artifact does not match the expected reference.")
-            target.parent.mkdir(parents=True, exist_ok=True)
+            directory = sandbox.oracle_dir
+            for part in target.relative_to(directory).parts[:-1]:
+                directory = directory / part
+                directory.mkdir(exist_ok=True)
+                directory.chmod(0o755)
             try:
                 digest = hashlib.sha256()
                 size = 0
