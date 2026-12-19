@@ -1,4 +1,5 @@
 import asyncio
+from reproagent.infrastructure.storage.live_budget import current
 from reproagent.application.agents.tool_executor import ToolExecutor
 from dataclasses import asdict
 from datetime import UTC, datetime
@@ -70,7 +71,7 @@ def create_research_server(
 
     async def search_public(
         query: Annotated[str, Field(min_length=1, max_length=512)],
-        limit: Annotated[int, Field(ge=1, le=10)] = 5,
+        limit: Annotated[int, Field(ge=1, le=20)] = 8,
         sources: list[Literal["github", "stackoverflow", "pypi", "brave"]] | None = None,
         insufficient: bool = False,
     ) -> list[dict[str, str]]:
@@ -84,7 +85,7 @@ def create_research_server(
         key = (query, selected, limit)
         async with locks.setdefault(key, asyncio.Lock()):
             if key not in cache:
-                if context.remaining_searches is not None and registry.rounds >= context.remaining_searches:
+                if not current.get() and context.remaining_searches is not None and registry.rounds >= context.remaining_searches:
                     return [{"warning": "search_round_limit"}]
                 registry.rounds += 1
                 try:

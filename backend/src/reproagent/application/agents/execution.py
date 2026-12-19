@@ -9,6 +9,7 @@ from fastmcp import Client
 from fastmcp.exceptions import ToolError
 from pydantic import BaseModel, Field, ValidationError
 
+from reproagent.infrastructure.storage.live_budget import current
 from reproagent.application.verification.evidence import publish_command
 from reproagent.application.verification.oracle import MANIFEST, OracleFreezer
 
@@ -47,7 +48,7 @@ alone. Never claim verification or supply a verdict."""
 
 
 _ENVIRONMENT = """You are root inside a disposable container. The active Python venv is /deps.
-Use exec_cmd argv with timeout_ms=120000 for installs. pip install and apt-get use the authorized
+Use exec_cmd argv with timeout_ms=1200000 for installs. pip install and apt-get use the authorized
 package mirror only. No arbitrary URLs, source builds or private credentials. Use set_variable for
 approved non-sensitive settings. Keep the supplied interpreter and fixed_dependencies. Write scratch
 under /tmp. Only packages installed in /deps via pip and authorized Debian packages are reconstructed.
@@ -104,9 +105,9 @@ class ExecutionAgent:
         scope = package.execution_scope
         policy = scope.experiment
         key, limit, unit = {
-            "requests": ("max_requests", 512, "次"),
-            "seconds": ("max_seconds", 600, "秒"),
-            "bytes": ("max_bytes", 1024**3, "字节"),
+            "requests": ("max_requests", 2048, "次"),
+            "seconds": ("max_seconds", 3600, "秒"),
+            "bytes": ("max_bytes", 8 << 30, "字节"),
         }[usage.exhausted]
         old = getattr(policy, key)
         if old >= limit or not self._approvals:
@@ -222,7 +223,7 @@ class ExecutionAgent:
         artifacts = list(attempt.artifacts)
         diagnostics = []
         try:
-            async with asyncio.timeout(package.budget.max_execution_ms / 1000):
+            async with asyncio.timeout(None if current.get() else package.budget.max_execution_ms / 1000):
                 files = package.verification_oracle.files
                 inputs = ()
                 if any(file.path == MANIFEST for file in files):

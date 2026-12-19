@@ -6,6 +6,7 @@ import shlex
 from time import monotonic
 from uuid import uuid4
 
+from reproagent.infrastructure.storage.live_budget import active_timeout
 from reproagent.application.agents.failure import FailureMatcher
 from reproagent.domain.enums import ExecutionStage, RunStatus, VerificationStageStatus as Stage, VerificationVerdict as Verdict
 from reproagent.domain.models import (
@@ -147,7 +148,7 @@ class BaselineRunner:
             )
             exit_code = result.exit_code
             if self._matcher:
-                async with asyncio.timeout(deadline.remaining_ms() / 1000):
+                async with active_timeout(deadline.remaining_ms() / 1000):
                     assessment = await self._matcher.assess(package, step, result, log)
                 if assessment.decision == "uncertain":
                     raise OracleEvidenceError(f"无法确认是否为同一故障。{assessment.reason}")

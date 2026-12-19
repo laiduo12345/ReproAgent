@@ -15,8 +15,8 @@ const scopes = new Map<string, string>();
 const defaults: Defaults = {
   revision: 1,
   budget: {
-    max_search_rounds: 20, max_iterations: 20, max_execution_ms: 3_600_000,
-    sandbox_ttl_ms: 3_600_000, max_tokens: 100_000_000, max_cost_usd_micros: null,
+    max_search_rounds: 50, max_iterations: 100, max_execution_ms: 7_200_000,
+    sandbox_ttl_ms: 7_200_000, max_record_bytes: 2 ** 31, max_tokens: 100_000_000, max_cost_usd_micros: null,
   },
 };
 

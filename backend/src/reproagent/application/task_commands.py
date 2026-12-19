@@ -22,6 +22,7 @@ from reproagent.domain.state_machine import (
     ConfirmationConflict, ConfirmGoal, NotFound, StaleConfirmation, TaskChange, Transition,
 )
 from reproagent.infrastructure.agent.outbound import OutboundDenied, OutboundPolicy
+from reproagent.domain.ports import ApprovalUnavailable
 from reproagent.infrastructure.agent.settings import CredentialUnavailable
 from reproagent.infrastructure.storage.budget_defaults import freeze_task_defaults, initial_budget
 from reproagent.infrastructure.storage.database import connect
@@ -329,9 +330,9 @@ class TaskCommands:
         except Exception as error:
             if not current():
                 return
-            if not isinstance(error, RunnerError):
+            if not isinstance(error, (RunnerError, ApprovalUnavailable)):
                 logging.getLogger(__name__).error("Clarification %s failed (%s)", turn.turn_id, type(error).__name__)
-            reason = (str(error) if isinstance(error, (OutboundDenied, CredentialUnavailable, ClarificationRetriesExhausted))
+            reason = (str(error) if isinstance(error, (OutboundDenied, CredentialUnavailable, ClarificationRetriesExhausted, ApprovalUnavailable))
                       else "澄清服务暂时不可用，请稍后在本对话中继续。")
             text = turn.text or "任务和消息已保存。" + reason
             with self._transaction() as tx:
@@ -500,6 +501,10 @@ def _next_goal(
         )
     else:
         values = current.model_dump(exclude={"content_hash"})
+    extra = setting(db, "budget_extension:" + task_id)
+    if extra and extra.get("clarification"):
+        values["budget"] = extra["limits"]
+        db.execute("DELETE FROM settings WHERE key=?", ("budget_extension:" + task_id,))
     values.update(updates)
     if "acceptance_criteria" in updates:
         values["independent_acceptance"] = True

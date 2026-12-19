@@ -47,7 +47,7 @@ def upload_capacity(messages: Iterable[TaskMessage], filename: str) -> int:
 def workspace_inputs(messages: Iterable[TaskMessage]) -> tuple[OracleFile, ...]:
     selected = _latest(messages)
     if _remaining(selected) < 0:
-        raise WorkspaceLimitExceeded("同名文件只计最后一次上传，实验输入合计不能超过 16 MiB。请缩小文件后重试。")
+        raise WorkspaceLimitExceeded("同名文件只计最后一次上传，实验输入合计不能超过 64 MiB。请缩小文件后重试。")
     return tuple(
         OracleFile(path=path, artifact=ArtifactRef(
             artifact_id=item.artifact_id, sha256=item.sha256, size_bytes=item.size_bytes,

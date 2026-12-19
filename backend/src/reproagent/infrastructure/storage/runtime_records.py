@@ -8,6 +8,7 @@ from reproagent.domain.models import BudgetUsage
 from reproagent.domain.ports import BudgetExceeded
 from .budget_ledger import SQLiteBudgetLedger, job_operation
 from .jobs import ClaimedJob
+from .live_budget import current
 
 
 @dataclass(frozen=True)
@@ -51,8 +52,17 @@ class Record:
         )
         self.limit = length
 
-    async def write(self, stream, data):
+    async def ensure(self, additional):
         await self.start()
+        if self.limit is not None and current.get() and self.size + additional > self.limit:
+            ledger, task = self.account.ledger, self.account.task_id
+            await ledger.ensure(task, "record_bytes", self.size + additional - self.limit)
+            extra = ledger.read(task).remaining.record_bytes
+            ledger.grow(task, self.ticket, "record_bytes", extra)
+            self.limit += extra
+
+    async def write(self, stream, data):
+        await self.ensure(len(data))
         available = len(data) if self.limit is None else self.limit - self.size
         self.size += stream.write(data[:available])
         if len(data) > available:

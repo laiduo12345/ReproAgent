@@ -18,7 +18,7 @@ from reproagent.domain.models import (
 from reproagent.domain.ports import ApprovalDecision, ApprovalRequest, ApprovalRevisionRequired, ApprovalUnavailable, RunContext
 from reproagent.domain.state_machine import ApprovedVersion, NotFound
 from reproagent.infrastructure.agent.outbound import OutboundDenied, OutboundPolicy
-from reproagent.infrastructure.storage.budget_ledger import Amounts, _snapshot
+from reproagent.infrastructure.storage.budget_ledger import Amounts, _snapshot, effective_limits
 from reproagent.infrastructure.storage.database import connect
 from reproagent.infrastructure.storage.jobs import ClaimedJob, JobRepository
 from reproagent.infrastructure.storage.events import EventRepository
@@ -38,14 +38,14 @@ _ACTIONS = {
 
 class DecisionInput(TaskCommand):
     action: Action
-    reason: str = Field(min_length=1, max_length=1000, pattern=r"\S")
+    reason: str | None = Field(default=None, min_length=1, max_length=1000, pattern=r"\S")
     limits: BudgetLimits | None = None
     request_limit: int | None = Field(default=None, strict=True, ge=1, le=2**31 - 1)
 
     @model_validator(mode="after")
     def validate_limits(self):
         supplied = [value for value in (self.limits, self.request_limit) if value is not None]
-        if len(supplied) != (1 if self.action == "extend" else 0):
+        if len(supplied) > (1 if self.action == "extend" else 0):
             raise ValueError("An extension requires exactly one new absolute limit or budget.")
         if self.limits and any(n is not None and n > 2**53 - 1 for n in self.limits.model_dump().values()):
             raise ValueError("Limits exceed the supported range.")
@@ -60,7 +60,16 @@ class RequestBudget(BaseModel):
     approved_limit: int | None = None
 
 
+class BudgetOffer(BaseModel):
+    dimension: str
+    previous: int
+    proposed: int
+    owner: str
+    scope: str | None = None
+
+
 class Approval(BaseModel):
+    offer: BudgetOffer | None = None
     task_id: str
     request_id: str
     source: Source
@@ -129,11 +138,105 @@ def _parked_for_review(task, item):
             and task.waiting_reason is WaitingReason.PLAN_CHANGE)
 
 
+_UNITS = {
+    "requests": ("外发请求", "次"), "iterations": ("迭代", "次"), "search_rounds": ("检索", "轮"),
+    "tokens": ("模型用量", " Token"), "cost_usd_micros": ("费用", " 微美元"),
+    "record_bytes": ("运行记录", " 字节"), "execution_ms": ("执行时限", " 毫秒"),
+    "sandbox_ttl_ms": ("沙箱保留时长", " 毫秒"), "download_requests": ("依赖下载", "次"),
+    "download_bytes": ("依赖下载", " 字节"), "download_seconds": ("累计下载时间", " 秒"),
+    "research_steps": ("本次研究循环", "步"),
+}
+
+
+def _live_owner(db, task_id, run_id, now):
+    if run_id:
+        row = db.execute("""
+            SELECT job_id, worker_id FROM jobs WHERE task_id=? AND coalesce(run_id,job_id)=?
+            AND status='RUNNING' AND lease_expires_at>? AND cancel_requested_at IS NULL
+        """, (task_id, run_id, now)).fetchone()
+    else:
+        row = db.execute("SELECT turn_id FROM clarification_turns WHERE task_id=? AND status='generating'",
+                         (task_id,)).fetchone()
+    return canonical_json_sha256(list(row)) if row else None
+
+
+def _decide_offer(path, db, item, command, now):
+    offer = item.offer
+    if command.limits or command.request_limit is not None:
+        raise CommandConflict("invalid_transition", "请仅确认当前显示的追加额度。")
+    _require_scope(db, item.task_id, offer.scope)
+    if command.action == "deny":
+        if item.run_id:
+            fail_active_jobs(db, item.task_id, now)
+            change_status(path, db, item.task_id, "FAILED", now,
+                          run_id=_approval_run_id(db, item.task_id, item.run_id))
+        return
+    key = offer.dimension
+    if key == "requests":
+        grant = setting(db, "outbound:" + item.task_id)
+        if not grant or grant["limit"] != offer.previous:
+            raise CommandConflict("invalid_transition", "外发额度已变更。")
+        OutboundPolicy.increase_limit(path, db, item.task_id, offer.proposed, now)
+    elif not key.startswith("download_") and key != "research_steps":
+        limits = effective_limits(db, item.task_id)
+        name = "sandbox_ttl_ms" if key == "sandbox_ttl_ms" else "max_" + key
+        if getattr(limits, name) != offer.previous:
+            raise CommandConflict("invalid_transition", "任务配额已变更。")
+        item.approved_limits = limits.model_copy(update={name: offer.proposed})
+        put(db, "budget_extension:" + item.task_id, {
+            "limits": item.approved_limits.model_dump(), "clarification": item.run_id is None,
+        }, now)
+
+
+def live_approver(path, task_id, job=None):
+    run_id = (job.run_id or job.job_id) if job else None
+
+    async def approve(dimension, previous, proposed):
+        request_id = "live-" + uuid4().hex
+        key = _key(task_id, request_id)
+        label, unit = _UNITS[dimension]
+        with closing(connect(path)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            now = time_ns() // 1_000_000
+            task = TaskRepository(path).get_task(task_id, connection=db)
+            owner = _live_owner(db, task_id, run_id, now)
+            if not owner or (job and owner != canonical_json_sha256([job.job_id, job.worker_id])):
+                raise ApprovalUnavailable("The lease or clarification ended.")
+            grant = setting(db, "outbound:" + task_id) or {}
+            offer = BudgetOffer(dimension=dimension, previous=previous, proposed=proposed,
+                                owner=owner, scope=grant.get("scope"))
+            item = Approval(
+                task_id=task_id, request_id=request_id, revision=task.revision, source="budget_exhausted",
+                status="pending", reason=f"{label}额度不足。将上限从 {previous:,}{unit} 增至 {proposed:,}{unit}？"
+                "同意后从当前步骤继续，已用额度保留。拒绝将停止本次运行。",
+                allowed_actions=["extend", "deny"], offer=offer, run_id=run_id, created_at=now,
+                current_budget=effective_limits(db, task_id), goal_version=task.goal_version,
+                package_version=task.package_version,
+            )
+            put(db, key, item.model_dump(mode="json"), now)
+            db.execute("COMMIT")
+        while True:
+            await asyncio.sleep(0.25)
+            with closing(connect(path)) as db:
+                db.execute("BEGIN")
+                task = TaskRepository(path).get_task(task_id, connection=db)
+                item = _current(Approval.model_validate(setting(db, key)), task, time_ns() // 1_000_000, db)
+                if item.status == "resolved" and item.decision == "extend":
+                    return
+                if item.status != "pending":
+                    raise ApprovalUnavailable("追加预算被拒绝或请求已失效。")
+    return approve
+
+
 def _current(item, task, now, db):
     if item.status != "pending":
         return item
     if item.expires_at is not None and now >= item.expires_at:
         item.status = "expired"
+    elif item.offer:
+        if (item.revision != task.revision or _pausing(db, task.task_id)
+                or _live_owner(db, item.task_id, item.run_id, now) != item.offer.owner):
+            item.status = "superseded"
     elif (item.revision != task.revision
           or (item.source == "sandbox_operation" and _pausing(db, task.task_id))
           or (not _parked_for_review(task, item) and not _live(db, task.task_id, item.run_id, now))):
@@ -166,14 +269,14 @@ def _waiting(db, task):
         job = db.execute("SELECT run_id FROM jobs WHERE task_id=? AND job_id=?",
                          (task.task_id, stop.get("job_id"))).fetchone()
         reason = (f"已用 {budget.used} / {budget.limit} 次外发请求，额度不足。是否增加预算？"
-                  "模型调用、检索、读取资料和重试共用此额度。"
+                  "模型逻辑请求、检索和资料读取共用此额度。"
                   + (f"追加后将从已确认版本重新开始{stage}阶段，可能产生额外费用。拒绝将终止任务。"
-                     if restart else "追加后请手动继续或重试，不会自动发送消息。"))
+                     if restart else "有待提交的链接时，追加后继续导入。已结束的任务保持原状态。"))
         return Approval(
             task_id=task.task_id, request_id=f"requests-{task.revision}-{grant.get('revision', 1)}-{budget.limit}",
             source="budget_exhausted", status="pending", revision=task.revision, reason=reason,
             created_at=int(task.updated_at.timestamp() * 1000), request_budget=budget, run_id=job[0] if job else None,
-            allowed_actions=["extend", "deny"] if restart else ["extend"],
+            allowed_actions=["extend", "deny"],
             goal_version=task.goal_version, package_version=task.package_version,
             current_budget=_limits(db, task.task_id),
         )
@@ -195,12 +298,23 @@ def _waiting(db, task):
             reason += f"{detail}。作业 {evidence['job_id']}，操作 {evidence['operation_id']}。"
             if evidence["checkpoint_sha256"]:
                 reason += f"原检查点 SHA-256 为 {evidence['checkpoint_sha256']}。"
+    proposed = None
+    if source == "budget_exhausted":
+        snapshot = _snapshot(db, task.task_id, None)
+        fields = {}
+        for key, used in snapshot.used.model_dump().items():
+            name = "max_" + key
+            previous = getattr(snapshot.limits, name)
+            if previous is not None and (key in snapshot.exhausted or key == stop.get("dimension")):
+                fields[name] = max(previous * 2, (used or 0) + 1, stop.get("minimum") or 1)
+        proposed = snapshot.limits.model_copy(update=fields)
+        reason += "。原作业已结束，无法原地续跑。同意后将按已确认的版本重新开始该阶段。"
     latest = db.execute("SELECT run_id FROM runs WHERE task_id=? ORDER BY created_at DESC,rowid DESC LIMIT 1",
                         (task.task_id,)).fetchone()
     return Approval(
         task_id=task.task_id, request_id=f"{source.value}-{task.revision}", source=source, status="pending",
         revision=task.revision, reason=reason, created_at=int(task.updated_at.timestamp() * 1000),
-        allowed_actions=_ACTIONS[source], current_budget=_limits(db, task.task_id),
+        allowed_actions=_ACTIONS[source], current_budget=_limits(db, task.task_id), requested_budget=proposed,
         goal_version=task.goal_version, package_version=task.package_version, run_id=latest[0] if latest else None,
     )
 
@@ -410,9 +524,21 @@ class SQLiteApprovalBridge:
                 raise CommandConflict("invalid_transition", "当前请求不允许此操作。")
             if command.action in ("allow", "extend", "retry"):
                 _require_scope(db, task_id, scope)
-            if command.action == "extend" and bool(item.request_budget) != (command.request_limit is not None):
+            if not command.reason and item.source != "budget_exhausted":
+                raise CommandConflict("invalid_transition", "请提供本次操作的决策理由。")
+            if command.action == "extend" and not item.offer and not command.limits and command.request_limit is None:
+                if item.request_budget:
+                    req = item.request_budget
+                    command.request_limit = min(2**31 - 1, max(req.limit * 2, req.minimum))
+                elif item.requested_budget:
+                    command.limits = item.requested_budget
+                else:
+                    raise CommandConflict("invalid_transition", "当前没有可用的追加方案。")
+            if item.offer:
+                _decide_offer(self.path, db, item, command, now)
+            elif command.action == "extend" and bool(item.request_budget) != (command.request_limit is not None):
                 raise CommandConflict("invalid_transition", "请核对本次需要追加的预算类型。")
-            if command.action == "extend" and item.request_budget:
+            elif command.action == "extend" and item.request_budget:
                 if command.request_limit < item.request_budget.minimum:
                     raise CommandConflict("invalid_transition", f"新上限至少为 {item.request_budget.minimum} 次。")
                 OutboundPolicy.increase_limit(self.path, db, task_id, command.request_limit, now)
@@ -432,10 +558,11 @@ class SQLiteApprovalBridge:
             elif _parked_for_review(task, item):
                 run_id = _approval_run_id(db, task_id, item.run_id)
                 change_status(self.path, db, task_id, "FAILED", now, run_id=run_id)
-            elif not saved:
+            elif not saved and not (item.request_budget and not item.request_budget.restart):
                 change_status(self.path, db, task_id, "FAILED", now, run_id=item.run_id)
             item.status, item.allowed_actions = "resolved", []
-            item.decision, item.decision_reason, item.decided_at = command.action, command.reason, now
+            item.decision, item.decided_at = command.action, now
+            item.decision_reason = command.reason or ("同意追加预算" if command.action == "extend" else "拒绝追加预算")
             result = item.model_dump(mode="json")
             put(db, key, result, now)
             return result

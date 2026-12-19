@@ -137,7 +137,7 @@ Diff 在报告发布后读取报告 JSON 的 `attempts[].patch` 引用，再从�
 
 任务总览（UI-01）在 Mock 和真实 API 模式下均读取 `/api/dashboard/summary` 与 `/api/tasks`。统计不受列表筛选影响；编号/名称搜索与状态筛选交由 API 处理，支持手动刷新及 15 秒轮询。统计和列表分别显示加载/失败状态，可独立重试。窄屏将任务行排为卡片，保留状态和审阅入口。该页面的回归测试位于 `apps/web/src/Dashboard.test.tsx`；任务详情与后续阶段按各自 Issue 继续实现。
 
-首页 `/` 和目标对话页 `/tasks/:id/chat`（UI-02）使用真实 API 完成问题澄清、附件暂存与带文上传（同名取最新版本，合计最多 16 MiB）、真实模式下的公开 GitHub / Stack Overflow URL 导入、目标草稿编辑及目标确认。首页创建任务后无缝跳转至 `/tasks/:id/chat`，保留该地址可在刷新后恢复消息和右侧可折叠目标卡片，并可通过顶部紧凑四阶段切换条查看研究、执行与报告阶段。确认按钮与明确的“确认目标”消息均携带当前审阅版本和任务修订号；遇到 409 冲突重新读取数据，需再次审阅后确认。SSE 更新消息、目标与状态，断线自动重连。
+首页 `/` 和目标对话页 `/tasks/:id/chat`（UI-02）使用真实 API 完成问题澄清、附件暂存与带文上传（同名取最新版本，合计最多 64 MiB）、真实模式下的公开 GitHub / Stack Overflow URL 导入、目标草稿编辑及目标确认。首页创建任务后无缝跳转至 `/tasks/:id/chat`，保留该地址可在刷新后恢复消息和右侧可折叠目标卡片，并可通过顶部紧凑四阶段切换条查看研究、执行与报告阶段。确认按钮与明确的“确认目标”消息均携带当前审阅版本和任务修订号；遇到 409 冲突重新读取数据，需再次审阅后确认。SSE 更新消息、目标与状态，断线自动重连。
 
 验证流式对话时，在 `backend/` 分别运行 `uv run --locked python -m unittest discover -s tests -p test_task_api.py -v` 和 `uv run --locked python -m unittest discover -s tests -p test_agent_adapters.py -v`。测试使用可暂停的澄清器和本机 HTTP 流，无需付费密钥。
 
@@ -192,7 +192,11 @@ Worker 启动时会应用 SQLite 迁移，默认与控制平面使用仓库的 `
 
 ## Agent 接入原型
 
-API 和 Worker 的真实运行时默认启用，两个进程应使用相同的模型配置、宿主凭据库和 `REPROAGENT_DB_PATH`。新任务默认有 300 次外发请求额度。需要覆盖默认值时，在两个进程中设置相同的 `REPROAGENT_REQUEST_LIMIT`，取值为 1 至 2147483647。显式留空或超出范围会阻止真实模式启动。在 Linux 或 WSL 2 中运行 Worker，先确认 Docker CLI 可连接 `/var/run/docker.sock`。若要用本地 wheel 安装额外依赖，请设置 `REPROAGENT_WHEELHOUSE` 指向单独的离线 wheel 目录。使用获批的 PyPI 准备模式时可以不配置该目录。
+“资源与模型”里的默认配额只在创建任务时复制。全新安装默认搜索 50 轮、迭代 100 次、执行与沙箱各 7200 秒、运行记录 2048 MiB、1 亿 Token，费用不设上限。研究循环默认 48 步，单次检索默认 8 条，最多 20 条。模型连接超时 15 秒，流式无进展超时 180 秒，单次总时限 1200 秒。
+
+真实 Worker 遇到可追加预算会保留作业等候当前用户。前端点击“同意”继续，点击“拒绝”停止本次运行。等待期间应保持 Worker 和 Docker 运行。API 的澄清另需保持原服务进程。已停止的旧任务、无授权来源、实际磁盘不足和宿主资源硬上限无法通过追加额度恢复。
+
+API 和 Worker 的真实运行时默认启用，两个进程应使用相同的模型配置、宿主凭据库和 `REPROAGENT_DB_PATH`。新任务默认有 1000 次外发请求额度。需要覆盖默认值时，在两个进程中设置相同的 `REPROAGENT_REQUEST_LIMIT`，取值为 1 至 2147483647。显式留空或超出范围会阻止真实模式启动。在 Linux 或 WSL 2 中运行 Worker，先确认 Docker CLI 可连接 `/var/run/docker.sock`。若要用本地 wheel 安装额外依赖，请设置 `REPROAGENT_WHEELHOUSE` 指向单独的离线 wheel 目录。使用获批的 PyPI 准备模式时可以不配置该目录。
 
 - 所有模型调用使用 OpenAI 兼容的 Chat Completions API。通过环境变量配置时，设置 `REPROAGENT_MODEL_BASE_URL`、`REPROAGENT_MODEL` 和服务需要的 `REPROAGENT_MODEL_API_KEY`。`REPROAGENT_MODEL_BACKEND` 可省略，显式设置时只接受 `openai-compatible`。
 - 澄清与研究、执行修复可分别使用 `REPROAGENT_RESEARCH_` 或 `REPROAGENT_EXECUTION_` 前缀加上 `MODEL_BASE_URL`、`MODEL`、`MODEL_API_KEY`。未设置的字段沿用共享配置。共享 API Key 仅用于共享 API 地址，切换地址时为目标角色单独配置密钥。
@@ -209,7 +213,7 @@ uv run --locked python -m reproagent.infrastructure.agent.connection_check resea
 输出的 `result` 可区分[模型服务错误](api.md#模型错误)。仅在模型服务明确返回 `model_not_found` 时报告模型不存在。此命令只读取宿主环境变量。目录内模型的诊断在设置页执行。
 - API 使用 `REPROAGENT_API_MODE=real`，运行 `uv run --locked uvicorn reproagent.api.main:app --port 8010`。Worker 运行 `uv run --locked python -m reproagent.worker --mode real`。允许启动后再配置模型。创建真实任务前需选齐两个角色。Worker 缺少 Docker CLI、套接字或显式指定的 wheel 目录时直接报错。仍可显式选用离线模式。
 - 选择模型并发送消息即可创建真实任务。任务顶栏可查看外发范围、请求上限和已用次数。API 调用方见[任务输入](api.md#任务输入)。离线与真实 Worker 只领取与各自配置匹配的作业。仅当配置与告知范围都能恢复时，旧任务才可继续。升级改变告知范围时，旧记录保留，可新建任务或从报告克隆。
-- API 与 Worker 共用持久化的任务额度。模型每回合、URL 导入及文档读取各占一次，社区搜索同时访问 GitHub 和 Stack Overflow，占两次。调用前扣减，失败不退，重试另计。Token 和费用另行统计。搜索轮次和执行迭代仍受各自预算限制。
+- API 与 Worker 共用持久化的任务额度。模型每回合、URL 导入及文档读取各占一次，社区搜索同时访问 GitHub 和 Stack Overflow，占两次。调用前扣减，失败不退。新任务同一逻辑请求最多额外重试 5 次，每次实际 Token 和费用单独记录。搜索轮次和执行迭代仍受各自预算限制。
 - 当额度无法覆盖下一次调用时，任务页会询问是否提高总上限。关闭窗口后可在「人工审批」继续处理。批准后保留已有消耗，研究或执行从已确认版本重新开始，可能产生额外费用。澄清和链接导入需要手动重试。
 - M1 真实冒烟前，核对 [#50](https://github.com/laiduo12345/ReproAgent/issues/50) 的外发记录和 [#47](https://github.com/laiduo12345/ReproAgent/issues/47) 的请求次数保护。用隔离数据库验证目标变化时首条消息不会发往新地址，正常发送时保存匹配的范围标识，额度耗尽时停止出站请求。完整资源设置和四维账本在 M2 验收。
 
@@ -223,7 +227,7 @@ uv run --locked python -m reproagent.infrastructure.agent.connection_check resea
 
 新方案使用 `execution_scope.experiment`。确认前检查固定依赖、可写路径、允许的变量、包源、网络风险和下载限额。研究模型只给出原始依赖和建议。ExecutionAgent 先在容器内使用 `/deps` 虚拟环境准备原始版本，候选从同一原始环境重建。原始附件在控制面保持不变，准备阶段改动输入将被拒绝。每次验证都从锁文件离线安装，独立检查原故障和回归断言。适用范围见[阶段 6 验收](phase-6-acceptance.md)。
 
-- 只允许本地依赖时保持包源为空。可设置 `REPROAGENT_WHEELHOUSE` 指向只含 wheel 的专用目录，总量不超过 256 MiB。在线模式可复用与公开索引 SHA-256 匹配的文件。
+- 只允许本地依赖时保持包源为空。可设置 `REPROAGENT_WHEELHOUSE` 指向只含 wheel 的专用目录，总量不超过 1 GiB。在线模式可复用与公开索引 SHA-256 匹配的文件。
 - `pypi` 仅支持预编译 wheel。`debian-bookworm` 支持 Bookworm main 的签名索引和二进制包。Agent 可运行 pip 和 apt-get。网络由 Worker 经专用通道代理，容器本身始终没有外部网卡。禁止任意 URL、上传、源码构建及额外凭据。
 - 可持久化的范围为受控包文件、允许的配置变量和合规项目补丁。一次性系统改动不进入交付物。若重建材料不全，只发布带有局限说明的证据。旧任务继续使用原来的准备期授权。
 
@@ -286,7 +290,7 @@ PYTHONPATH=tests REPROAGENT_DOCKER_TESTS=1 uv run --locked python -m unittest -v
 
 第一项检查命令和子进程的读写权限、只读样本、受保护目录、后台进程清理和快照一致性。第二项用 CSV 大整数精度案例完成四次决策，覆盖诊断、失败后修正、额外自测失败时主动提交、独立验证和 ZIP 回放。两次裁决应均为 `VERIFIED_CONDITIONAL`。
 
-调试命令以 UID 10002 运行，使用 `/tmp` 存放临时文件。写入现有授权文件可用 `python -c` 等普通命令。创建和删除工作区文件需走文件工具或 Git 补丁。单次命令默认 30 秒，最多 120 秒，受总时限与沙箱 TTL 约束。标准输出与错误流合计超过 8 MiB 时停止命令和容器。完整日志及提交说明通过报告中的候选工件引用读取。
+调试命令以 UID 10002 运行，使用 `/tmp` 存放临时文件。写入现有授权文件可用 `python -c` 等普通命令。创建和删除工作区文件需走文件工具或 Git 补丁。单次命令默认 60 秒，Shell 默认 120 秒，最多 1200 秒，受总时限与沙箱 TTL 约束。标准输出与错误流合计超过 8 MiB 时停止命令和容器。完整日志及提交说明通过报告中的候选工件引用读取。
 
 ## Docker 沙箱 PoC
 
@@ -337,7 +341,7 @@ REPROAGENT_DOCKER_TESTS=1 uv run --locked python -m unittest discover -s tests -
 `DockerSandboxProvider` 实现 [SandboxProvider 端口](../backend/src/reproagent/domain/ports.py#L229)。运行需要 Linux 或 WSL 2、Python 3.12+、Git，以及可访问本地 Docker socket 的 Docker Engine。主机体检核对 cgroup v2、默认 seccomp、资源控制、可用 CPU、内存及 Docker 数据目录和实验临时目录的磁盘空间。体检不通过时抛出带具体原因的 `EnvironmentUnsupported`，其裁决值为 `ENVIRONMENT_UNSUPPORTED`。
 
 - 镜像须为 Linux Python 镜像，提供 `python3` 或 `python`，解析出的 Python 3 绝对路径须位于 `/usr/local/bin`、`/usr/bin` 或 `/bin`，且镜像不能声明额外可写卷。若镜像未缓存，控制平面仅在 `setup_network_hosts` 批准相应仓库后拉取。用镜像 ID 创建容器和克隆，容器全程使用 `--network=none`。Docker 守护进程的镜像源及传输端点由宿主机配置管理。Oracle 在验证和 ZIP 重演时以 `OPENBLAS_NUM_THREADS=1` 启动，Oracle 启动的子进程继承这个值，避免数值库的线程池触达容器的 32 个进程和线程上限。
-- 旧版方案声明额外依赖时，镜像还须提供 `venv` 和支持 `--python` 的 pip。临时容器通过 `pip download --only-binary=:all:` 解析，下载目录上限 256 MiB。最终选中的文件经 SHA-256 校验后只读挂载至 `/wheels`，用 `pip install --no-index` 装入私有的 `/deps`（320 MiB）。实验可写工作区为 16 MiB tmpfs，快照保留常规文件和目录及文件可执行位。快照由同一 Provider 持有，完成使用后可调用 `release_snapshot`，退出 Provider 的异步上下文时会统一释放。
+- 旧版方案声明额外依赖时，镜像还须提供 `venv` 和支持 `--python` 的 pip。临时容器通过 `pip download --only-binary=:all:` 解析，下载目录上限 1 GiB。最终选中的文件经 SHA-256 校验后只读挂载至 `/wheels`，用 `pip install --no-index` 装入私有的 `/deps`（1 GiB）。实验可写工作区为 64 MiB tmpfs，快照保留常规文件和目录及文件可执行位。快照由同一 Provider 持有，完成使用后可调用 `release_snapshot`，退出 Provider 的异步上下文时会统一释放。
 - 在首条命令前调用 `mount_readonly(sandbox_id, path, artifact)`。Provider 从 `ArtifactStore` 核验文件摘要和大小后，将文件呈现在容器内的 `/oracle/<path>`。调用者可使用 `sample_resources` 取得活动容器的 CPU 毫核数和内存字节数。
 - 用 `SandboxOwner` 绑定任务与可选的运行、作业和租约持有者后，Provider 会同步生命周期、配额、TTL、单步截止时间和容器引用至 SQLite。退出异步上下文时按策略清理。显式保留且已确认停止的容器由 [Resource Supervisor](#启动-resource-supervisor) 到期回收。
 

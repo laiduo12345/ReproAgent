@@ -7,26 +7,26 @@ import json
 import lzma
 from pathlib import Path
 import re
-from time import monotonic
+from reproagent.infrastructure.storage.live_budget import current, clock
 from urllib.parse import unquote
 
 from packaging.utils import parse_wheel_filename
 
 from reproagent.domain.ports import DownloadUsage, RunnerError, SandboxError
-from reproagent.infrastructure.search.public import _SIZE_ERROR, fetch_public_bytes
+from reproagent.infrastructure.search.public import SourceNotFound, fetch_public_bytes
 from .preflight import DEBIAN_MIRROR, EnvironmentUnsupported
-from .wheels import WheelIndex, _WHEEL, _RESOLVER
+from .wheels import WheelIndex, _WHEEL, _RESOLVER, digest_of, download_file, send_frame
 
 _DIST = "dists/bookworm/"
 _BASE = "http://127.0.0.1:18123"
 CONFIG = f"""
 from pathlib import Path
-Path('/etc/pip.conf').write_text('[global]\\nindex-url = {_BASE}/simple/\\nonly-binary = :all:\\ndisable-pip-version-check = true\\nno-cache-dir = true\\ntimeout = 100\\nretries = 1\\n')
+Path('/etc/pip.conf').write_text('[global]\\nindex-url = {_BASE}/simple/\\nonly-binary = :all:\\ndisable-pip-version-check = true\\nno-cache-dir = true\\ntimeout = 660\\nretries = 1\\n')
 if Path('/etc/apt').exists():
     for source in Path('/etc/apt/sources.list.d').glob('*'):
         source.unlink()
     Path('/etc/apt/sources.list').write_text('deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] {_BASE}/debian bookworm main\\n')
-    Path('/etc/apt/apt.conf.d/99experiment').write_text('Acquire::Languages "none";\\nAcquire::By-Hash "no";\\nAcquire::PDiffs "false";\\nAcquire::http::Timeout "100";\\n')
+    Path('/etc/apt/apt.conf.d/99experiment').write_text('Acquire::Languages "none";\\nAcquire::By-Hash "no";\\nAcquire::PDiffs "false";\\nAcquire::http::Timeout "660";\\n')
 """
 
 
@@ -41,53 +41,60 @@ class PackageBroker:
         self.index = WheelIndex(directory, None, check_owner, mirror=mirror)
         self.local = WheelIndex(directory, local, check_owner) if local else None
         self.index.fetch = self.fetch
-        self.index.remaining = 1 << 30
+        self.limits = {k: getattr(policy, "max_" + k) for k in ("requests", "bytes", "seconds")}
         self.usage = DownloadUsage()
         self.metadata = {}
         self.downloads = {}
         self.debs = {}
         self.ready = asyncio.Event()
 
-    async def fetch(self, url, *, limit, accept="*/*"):
+    async def _admit(self, key, minimum):
+        old = self.limits[key]
+        if minimum <= old:
+            return
+        if gate := current.get():
+            self.limits[key] = await gate.extend("download_" + key, old, minimum,
+                                                 {"requests": 2048, "bytes": 8 << 30, "seconds": 3600}[key])
+            return
+        self.usage.exhausted = key
+        raise EnvironmentUnsupported("Experiment download quota exceeded.")
+
+    async def fetch(self, url, *, limit, accept="*/*", sink=None, timeout=600, idle=90):
         usage = self.usage
         await asyncio.to_thread(self.check_owner)
-        if usage.requests >= self.policy.max_requests:
-            usage.exhausted = "requests"
-        if usage.size >= self.policy.max_bytes:
-            usage.exhausted = "bytes"
-        if usage.seconds >= self.policy.max_seconds:
-            usage.exhausted = "seconds"
-        if usage.exhausted:
-            raise EnvironmentUnsupported("Experiment download quota exceeded.")
+        await self._admit("requests", usage.requests + 1)
+        await self._admit("bytes", usage.size + 1)
+        await self._admit("seconds", int(usage.seconds) + 1)
         usage.requests += 1
-        remaining = self.policy.max_bytes - usage.size
-        start = monotonic()
+        start = clock()
+        if not current.get():
+            limit = min(limit, self.limits["bytes"] - usage.size)
+
+        async def received(count):
+            # Count bytes even if the stream is interrupted or verification fails.
+            usage.size += count
+            await self._admit("bytes", usage.size)
+
+        transfer = asyncio.create_task(fetch_public_bytes(
+            url, limit=limit, accept=accept, timeout=timeout, idle=idle, progress=received, sink=sink,
+        ))
         try:
-            async with asyncio.timeout(self.policy.max_seconds - usage.seconds):
-                transfer = asyncio.create_task(fetch_public_bytes(url, limit=min(limit, remaining), accept=accept, timeout=90))
-                try:
-                    while not transfer.done():
-                        await asyncio.wait({transfer}, timeout=0.5)
-                        await asyncio.to_thread(self.check_owner)
-                    data = transfer.result()
-                finally:
-                    transfer.cancel()
-                    await asyncio.gather(transfer, return_exceptions=True)
-            usage.size += len(data)
-            if usage.size > self.policy.max_bytes:
-                usage.exhausted = "bytes"
-                raise EnvironmentUnsupported("Experiment byte quota exceeded.")
-            return data
-        except RunnerError as exc:
-            if str(exc) == _SIZE_ERROR and remaining <= limit:
-                usage.exhausted = "bytes"
-                usage.size = self.policy.max_bytes
-            raise
-        except TimeoutError:
-            usage.exhausted = "seconds"
-            raise
+            while not transfer.done():
+                left = self.limits["seconds"] - usage.seconds - (clock() - start)
+                if left <= 0:
+                    await self._admit("seconds", self.limits["seconds"] + 1)
+                    continue
+                await asyncio.wait({transfer}, timeout=min(left, 0.5))
+                await asyncio.to_thread(self.check_owner)
+            result = transfer.result()
+            elapsed = usage.seconds + clock() - start
+            if elapsed > self.limits["seconds"]:
+                await self._admit("seconds", int(elapsed) + 1)
+            return result
         finally:
-            usage.seconds += monotonic() - start
+            transfer.cancel()
+            await asyncio.gather(transfer, return_exceptions=True)
+            usage.seconds += clock() - start
 
     async def debian(self, path):
         if path in self.metadata:
@@ -117,10 +124,7 @@ class PackageBroker:
             name, version, digest, size = self.debs[path]
             filename = path.rsplit("/", 1)[-1]
             file = self.directory / filename
-            data = file.read_bytes() if file.exists() else await self.fetch(self.debian_url + path, limit=min(size, 128 << 20))
-            if len(data) != size or sha256(data).hexdigest() != digest:
-                raise EnvironmentUnsupported("Invalid Debian package digest.")
-            file.write_bytes(data)
+            data = await download_file(file, self.debian_url + path, digest, 128 << 20, size=size, fetch=self.fetch)
             self.downloads[filename] = (name, version, digest, "debian-bookworm")
             return data
         else:
@@ -129,7 +133,9 @@ class PackageBroker:
         return data
 
     async def get(self, path):
-        if len(path) > 512 or self.usage.exhausted:
+        if self.usage.exhausted:
+            return 429
+        if len(path) > 512:
             return b""
         if path.startswith("/debian/") and "debian-bookworm" in self.policy.sources:
             return await self.debian(path[8:])
@@ -146,12 +152,14 @@ class PackageBroker:
             if online and self.local and not (self.directory / filename).exists():
                 project, *_ = parse_wheel_filename(filename)
                 if filename in self.local.projects.get(project, []):
-                    cached = (self.local.local / filename).read_bytes()
-                    if sha256(cached).hexdigest() == index.sources[filename][1]:
-                        (self.directory / filename).write_bytes(cached)
+                    cached = self.local.local / filename
+                    digest = index.sources[filename][1]
+                    if await asyncio.to_thread(digest_of, cached) == digest:
+                        await download_file(self.directory / filename, None, digest, 1 << 30, local=cached)
             data = await index.wheel(filename)
             name, version, *_ = parse_wheel_filename(filename)
-            self.downloads[filename] = (name, str(version), sha256(data).hexdigest(), "pypi" if online else "local")
+            digest = index.sources[filename][1] if online else await asyncio.to_thread(digest_of, data)
+            self.downloads[filename] = (name, str(version), digest, "pypi" if online else "local")
             return data
         return b""
 
@@ -159,7 +167,7 @@ class PackageBroker:
         if await reader.readline() != b'"ready"\n':
             raise SandboxError("Package broker initialization failed.")
         self.ready.set()
-        for _ in range(1024):
+        while True:
             line = await reader.readline()
             if not line:
                 return
@@ -169,14 +177,13 @@ class PackageBroker:
                 raise SandboxError("Invalid package channel frame.")
             try:
                 data = await self.get(unquote(request))
-            except (RunnerError, SandboxError, ValueError, KeyError, TimeoutError, OSError, lzma.LZMAError):
-                data = b""
-            writer.write(f"{len(data)}\n".encode())
-            for offset in range(0, len(data), 65536):
-                if offset % (4 << 20) == 0:
-                    await asyncio.to_thread(self.check_owner)
-                writer.write(data[offset:offset+65536])
-                await writer.drain()
+            except SourceNotFound:
+                data = 404
+            except TimeoutError:
+                data = 504
+            except (RunnerError, SandboxError, ValueError, KeyError, OSError, lzma.LZMAError):
+                data = 429 if self.usage.exhausted else 502
+            await send_frame(writer, data, self.check_owner)
 
     async def start(self, box):
         self.ready.clear()

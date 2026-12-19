@@ -101,4 +101,4 @@ def real_worker(database: Path) -> Worker:
                 )
 
     jobs = JobRepository(database, outbound_scope=current_scope, host_resources=host_resources)
-    return Worker(jobs, tasks, EventRepository(database), workflow_for_job)
+    return Worker(jobs, tasks, EventRepository(database), workflow_for_job, interactive_budgets=True)

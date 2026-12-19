@@ -15,10 +15,11 @@ import zlib
 
 import httpx
 
+from reproagent.infrastructure.storage.live_budget import active_timeout
 from reproagent.domain.ports import RunnerError
 
-_MAX_BODY = 512_000
-_TIMEOUT = 12
+_MAX_BODY = 1024**2
+_TIMEOUT = 30
 _SIZE_ERROR = "Public source exceeded the response size limit"
 _SENSITIVE = re.compile(
     r"(?i)(?:\bbearer\s+\S+|(?:authorization|api[-_ ]?key|token|secret|password|passwd|signature|cookie|credential)['\"]?\s*[:=]\s*\S+"
@@ -77,22 +78,35 @@ async def _resolve(host: str, port: int) -> str:
     return addresses[0]
 
 
-async def _read_body(response: httpx.Response, limit: int = _MAX_BODY) -> bytes:
+class SourceNotFound(RunnerError):
+    """A real HTTP 404, distinct from a denied or failed transfer."""
+
+
+async def _read_body(response: httpx.Response, limit: int = _MAX_BODY, *, sink=None, progress=None) -> bytes:
     # A blocked redirect or permanent failure must not spend the session's retry allowance.
     if response.is_redirect:
         raise RunnerError("Public source redirects are not permitted")
+    if response.status_code == 404:
+        raise SourceNotFound("Public source rejected the request")
     if response.is_client_error and response.status_code not in (408, 429):
         raise RunnerError("Public source rejected the request")
     if not response.is_success:
         raise RunnerError("Could not retrieve the public source")
     encoding = response.headers.get("content-encoding", "identity").lower()
-    if encoding not in {"identity", "gzip"}:
+    if encoding not in {"identity", "gzip"} or (sink and encoding != "identity"):
         raise RunnerError("Unsupported public response encoding")
     data = bytearray()
+    received = 0
     async for chunk in response.aiter_raw():
-        if len(data) + len(chunk) > limit:
+        received += len(chunk)
+        if progress:
+            await progress(len(chunk))
+        if received > limit:
             raise RunnerError(_SIZE_ERROR)
-        data.extend(chunk)
+        if sink:
+            sink.write(chunk)
+        else:
+            data.extend(chunk)
     if encoding == "gzip":
         with gzip.GzipFile(fileobj=BytesIO(data)) as decoded:
             result = decoded.read(limit + 1)
@@ -104,7 +118,7 @@ async def _read_body(response: httpx.Response, limit: int = _MAX_BODY) -> bytes:
 
 async def fetch_public_bytes(
     url: str, *, limit: int, accept: str = "*/*", brave_key: str | None = None,
-    timeout: float | None = None, redirects: int = 0,
+    timeout: float | None = None, redirects: int = 0, sink=None, progress=None, idle=None,
 ) -> bytes:
     timeout = _TIMEOUT if timeout is None else timeout
     if not is_public_documentation_url(url):
@@ -112,17 +126,17 @@ async def fetch_public_bytes(
     target = httpx.URL(url)
     host = target.raw_host.decode()
     headers = {"Accept": accept, "Host": target.netloc.decode(), "User-Agent": "ReproAgent/0.1",
-               "Accept-Encoding": "gzip, identity"}
+               "Accept-Encoding": "identity" if sink else "gzip, identity"}
     if brave_key:
         if not url.startswith(_BRAVE_ENDPOINT + "?"):
             raise RunnerError("Invalid Brave destination")
         headers["X-Subscription-Token"] = brave_key
     try:
-        async with asyncio.timeout(timeout):
+        async with active_timeout(timeout):
             address = await _resolve(host, target.port or 443)
             # Pin the connection, retaining the original HTTP authority and TLS name.
             # No environment proxy, shared cookie jar or second hostname lookup.
-            async with httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=timeout) as client:
+            async with httpx.AsyncClient(trust_env=False, follow_redirects=False, timeout=idle or timeout) as client:
                 async with client.stream(
                     "GET", target.copy_with(host=address),
                     headers=headers,
@@ -133,7 +147,9 @@ async def fetch_public_bytes(
                         # Revalidate the absolute destination and pin its own DNS result. No header reuse.
                         return await fetch_public_bytes(urljoin(url, location), limit=limit, accept=accept,
                                                         timeout=timeout, redirects=redirects - 1)
-                    return await _read_body(response, limit)
+                    return await _read_body(response, limit, sink=sink, progress=progress)
+    except httpx.TimeoutException as exc:
+        raise TimeoutError("Upstream connection or read timed out") from exc
     except (httpx.HTTPError, httpx.InvalidURL, OSError, EOFError, zlib.error, ValueError):
         raise RunnerError("Could not retrieve the public source") from None
 

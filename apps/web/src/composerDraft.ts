@@ -38,8 +38,8 @@ export function useDraft(key: string, value: Draft, restore: (draft: Draft) => v
 
 export function appendFiles(current: Upload[], list: FileList | File[] | null, source?: "example") {
   const items = [...current, ...Array.from(list || [], file => ({ file, example: source === "example" }))];
-  if (items.length > 126 || items.reduce((n, i) => n + i.file.size, 0) > 16 * 1024 * 1024)
-    throw Error("附件不能超过 16 MiB。");
+  if (items.length > 126 || items.reduce((n, i) => n + i.file.size, 0) > 64 * 1024 * 1024)
+    throw Error("附件不能超过 64 MiB。");
   if (new Set(items.map(i => i.file.name)).size !== items.length)
     throw Error("附件重名，请修改文件名后添加。");
   return items;

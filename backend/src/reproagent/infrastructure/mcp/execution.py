@@ -53,7 +53,7 @@ def create_execution_server(
     @server.tool
     async def exec_cmd(
         argv: Annotated[list[str], Field(min_length=1, max_length=64)],
-        timeout_ms: Annotated[int, Field(ge=1, le=120_000)] = 30_000,
+        timeout_ms: Annotated[int, Field(ge=1, le=1_200_000)] = 60_000,
         cwd: str = ".",
     ) -> dict[str, str | int | bool]:
         """Run argv in the isolated workspace. Use /tmp for scratch and file tools for new names."""
@@ -80,7 +80,7 @@ def create_execution_server(
         @server.tool
         async def run_shell(
             command: Annotated[str, Field(min_length=1, max_length=65536)],
-            cwd: str = ".", timeout_ms: Annotated[int, Field(ge=1, le=300_000)] = 60_000,
+            cwd: str = ".", timeout_ms: Annotated[int, Field(ge=1, le=1_200_000)] = 120_000,
             max_output_tokens: Annotated[int, Field(ge=128, le=8000)] = 3000,
         ) -> dict:
             """Run pipelines or redirections inside the authorized experiment only. Timeout returns code 124."""
@@ -120,7 +120,7 @@ def create_execution_server(
                 raise ToolExecutionError("File slice is outside the permitted range")
             data = await _query(provider.read_file(sandbox_id, path, start=start, stop=stop))
             return data.decode("utf-8", errors="replace")
-        data = await _query(provider.read_file(sandbox_id, path, start=0, stop=16 * 1024**2))
+        data = await _query(provider.read_file(sandbox_id, path, start=0, stop=64 * 1024**2))
         return numbered(data, offset, limit, mode=mode, anchor_line=anchor_line, max_levels=max_levels,
                         include_siblings=include_siblings, include_header=include_header, max_lines=max_lines)
 
@@ -135,7 +135,7 @@ def create_execution_server(
         new_text: Annotated[str, Field(max_length=262_144)], replace_all: bool = False,
     ) -> dict[str, int]:
         """Replace one exact UTF-8 substring. Multiple matches require replace_all=true."""
-        limit = 16 * 1024**2
+        limit = 64 * 1024**2
         source = await _query(provider.read_file(sandbox_id, path, start=0, stop=limit))
         try:
             text = source.decode()

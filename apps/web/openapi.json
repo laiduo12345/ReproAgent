@@ -80,6 +80,7 @@
               "approval_resolved",
               "approval_expired",
               "outbound_denied",
+              "request_limit_exceeded",
               "sandbox_conflict",
               "not_found",
               "stale_confirmation",
@@ -213,6 +214,16 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/VersionRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "offer": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BudgetOffer"
               },
               {
                 "type": "null"
@@ -627,6 +638,45 @@
           "max_tokens"
         ],
         "title": "BudgetLimits",
+        "type": "object"
+      },
+      "BudgetOffer": {
+        "properties": {
+          "dimension": {
+            "title": "Dimension",
+            "type": "string"
+          },
+          "owner": {
+            "title": "Owner",
+            "type": "string"
+          },
+          "previous": {
+            "title": "Previous",
+            "type": "integer"
+          },
+          "proposed": {
+            "title": "Proposed",
+            "type": "integer"
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope"
+          }
+        },
+        "required": [
+          "dimension",
+          "previous",
+          "proposed",
+          "owner"
+        ],
+        "title": "BudgetOffer",
         "type": "object"
       },
       "BudgetReconciliation": {
@@ -1535,11 +1585,18 @@
             ]
           },
           "reason": {
-            "maxLength": 1000,
-            "minLength": 1,
-            "pattern": "\\S",
-            "title": "Reason",
-            "type": "string"
+            "anyOf": [
+              {
+                "maxLength": 1000,
+                "minLength": 1,
+                "pattern": "\\S",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
           },
           "request_limit": {
             "anyOf": [
@@ -1558,8 +1615,7 @@
         "required": [
           "command_id",
           "expected_revision",
-          "action",
-          "reason"
+          "action"
         ],
         "title": "DecisionInput",
         "type": "object"
@@ -1975,22 +2031,22 @@
             "type": "string"
           },
           "max_bytes": {
-            "default": 536870912,
-            "maximum": 1073741824.0,
+            "default": 2147483648,
+            "maximum": 8589934592.0,
             "minimum": 1.0,
             "title": "Max Bytes",
             "type": "integer"
           },
           "max_requests": {
-            "default": 256,
-            "maximum": 512.0,
+            "default": 512,
+            "maximum": 2048.0,
             "minimum": 1.0,
             "title": "Max Requests",
             "type": "integer"
           },
           "max_seconds": {
-            "default": 300,
-            "maximum": 600.0,
+            "default": 1800,
+            "maximum": 3600.0,
             "minimum": 1.0,
             "title": "Max Seconds",
             "type": "integer"

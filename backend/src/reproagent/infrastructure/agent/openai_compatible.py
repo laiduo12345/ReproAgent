@@ -169,7 +169,7 @@ class OpenAICompatibleModel:
 
     def __init__(
         self, *, base_url: str, model: str, api_key: str | None = None,
-        timeout: float = 120, probe: bool = False,
+        timeout: float = 180, probe: bool = False,
     ) -> None:
         validate_base_url(base_url)
         self._endpoint = base_url.rstrip("/") + "/chat/completions"
@@ -195,7 +195,7 @@ class OpenAICompatibleModel:
                     trust_env=not local, follow_redirects=False,
                 ))
             try:
-                async with asyncio.timeout(600):
+                async with asyncio.timeout(1200):
                     return await self._stream(payload, emit, pool[self])
             except TimeoutError:
                 raise TransientModelError("Model turn timed out") from None

@@ -99,7 +99,7 @@ export function ApprovalContext({ item, pending }: { item: Item; pending: boolea
         </details>)}
     </div>
     {item.requested_scope && <ScopeChange item={item} />}
-    {!item.request_budget && (item.requested_budget || item.approved_limits || item.source === "budget_exhausted") &&
+    {!item.request_budget && !item.offer && (item.requested_budget || item.approved_limits || item.source === "budget_exhausted") &&
       <BudgetChange item={item} pending={pending} />}
     {item.artifacts.map((file, index) =>
       <ReportFile key={file.artifact_id} taskId={item.task_id} file={file} name={"现场证据 " + (index + 1)} />)}

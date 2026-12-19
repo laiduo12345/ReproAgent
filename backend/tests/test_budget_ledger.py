@@ -117,6 +117,54 @@ class LedgerTests(TestCase):
         job = JobRepository(self.path).claim("research-worker", lease_ms=60_000)
         return job, task_url
 
+    def test_live_admissions_resume_each_dimension_and_preserve_log(self):
+        from io import BytesIO
+        from reproagent.application.approvals import live_approver
+        from reproagent.infrastructure.storage.live_budget import live_session
+        from reproagent.infrastructure.storage.runtime_records import Record, recording
+
+        job, base = self.claim_research_job(max_tokens=3, max_iterations=1, max_cost_usd_micros=5,
+                                            max_execution_ms=10, max_record_bytes=6, max_search_rounds=2)
+
+        async def work():
+            with live_session(live_approver(self.path, self.task, job)), recording(self.path, self.task, job):
+                ticket = await self.ledger.reserve(
+                    task_id=self.task, run_id=None, job=job, operation_id="once",
+                    estimate=BudgetUsage(iterations=2, search_rounds=3, execution_ms=11, tokens=3),
+                )
+                await self.ledger.settle(ticket, BudgetUsage(iterations=2, search_rounds=3,
+                                                            execution_ms=11, tokens=7, cost_usd_micros=6))
+                stream, record = BytesIO(), Record()
+                await record.write(stream, b"1234")
+                await record.write(stream, b"56789")
+                await record.finish(True)
+                self.assertEqual(stream.getvalue(), b"123456789")
+
+        async def run():
+            worker = asyncio.create_task(work())
+            seen = []
+            while not worker.done():
+                await asyncio.sleep(0.03)
+                pending = [a for a in self.client.get(base + "/approvals").json() if a["status"] == "pending"]
+                if not pending:
+                    continue
+                item, = pending
+                seen.append(item["offer"]["dimension"])
+                url = base + "/approvals/" + item["request_id"] + "/decision"
+                command = dict(action="extend", command_id="approve-" + seen[-1], expected_revision=item["revision"])
+                self.assertEqual(self.client.post(url, json={**command, "request_limit": 900}).status_code, 409)
+                result = self.client.post(url, json=command)
+                self.assertEqual(result.status_code, 200, result.text)
+                self.assertEqual(result.json(), self.client.post(url, json=command).json())
+            await worker
+            self.assertCountEqual(seen, list(BudgetUsage.model_fields))
+        asyncio.run(asyncio.wait_for(run(), 12))
+        with closing(connect(self.path)) as db:
+            self.assertEqual(db.execute("SELECT job_id,status FROM jobs").fetchall(), [(job.job_id, "RUNNING")])
+        budget = self.ledger.read(self.task)
+        self.assertEqual(len(budget.charges), 2)
+        self.assertEqual((budget.used.tokens, budget.used.record_bytes, budget.used.search_rounds), (7, 9, 3))
+
     def reserve_worker_turn(self):
         job, task_url = self.claim_research_job()
         ticket = asyncio.run(self.ledger.reserve(

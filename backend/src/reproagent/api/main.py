@@ -16,8 +16,10 @@ from reproagent.domain.ports import ArtifactNotFound, RunnerError
 from reproagent.domain.state_machine import NotFound, TransitionError
 from reproagent.infrastructure.agent.openai_compatible import model_session
 from reproagent.infrastructure.storage.runtime_records import recording
+from reproagent.infrastructure.storage.live_budget import live_session
+from reproagent.application.approvals import live_approver
 from reproagent.domain.ports import BudgetExceeded
-from reproagent.infrastructure.agent.outbound import OutboundDenied, OutboundPolicy
+from reproagent.infrastructure.agent.outbound import OutboundDenied, OutboundPolicy, RequestLimitExceeded
 from reproagent.infrastructure.agent.runtime import RuntimeConfigurationError, model_backend
 from reproagent.infrastructure.agent.settings import CredentialUnavailable
 from reproagent.infrastructure.agent.catalog import Unavailable
@@ -72,6 +74,8 @@ async def invalid_workspace(request: Request, error: WorkspaceInputError) -> JSO
 
 
 async def adapter_failed(request: Request, error: RunnerError) -> JSONResponse:
+    if isinstance(error, RequestLimitExceeded):
+        return JSONResponse(status_code=403, content={"detail": {"code": "request_limit_exceeded", "message": str(error)}})
     if isinstance(error, OutboundDenied):
         return JSONResponse(status_code=403, content={"detail": {"code": "outbound_denied", "message": str(error)}})
     return JSONResponse(
@@ -103,7 +107,7 @@ def create_app(
                                                 policy=policy)
                 agent = ResearchAgent(model, CommunityResearch(), LocalArtifactStore(path))
                 async with model_session():
-                    with recording(path, context.task_id):
+                    with recording(path, context.task_id), live_session(live_approver(path, context.task_id)):
                         try:
                             return await agent.clarify(context, messages, goal=goal)
                         except BudgetExceeded as error:

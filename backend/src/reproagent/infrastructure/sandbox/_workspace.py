@@ -16,8 +16,8 @@ import time
 
 
 ROOT = Path("/workspace")
-MAX_FILES = 2048
-MAX_BYTES = 16 * 1024**2
+MAX_FILES = 8192
+MAX_BYTES = 64 * 1024**2
 
 
 def within_workspace(name):
@@ -244,7 +244,18 @@ def main():
             print(exc.strerror, file=sys.stderr)
             sys.exit(127)
         try:
-            rc = child.wait(timeout=int(args[1]) / 1000)
+            # The host may freeze the container while a budget decision is pending.
+            # Its supervisor separately enforces the exact active-time deadline.
+            left = int(args[1]) / 1000
+            while True:
+                started = time.monotonic()
+                try:
+                    rc = child.wait(timeout=min(left, 0.25))
+                    break
+                except subprocess.TimeoutExpired:
+                    left -= min(0.25, time.monotonic() - started)
+                    if left <= 0:
+                        raise
         except subprocess.TimeoutExpired:
             try:
                 os.killpg(child.pid, signal.SIGTERM)

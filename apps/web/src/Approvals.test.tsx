@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { expect, it, vi } from "vitest";
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Approvals } from "./Approvals";
 import { api, ApiRequestError } from "./api/client";
@@ -33,24 +33,21 @@ it("asks once on request exhaustion, preserves the spent total and waits for an 
   await user.keyboard("{Escape}");
   expect(screen.queryByRole("dialog")).toBeNull();
   await user.click(screen.getByLabelText("人工审批"));
-  const limit = screen.getByRole("spinbutton") as HTMLInputElement;
-  expect(limit.value).toBe("600");
-  fireEvent.change(limit, {target: {value: "300"}});
-  await user.click(screen.getByText("追加并重新开始"));
-  await screen.findByText(/请填写 301/);
+  expect(screen.queryByRole("spinbutton")).toBeNull();
+  expect(screen.queryByLabelText("决策理由")).toBeNull();
   expect(post).not.toHaveBeenCalled();
   const resolved: Schema["Approval"] = { ...item, status: "resolved", allowed_actions: [], decision: "extend" };
   records.mockResolvedValue([resolved]);
   post.mockResolvedValue(resolved);
-  fireEvent.change(limit, {target: {value: "380"}});
-  await user.click(screen.getByText("追加并重新开始"));
+  await user.click(screen.getByText("同意"));
   await screen.findByText("外发请求额度 · 已处理");
   expect(post).toHaveBeenCalledOnce();
-  expect(post.mock.calls[0][2]).toMatchObject({action: "extend", request_limit: 380});
+  expect(post.mock.calls[0][2]).toMatchObject({action: "extend"});
+  expect(post.mock.calls[0][2].request_limit).toBeUndefined();
   expect(post.mock.calls[0][2].limits).toBeUndefined();
 });
 
-it("offers 300 for a legacy task and never silently reruns it", async () => {
+it("offers an increase for a legacy task and never silently reruns it", async () => {
   const item: Schema["Approval"] = {
     ...request, source: "budget_exhausted", allowed_actions: ["extend"],
     request_budget: { used: 20, limit: 20, minimum: 21, restart: false },
@@ -58,8 +55,7 @@ it("offers 300 for a legacy task and never silently reruns it", async () => {
   vi.spyOn(api, "approvals").mockResolvedValue([item]);
   const post = vi.spyOn(api, "decide");
   mountResource(<Approvals task={{...active, status: "FAILED"}} />);
-  expect((await screen.findByRole("spinbutton") as HTMLInputElement).value).toBe("300");
-  expect(screen.getByRole("button", {name: "追加额度"})).toBeTruthy();
+  expect(await screen.findByRole("button", {name: "同意"})).toBeTruthy();
   expect(screen.queryByText("追加并重新开始")).toBeNull();
   expect(post).not.toHaveBeenCalled();
 });
@@ -139,33 +135,22 @@ it("does not duplicate an in-flight decision, reuses its ID after a lost respons
   expect(screen.queryByText("允许本次")).toBeNull();
 });
 
-it("validates total limits and preserves TTL and the cost ceiling policy on extension", async () => {
-  const current = sampleGoal(active.id).budget;
-  const item: Schema["Approval"] = { ...request, source: "budget_exhausted", current_budget: current,
-    allowed_actions: ["extend", "deny"] };
+it.each([["同意", "extend"], ["拒绝", "deny"]] as const)("resolves live quota with only %s", async (label, action) => {
+  const item: Schema["Approval"] = { ...request, source: "budget_exhausted", current_budget: sampleGoal(active.id).budget,
+    offer: { dimension: "tokens", previous: 50, proposed: 100, owner: "bound" },
+    reason: "额度不足，是否继续？", allowed_actions: ["extend", "deny"] };
+  const records = vi.spyOn(api, "approvals").mockResolvedValue([item]);
   const post = vi.spyOn(api, "decide");
-  const { user, records } = await openDecision(item);
-  await user.type(screen.getByLabelText("决策理由"), "继续核验");
-  const extend = screen.getByText("追加并重新开始");
-  await user.click(extend);
-  await screen.findByText(/请提高耗尽维度/);
-  const tokens = screen.getByLabelText("Token 上限");
-  fireEvent.change(tokens, { target: { value: "1" } });
-  await user.click(extend);
-  await screen.findByText(/不能低于原上限/);
-  expect(post).not.toHaveBeenCalled();
-  expect(screen.getByLabelText("费用上限（美元）").hasAttribute("readonly")).toBe(true);
-  expect(screen.getByLabelText("沙箱保留时长（秒）").hasAttribute("readonly")).toBe(true);
-  const limits = { ...current, max_tokens: 5000 };
-  const resolved: Schema["Approval"] = { ...item, status: "resolved", approved_limits: limits,
-    decision: "extend", decision_reason: "继续核验", allowed_actions: [] };
+  mountResource(<Approvals task={active} />);
+  await screen.findByText(item.reason);
+  expect(screen.queryByRole("textbox")).toBeNull();
+  expect(screen.queryByRole("spinbutton")).toBeNull();
+  const resolved: Schema["Approval"] = { ...item, status: "resolved", decision: action, allowed_actions: [] };
   post.mockResolvedValue(resolved);
   records.mockResolvedValue([resolved]);
-  fireEvent.change(tokens, { target: { value: "5000" } });
-  await user.click(extend);
-  await screen.findByText("批准上限");
-  expect(post).toHaveBeenCalledOnce();
-  expect(post.mock.calls[0][2]).toMatchObject({ action: "extend", limits });
+  await userEvent.setup().click(screen.getByRole("button", {name: label}));
+  await waitFor(() => expect(post).toHaveBeenCalledOnce());
+  expect(post.mock.calls[0][2]).toEqual({action, expected_revision: item.revision, command_id: expect.any(String)});
 });
 
 it.each([["重试", "retry"], ["放弃", "abandon"]] as const)("submits %s only for recovery", async (label, action) => {
@@ -182,22 +167,45 @@ it.each([["重试", "retry"], ["放弃", "abandon"]] as const)("submits %s only 
   expect(post.mock.calls[0][2]).toMatchObject({ action, reason: "已核对断点" });
 });
 
-it("keeps a request pending on Escape and sends a reasoned decision with the observed version", async () => {
+it("keeps a request pending on Escape and sends a one-click budget decision with the observed version", async () => {
   const task = taskFor(listTasks().find((t) => t.waiting_reason === "budget_exhausted")!.id)!.detail;
   const user = userEvent.setup();
   const post = vi.spyOn(api, "decide");
   mountResource(<Approvals task={task} />);
   const open = () => user.click(screen.getByLabelText("人工审批"));
-  await open();
-  await screen.findByText("追加并重新开始");
+  await screen.findByText("同意");
   await user.keyboard("{Escape}");
   expect(post).not.toHaveBeenCalled();
   await open();
-  await user.type(await screen.findByLabelText("决策理由"), "停止研究");
+  expect(screen.queryByLabelText("决策理由")).toBeNull();
   await user.click(screen.getByText("拒绝"));
   await waitFor(() => expect(post).toHaveBeenCalledTimes(1));
   expect(post.mock.calls[0][2]).toMatchObject({
-    expected_revision: task.revision, reason: "停止研究", action: "deny", command_id: expect.any(String),
+    expected_revision: task.revision, action: "deny", command_id: expect.any(String),
   });
-  await screen.findByText(/拒绝 · 停止研究/);
+  await screen.findByText(/追加预算 · 已处理/);
+});
+
+it("continues only a pending URL admission once after approval", async () => {
+  const item: Schema["Approval"] = {
+    ...request, source: "budget_exhausted", allowed_actions: ["extend", "deny"],
+    request_budget: { used: 1, limit: 1, minimum: 2, restart: false },
+  };
+  const list = vi.spyOn(api, "approvals").mockResolvedValue([item]);
+  const fetch = vi.spyOn(window, "fetch")
+    .mockResolvedValueOnce(Response.json({detail: {code: "request_limit_exceeded", message: "预算不足"}}, {status: 403}))
+    .mockResolvedValueOnce(Response.json({message_id: "imported"}));
+  const show = vi.fn((event: Event) => event.preventDefault());
+  window.addEventListener("reproagent:budget", show);
+  try {
+    const pending = api.importUrl(active.id, "https://example.org/a");
+    await waitFor(() => expect(show).toHaveBeenCalledOnce());
+    expect(fetch).toHaveBeenCalledOnce();
+    list.mockResolvedValue([{...item, status: "resolved", decision: "extend", allowed_actions: []}]);
+    expect((await pending).message_id).toBe("imported");
+    expect(fetch).toHaveBeenCalledTimes(2);
+  } finally {
+    fetch.mockRestore();
+    window.removeEventListener("reproagent:budget", show);
+  }
 });

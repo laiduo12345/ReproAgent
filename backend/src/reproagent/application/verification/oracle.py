@@ -21,7 +21,7 @@ from .replay import oracle_argv
 ORACLE_ROOT = "/oracle"
 MANIFEST = "verification.json"
 MAX_MANIFEST_BYTES = 32 * 1024
-MAX_INPUT_BYTES = 16 * 1024**2
+MAX_INPUT_BYTES = 64 * 1024**2
 MAX_FILES = 128
 
 # This process runs before any test code, using the sandbox's isolated Python interpreter.

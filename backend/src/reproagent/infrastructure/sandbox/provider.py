@@ -19,6 +19,7 @@ from uuid import uuid4
 
 from pydantic import TypeAdapter, ValidationError
 
+from reproagent.infrastructure.storage.live_budget import current, active_timeout
 from reproagent.domain.enums import SandboxStatus
 from reproagent.domain.models import ArtifactRef, EnvironmentSpec, ExecutionScope, WorkspacePath
 from reproagent.domain.ports import (
@@ -44,8 +45,8 @@ from .reclaim import LABEL, reconcile
 
 WORKSPACE = "/workspace"
 ORACLE = "/oracle"
-WORKSPACE_LIMIT = 16 * 1024**2
-ARCHIVE_LIMIT = 24 * 1024**2
+WORKSPACE_LIMIT = 64 * 1024**2
+ARCHIVE_LIMIT = 96 * 1024**2
 HELPER = Path(__file__).with_name("_workspace.py").read_text(encoding="utf-8")
 PATH_TYPE = TypeAdapter(WorkspacePath)
 TERMINAL = {SandboxStatus.STOPPED, SandboxStatus.EXPIRED, SandboxStatus.DESTROYED}
@@ -187,6 +188,8 @@ class DockerSandboxProvider:
         self._wheel_lock = asyncio.Lock()
         self._output_limit = output_limit
         self._sandboxes: dict[str, Sandbox] = {}
+        self._paused_boxes = []
+        self._ttl = None
         self._snapshots: dict[str, Snapshot] = {}
 
     async def __aenter__(self):
@@ -266,7 +269,7 @@ class DockerSandboxProvider:
                 self._require_lease(database, timestamp)
                 quota = json.dumps({
                     "cpu_millicores": sandbox.spec.cpu_millicores,
-                    "memory_bytes": sandbox.spec.memory_bytes, "pids": 32,
+                    "memory_bytes": sandbox.spec.memory_bytes, "pids": 128,
                 })
                 if not can_create(database, owner.job_id, timestamp):
                     raise SandboxError("No available sandbox slot.")
@@ -330,7 +333,7 @@ class DockerSandboxProvider:
             try:
                 await asyncio.to_thread(self._check_setup_owner)
                 pull_started = monotonic()
-                await self._docker.run("pull", image, timeout=300)
+                await self._docker.run("pull", image, timeout=900)
                 download_ms = round((monotonic() - pull_started) * 1000)
                 self.download_ms += download_ms
                 inspect = await self._docker.run(*inspect_args)
@@ -440,7 +443,7 @@ class DockerSandboxProvider:
                 or host["IpcMode"] != "private" or host["UTSMode"] == "host" or host["CgroupnsMode"] == "host"
                 or host["Devices"] or host.get("DeviceRequests") or host["CapDrop"] != ["ALL"]
                 or {c.removeprefix("CAP_") for c in host["CapAdd"] or ()} - set(INSTALL_CAPS)
-                or host["Memory"] != box.spec.memory_bytes or host["PidsLimit"] != 32
+                or host["Memory"] != box.spec.memory_bytes or host["PidsLimit"] != 128
                 or host["NanoCpus"] != box.spec.cpu_millicores * 1_000_000
                 or not any(o.startswith("no-new-privileges") for o in host["SecurityOpt"] or ())
                 or any("unconfined" in o for o in host["SecurityOpt"] or ())
@@ -525,6 +528,10 @@ class DockerSandboxProvider:
                     or await asyncio.to_thread(wheel_fingerprint, wheels) != self._hashes
                 ):
                     raise EnvironmentUnsupported("Frozen dependency set changed during execution.")
+        if gate := current.get():
+            await gate.ready()
+            self._ttl = self._ttl or ttl_ms
+            ttl_ms = max(ttl_ms, self._ttl) if not baseline else ttl_ms
         sandbox_id = uuid4().hex
         oracle_dir = self._root / sandbox_id
         oracle_dir.mkdir(mode=0o755)
@@ -542,11 +549,11 @@ class DockerSandboxProvider:
                 "create", "--name", sandbox.name, "--label", f"{LABEL}={sandbox_id}",
                 "--label", f"{LABEL}.expires-at={sandbox.expires_at}", "--pull=never",
                 "--user=10001:10001", "--cap-drop=ALL", "--security-opt=no-new-privileges",
-                "--network=none", "--ipc=private", "--shm-size=8m", "--cgroupns=private", "--read-only",
-                "--pids-limit=32", "--memory", str(environment.memory_bytes),
+                "--network=none", "--ipc=private", "--shm-size=64m", "--cgroupns=private", "--read-only",
+                "--pids-limit=128", "--memory", str(environment.memory_bytes),
                 "--memory-swap", str(environment.memory_bytes),
                 "--cpus", f"{environment.cpu_millicores / 1000:.3f}",
-                "--tmpfs", "/workspace:rw,noexec,nosuid,nodev,size=16m,uid=10001,gid=10001,mode=0700",
+                "--tmpfs", "/workspace:rw,noexec,nosuid,nodev,size=64m,uid=10001,gid=10001,mode=0700",
                 "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777",
                 "--workdir", WORKSPACE, "--restart=no", "--no-healthcheck", "--entrypoint", python,
             ]
@@ -562,19 +569,19 @@ class DockerSandboxProvider:
                     if preparing:
                         args.extend(("--mount", "type=volume,destination=/workspace,readonly,volume-nocopy"))
                     args[args.index("--user=10001:10001")] = "--user=0:0"
-                    args[args.index("/tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777")] = "/tmp:rw,nosuid,nodev,size=320m,mode=1777"
+                    args[args.index("/tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777")] = "/tmp:rw,nosuid,nodev,size=1024m,mode=1777"
             if not repair:
                 args.extend(["--mount", readonly_mount(oracle_dir, ORACLE)])
             if sandbox.wheels:
                 args.extend([
                     "--mount", readonly_mount(sandbox.wheels, "/wheels"),
-                    "--tmpfs", "/deps:rw,exec,nosuid,nodev,size=320m,uid=10001,gid=10001,mode=0700",
+                    "--tmpfs", "/deps:rw,exec,nosuid,nodev,size=1024m,uid=10001,gid=10001,mode=0700",
                 ])
             init = "import signal,time; signal.signal(signal.SIGCHLD,signal.SIG_IGN); time.sleep(2147483647)"
             result = await self._docker.run(*args, image, "-I", "-c", init)
             sandbox.provider_ref = result.stdout.decode().strip()
             if sandbox.broker:
-                async with asyncio.timeout(ttl_ms / 1000):
+                async with active_timeout(ttl_ms / 1000):
                     await self._start_locked(sandbox)
             await self._transition(sandbox, SandboxStatus.READY)
             sandbox.expiration = asyncio.create_task(self._expire_at_deadline(sandbox))
@@ -607,14 +614,67 @@ class DockerSandboxProvider:
             await self._docker.run("stop", "--timeout=0", sandbox.name)
         await self._transition(sandbox, status)
 
+    def _hold_deadlines(self, elapsed=None):
+        if not self._owner:
+            return
+        owner = self._owner
+        with closing(connect(owner.database)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            self._require_lease(db, now_ms())
+            key = "budget-hold:" + owner.job_id
+            if elapsed is None:
+                db.execute("INSERT OR REPLACE INTO settings VALUES (?,?,?)", (key, json.dumps(owner.worker_id), now_ms()))
+            else:
+                db.execute("DELETE FROM settings WHERE key=?", (key,))
+                for box in self._sandboxes.values():
+                    if box.status not in TERMINAL:
+                        db.execute("""UPDATE sandboxes SET ttl_expires_at=?, step_expires_at=step_expires_at+?
+                                      WHERE sandbox_id=? AND lease_owner=? AND cleanup_reason IS NULL""",
+                                   (box.expires_at, elapsed, box.id, owner.worker_id))
+            db.execute("COMMIT")
+
+    async def pause_for_budget(self):
+        await asyncio.to_thread(self._hold_deadlines)
+        for box in tuple(self._sandboxes.values()):
+            if box.status is SandboxStatus.ACTIVE or (box.status is SandboxStatus.READY and box.broker):
+                async with asyncio.timeout(10):
+                    await self._docker.run("pause", box.name)
+                self._paused_boxes.append(box)
+
+    async def resume_after_budget(self, elapsed, closed):
+        if closed:
+            return  # Lease loss / denial is handled by cleanup, never restart a rejected command.
+        ttl = current.get().grants.get("sandbox_ttl_ms", self._ttl)
+        delta = (ttl - self._ttl) if self._ttl else 0
+        self._ttl = ttl
+        for box in self._sandboxes.values():
+            if box.status not in TERMINAL:
+                box.expires_at += elapsed + delta
+        await asyncio.to_thread(self._hold_deadlines, elapsed)
+        while self._paused_boxes:
+            box = self._paused_boxes.pop()
+            if box.status not in TERMINAL:
+                await self._docker.run("unpause", box.name, timeout=10)
+
     async def _expire(self, sandbox: Sandbox) -> None:
+        if gate := current.get():
+            await gate.ready()
         if sandbox.status in {SandboxStatus.READY, SandboxStatus.ACTIVE} and now_ms() >= sandbox.expires_at:
             await self._stop(sandbox, SandboxStatus.EXPIRED)
 
     async def _expire_at_deadline(self, sandbox: Sandbox) -> None:
         try:
             while now_ms() < sandbox.expires_at:
-                await asyncio.sleep((sandbox.expires_at - now_ms()) / 1000)
+                if not (gate := current.get()):
+                    await asyncio.sleep((sandbox.expires_at - now_ms()) / 1000)
+                    continue
+                await gate.ready()
+                remaining = sandbox.expires_at - now_ms()
+                margin = min(1000, max(1, self._ttl // 10))
+                if remaining > margin:
+                    await asyncio.sleep((remaining - margin) / 1000)
+                else:
+                    await gate.extend("sandbox_ttl_ms", self._ttl, self._ttl + 1)
             async with sandbox.lifecycle:
                 await self._expire(sandbox)
         except Exception:
@@ -653,7 +713,7 @@ class DockerSandboxProvider:
             if sandbox.status is not SandboxStatus.READY:
                 raise SandboxError(f"Sandbox is {sandbox.status}.")
             try:
-                async with asyncio.timeout(max(0, sandbox.expires_at - now_ms()) / 1000):
+                async with active_timeout(None if current.get() else max(0, sandbox.expires_at - now_ms()) / 1000):
                     await self._prepare(sandbox)
                 await self._transition(sandbox, SandboxStatus.ACTIVE)
                 await self._expire(sandbox)
@@ -764,7 +824,7 @@ class DockerSandboxProvider:
                 result = await self._docker.run(
                     "exec", *identity, *variables, "--env", f"PATH={path_env}", sandbox.name, sandbox.python,
                     "-I", "-B", "-c", HELPER, mode, path, *command,
-                    timeout=min(hard_ms, remaining) / 1000,
+                    timeout=(hard_ms if current.get() else min(hard_ms, remaining)) / 1000,
                     on_output=on_output, limit=self._output_limit, check=False,
                 )
                 if debug:

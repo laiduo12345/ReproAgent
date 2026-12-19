@@ -10,6 +10,7 @@ from fastmcp import Client
 from fastmcp.exceptions import ToolError
 from pydantic import BaseModel
 
+from reproagent.infrastructure.storage.live_budget import current
 from reproagent.domain.models import ArtifactRef, ContextPolicy, canonical_json_sha256
 from reproagent.domain.ports import (
     ApprovalBridge, ApprovalRequest, ApprovalUnavailable, RunContext, RunnerError, RunnerEvent,
@@ -38,7 +39,7 @@ class ToolReview:
     request_for: Callable[[ToolCall], Awaitable[ApprovalRequest]]
 
     async def admit(
-        self, context: RunContext, call: ToolCall, check_continuation: Callable[[], None],
+        self, context: RunContext, call: ToolCall, check_continuation: Callable[[], Awaitable[None]],
     ) -> ApprovalRequest:
         request = await self.request_for(call)
         _active(context)
@@ -46,7 +47,7 @@ class ToolReview:
         if not decision.approved:
             raise ApprovalUnavailable("Sandbox operation declined.")
         _active(context)
-        check_continuation()
+        await check_continuation()
         await self.bridge.claim_operation(context, request)
         return request
 
@@ -132,17 +133,30 @@ class AgentLoop:
         repeats = 0
         previous = None
         silence = decision = 0
-        while remaining:
+        gate = current.get()
+        ceiling = remaining
+        while remaining or (gate and decision == ceiling):
+            if gate:
+                await gate.ready()
+                if decision == ceiling:
+                    if repair:
+                        # The next iteration is admitted by the shared ledger below.
+                        remaining = max(1, context.remaining_iterations() if context.remaining_iterations else 1)
+                        ceiling += remaining
+                    else:
+                        new = await gate.extend("research_steps", ceiling, ceiling + 1)
+                        remaining = new - ceiling
+                        ceiling = new
             _active(context)
             decision += 1
-            if repair and context.remaining_iterations:
+            if repair and context.remaining_iterations and not gate:
                 remaining = min(remaining, context.remaining_iterations() + int(decision == 1))
                 if not remaining:
-                    self._check_continuation()
+                    await self._check_continuation()
                     break
             if remaining == 2 and not self._answer:
                 history.append({"role": "user", "content": "<system_reminder>Two turns left. Prepare to submit or report a blocker.</system_reminder>"})
-            if remaining == 1 and not self._answer:
+            if remaining == 1 and not self._answer and not gate:
                 tools = [t for t in tools if t["function"]["name"] in final]
                 exposed.clear()
             if repair and decision > 1:
@@ -241,7 +255,7 @@ class AgentLoop:
                     })
         if repair:
             # The ledger parks the job at the exact shared limit, even for an invalid terminal call.
-            self._check_continuation()
+            await self._check_continuation()
         raise RunnerError("Agent step limit exhausted without a valid terminal call.")
 
     async def _decision(self, context, history, tools, policy):
@@ -283,8 +297,10 @@ class AgentLoop:
         finally:
             model_stream.reset(token)
 
-    def _check_continuation(self) -> None:
-        if isinstance(self._backend, TurnBackend):
+    async def _check_continuation(self) -> None:
+        if current.get() and hasattr(self._backend, "admit_continuation"):
+            await self._backend.admit_continuation()
+        elif isinstance(self._backend, TurnBackend):
             self._backend.check_continuation()
 
     async def _dispatch(
@@ -297,7 +313,7 @@ class AgentLoop:
             arguments = None
         if not isinstance(arguments, dict):
             return {"error": {"code": "invalid_arguments"}}
-        self._check_continuation()
+        await self._check_continuation()
         request = None
         async def admit():
             nonlocal request
