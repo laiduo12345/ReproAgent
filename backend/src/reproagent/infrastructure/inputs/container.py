@@ -13,6 +13,7 @@ from reproagent.application.verification.replay import INSTALL_CAPS
 from reproagent.domain.models import ExperimentPolicy
 from reproagent.infrastructure.sandbox.docker_client import DockerClient
 from reproagent.infrastructure.sandbox.gateway import PackageBroker
+from reproagent.infrastructure.mcp.inputs import redact
 from .transport import relay
 
 PYTHON = "/usr/local/bin/python"
@@ -173,5 +174,8 @@ class ToolContainer:
         result = await self.exec("env", "PATH=/work/venv/bin:/usr/local/bin:/usr/bin:/bin", "HOME=/work",
                                  *args, check=False, limit=8192)
         if result.code:
-            raise ValueError("处理脚本失败 " + result.stderr.decode(errors="replace")[-600:])
+            raise ValueError("处理脚本失败 " + redact(result.stderr.decode(errors="replace"))[-600:])
+        for key, stream in (("stdout", result.stdout), ("stderr", result.stderr)):
+            if stream:
+                record[key] = redact(stream.decode(errors="replace"))[:2048]
         return record

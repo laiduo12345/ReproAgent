@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager, closing
 from dataclasses import asdict
 from hashlib import sha256
 import json
+from itertools import islice
 import re
 from pathlib import Path
 import shutil
@@ -22,7 +23,7 @@ from reproagent.domain.ports import RunnerError, RunnerEvent, SandboxError
 from reproagent.infrastructure.agent.outbound import OutboundDenied, OutboundPolicy, reserve_live, _MATERIAL_NOTICE
 from reproagent.infrastructure.inputs.container import Limits, ToolContainer, validate_packages
 from reproagent.infrastructure.inputs.transport import Request, parse_command
-from reproagent.infrastructure.inputs.tree import combine, inspect_tree, normalize_tree, safe_path, write_manifest
+from reproagent.infrastructure.inputs.tree import EmptyTree, combine, inspect_tree, normalize_tree, safe_path, write_manifest
 from reproagent.infrastructure.mcp.inputs import redact
 from reproagent.infrastructure.storage.database import connect
 from reproagent.infrastructure.storage.budget_ledger import SQLiteBudgetLedger, job_operation
@@ -53,7 +54,7 @@ def valid_supplement(db, package, draft, blocker):
     if any(getattr(package.verification_oracle, k) != getattr(draft.verification_oracle, k) for k in checks):
         return False
     available = {PublicInput.model_validate(row["item"]).model_copy(update={"selected": True})
-                 for row in records(db, package.task_id).values() if row.get("status") == "ready"}
+                 for row in records(db, package.task_id).values() if row.get("status") == "ready" and "item" in row}
     return (len({item.target.casefold() for item in now}) == len(now)
             and all(i in available for i in now[len(prior):]))
 
@@ -230,7 +231,8 @@ class Materials:
             """Process named public inputs offline with Bash or Python. Read /inputs/<target>. Write only
             files intended for the experiment under /outputs. They appear under /workspace/<target>/.
             Set selected=false for diagnostics. Each selected result is mounted, including earlier versions.
-            Only output files are returned, so save any diagnostics to /outputs and inspect_input afterwards.
+            Print short diagnostics directly. Without output files this returns a preview and mounts nothing.
+            Use the returned output_paths under /inputs in later processing, /workspace during experiments.
             The container starts clean each time. Declare required wheels and Debian packages on each call."""
             try:
                 validate_packages(python_packages or [], system_packages or [])
@@ -273,13 +275,15 @@ class Materials:
                 prev = records(db, self.task).get(key, {})
                 limits = task_limits(db, self.task)
                 left = limits.disk_bytes - retained(db, self.task)
+            if prev.get("status") == "ready" and "item" not in prev and "diagnostic" in prev:
+                return prev["diagnostic"]
             if "item" in prev:
                 item = PublicInput.model_validate(prev["item"])
                 for ref in references([item]):
                     if await self.store.verify_integrity(ref.artifact_id) != ref:
                         raise ToolExecutionError("材料已损坏")
                 self.items.setdefault(item.archive.artifact_id, item.model_copy(update={"selected": selected}))
-                return item_info(self.items[item.archive.artifact_id])
+                return {**item_info(self.items[item.archive.artifact_id]), **prev.get("preview", {})}
             source = request.url.partition("?")[0]
             self.save(key, source=source, target=request.target, purpose=redact(purpose),
                       status="checking", cancel=False, transferred=0, error="", elapsed_ms=0)
@@ -293,11 +297,16 @@ class Materials:
                     raise ValueError("无可用磁盘额度")
                 await self.context.emit_event(RunnerEvent(type="research_collect", message="正在准备公开材料 " + request.target))
                 async with self.timed(key):
-                    item = await self.build(key, request, limits, left, source, redact(purpose), selected, parents, recipe)
+                    item, preview = await self.build(
+                        key, request, limits, left, source, redact(purpose), selected, parents, recipe,
+                    )
                 self.check()
-                self.save(key, status="ready", item=item.model_dump(mode="json"))
+                if item is None:
+                    self.save(key, status="ready", diagnostic=preview)
+                    return preview
+                self.save(key, status="ready", item=item.model_dump(mode="json"), preview=preview)
                 self.items[item.archive.artifact_id] = item
-                return item_info(item)
+                return {**item_info(item), **preview}
             except (LeaseAbort, asyncio.CancelledError, OutboundDenied):
                 self.save(key, status="cancelled")
                 raise
@@ -306,7 +315,7 @@ class Materials:
                 self.save(key, status="cancelled" if "用户已取消" in detail else "failed", error=detail)
                 raise ToolExecutionError("材料准备失败 " + detail) from exc
 
-    async def build(self, key, request, limits, left, source, purpose, selected, parents, recipe):
+    async def build(self, key, request, limits, left, source, purpose, selected, parents, recipe) -> tuple[PublicInput | None, dict]:
         total = last = 0
 
         async def progress(size):
@@ -327,6 +336,7 @@ class Materials:
             box = ToolContainer(root, limits, self.check, self.charge)
             self.save(key, status="processing" if recipe else "fetching", disk_available=left)
             originals = list(dict.fromkeys(references(parents)))
+            preview = {}
             commit = recipe_ref = None
             inputs = None
             if recipe:
@@ -336,9 +346,7 @@ class Materials:
                 if recipe:
                     versions = await box.guard(container.process(inputs, **recipe), left)
                     total += versions.get("bytes", 0)
-                    recipe_ref = await self.store.publish(record({**recipe, **versions, "image": box.image,
-                                                                 "inputs": [item_info(i) for i in parents]}),
-                                                           media_type="application/json")
+                    preview = {k: versions.pop(k) for k in ("stdout", "stderr") if k in versions}
                     inputs.unlink()
                 else:
                     value = await box.guard(container.download(request, left, progress), left)
@@ -360,7 +368,12 @@ class Materials:
                 self.save(key, status="validating", transferred=total)
                 raw = await container.export(left)
             output = root / "tree.tar"
-            count, size = await asyncio.to_thread(normalize_tree, raw, output, request, left - raw.stat().st_size)
+            try:
+                count, size = await asyncio.to_thread(normalize_tree, raw, output, request, left - raw.stat().st_size)
+            except EmptyTree:
+                if not recipe or not preview:
+                    raise
+                return None, dict(kind="diagnostic", selected=False, files=0, **preview)
             raw.unlink()
             if 2 * output.stat().st_size > left:
                 raise ValueError("写入材料快照所需的临时空间不足")
@@ -370,9 +383,15 @@ class Materials:
             if 2 * (index.stat().st_size + output.stat().st_size) > left:
                 raise ValueError("材料和文件清单超过剩余磁盘额度")
             self.check()
+            if recipe:
+                with index.open(encoding="utf-8") as lines:
+                    preview["output_paths"] = [redact(json.loads(line)["path"]) for line in islice(lines, 8)]
+                recipe_ref = await self.store.publish(record({**recipe, **versions, "image": box.image,
+                                                             "inputs": [item_info(i) for i in parents]}),
+                                                       media_type="application/json")
             manifest = await self.store.publish(blocks(index), media_type="application/x-ndjson")
             archive = await self.store.publish(blocks(output), media_type="application/x-tar")
             return PublicInput(target=request.target, purpose=purpose, source=source, archive=archive,
                                file_count=count, unpacked_bytes=size, image=box.image, commit=commit,
                                requested_ref=request.ref, file_manifest=manifest,
-                               parents=tuple(originals), recipe=recipe_ref, selected=selected)
+                               parents=tuple(originals), recipe=recipe_ref, selected=selected), preview

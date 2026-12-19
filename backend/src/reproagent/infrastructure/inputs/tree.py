@@ -31,6 +31,10 @@ class InputArchive(Path):
         return self.stat().st_size
 
 
+class EmptyTree(ValueError):
+    """No regular files were written to the output directory."""
+
+
 class Names:
     def __init__(self):
         self.files = set()
@@ -71,7 +75,7 @@ def copy_tree(source, dest, names, *, limit, target="", single=False, is_docker=
             info.size = entry.size
             dest.addfile(info, archive.extractfile(entry))
     if not count:
-        raise ValueError("未得到任何文件")
+        raise EmptyTree("未得到任何文件")
     return count, total
 
 

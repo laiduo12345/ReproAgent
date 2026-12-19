@@ -633,7 +633,7 @@ class ResearchReviewTests(TestCase):
                 yield data.getvalue()
             ref = await store.publish(archive(), media_type="application/x-tar")
             return PublicInput(target="missing.csv", source="https://example.org/missing.csv", purpose="data",
-                               file_count=1, unpacked_bytes=0, archive=ref)
+                               file_count=1, unpacked_bytes=0, archive=ref), {}
 
         async def choose(context, server, *args):
             result = await server.call_tool("acquire_input", dict(
