@@ -38,7 +38,7 @@ from .git_workspace import diff, patch_edits
 from .wheel_cache import WheelCache, wheel_fingerprint
 from .planning import OFFICIAL_PYTHON, EnvironmentPlanner, probe_python
 from .wheels import resolve_wheels
-from .preflight import SYSTEM_PATH, EnvironmentUnsupported, HostPreflightChecker, permits_pypi, registry, wheel_requirements
+from .preflight import DOCKER_HOSTS, PYPI_MIRROR, SYSTEM_PATH, EnvironmentUnsupported, HostPreflightChecker, permits_pypi, registry, wheel_requirements
 from .reclaim import LABEL, reconcile
 
 
@@ -322,7 +322,7 @@ class DockerSandboxProvider:
         cached = not inspect.code
         download_ms = 0
         if inspect.code:
-            if (host != "docker.io" or host not in scope.setup_network_hosts
+            if (host not in DOCKER_HOSTS or host not in scope.setup_network_hosts
                     or not OFFICIAL_PYTHON.fullmatch(image)):
                 raise EnvironmentUnsupported(
                     f"The image is not cached and pulling from {host} is not authorized."
@@ -511,6 +511,7 @@ class DockerSandboxProvider:
                     started = monotonic()
                     await resolve_wheels(
                         self._docker, image, python, requirements, wheels, online=online, local=self._wheelhouse,
+                        mirror=PYPI_MIRROR in scope.setup_network_hosts,
                         check_owner=self._check_setup_owner,
                     )
                     if online:

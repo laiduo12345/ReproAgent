@@ -210,7 +210,8 @@ class BudgetUsage(_FrozenModel):
 
 
 class ExperimentPolicy(_FrozenModel):
-    version: Literal[2] = 2
+    # v2 grants the original upstreams. v3 uses the domestic mirrors shown at review.
+    version: Literal[2, 3] = 3
     identity: Literal["container-root"] = "container-root"
     sources: tuple[Literal["pypi", "debian-bookworm"], ...] = Field(default=(), max_length=2)
     variables: tuple[Annotated[str, Field(pattern=r"^[A-Z][A-Z0-9_]{0,63}$")], ...] = Field(default=(), max_length=24)

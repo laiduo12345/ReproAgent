@@ -59,6 +59,22 @@ class ResolutionTests(unittest.IsolatedAsyncioTestCase):
         self.index.freeze(self.root / "frozen")
         self.assertEqual((self.root / "frozen" / NAME).read_bytes(), b"wheel")
 
+    async def test_tuna_relative_links_keep_the_mirror_and_hash_boundary(self):
+        index = WheelIndex(self.root, None, mirror=True)
+        origin = "https://pypi.tuna.tsinghua.edu.cn"
+        path = f"/packages/ab/12/23/{NAME}"
+        self.fetch.side_effect = [project("../.." + path), b"changed", b"wheel"]
+        await index.index("sample")
+        self.assertEqual(self.fetch.await_args.args[0], origin + "/simple/sample/")
+        with self.assertRaisesRegex(EnvironmentUnsupported, "SHA-256"):
+            await index.wheel(NAME)
+        self.assertEqual(await index.wheel(NAME), b"wheel")
+        self.assertEqual(self.fetch.await_args.args[0], origin + path)
+        for bad in (URL, "//other.example.org" + path, "../.." + path + "?redirect=1"):
+            self.fetch.side_effect = [project(bad)]
+            with self.assertRaisesRegex(EnvironmentUnsupported, "Untrusted"):
+                await index.index("sample")
+
     async def test_no_extra_hosts_credentials_source_requirements_or_partial_authorization(self):
         for url in (URL.replace("https:", "http:"), URL.replace("files.", "localhost@files."),
                     URL.replace("hosted.org", "hosted.org.example.net"), URL + "?user=foo",

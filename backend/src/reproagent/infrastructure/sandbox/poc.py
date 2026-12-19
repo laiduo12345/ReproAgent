@@ -12,7 +12,7 @@ import tempfile
 import uuid
 
 
-IMAGE = "docker.io/library/python:3.12-slim-bookworm"
+IMAGE = "docker.m.daocloud.io/library/python:3.12-slim-bookworm"
 LABEL = "io.reproagent.sandbox-poc"
 PROBE_PATH = Path(__file__).with_name("_probe.py")
 OUTPUT_ROOT = Path(__file__).resolve().parents[5] / "var" / "sandbox-poc"

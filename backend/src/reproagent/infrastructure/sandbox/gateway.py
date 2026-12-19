@@ -14,10 +14,9 @@ from packaging.utils import parse_wheel_filename
 
 from reproagent.domain.ports import DownloadUsage, RunnerError, SandboxError
 from reproagent.infrastructure.search.public import _SIZE_ERROR, fetch_public_bytes
-from .preflight import EnvironmentUnsupported
+from .preflight import DEBIAN_MIRROR, EnvironmentUnsupported
 from .wheels import WheelIndex, _WHEEL, _RESOLVER
 
-_DEBIAN = "https://deb.debian.org/debian/"
 _DIST = "dists/bookworm/"
 _BASE = "http://127.0.0.1:18123"
 CONFIG = f"""
@@ -37,7 +36,9 @@ class PackageBroker:
         self.check_owner, self.arch = check_owner, arch
         self.directory = directory
         directory.mkdir(exist_ok=True)
-        self.index = WheelIndex(directory, None, check_owner)
+        mirror = policy.version == 3
+        self.debian_url = f"https://{DEBIAN_MIRROR if mirror else 'deb.debian.org'}/debian/"
+        self.index = WheelIndex(directory, None, check_owner, mirror=mirror)
         self.local = WheelIndex(directory, local, check_owner) if local else None
         self.index.fetch = self.fetch
         self.index.remaining = 1 << 30
@@ -93,7 +94,7 @@ class PackageBroker:
             return self.metadata[path]
         index = f"main/binary-{self.arch}/Packages.xz"
         if path == _DIST + "InRelease":
-            data = await self.fetch(_DEBIAN + path, limit=512 * 1024)
+            data = await self.fetch(self.debian_url + path, limit=512 * 1024)
             # Never use the experiment's keyring or its signature verdict.
             await self.docker.run(
                 "run", "--rm", "-i", "--pull=never", "--network=none", "--read-only",
@@ -108,7 +109,7 @@ class PackageBroker:
             match = re.search(rb"^ ([0-9a-f]{64}) +(\d+) " + re.escape(index.encode()) + rb"$", release, re.M)
             if not match:
                 raise EnvironmentUnsupported("Missing signed Debian index.")
-            data = await self.fetch(_DEBIAN + path, limit=min(int(match[2]), 32 << 20))
+            data = await self.fetch(self.debian_url + path, limit=min(int(match[2]), 32 << 20))
             if sha256(data).hexdigest() != match[1].decode():
                 raise EnvironmentUnsupported("Invalid Debian index digest.")
             self.debs = await asyncio.to_thread(_packages, data)
@@ -116,7 +117,7 @@ class PackageBroker:
             name, version, digest, size = self.debs[path]
             filename = path.rsplit("/", 1)[-1]
             file = self.directory / filename
-            data = file.read_bytes() if file.exists() else await self.fetch(_DEBIAN + path, limit=min(size, 128 << 20))
+            data = file.read_bytes() if file.exists() else await self.fetch(self.debian_url + path, limit=min(size, 128 << 20))
             if len(data) != size or sha256(data).hexdigest() != digest:
                 raise EnvironmentUnsupported("Invalid Debian package digest.")
             file.write_bytes(data)

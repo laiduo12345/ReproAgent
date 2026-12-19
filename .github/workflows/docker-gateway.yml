@@ -47,7 +47,8 @@ jobs:
         run: |
           uv sync --locked
           sudo docker -H unix:///var/run/docker.sock version --format '{{.Server.Version}}'
-          sudo docker -H unix:///var/run/docker.sock pull docker.io/library/python:3.12-slim-bookworm
+          sudo docker -H unix:///var/run/docker.sock pull docker.m.daocloud.io/library/python:3.12-slim-bookworm
+          sudo docker -H unix:///var/run/docker.sock tag docker.m.daocloud.io/library/python:3.12-slim-bookworm python:3.12-slim-bookworm
       - name: Verify Docker tool audit, autonomous repair isolation, independent verdict and ZIP replay
         working-directory: backend
         run: |

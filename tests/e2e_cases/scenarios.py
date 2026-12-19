@@ -6,7 +6,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 COMMAND = "python -I -B reproduce.py"
-PYPI = {"pypi.org", "files.pythonhosted.org"}
+PYPI = {"pypi.tuna.tsinghua.edu.cn"}
 BUDGET = dict(max_record_bytes=1024**3, max_search_rounds=8, max_iterations=24, max_execution_ms=900000,
               sandbox_ttl_ms=900000, max_tokens=800000, max_cost_usd_micros=None)
 

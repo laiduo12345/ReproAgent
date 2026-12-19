@@ -17,7 +17,7 @@ from reproagent.domain.ports import SandboxError
 
 from .docker_client import DockerClient
 from .preflight import (
-    PYTHON_PATH, SYSTEM_PATH, EnvironmentUnsupported, HostPreflightChecker, permits_pypi, registry,
+    DOCKER_HOSTS, DOCKER_MIRROR, PYTHON_PATH, SYSTEM_PATH, EnvironmentUnsupported, HostPreflightChecker, permits_pypi, registry,
     wheel_files, wheel_requirements,
 )
 
@@ -36,7 +36,10 @@ print(json.dumps([sys.version.split()[0], sorted(installed), os.path.realpath(sy
 _Pin = Annotated[str, Field(pattern=r"^[a-zA-Z0-9_.-]{1,80}==[a-zA-Z0-9_.+-]{1,60}$")]
 _PROBE_RESULT = TypeAdapter(tuple[Annotated[str, Field(pattern=r"^3\.[0-9]+\.[0-9]+$")],
                                   tuple[_Pin, ...], str])
-OFFICIAL_PYTHON = re.compile(r"(?:docker\.io/)?(?:library/)?python:(\d+\.\d+(?:\.\d+)?)(?:-[\w.-]+)?", re.ASCII)
+OFFICIAL_PYTHON = re.compile(
+    rf"(?:(?:docker\.io/)?(?:library/)?|{re.escape(DOCKER_MIRROR)}/library/)python:"
+    r"(\d+\.\d+(?:\.\d+)?)(?:-[\w.-]+)?", re.ASCII,
+)
 
 
 @dataclass(frozen=True)
@@ -64,7 +67,7 @@ class Inventory:
         policy = scope.experiment
         if not match:
             return "新方案只支持官方 Python 基础镜像。"
-        if policy and set(hosts) - {"docker.io"}:
+        if policy and set(hosts) - DOCKER_HOSTS:
             return "实验依赖源通过 experiment.sources 单独授权。"
         if (hosts or policy and policy.sources) and offline:
             return "任务要求离线，请清空 setup_network_hosts 和 experiment.sources。"
@@ -72,8 +75,6 @@ class Inventory:
             online = permits_pypi(hosts, env.dependencies) or bool(policy and 'pypi' in policy.sources)
         except EnvironmentUnsupported as error:
             return str(error)
-        if "docker.io" in hosts and not match:
-            return "仅允许申请拉取官方 Python 镜像。"
         if cached:
             version = cached.python
         else:
@@ -140,6 +141,7 @@ class EnvironmentPlanner:
 
     async def inventory(self) -> Inventory:
         result = await self.docker.run("image", "ls", "--filter", "reference=python:*",
+                                       "--filter", f"reference={DOCKER_MIRROR}/library/python:*",
                                        "--format", "{{.Repository}}:{{.Tag}}", timeout=8)
         tags = dict.fromkeys(tag for tag in result.stdout.decode().splitlines() if OFFICIAL_PYTHON.fullmatch(tag))
         images = []

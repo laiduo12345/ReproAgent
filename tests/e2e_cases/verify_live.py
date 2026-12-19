@@ -23,7 +23,7 @@ from scenarios import BUDGET, CASES, COMMAND, ROOT
 def review(case, plan, goal, offline=False):
     env = plan["environment_spec"]
     scope = plan["execution_scope"]
-    image = env["base_image"].removeprefix("docker.io/").removeprefix("library/")
+    image = env["base_image"].removeprefix("docker.m.daocloud.io/").removeprefix("docker.io/").removeprefix("library/")
     policy = scope.get("experiment") or {}
     inputs = {name: sha256((ROOT / case.folder / name).read_bytes()).hexdigest()
               for name in ("reproduce.py", case.data)}
@@ -34,7 +34,7 @@ def review(case, plan, goal, offline=False):
             or scope["setup_network_hosts"] or policy.get("identity") != "container-root"
             or set(policy["sources"]) != ({"pypi"} if case.dependency and not offline else set())
             or policy["variables"] or policy["max_requests"] > 256 or policy["max_bytes"] > 536870912
-            or policy["max_seconds"] > 300 or policy["version"] != 2
+            or policy["max_seconds"] > 300 or policy["version"] != 3
             or set(map(Requirement, env["dependencies"])) != set(map(Requirement, case.pins))
             or set(map(Requirement, env.get("fixed_dependencies", []))) != set(map(Requirement, case.fixed))
             or env["memory_bytes"] > 2 * 1024**3 or env["cpu_millicores"] > 2000

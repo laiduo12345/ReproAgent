@@ -217,7 +217,9 @@ uv run --locked python -m reproagent.infrastructure.agent.connection_check resea
 
 目标卡可以用自己的话描述现象，无需提供异常原文或指定 Docker 镜像。例如上传 [GBK 案例](../tests/e2e_cases/case_encoding_or_config/)的 `cities.csv` 和 `reproduce.py`，说明「读取中文销售记录时解码失败，希望读到北京 12、上海 7，只修改读取逻辑」。pandas 案例上传 `sample.csv` 和 `reproduce.py`，说明「编号列有空值时被读成浮点数，希望保留缺失值和 Int64 类型」。
 
-研究阶段通过只读工具 `inspect_environment` 探测本机至多 16 个官方 Python 标签。推荐准备 `python:3.10-slim-bookworm`、`python:3.11-slim-bookworm` 和 `python:3.12-slim-bookworm`。镜像 ID、解释器路径和真实版本由系统核验。缺失的镜像须在方案中单独授权 `docker.io` 拉取。用户指定的 Python 版本不能因安装失败而改变。
+研究阶段通过只读工具 `inspect_environment` 探测本机至多 16 个官方 Python 标签。推荐准备 `python:3.10-slim-bookworm`、`python:3.11-slim-bookworm` 和 `python:3.12-slim-bookworm`。镜像 ID、解释器路径和真实版本由系统核验。缺失的镜像须在方案中单独授权 `docker.m.daocloud.io` 拉取。用户指定的 Python 版本不能因安装失败而改变。
+
+新方案使用 `execution_scope.experiment` 版本 3。安装 Python 依赖使用[清华 PyPI 镜像](https://mirrors.tuna.tsinghua.edu.cn/help/pypi/)，Bookworm 主仓库使用[清华 Debian 镜像](https://mirrors.tuna.tsinghua.edu.cn/help/debian/)。缓存未命中时只访问已批准的镜像，不自动回退到其他源。旧方案和历史回放保留原授权。项目的 uv 索引与锁文件使用清华源，前端从 `apps/web/.npmrc` 读取 npmmirror 地址。上述设置不更改系统全局配置。
 
 新方案使用 `execution_scope.experiment`。确认前检查固定依赖、可写路径、允许的变量、包源、网络风险和下载限额。研究模型只给出原始依赖和建议。ExecutionAgent 先在容器内使用 `/deps` 虚拟环境准备原始版本，候选从同一原始环境重建。原始附件在控制面保持不变，准备阶段改动输入将被拒绝。每次验证都从锁文件离线安装，独立检查原故障和回归断言。适用范围见[阶段 6 验收](phase-6-acceptance.md)。
 
@@ -343,7 +345,8 @@ REPROAGENT_DOCKER_TESTS=1 uv run --locked python -m unittest discover -s tests -
 
 ```sh
 uv sync --locked
-docker -H unix:///var/run/docker.sock pull docker.io/library/python:3.12-slim-bookworm
+docker -H unix:///var/run/docker.sock pull docker.m.daocloud.io/library/python:3.12-slim-bookworm
+docker -H unix:///var/run/docker.sock tag docker.m.daocloud.io/library/python:3.12-slim-bookworm python:3.12-slim-bookworm
 REPROAGENT_DOCKER_TESTS=1 uv run --locked python -m unittest discover -s tests -p test_docker_sandbox_provider.py -v
 docker -H unix:///var/run/docker.sock ps -a --filter label=io.reproagent.sandbox
 ```
@@ -373,8 +376,14 @@ docker -H unix:///var/run/docker.sock ps -a --filter label=io.reproagent.sandbox
 在符合 [Docker 沙箱运行时](#docker-沙箱运行时)要求的 Linux 或 WSL 2 上，从仓库根目录执行[联测脚本](../tests/e2e_cases/verify_resilience.py)。测试使用临时数据库和独立容器，只向测试启动的 Worker 发送 SIGKILL。标准输出保留验收证据，诊断信息写入标准错误。未启用 Docker、跳过用例或断言失败时命令以非零状态退出。
 
 ```sh
-docker image inspect python:3.11-slim-bookworm >/dev/null 2>&1 || docker pull python:3.11-slim-bookworm
-docker image inspect python:3.12-slim-bookworm >/dev/null 2>&1 || docker pull python:3.12-slim-bookworm
+docker image inspect python:3.11-slim-bookworm >/dev/null 2>&1 || (
+  docker pull docker.m.daocloud.io/library/python:3.11-slim-bookworm &&
+  docker tag docker.m.daocloud.io/library/python:3.11-slim-bookworm python:3.11-slim-bookworm
+)
+docker image inspect python:3.12-slim-bookworm >/dev/null 2>&1 || (
+  docker pull docker.m.daocloud.io/library/python:3.12-slim-bookworm &&
+  docker tag docker.m.daocloud.io/library/python:3.12-slim-bookworm python:3.12-slim-bookworm
+)
 mkdir -p var
 PYTHONPATH=backend/tests REPROAGENT_DOCKER_TESTS=1 uv run --locked --project backend \
   python -u tests/e2e_cases/verify_resilience.py > var/resilience.log
@@ -432,12 +441,15 @@ uv run --locked --project backend python tests/e2e_cases/case_pandas_csv_dtype/v
 在 Linux x86-64 或同架构 WSL 2 上使用 [Docker 沙箱运行时](#docker-沙箱运行时)、Git、uv 和带 pip 的 Python 3。从仓库根目录准备本地镜像。按[锁文件](../tests/e2e_cases/case_numpy_opencv_compat/wheels.lock)逐个下载 CPython 3.11 兼容 wheel。两个候选都从相同基础镜像重建。以下变量须在同一个终端内保留。
 
 ```sh
-docker image inspect python:3.11-slim-bookworm >/dev/null 2>&1 || docker pull python:3.11-slim-bookworm
+docker image inspect python:3.11-slim-bookworm >/dev/null 2>&1 || (
+  docker pull docker.m.daocloud.io/library/python:3.11-slim-bookworm &&
+  docker tag docker.m.daocloud.io/library/python:3.11-slim-bookworm python:3.11-slim-bookworm
+)
 case_dir=tests/e2e_cases/case_numpy_opencv_compat
 wheels="$(mktemp -d)"
 mkdir -p "$wheels"
 while read -r pin digest; do
-  printf '%s %s\n' "$pin" "$digest" | python3 -m pip download --no-deps --require-hashes \
+  printf '%s %s\n' "$pin" "$digest" | python3 -m pip download -i https://pypi.tuna.tsinghua.edu.cn/simple --no-deps --require-hashes \
     --only-binary=:all: --platform manylinux2014_x86_64 --python-version 3.11 \
     --implementation cp --abi cp311 --abi abi3 -d "$wheels" -r /dev/stdin
 done < "$case_dir/wheels.lock"

@@ -165,12 +165,12 @@ URL 导入支持公开 HTTPS 页面（`web/page`）、GitHub PR 和 Discussion�
 
 真实研究通过 `research.progress` 的 `round` 通知环境预检和重新规划。只读环境探测会产生 `kind=tool`、`tool=inspect_environment` 的审计事件，事件不含镜像和包清单。预检未通过且重新规划仍有冲突时，研究结果为 `needs_input`，原因见 `questions`，不生成可执行草稿。需要下载官方 Python 镜像时，`warnings` 提示待拉取的镜像，`execution_scope.setup_network_hosts` 列出 `docker.io`。执行时仅在缓存未命中时拉取。镜像和 Python 依赖的准备权限分开处理。
 
-新方案的 `execution_scope.experiment` 为显式授权。字段缺失时沿用旧路径。新方案的 `setup_network_hosts` 只能为空或包含单个 `docker.io`。离线目标要求两个来源列表都为空。
+新方案的 `execution_scope.experiment` 为显式授权。字段缺失时沿用旧路径。新方案的 `setup_network_hosts` 只能为空或包含单个 `docker.m.daocloud.io`，仅可拉取该域名下的 `library/python`。离线目标要求两个来源列表都为空。
 
 | 字段 | 含义 |
 | --- | --- |
-| `version`、`identity` | 固定为 2、`container-root`，仅限准备和候选实验 |
-| `sources` | `pypi` 与 `debian-bookworm` 的无重复子集，默认空 |
+| `version`、`identity` | 新方案为 3、`container-root`，仅限准备和候选实验。已确认的版本 2 沿用原授权 |
+| `sources` | `pypi` 与 `debian-bookworm` 的无重复子集，默认空。版本 3 对应 `pypi.tuna.tsinghua.edu.cn` 和 `mirrors.tuna.tsinghua.edu.cn`，版本 2 沿用 PyPI 官方站和 deb.debian.org |
 | `variables` | 允许的非敏感变量名，最多 24 项，禁止控制解释器和凭据的名称 |
 | `max_requests`、`max_bytes`、`max_seconds` | 同一作业累计，默认 256 次、512 MiB、300 秒，硬上限 512 次、1 GiB、600 秒 |
 
@@ -182,11 +182,13 @@ URL 导入支持公开 HTTPS 页面（`web/page`）、GitHub PR 和 Discussion�
 | `execution_scope.setup_network_hosts` | 方案确认后允许的准备行为 |
 | --- | --- |
 | `[]` | 仅用本地镜像和本地 wheel |
+| `["docker.m.daocloud.io"]` | 仅从 DaoCloud 拉取指定的 Python 镜像 |
+| `["pypi.tuna.tsinghua.edu.cn"]` | 从清华镜像解析并下载经哈希校验的 wheel |
 | `["docker.io"]` | 可拉取指定的官方 Python 镜像，依赖仍取自本地 |
 | `["pypi.org", "files.pythonhosted.org"]` | 使用缓存镜像，允许解析并下载 `environment_spec.dependencies` 及传递依赖的 wheel |
-| 三个域名同时列出 | 允许上述两种下载 |
+| 一个镜像仓库与一组 wheel 源 | 允许上述两类下载 |
 
-目标要求离线时，域名列表必须为空。PyPI 两项必须成对出现，且方案须声明依赖。其他域名或重复项无法通过预检。方案确认使用现有的 `reviewed`、`expected_revision` 和候选 ID，任何依赖或权限变更均需重新确认。实际实验容器和回放始终断网。
+目标要求离线时，域名列表必须为空。官方 PyPI 两项必须成对出现，不能与清华源混用。申请 wheel 源时方案须声明依赖。其他域名或重复项无法通过预检。方案确认使用现有的 `reviewed`、`expected_revision` 和候选 ID，任何依赖或权限变更均需重新确认。实际实验容器和回放始终断网。
 
 可回放的真实 Worker ZIP 保留 `schema_version=1`。新增 `run-manifest.json` 的 `environment_lock`，记录 `interpreter`、`version` 与实际选中版本的 `packages`。文件摘要由 `wheel_sha256` 记录。旧包可缺省该字段。默认不附带镜像。
 

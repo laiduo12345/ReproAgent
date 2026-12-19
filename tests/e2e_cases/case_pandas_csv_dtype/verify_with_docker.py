@@ -89,11 +89,11 @@ async def approved_package(store: LocalArtifactStore, *, repaired_input: bool = 
         expected_behavior=config["reference_fix"]["expected_stdout"],
         reproduction_steps=("python -I -B reproduce.py",),
         environment_spec=EnvironmentSpec(
-            base_image="docker.io/library/python:3.11-slim-bookworm", python_version="3.11",
+            base_image="docker.m.daocloud.io/library/python:3.11-slim-bookworm", python_version="3.11",
             dependencies=tuple(f"{item['name']}=={item['version']}" for item in requirements if "source" in item and "registry" in item["source"]),
             cpu_millicores=1000, memory_bytes=384 * 1024**2,
         ),
-        execution_scope=ExecutionScope(writable_paths=("reproduce.py",), setup_network_hosts=("docker.io",)),
+        execution_scope=ExecutionScope(writable_paths=("reproduce.py",), setup_network_hosts=("docker.m.daocloud.io",)),
         candidates=(CandidateSolution(
             candidate_id="reference", title="Read id as Int64", steps=("Apply reference.patch",),
             derivation="pandas fixture reference fix",

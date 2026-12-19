@@ -87,8 +87,9 @@ class PlanningTests(unittest.IsolatedAsyncioTestCase):
         self.model.run.side_effect = [QUERY, proposal(GENERIC), proposal(GENERIC, scope=PULL)]
         agent = ResearchAgent(self.model, self.source, self.files, planner=self.planner)
         result = await agent.research(self.ctx, make_goal())
-        self.assertEqual(result.proposed_scope, PULL)
-        self.assertIn("docker.io", result.warnings[0])
+        self.assertEqual(result.proposed_scope.setup_network_hosts, ("docker.m.daocloud.io",))
+        self.assertEqual(result.environment_spec.base_image, "docker.m.daocloud.io/library/" + GENERIC)
+        self.assertIn("docker.m.daocloud.io", result.warnings[0])
         self.assertEqual([call.args[:2] for call in self.docker.run.await_args_list], [("image", "ls")])
 
     async def test_pypi_approval_survives_registry_cache_hit_and_offline_vetoes_both(self):
@@ -108,7 +109,8 @@ class PlanningTests(unittest.IsolatedAsyncioTestCase):
         self.model.run.side_effect = [QUERY, proposal(GENERIC, env.dependencies, both)]
         agent = ResearchAgent(self.model, self.source, self.files, planner=self.planner)
         result = await agent.research(self.ctx, make_goal())
-        self.assertEqual(result.proposed_scope, scope)
+        self.assertEqual(result.proposed_scope.setup_network_hosts, ("pypi.tuna.tsinghua.edu.cn",))
+        self.assertIsNone(inv.check(result.environment_spec, result.proposed_scope))
         self.docker.run.assert_not_called()
 
     async def test_runtime_and_wheel_constraints_do_not_assume_a_specific_package_layout(self):
@@ -189,6 +191,26 @@ class PlanningTests(unittest.IsolatedAsyncioTestCase):
         self.docker.json.assert_not_called()
         self.assertIn("reference=python:*", self.docker.run.await_args.args)
         self.assertTrue(inventory.check(ENV.model_copy(update={"base_image": "other:lab"}), OFFLINE))
+
+    async def test_domestic_image_is_limited_to_library_python_and_reviewed_host(self):
+        registry = "docker.m.daocloud.io"
+        tag = f"{registry}/library/{GENERIC}"
+        review = PULL.model_copy(update={"setup_network_hosts": (registry,)})
+        env = ENV.model_copy(update={"base_image": tag})
+        empty = Inventory((), ())
+        self.assertIsNone(empty.check(env, review))
+        self.assertTrue(empty.check(env, PULL))
+        self.assertTrue(empty.check(env, review, offline=True))
+        self.assertTrue(empty.check(env.model_copy(update={"base_image": tag.replace("library", "custom")}), review))
+        digest = "sha256:" + "c" * 64
+        self.docker.run.side_effect = [
+            ProcessResult(1, b"", b"", False), ProcessResult(0, b"", b"", False),
+            ProcessResult(0, json.dumps(dict(Os="linux", Config={}, Id=digest)).encode(), b"", False),
+        ]
+        async with DockerSandboxProvider() as sandbox:
+            sandbox._docker = self.docker
+            self.assertEqual(await sandbox._image(env, review), digest)
+            self.assertEqual(self.docker.run.await_args_list[1].args, ("pull", tag))
 
     async def test_pull_is_still_gated_by_confirmed_scope_and_uses_digest(self):
         digest = "sha256:" + "b"*64

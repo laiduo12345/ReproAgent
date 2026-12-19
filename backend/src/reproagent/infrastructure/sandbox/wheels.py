@@ -8,7 +8,7 @@ import json
 from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
-from urllib.parse import unquote, urlsplit
+from urllib.parse import unquote, urljoin, urlsplit
 from uuid import uuid4
 
 from packaging.utils import parse_wheel_filename
@@ -17,7 +17,7 @@ from reproagent.domain.ports import RunnerError, SandboxError
 from reproagent.infrastructure.search.public import fetch_public_bytes
 
 from .docker_client import DockerClient
-from .preflight import EnvironmentUnsupported, wheel_files
+from .preflight import PYPI_MIRROR, EnvironmentUnsupported, wheel_files
 
 _RESOLVER = Path(__file__).with_name("_download.py").read_text(encoding="utf-8")
 _LIMIT = 256 * 1024**2
@@ -27,7 +27,10 @@ _WHEEL = re.compile(r"[a-zA-Z0-9_.+-]{1,248}\.whl")
 class WheelIndex:
     """Expose only normalized project indexes and the exact wheels those indexes advertised."""
 
-    def __init__(self, staging: Path, local: Path | None, check_owner: Callable[[], None] | None = None):
+    def __init__(self, staging: Path, local: Path | None, check_owner: Callable[[], None] | None = None,
+                 *, mirror: bool = False):
+        self.index_host = PYPI_MIRROR if mirror else "pypi.org"
+        self.file_host = PYPI_MIRROR if mirror else "files.pythonhosted.org"
         self.fetch = None
         self.check_owner = check_owner
         self.staging = staging
@@ -46,8 +49,9 @@ class WheelIndex:
     async def index(self, project: str) -> bytes:
         if self.local is not None:
             return "".join(f'<a href="/files/{n}">{n}</a>\n' for n in self.projects.get(project, [])).encode()
+        index_url = f"https://{self.index_host}/simple/{project}/"
         raw = await (self.fetch or fetch_public_bytes)(
-            f"https://pypi.org/simple/{project}/", limit=16 * 1024**2,
+            index_url, limit=16 * 1024**2,
             accept="application/vnd.pypi.simple.v1+json",
         )
         links = []
@@ -59,10 +63,11 @@ class WheelIndex:
                 package, *_ = parse_wheel_filename(name)
             except ValueError:
                 continue
-            url = entry["url"]
+            # TUNA publishes relative links. Validate the resolved origin and path before use.
+            url = urljoin(index_url, entry["url"])
             target = urlsplit(url)
             digest = entry["hashes"]["sha256"]
-            if (package != project or target.scheme != "https" or target.netloc != "files.pythonhosted.org"
+            if (package != project or target.scheme != "https" or target.netloc != self.file_host
                     or not re.fullmatch(r"/packages/[a-f0-9/]+/" + re.escape(name), unquote(target.path))
                     or target.fragment or target.query or not re.fullmatch("[a-f0-9]{64}", digest)):
                 raise EnvironmentUnsupported("Untrusted PyPI wheel link.")
@@ -132,13 +137,14 @@ class WheelIndex:
 async def resolve_wheels(
     docker: DockerClient, image: str, python: str, requirements: tuple[str, ...],
     target: Path, *, online: bool, local: Path | None, check_owner: Callable[[], None] | None = None,
+    mirror: bool = False,
 ) -> None:
     if not online and not local:
         raise EnvironmentUnsupported("No local wheels. Approve PyPI setup or provide compatible offline wheels.")
     name = "reproagent-wheels-" + uuid4().hex
     with TemporaryDirectory(dir=target.parent) as staging:
         try:
-            index = WheelIndex(Path(staging), None if online else local, check_owner)
+            index = WheelIndex(Path(staging), None if online else local, check_owner, mirror=mirror)
             await docker.run(
                 "run", "--rm", "-i", "--name", name, "--pull=never", "--network=none", "--read-only",
                 "--user=10001:10001", "--cap-drop=ALL", "--security-opt=no-new-privileges",

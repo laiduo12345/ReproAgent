@@ -7,9 +7,10 @@ export function ExperimentDetails({ plan }: {
   const { environment_spec: env, execution_scope: scope } = plan;
   const policy = scope.experiment;
   if (!policy) return null;
+  const domestic = policy.version === 3;
   const sources = policy.sources.map(source => source === "pypi"
-    ? "PyPI 预编译 wheel（pypi.org、files.pythonhosted.org）"
-    : "Debian 签名包（deb.debian.org）");
+    ? "PyPI 预编译 wheel（" + (domestic ? "pypi.tuna.tsinghua.edu.cn" : "pypi.org、files.pythonhosted.org") + "）"
+    : "Debian 签名包（" + (domestic ? "mirrors.tuna.tsinghua.edu.cn" : "deb.debian.org") + "）");
   return <div className="space-y-1 rounded-md border border-border p-3 text-sm">
     <p className="font-medium">实验容器内使用 root，可安装、卸载依赖和修改容器配置</p>
     <p>解释器 · Python {env.python_version || env.base_image}</p>
