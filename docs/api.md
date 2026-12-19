@@ -46,14 +46,14 @@ API 启动后可在 FastAPI 的交互式文档中查看接口结构并发起请�
 查询 `GET /api/tasks/{id}/consent` 不触发外发或扣减。任务不存在或已删除返回 404。离线任务返回 `{"state":"offline"}`。有记录时返回当前外发说明、范围标识、UTC 记录时间、已用次数和上限，例如
 
 ```json
-{"state":"active","scope":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","notice":"允许向测试服务发送对话用于澄清，最多 300 次请求。","at":"2026-12-14T07:00:00Z","used":1,"limit":300}
+{"state":"active","scope":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","notice":"允许向测试服务发送对话用于澄清，最多 1000 次请求。","at":"2026-12-14T07:00:00Z","used":1,"limit":1000}
 ```
 
 当前配置与原范围不符时优先返回 `mismatch`，仍可查看原告知。范围一致时，次数用完返回 `exhausted`，否则返回 `active`。单次操作可消耗多次请求，是否放行由服务端在调用前检查。请求次数与 Token 和费用分开计算。
 
 外发记录分别列出 Research 和 Execution 的用途、数据类别、服务、路径标识和模型。路径标识为端点路径字符串的 SHA-256 前 12 位十六进制字符。它仅供辨别同一服务下的不同配置。服务端使用完整角色配置范围和外发说明计算 `scope`，不包含密钥。计算时保留旧版说明的结尾以兼容已有记录。原先仅授权特定官方文档的任务继续按原告知校验，保留社区检索和已用次数。重新选择模型后按新版告知开放通用 HTTPS 网页读取。目录授权还绑定连接、模型和凭据版本。轮换密钥后，旧凭据的调用会被拦截。
 
-外发范围失配时返回 `mismatch`。可以在原任务[重新选择模型](#模型配置和单次探测)。两个角色都失效时，需分别重选后才能继续外发。原告知和计数保留。未配置 `REPROAGENT_REQUEST_LIMIT` 时，新任务默认 300 次，已有任务保留原额度。显式覆盖的宿主上限需与建单时的上限一致。
+外发范围失配时返回 `mismatch`。可以在原任务[重新选择模型](#模型配置和单次探测)。两个角色都失效时，需分别重选后才能继续外发。原告知和计数保留。未配置 `REPROAGENT_REQUEST_LIMIT` 时，新任务默认 1000 次，已有任务保留原额度。显式覆盖的宿主上限需与建单时的上限一致。
 
 ### 任务输入
 
@@ -79,7 +79,7 @@ API 启动后可在 FastAPI 的交互式文档中查看接口结构并发起请�
 
 目标卡片缺少实际现象或预期时，API 保存当前草稿，任务处于 `CREATED`，并通过助手消息提示补充。目标信息齐全时任务进入 `WAITING_USER(confirm_goal)`。删除仅适用于目标未确认的草稿，目标一经确认，删除请求返回 `409 confirmation_conflict`。草稿删除移除任务及其消息、版本草稿和事件，附件随之失去任务下载入口。
 
-批量发送前用 `POST /api/tasks/{id}/uploads` 逐个暂存文件，返回 `upload_id`，有效期 24 小时，后续上传清理过期数据。用 `POST /messages` 的 `attachment_ids` 一次提交同任务的暂存项。暂存不打断当前对话，整组保存后才开始新一轮。原 `/attachments` 仍可单文件发送。跨消息同名只计最新版本。每个任务的实验输入合计最多 16 MiB、126 个文件，上传超出剩余字节数返回 `413 attachment_too_large`。保留名称（如 `verification.json`）等非法文件名返回 `400 invalid_workspace_input`，文件数量超限或确认时发现历史输入超限返回 `413 invalid_workspace_input`。每个 `TaskMessage` 包含 `attachments` 数组，每个附件包含工件引用和原始文件名。附件下载使用任务及工件编号。
+批量发送前用 `POST /api/tasks/{id}/uploads` 逐个暂存文件，返回 `upload_id`，有效期 24 小时，后续上传清理过期数据。用 `POST /messages` 的 `attachment_ids` 一次提交同任务的暂存项。暂存不打断当前对话，整组保存后才开始新一轮。原 `/attachments` 仍可单文件发送。跨消息同名只计最新版本。每个任务的实验输入合计最多 64 MiB、126 个文件，上传超出剩余字节数返回 `413 attachment_too_large`。保留名称（如 `verification.json`）等非法文件名返回 `400 invalid_workspace_input`，文件数量超限或确认时发现历史输入超限返回 `413 invalid_workspace_input`。每个 `TaskMessage` 包含 `attachments` 数组，每个附件包含工件引用和原始文件名。附件下载使用任务及工件编号。
 
 URL 导入支持公开 HTTPS 页面（`web/page`）、GitHub PR 和 Discussion（`github/pull_request` 和 `github/discussion`），继续支持 GitHub Issue（含 `#issuecomment-...`）和 Stack Overflow 问题或指定回答（支持 `/a/<id>` 与问题页上的回答链接）。`TaskMessage.text` 保存平台返回的正文，Stack Overflow 返回 HTML，客户端渲染时按不可信内容处理。`source` 包含原始链接、平台和资源类型，以及平台提供的作者、标题。链接格式或所属讨论不匹配时返回 `400 unsupported_url`，平台内容无法读取时返回 `502 import_failed`。
 
@@ -135,17 +135,16 @@ URL 导入支持公开 HTTPS 页面（`web/page`）、GitHub PR 和 Discussion�
 
 ### 人工审批与追加预算
 
-`max_record_bytes` 为每个任务的 Agent 运行记录上限，默认 1 GiB。账单的 `record_bytes` 统计完整命令日志（含命令头和分隔符）、持久化工具输出及上下文归档，跨运行累计。重复引用不会重复扣减，附件、依赖、独立验证材料和导出包另占宿主空间。写入将超过额度时保留已收集日志并标记中断，研究或执行进入预算追加流程。历史快照的缺省字段不参与重新计算哈希。
+`max_record_bytes` 为每个任务的 Agent 运行记录上限，新任务默认 2 GiB。账单的 `record_bytes` 统计完整命令日志（含命令头和分隔符）、持久化工具输出及上下文归档，跨运行累计。重复引用不会重复扣减，附件、依赖、独立验证材料和导出包另占宿主空间。写入将超过额度时保留已收集的日志，等待追加后从同一输出流继续。历史快照的缺省字段不参与重新计算哈希。
 
 `GET /api/tasks/{id}/approvals` 返回待决、已决、过期和已失效的记录。包含 request_id、source、revision、reason、到期时间（Unix 毫秒或 null）、冻结版本、证据、范围差异、预算及 allowed_actions。研究阶段桥接请求沿用作业上下文编号。新登记的桥接请求在 `current_budget` 记录登记时的有效预算，包含已批准的追加。`requested_budget` 是请求方提交的拟议额度。客户端按允许动作展示按钮，关闭弹窗不提交。
 
 向 `POST /api/tasks/{id}/approvals/{request_id}/decision` 提交 `{"command_id":"decision-01","expected_revision":4,"action":"deny","reason":"不再追加预算"}`，成功返回 200，示例片段为 `{"status":"resolved","decision":"deny","allowed_actions":[]}`。同一意图重试使用相同标识和内容。不同内容复用标识返回 409 idempotency_conflict，旧版本、已处理、过期、动作越界分别为 stale_revision、approval_resolved、approval_expired、invalid_transition。跨任务返回 404。涉及继续执行的决议必须匹配外发范围，范围变化返回 403。
 
-- 外发请求不足时，`source=budget_exhausted` 且 `request_budget` 提供已用次数 `used`、当前上限 `limit`、最低新上限 `minimum` 和是否重新开始阶段 `restart`。检索可能同时请求多个来源，还需留一次模型调用。追加示例为 `{"command_id":"more-01","expected_revision":4,"action":"extend","request_limit":600,"reason":"继续研究"}`。只接受更高的整数总上限，最大 2147483647。批准后 `request_budget.approved_limit` 记录新值，原用量、目标、方案及授权目的地均保留。
-  - 研究或执行等待审批时，`/budget` 的 `exhausted` 包含 `requests`。批准后从已确认版本重新开始该阶段，拒绝会终止任务。澄清、链接导入和历史失败任务没有等待恢复的作业，只能追加后手动继续。
-- 其他 `budget_exhausted` 审批允许 extend 或 deny。extend 另传完整的 limits 新总上限，不能缩减、改变费用限制方式或沙箱 TTL。必须提高触发熔断的上限，并覆盖全部已结算用量。迭代、Token 和已设上限的费用均须留有余额。恢复研究还需剩余检索轮次，恢复执行还需剩余执行时间。补研用完最后一轮检索时，须追加 `max_search_rounds`。
-  - 余额不足，或已设费用上限但历史模型费用未知时，返回 `409 invalid_transition`。审批仍待处理，任务不会重新入队。补配费率无法追溯历史费用，可在配置费率后新建任务。
-  - 批准后保留用量，重新开始已确认阶段。执行重试保留旧 Run 并另建 Run。仍有活动负载或未结算预留时拒绝启动。拒绝追加会停止任务，状态记为 FAILED。
+- 当前运行的预算不足时，`source=budget_exhausted`，`offer` 包含维度、原上限、拟议上限和审批所绑定的运行身份摘要。只提交 `{"command_id":"more-01","expected_revision":4,"action":"extend"}` 或将动作改为 `deny`。无需填写理由，不允许替换服务端提案。默认翻倍，至少覆盖待执行操作，受支持范围约束。
+- 澄清、研究、执行或验证进行中，审批期间保留活动状态。界面轮询审批列表，不依赖 `waiting_reason`。批准后沿用相同的作业、运行、沙箱及账本。拒绝停止当前运行。租约丢失、澄清被替换或任务修订变化后原请求失效。审批没有独立倒计时。
+- 外发上限按任务累计，最高 2147483647 次。缺少外发额度时，链接导入会在访问上游前返回 403 和 `request_limit_exceeded`。浏览器等待明确同意后继续该次提交。空闲任务的 `request_budget.restart=false`，批准不会主动发送历史消息。
+- 旧版已退出作业没有可恢复的现场。其待决记录继续支持原 `limits` 或 `request_limit`，也可以直接同意系统建议。若需重新开始，审批明确提示。仅旧版重启路径返回 `resumed_run_id`。缺少有效费率时，增加费用上限无法代替计价配置。
 - recovery_uncertain 允许 retry 或 abandon。重试沿用已确认版本，会产生新的消耗。放弃终止任务。
 - `sandbox_operation` 表示当前候选沙箱的一次操作。升级前已停用的连接所发起的待决操作标记为 `superseded`，不能再批准。等待期间任务保持 `EXECUTING`，客户端轮询审批列表。可通过本任务的工件下载接口核对所附补丁。`allow` 仅允许当前作业在有效期内领取一次，不能扩大权限。`deny` 与任务转入 `FAILED` 同时提交。重启 API 可按原请求回读。Worker 失联且没有可验证的发布断点时进入恢复决策，旧许可不能用于新运行。
 - 涉及变更执行范围或预算时，任务进入 `WAITING_USER(plan_change)` 并撤销原作业。审批记录可在重启后回读，等待用户 `request_revision` 或 `deny`。拒绝后终止本次任务，已冻结记录保留。换版在同一事务中保存新草稿，先发布带新版引用的 `goal.updated` 或 `plan.updated`，再发布 `task.status_changed`。研究阶段，包括执行受阻后的补研，重新打开目标审阅。执行阶段重新打开资料包审阅。决议本身不授权变更。
@@ -159,7 +158,7 @@ URL 导入支持公开 HTTPS 页面（`web/page`）、GitHub PR 和 Discussion�
 
 模型选择停止时，`analyzed` 的 `warnings` 提供原因及建议，任务返回原运行对应的完成或失败状态。需要补充信息时读取 `questions`。补研可完整修订方案，所有修订均需在 `WAITING_USER(confirm_package)` 重新确认。变更目标、验收标准或指定方法仍需确认新版目标。
 
-补研共用任务预算。启动前或调用中额度不足时，本轮研究结果更新为 `budget_exhausted`，保留本轮作业编号和执行来源。若用户主动提交的反馈正在等待追加预算，批准后继续处理这次反馈。
+补研共用任务预算。实时作业在调用前等待追加，保留本轮作业编号和执行来源。若用户主动提交的反馈正在等待追加预算，批准后继续处理这次反馈。
 
 初次研究预算为零时不调用研究服务，指定方案也需要先授权预算。检索轮次用尽后，如模型预算和授权仍有效，可基于已有证据分析运行失败。部分来源失败但仍有可执行方案时保留审阅。审阅页同时展示研究结果中的追问与警告。无可读草稿时 `/plan` 返回 404，具体原因以研究结果为准。使用下文的补研命令追加条件。
 
@@ -172,9 +171,9 @@ URL 导入支持公开 HTTPS 页面（`web/page`）、GitHub PR 和 Discussion�
 | `version`、`identity` | 新方案为 3、`container-root`，仅限准备和候选实验。已确认的版本 2 沿用原授权 |
 | `sources` | `pypi` 与 `debian-bookworm` 的无重复子集，默认空。版本 3 对应 `pypi.tuna.tsinghua.edu.cn` 和 `mirrors.tuna.tsinghua.edu.cn`，版本 2 沿用 PyPI 官方站和 deb.debian.org |
 | `variables` | 允许的非敏感变量名，最多 24 项，禁止控制解释器和凭据的名称 |
-| `max_requests`、`max_bytes`、`max_seconds` | 同一作业累计，默认 256 次、512 MiB、300 秒，硬上限 512 次、1 GiB、600 秒 |
+| `max_requests`、`max_bytes`、`max_seconds` | 同一作业累计，默认 512 次、2 GiB、1800 秒，策略上限 2048 次、8 GiB、3600 秒 |
 
-`environment_spec.dependencies` 描述原始环境。`fixed_dependencies` 保存修复也不得改动的 Python 包精确版本，解释器使用 `python_version`。授权范围内的试装无需重复确认。请求提高下载额度时返回 `plan_change`，批准后重新审阅。基线与候选可各有 `environment_lock`。纯环境修复的 `patch` 可为空。报告按尝试编号返回 `environment_changes`。ZIP v2 的 `baseline_lock`、`candidate_lock` 及对应的 SHA-256 保存两套环境。无完整重建条件时 `replayable=false`。
+`environment_spec.dependencies` 描述原始环境。`fixed_dependencies` 保存修复也不得改动的 Python 包精确版本，解释器使用 `python_version`。授权范围内的试装无需重复确认。作业内提高下载额度使用 `budget_exhausted`，保持已批准的来源。更换来源仍需重新审阅。基线与候选可各有 `environment_lock`。纯环境修复的 `patch` 可为空。报告按尝试编号返回 `environment_changes`。ZIP v2 的 `baseline_lock`、`candidate_lock` 及对应的 SHA-256 保存两套环境。无完整重建条件时 `replayable=false`。
 
 以下准备期域名表仅适用于缺少实验策略的旧任务。
 
@@ -320,12 +319,12 @@ SSE 的 `id` 等于 `event_id`，客户端可通过标准 `message` 事件接收
 `GET /api/settings/defaults` 返回 `revision`（初始为 1）和完整的 `budget`。用当前修订号提交 `PUT /api/settings/defaults`，成功返回 200 和递增后的版本。例如
 
 ```json
-{"expected_revision":1,"budget":{"max_search_rounds":20,"max_iterations":20,"max_execution_ms":3600000,"sandbox_ttl_ms":3600000,"max_tokens":100000000,"max_cost_usd_micros":null}}
+{"expected_revision":1,"budget":{"max_record_bytes":2147483648,"max_search_rounds":50,"max_iterations":100,"max_execution_ms":7200000,"sandbox_ttl_ms":7200000,"max_tokens":100000000,"max_cost_usd_micros":null}}
 ```
 
 执行时限和 TTL 为正整数毫秒，搜索轮次、迭代和 Token 上限允许为零。费用用非负整数微美元，`null` 表示未设置，0 表示没有额度。超出 Web 安全整数范围或非法值返回 422。并发写入旧版本返回 `409 budget_revision_conflict`，请重新读取后再编辑。
 
-未手动设置时，新任务默认允许搜索 20 轮、迭代 20 次，执行时限和沙箱 TTL 各为 1 小时，Token 上限为 1 亿，费用未设上限。已保存的自定义配额优先。创建任务时保存当时的默认值，包括空白任务。后续自动澄清或手工首次建卡均沿用该值，升级前没有快照的空任务保留原默认值。修改默认配额不改变既有任务、冻结版本、外发次数或已发生的消耗。
+未手动设置时，新任务默认允许搜索 50 轮、迭代 100 次，执行时限和沙箱 TTL 各为 2 小时，Token 上限为 1 亿，费用未设上限。已保存的自定义配额优先。创建任务时保存当时的默认值，包括空白任务。后续自动澄清或手工首次建卡均沿用该值，升级前没有快照的空任务保留原默认值。修改默认配额不改变既有任务、冻结版本、外发次数或已发生的消耗。
 
 ## 本地沙箱
 

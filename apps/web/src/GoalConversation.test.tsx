@@ -1017,9 +1017,9 @@ it("stages file in composer, uploads actual multipart file with text, and reject
   expect(uploads).toEqual([{ name: "sample.csv", text: "附带样本说明" }]);
 
   const large = new File(["x"], "large.csv");
-  Object.defineProperty(large, "size", { value: 16 * 1024 * 1024 + 1 });
+  Object.defineProperty(large, "size", { value: 64 * 1024 * 1024 + 1 });
   await user.upload(screen.getByLabelText("上传附件"), large);
-  expect(await screen.findByText("附件不能超过 16 MiB。")).toBeTruthy();
+  expect(await screen.findByText("附件不能超过 64 MiB。")).toBeTruthy();
   expect(uploads).toHaveLength(1);
 });
 
@@ -1188,7 +1188,7 @@ it("shares upload validation for dropped files and keeps frozen tasks read-only"
   const confirm = await ready();
   const file = new File(["id\n1\n"], "sample.csv");
   const large = new File([], "large.csv");
-  Object.defineProperty(large, "size", { value: 16 * 1024 * 1024 + 1 });
+  Object.defineProperty(large, "size", { value: 64 * 1024 * 1024 + 1 });
   const drop = (...files: File[]) =>
     fireEvent.drop(screen.getByLabelText("补充问题"), {
       dataTransfer: { files },
@@ -1196,7 +1196,7 @@ it("shares upload validation for dropped files and keeps frozen tasks read-only"
   drop(file, file);
   expect(screen.getByText("附件重名，请修改文件名后添加。")).toBeTruthy();
   drop(large);
-  expect(screen.getByText("附件不能超过 16 MiB。")).toBeTruthy();
+  expect(screen.getByText("附件不能超过 64 MiB。")).toBeTruthy();
   expect(upload).not.toHaveBeenCalled();
 
   drop(file);

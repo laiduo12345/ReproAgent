@@ -141,6 +141,21 @@ _CONFIG = {
 
 
 class RealRuntimeTests(unittest.TestCase):
+    def resolve_live(self, client, base, action):
+        for _ in range(150):
+            for item in client.get(base + "/approvals").json():
+                if item.get("offer") and item["status"] == "pending":
+                    self.assertEqual(item["allowed_actions"], ["extend", "deny"])
+                    self.assertEqual(item["offer"]["dimension"], "requests")
+                    url = base + "/approvals/" + item["request_id"] + "/decision"
+                    body = dict(action=action, expected_revision=item["revision"], command_id="one-click")
+                    response = client.post(url, json=body)
+                    self.assertEqual(response.status_code, 200, response.text)
+                    self.assertEqual(client.post(url, json=body).json(), response.json())
+                    return
+            sleep(0.02)
+        self.fail("Missing live clarification approval")
+
     def test_consent_is_task_scoped_read_only_and_survives_policy_changes(self):
         database = Path(self.enterContext(TemporaryDirectory())) / "tasks.sqlite3"
         model = AsyncMock()
@@ -166,6 +181,7 @@ class RealRuntimeTests(unittest.TestCase):
             settled(client, first)
             self.assertEqual(client.get(first + "/messages").json()[-1]["generation_status"], "failed")
             self.assertEqual(client.post(first + "/messages", json={"text": "retry"}).status_code, 201)
+            self.resolve_live(client, first, "deny")
             settled(client, first)
             self.assertEqual(client.get(first + "/messages").json()[-1]["generation_status"], "failed")
             self.assertEqual(client.get(second + "/consent").json()["used"], 0)
@@ -490,7 +506,7 @@ class RealRuntimeTests(unittest.TestCase):
             self.assertEqual(client.get(path).json()["waiting_reason"], "confirm_goal")
             model.run.assert_awaited_once()
 
-    def test_default_300_preserves_old_grants_and_extend_never_resends_chat(self):
+    def test_default_1000_preserves_old_grants_and_extend_never_resends_chat(self):
         db = Path(self.enterContext(TemporaryDirectory())) / "tasks.sqlite3"
         self.enterContext(patch.dict(os.environ, _CONFIG, clear=True))
         with TestClient(create_app(db, clarify=None)) as api:
@@ -501,7 +517,7 @@ class RealRuntimeTests(unittest.TestCase):
             base = "/api/tasks/" + key
             self.assertEqual(api.get(base + "/consent").json()["state"], "exhausted")
             other = api.post("/api/tasks", json={}).json()["id"]
-            self.assertEqual(api.get("/api/tasks/" + other + "/consent").json()["limit"], 300)
+            self.assertEqual(api.get("/api/tasks/" + other + "/consent").json()["limit"], 1000)
             item, = api.get(base + "/approvals").json()
             self.assertFalse(item["request_budget"]["restart"])
             url = base + "/approvals/" + item["request_id"] + "/decision"
@@ -577,11 +593,13 @@ class RealRuntimeTests(unittest.TestCase):
             self.assertEqual(client.post(messages, json={"text": "second"}).status_code, 201)
             settled(client, messages.removesuffix("/messages"))
             self.assertEqual(client.post(messages, json={"text": "third"}).status_code, 201)
-            settled(client, messages.removesuffix("/messages"))
-            self.assertEqual(client.get(messages).json()[-1]["generation_status"], "failed")
-            self.assertEqual(model.run.await_count, 2)
-            with self.assertRaises(OutboundDenied):
-                OutboundPolicy.configured(database).reserve(created["id"])
+            base = messages.removesuffix("/messages")
+            self.resolve_live(client, base, "extend")
+            settled(client, base)
+            self.assertNotEqual(client.get(messages).json()[-1]["generation_status"], "failed")
+            self.assertEqual(model.run.await_count, 3)
+            self.assertEqual(client.get(base + "/consent").json()["used"], 3)
+            self.assertEqual(client.get(base + "/consent").json()["limit"], 4)
         with TestClient(create_app(database)) as stub:
             self.assertEqual(stub.post(messages, json={"text": "offline content"}).status_code, 403)
             self.assertNotIn("offline content", stub.get(messages).text)
@@ -651,11 +669,11 @@ class RealRuntimeTests(unittest.TestCase):
 
             mb = 1024 * 1024
             self.assertEqual(upload("verification.json", 50).status_code, 400)
-            self.assertEqual(upload("sample.csv", 17 * mb).status_code, 413)
-            self.assertEqual(upload("sample.csv", 9 * mb).status_code, 201)
-            self.assertEqual(upload("other.csv", 8 * mb).status_code, 413)
-            self.assertEqual(upload("sample.csv", 8 * mb).status_code, 201)
-            self.assertEqual(upload("other.csv", 8 * mb).status_code, 201)
+            self.assertEqual(upload("sample.csv", 65 * mb).status_code, 413)
+            self.assertEqual(upload("sample.csv", 33 * mb).status_code, 201)
+            self.assertEqual(upload("other.csv", 32 * mb).status_code, 413)
+            self.assertEqual(upload("sample.csv", 32 * mb).status_code, 201)
+            self.assertEqual(upload("other.csv", 32 * mb).status_code, 201)
             messages = client.get(path + "/messages").json()
             self.assertEqual(sum(len(msg["attachments"]) for msg in messages), 3)
             self.assertEqual(len(list((database.parent / "artifacts").iterdir())), 3)

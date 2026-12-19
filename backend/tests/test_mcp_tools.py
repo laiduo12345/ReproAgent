@@ -35,7 +35,7 @@ class ResearchToolsTests(unittest.IsolatedAsyncioTestCase):
             await client.call_tool("search_public", {"query": "pandas Int64", "limit": 1})
             source.search.assert_awaited_once_with("pandas Int64", limit=1)
             with self.assertRaises(ToolError):
-                await client.call_tool("search_public", {"query": "pandas Int64", "limit": 11})
+                await client.call_tool("search_public", {"query": "pandas Int64", "limit": 21})
             with self.assertRaises(ToolError):
                 await client.call_tool("read_artifact_slice", {"artifact_id": "other", "start": 0, "stop": 4})
             artifacts.read_slice.assert_not_awaited()

@@ -1,6 +1,6 @@
 """Isolated pip resolver. The only external channel is a small, synchronous pipe protocol."""
 
-from hashlib import sha256
+from hashlib import file_digest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 from pathlib import Path
@@ -17,6 +17,9 @@ class Index(BaseHTTPRequestHandler):
         print(json.dumps(self.path), flush=True)
         source = sys.stdin.buffer
         size = int(source.readline())
+        if size < 0:
+            self.send_error(-size)
+            return
         if not size:
             self.send_error(404)
             return
@@ -44,12 +47,16 @@ with HTTPServer(("127.0.0.1", 0), Index) as server:
     result = subprocess.run(
         [sys.executable, "-I", "-m", "pip", "--isolated", "--disable-pip-version-check",
          "download", "--dest", "/wheels", "--only-binary=:all:", "--no-cache-dir",
-         "--index-url", f"http://127.0.0.1:{server.server_port}/simple/", "--retries=0", "--timeout=30",
+         "--index-url", f"http://127.0.0.1:{server.server_port}/simple/", "--retries=0", "--timeout=660",
          *sys.argv[1:]],
         env={"PATH": "/usr/local/bin:/usr/bin:/bin", "PIP_CONFIG_FILE": "/dev/null", "HOME": "/tmp"},
-        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, timeout=150,
+        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, timeout=1200,
     )
     server.shutdown()
     if result.returncode:
         sys.exit(result.returncode)
-    print(json.dumps({p.name: sha256(p.read_bytes()).hexdigest() for p in Path("/wheels").iterdir()}), flush=True)
+    selected = {}
+    for p in Path("/wheels").iterdir():
+        with p.open("rb") as stream:
+            selected[p.name] = file_digest(stream, "sha256").hexdigest()
+    print(json.dumps(selected), flush=True)

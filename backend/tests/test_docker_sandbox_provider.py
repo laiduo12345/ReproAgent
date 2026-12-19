@@ -417,7 +417,7 @@ print(json.dumps({
         self.assertEqual(
             report,
             {"uid": 10001, "gid": 10001, "caps": 0, "nnp": 1, "seccomp": 2,
-             "cpu": ["50000", "100000"], "memory": ENVIRONMENT.memory_bytes, "pids": 32, "swap": 0,
+             "cpu": ["50000", "100000"], "memory": ENVIRONMENT.memory_bytes, "pids": 128, "swap": 0,
              "interfaces": ["lo"], "credentials": False, "socket": False},
         )
         received = []

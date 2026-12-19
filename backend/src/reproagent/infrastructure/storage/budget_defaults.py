@@ -23,8 +23,8 @@ class BudgetDefaults(BaseModel, frozen=True):
 
 
 _DEFAULTS = BudgetDefaults(revision=1, budget=BudgetLimits(
-    max_search_rounds=20, max_iterations=20, max_execution_ms=3_600_000,
-    sandbox_ttl_ms=3_600_000, max_tokens=100_000_000,
+    max_search_rounds=50, max_iterations=100, max_execution_ms=7_200_000,
+    sandbox_ttl_ms=7_200_000, max_record_bytes=2 << 30, max_tokens=100_000_000,
 ).resolved())
 
 # Tasks created before per-task budget snapshots retain their original allowance.

@@ -55,6 +55,7 @@ class CommandLogs:
 
             # Include command metadata and stream separators in the actual persisted byte count.
             overhead = sum(map(len, separators.values()))
+            await record.ensure(overhead + len(header()))
             if record.limit is not None and record.size + overhead + len(header()) > record.limit:
                 record.interrupted = True
                 available = record.limit - overhead - len(header())

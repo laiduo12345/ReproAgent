@@ -44,7 +44,9 @@ _DETAILS = """
 
 _SANDBOXES = """
     SELECT s.*, t.status AS task_status, j.status AS job_status, j.worker_id,
-           j.lease_expires_at, j.cancel_requested_at
+           j.lease_expires_at, j.cancel_requested_at,
+           EXISTS (SELECT 1 FROM settings b WHERE b.key='budget-hold:' || j.job_id
+                   AND j.status='RUNNING' AND json_extract(b.value_json,'$')=j.worker_id) AS budget_hold
       FROM sandboxes s JOIN tasks t USING (task_id)
       LEFT JOIN jobs j ON j.task_id = s.task_id AND j.job_id = s.job_id
 """
@@ -76,13 +78,13 @@ class Cleanup:
 def _reason(row: sqlite3.Row, now: int) -> str | None:
     if row["status"] == "DESTROYED":
         return row["requested_action"]
-    if row["step_expires_at"] is not None and row["step_expires_at"] <= now:
+    if not row["budget_hold"] and row["step_expires_at"] is not None and row["step_expires_at"] <= now:
         return "step_timeout"
     if row["lease_expires_at"] is not None and row["lease_expires_at"] <= now:
         return "lease_expired"
     if row["job_status"] == "RUNNING" and row["lease_owner"] != row["worker_id"]:
         return "lease_lost"
-    if row["ttl_expires_at"] <= now or row["status"] == "EXPIRED":
+    if (not row["budget_hold"] and row["ttl_expires_at"] <= now) or row["status"] == "EXPIRED":
         return "ttl_expired"
     if row["cleanup_reason"] in ("stop", "cancel") and row["requested_action"] == "release":
         return "release"

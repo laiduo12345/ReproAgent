@@ -12,6 +12,8 @@ import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
 from reproagent.application.agents.execution import ExecutionAgent
+from reproagent.infrastructure.storage.live_budget import live_session
+from reproagent.infrastructure.search.public import SourceNotFound, _read_body
 from reproagent.application.verification.replay import check_locks, installation
 from reproagent.domain.models import EnvironmentSpec, ExecutionScope, ExperimentPolicy
 from reproagent.domain.ports import ApprovalRevisionRequired, DownloadUsage, SandboxError, WorkspaceInputError
@@ -48,9 +50,59 @@ class Controls(unittest.IsolatedAsyncioTestCase):
         for name in ("PYTHONPATH", "API_KEY", "PATH", "LD_PRELOAD", "SESSION_TOKEN"):
             with self.assertRaises(ValueError):
                 ExperimentPolicy(variables=(name,))
-        for options in (dict(sources=("arbitrary",)), dict(max_bytes=2**30+1), dict(max_requests=513)):
+        for options in (dict(sources=("arbitrary",)), dict(max_bytes=(8 << 30)+1), dict(max_requests=2049), dict(max_seconds=3601)):
             with self.assertRaises(ValueError):
                 ExperimentPolicy(**options)
+
+    async def test_gateway_distinguishes_not_found_timeout_and_upstream_failure(self):
+        for error, status in ((SourceNotFound(), 404), (TimeoutError(), 504),
+                              (EnvironmentUnsupported("bad digest"), 502)):
+            reader = asyncio.StreamReader()
+            reader.feed_data(b'"ready"\n"/simple/demo/"\n')
+            reader.feed_eof()
+            writer = Mock(drain=AsyncMock())
+            self.broker.get = AsyncMock(side_effect=error)
+            await self.broker.exchange(reader, writer)
+            writer.write.assert_called_once_with(f"-{status}\n".encode())
+
+    async def test_download_approval_keeps_same_transfer_and_partial_failure_is_charged(self):
+        name = "sample-1.0-py3-none-any.whl"
+        self.broker.index.sources[name] = ("https://example.org/path", sha256(b"x" * 160).hexdigest())
+        approved = AsyncMock()
+        calls = []
+
+        async def transfer(url, *, sink, limit, progress, **kwargs):
+            calls.append(url)
+
+            async def chunks():
+                yield b"x" * 80
+                self.assertEqual(sink.tell(), 80)
+                yield b"x" * 80
+
+            response = SimpleNamespace(is_redirect=False, status_code=200, is_client_error=False,
+                                       is_success=True, headers={}, aiter_raw=chunks)
+            return await _read_body(response, limit, sink=sink, progress=progress)
+
+        with live_session(approved), patch("reproagent.infrastructure.sandbox.gateway.fetch_public_bytes", transfer):
+            file = await self.broker.get("/files/" + name)
+            self.assertEqual(file.stat().st_size, 160)
+            self.assertEqual(len(calls), 1)
+            approved.assert_awaited_once_with("download_bytes", 100, 200)
+            self.assertEqual(self.broker.usage.size, 160)
+
+            async def interrupted(url, *, sink, progress, **kwargs):
+                await progress(10)
+                sink.write(b"unfinished")
+                raise TimeoutError
+
+            file.unlink()
+            with patch("reproagent.infrastructure.sandbox.gateway.fetch_public_bytes", interrupted):
+                with self.assertRaises(TimeoutError):
+                    await self.broker.get("/files/" + name)
+            approved.assert_awaited_with("download_requests", 1, 2)
+            self.assertEqual(self.broker.usage.size, 170)
+            self.assertFalse(file.exists())
+            self.assertFalse(list(self.root.glob("*.part")))
 
     async def test_no_forwarding_and_no_unapproved_downloads(self):
         with patch("reproagent.infrastructure.sandbox.gateway.fetch_public_bytes") as fetch:
@@ -109,7 +161,7 @@ class Controls(unittest.IsolatedAsyncioTestCase):
         proposed = agent._approvals.request_approval.await_args.args[1].requested_scope.experiment
         self.assertEqual(proposed.max_requests, 2)
         self.assertEqual(package.execution_scope.experiment.max_requests, 1)
-        package.execution_scope = ExecutionScope(experiment=ExperimentPolicy(max_requests=512))
+        package.execution_scope = ExecutionScope(experiment=ExperimentPolicy(max_requests=2048))
         with self.assertRaises(EnvironmentUnsupported):
             await agent._downloads(context, package)
         agent._approvals.request_approval.assert_awaited_once()
@@ -158,7 +210,7 @@ assert os.statvfs("/workspace").f_flag & os.ST_RDONLY
 assert os.path.isfile("run.py")
 assert not os.path.exists('/oracle') and not os.path.exists('/var/run/docker.sock')
 assert os.listdir('/sys/class/net') == ['lo']
-assert open('/sys/fs/cgroup/pids.max').read().strip() == '32'
+assert open('/sys/fs/cgroup/pids.max').read().strip() == '128'
 assert all(socket.socket().connect_ex((addr, 443)) != 0
            for addr in ('169.254.169.254','10.0.0.1','1.1.1.1'))
 """
@@ -200,6 +252,27 @@ assert not os.path.exists('outside')
 """
                 result = await provider.exec_cmd(sid, ("python", "-c", probe), timeout_ms=5000)
                 self.assertEqual(result.exit_code, 0, result.stderr)
+                await provider.destroy(sid)
+
+    @unittest.skipUnless(os.getenv("REPROAGENT_PACKAGE_TESTS") == "1", "Requires authorized package downloads")
+    async def test_live_install_resumes_in_same_container(self):
+        scope = ExecutionScope(experiment=ExperimentPolicy(sources=("pypi",), max_requests=1, max_bytes=1024))
+        approved = []
+
+        async def confirm(key, previous, proposed):
+            approved.append(key)
+            await asyncio.sleep(0.1)
+
+        with live_session(confirm) as gate:
+            async with DockerSandboxProvider() as provider:
+                gate.sandbox = provider
+                sid = await provider.open_experiment(SPEC, scope, archive(), ttl_ms=180000)
+                await provider.prepare_repair(sid, scope, ())
+                result = await provider.exec_cmd(sid, ("pip", "install", "six==1.17.0"), timeout_ms=120000, repair=True)
+                self.assertEqual(result.exit_code, 0, result.stderr)
+                self.assertIn("download_requests", approved)
+                self.assertIn("download_bytes", approved)
+                self.assertEqual(provider.download_usage().requests, 2)
                 await provider.destroy(sid)
 
     @unittest.skipUnless(os.getenv("REPROAGENT_PACKAGE_TESTS") == "1", "Requires authorized package downloads")

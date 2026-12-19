@@ -3,6 +3,7 @@
 import json
 from time import monotonic
 
+from reproagent.infrastructure.storage.live_budget import current
 from reproagent.domain.models import ArtifactRef
 from reproagent.domain.ports import ArtifactStore, CommandResult, SandboxTimeout
 
@@ -12,6 +13,9 @@ class Deadline:
         self._end = monotonic() + milliseconds / 1000
 
     def remaining_ms(self) -> int:
+        if current.get():
+            # The worker controls cumulative time, commands keep their own safety ceiling.
+            return 1_200_000
         remaining = int((self._end - monotonic()) * 1000)
         if remaining <= 0:
             raise SandboxTimeout("Verification execution time budget expired.")

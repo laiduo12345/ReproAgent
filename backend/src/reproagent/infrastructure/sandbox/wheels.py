@@ -2,11 +2,12 @@
 
 import asyncio
 from collections.abc import Callable
-from hashlib import sha256
+from hashlib import file_digest
 from html import escape
 import json
 from pathlib import Path
 import re
+import shutil
 from tempfile import TemporaryDirectory
 from urllib.parse import unquote, urljoin, urlsplit
 from uuid import uuid4
@@ -20,8 +21,62 @@ from .docker_client import DockerClient
 from .preflight import PYPI_MIRROR, EnvironmentUnsupported, wheel_files
 
 _RESOLVER = Path(__file__).with_name("_download.py").read_text(encoding="utf-8")
-_LIMIT = 256 * 1024**2
+_LIMIT = 1024**3
 _WHEEL = re.compile(r"[a-zA-Z0-9_.+-]{1,248}\.whl")
+
+
+def digest_of(path):
+    with path.open("rb") as stream:
+        return file_digest(stream, "sha256").hexdigest()
+
+
+async def download_file(path, url, digest, limit, *, fetch=None, local=None, size=None):
+    """Publish a verified file atomically. Never expose partial bytes to pip or apt."""
+    if size is not None and size > limit:
+        raise EnvironmentUnsupported("Package exceeds the single file limit.")
+    temporary = path.with_name("." + uuid4().hex + ".part")
+    try:
+        if not path.exists():
+            if local is not None:
+                if local.stat().st_size > limit:
+                    raise EnvironmentUnsupported("Local wheel exceeds size limit.")
+                await asyncio.to_thread(shutil.copyfile, local, temporary)
+            else:
+                with temporary.open("xb") as stream:
+                    await (fetch or fetch_public_bytes)(url, limit=limit, sink=stream, timeout=600, idle=90)
+        candidate = temporary if temporary.exists() else path
+        length = candidate.stat().st_size
+        if not 0 < length <= limit or (size is not None and size != length):
+            raise EnvironmentUnsupported("Unexpected package size.")
+        actual = await asyncio.to_thread(digest_of, candidate)
+        if digest and actual != digest:
+            raise EnvironmentUnsupported("Package failed SHA-256 verification.")
+        if candidate == temporary:
+            temporary.replace(path)
+        return path
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+async def send_frame(writer, content, check_owner=None):
+    if isinstance(content, int):
+        writer.write(f"{-content}\n".encode())
+        await writer.drain()
+        return
+    size = content.stat().st_size if isinstance(content, Path) else len(content)
+    writer.write(f"{size}\n".encode())
+    stream = content.open("rb") if isinstance(content, Path) else None
+    try:
+        for offset in range(0, size, 65536):
+            if check_owner and offset % (4 << 20) == 0:
+                await asyncio.to_thread(check_owner)
+            writer.write(stream.read(65536) if stream else content[offset:offset+65536])
+            await writer.drain()
+        if not size:
+            await writer.drain()
+    finally:
+        if stream:
+            stream.close()
 
 
 class WheelIndex:
@@ -77,25 +132,22 @@ class WheelIndex:
             links.append(f'<a data-requires-python="{requires}"{yanked} href="/files/{name}#sha256={digest}">{name}</a>\n')
         return "".join(links).encode()
 
-    async def wheel(self, name: str) -> bytes:
+    async def wheel(self, name: str) -> Path:
         path = self.staging / name
-        if path.exists():
-            return path.read_bytes()
+        cached = path.exists()
         if self.local is not None:
             project, *_ = parse_wheel_filename(name)
             if name not in self.projects.get(project, []):
                 raise EnvironmentUnsupported("Unknown local wheel.")
-            content = (self.local / name).read_bytes()
+            url, digest = None, None
         else:
             url, digest = self.sources[name]
-            content = await (self.fetch or fetch_public_bytes)(url, limit=self.remaining)
-            if sha256(content).hexdigest() != digest:
-                raise EnvironmentUnsupported("PyPI wheel failed SHA-256 verification.")
-        self.remaining -= len(content)
-        if self.remaining < 0:
-            raise EnvironmentUnsupported("Wheel download exceeds 256 MiB.")
-        path.write_bytes(content)
-        return content
+        # The live broker meters all transport bytes, including failed responses.
+        limit = _LIMIT if self.fetch or cached else self.remaining
+        await download_file(path, url, digest, limit, fetch=self.fetch, local=self.local / name if self.local else None)
+        if not self.fetch and not cached:
+            self.remaining -= path.stat().st_size
+        return path
 
     async def exchange(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         for _ in range(256):
@@ -115,17 +167,14 @@ class WheelIndex:
                 content = await self.wheel(path[7:])
             else:
                 raise EnvironmentUnsupported("Unsupported dependency request.")
-            writer.write(f"{len(content)}\n".encode())
-            for offset in range(0, len(content), 65536):
-                writer.write(content[offset:offset+65536])
-                await writer.drain()
+            await send_frame(writer, content, self.check_owner)
         raise EnvironmentUnsupported("Dependency request limit exceeded.")
 
     def freeze(self, target: Path) -> None:
         if not self.selected:
             raise EnvironmentUnsupported("No compatible binary wheels were resolved.")
         for name, digest in self.selected.items():
-            if not _WHEEL.fullmatch(name) or sha256((self.staging / name).read_bytes()).hexdigest() != digest:
+            if not _WHEEL.fullmatch(name) or digest_of(self.staging / name) != digest:
                 raise EnvironmentUnsupported("Selected wheel differs from the verified download.")
         target.mkdir(mode=0o755)
         for name in self.selected:
@@ -150,10 +199,10 @@ async def resolve_wheels(
                 "--user=10001:10001", "--cap-drop=ALL", "--security-opt=no-new-privileges",
                 "--pids-limit=32", "--memory=768m", "--memory-swap=768m", "--cpus=1",
                 "--no-healthcheck", "--log-driver=none",
-                "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=320m,mode=1777",
-                "--tmpfs", "/wheels:rw,noexec,nosuid,nodev,size=256m,uid=10001,gid=10001,mode=0700",
+                "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=1024m,mode=1777",
+                "--tmpfs", "/wheels:rw,noexec,nosuid,nodev,size=1024m,uid=10001,gid=10001,mode=0700",
                 "--entrypoint", python, image, "-I", "-B", "-c", _RESOLVER, *requirements,
-                exchange=index.exchange, timeout=165,
+                exchange=index.exchange, timeout=1260,
             )
             await asyncio.to_thread(index.freeze, target)
         except BaseException as error:

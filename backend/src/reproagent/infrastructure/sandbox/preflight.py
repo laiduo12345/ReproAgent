@@ -75,8 +75,8 @@ def wheel_files(source: Path | None) -> list[Path]:
         entry.is_symlink() or not entry.is_file() or entry.suffix != ".whl" for entry in files
     ):
         raise EnvironmentUnsupported("Offline dependencies require a dedicated directory of wheel files.")
-    if sum(entry.stat().st_size for entry in files) > 256 * 1024**2:
-        raise EnvironmentUnsupported("The dedicated wheel directory exceeds 256 MiB.")
+    if sum(entry.stat().st_size for entry in files) > 1024**3:
+        raise EnvironmentUnsupported("The dedicated wheel directory exceeds 1 GiB.")
     return files
 
 

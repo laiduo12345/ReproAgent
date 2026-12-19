@@ -12,7 +12,7 @@ from reproagent.infrastructure.storage.database import connect
 from .adapters import AgentTurn, JSON, TurnBackend
 from .catalog import Directory, Unavailable
 from .metering import MeteredModel
-from .outbound import OutboundDenied, OutboundPolicy, RequestLimitExceeded, TaskModel, grant_record
+from .outbound import reserve_live, OutboundDenied, OutboundPolicy, RequestLimitExceeded, TaskModel, grant_record
 from .runtime import RuntimeConfigurationError
 
 
@@ -79,6 +79,12 @@ class JobTurns(TurnBackend):
 
     def can_summarize(self):
         return self.current.get().can_summarize()
+
+    async def admit_continuation(self):
+        ledger = SQLiteBudgetLedger(self.path)
+        for key in ("tokens", "cost_usd_micros"):
+            await ledger.ensure(self.job.task_id, key)
+        await reserve_live(self, self.job.task_id, 0, leave_for_model=True)
 
     def check_continuation(self) -> None:
         SQLiteBudgetLedger(self.path).require_model_budget(self.job)

@@ -201,7 +201,7 @@ export function ChatComposer({
               type="button"
               disabled={busy || readOnly}
               onClick={() => fileInputRef.current?.click()}
-              title="上传样本或日志附件（合计最多 16 MiB，支持拖拽）"
+              title="上传样本或日志附件（合计最多 64 MiB，支持拖拽）"
               className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium text-[#9CA3B4] transition-colors hover:bg-[#1A2132] hover:text-[#F3F4F6] disabled:opacity-40"
             >
               <Paperclip className="h-3.5 w-3.5" aria-hidden="true" />

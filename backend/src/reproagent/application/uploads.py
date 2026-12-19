@@ -7,7 +7,7 @@ from reproagent.application.workspace_inputs import WorkspaceInputError, Workspa
 from reproagent.domain.models import MessageAttachment
 from reproagent.infrastructure.storage.database import connect
 
-MAX = 16 * 1024 * 1024
+MAX = 64 * 1024 * 1024
 
 
 def stage(path, task_id, filename, data):
@@ -42,7 +42,7 @@ async def materialize(services, task_id, ids):
                 raise WorkspaceInputError("同一条消息中存在同名文件，请改名后上传。")
             files[row[0]] = row[1]
     if sum(map(len, files.values())) > MAX:
-        raise WorkspaceLimitExceeded("附件合计不能超过 16 MiB。")
+        raise WorkspaceLimitExceeded("附件合计不能超过 64 MiB。")
     result = []
     for name, data in files.items():
         async def chunks(content=data):

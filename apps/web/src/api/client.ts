@@ -82,6 +82,29 @@ async function download(path: string, fallbackName: string) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+// Only a rejected admission can be continued. A timeout after dispatch is not safe to replay.
+async function submitLink<T>(id: string, path: string, init: RequestInit, input?: Submission): Promise<T> {
+  try {
+    return await submit<T>(path, init, input);
+  } catch (error) {
+    if (!(error instanceof ApiRequestError) || error.detail?.code !== "request_limit_exceeded") throw error;
+    const items = await api.approvals(id, input?.signal);
+    const pending = items.find(item => item.status === "pending" && item.request_budget?.restart === false);
+    if (!pending) throw error;
+    const show = new CustomEvent("reproagent:budget", { detail: id, cancelable: true });
+    if (window.dispatchEvent(show)) throw error;
+    while (!input?.signal.aborted) {
+      await new Promise(resolve => window.setTimeout(resolve, 500));
+      const approvals = await api.approvals(id, input?.signal);
+      const item = approvals.find(item => item.request_id === pending.request_id);
+      if (item?.status === "pending") continue;
+      if (item?.status !== "resolved" || item.decision !== "extend") throw error;
+      return submit<T>(path, init, input);
+    }
+    throw error;
+  }
+}
+
 export const api = {
   health: () => request<Schema["HealthResponse"]>("/api/health"),
   dashboard: () => request<Schema["DashboardSummary"]>("/api/dashboard/summary"),
@@ -127,7 +150,7 @@ export const api = {
     return submit<Schema["TaskMessage"]>(`${taskUrl(id)}/attachments`, { method: "POST", body }, input);
   },
   importUrl: (id: string, url: string, input?: Submission) =>
-    submit<Schema["TaskMessage"]>(`${taskUrl(id)}/imports`, post({ url }), input),
+    submitLink<Schema["TaskMessage"]>(id, `${taskUrl(id)}/imports`, post({ url }), input),
   goal: (id: string) => request<Schema["GoalCardVersion"]>(`${taskUrl(id)}/goal`),
   updateGoal: (id: string, body: Schema["GoalUpdateRequest"]) =>
     request<Schema["GoalCardVersion"]>(`${taskUrl(id)}/goal`, {
@@ -144,6 +167,7 @@ export const api = {
   revalidate: (id:string, body:Schema["RevalidateResearch"]) =>
     submit<Schema["ResearchReceipt"]>(`${taskUrl(id)}/research/versions/${body.draft_version.version}/revalidate`,post(body)),
   researchMessage: (id: string, body: Schema["ResearchMessage"], input: Submission) =>
+    body.url ? submitLink<Schema["ResearchReceipt"]>(id, `${taskUrl(id)}/research/messages`, post(body), input) :
     submit<Schema["ResearchReceipt"]>(`${taskUrl(id)}/research/messages`, post(body), input),
   researchFeedback: (id: string, body: Schema["ResearchFeedback"]) =>
     request<Schema["ResearchReceipt"]>(`${taskUrl(id)}/research/feedback`, post(body)),

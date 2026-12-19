@@ -17,7 +17,7 @@ from .preflight import wheel_files
 
 
 LOG = logging.getLogger(__name__)
-_MAX_BYTES = 224 * 1024**2  # 192 MiB /deps tmpfs plus tar headers
+_MAX_BYTES = 1056 * 1024**2  # /deps tmpfs plus tar headers
 _ENTRY = re.compile(r"[0-9a-f]{64}\.[0-9a-f]{64}\.tar")
 
 

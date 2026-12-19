@@ -55,7 +55,7 @@ def decisions(key):
         ("submit_plan", plan),
     ])
     prepare = iter([
-        *(([("exec_cmd", dict(argv=["python", "-m", "pip", "install", *case.pins], timeout_ms=120000))])
+        *(([("exec_cmd", dict(argv=["python", "-m", "pip", "install", *case.pins], timeout_ms=1_200_000))])
           if case.pins else []),
         ("finish_environment", {"summary": "Prepared the supplied baseline."}),
     ])
@@ -64,7 +64,7 @@ def decisions(key):
         ("read_file", {"path": case.source}),
         ("run_shell", {"command": COMMAND}),
         ("edit_file", dict(path=case.source, old_text=old, new_text=new)),
-        *([("exec_cmd", {"argv": ["pip", "install", "-r", case.data], "timeout_ms": 120000})] if key == "opencv" else []),
+        *([("exec_cmd", {"argv": ["pip", "install", "-r", case.data], "timeout_ms": 1_200_000})] if key == "opencv" else []),
         ("run_shell", {"command": COMMAND}),
         ("export_diff", {}),
         ("finish_attempt", {"summary": "Updated the approved source and reran the entrypoint."}),

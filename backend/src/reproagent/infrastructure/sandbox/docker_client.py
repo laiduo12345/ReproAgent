@@ -9,6 +9,7 @@ from pathlib import Path
 import shutil
 from typing import BinaryIO, Literal
 
+from reproagent.infrastructure.storage.live_budget import active_timeout
 from reproagent.domain.ports import CommandOutput, SandboxError
 
 
@@ -78,7 +79,7 @@ class DockerClient:
             asyncio.create_task(feed()),
         ]
         try:
-            async with asyncio.timeout(timeout):
+            async with active_timeout(timeout):
                 stdout, stderr, _ = await asyncio.gather(*tasks)
                 code = await proc.wait()
         except BaseException:

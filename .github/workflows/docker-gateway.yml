@@ -47,7 +47,13 @@ jobs:
         run: |
           uv sync --locked
           sudo docker -H unix:///var/run/docker.sock version --format '{{.Server.Version}}'
-          sudo docker -H unix:///var/run/docker.sock pull docker.m.daocloud.io/library/python:3.12-slim-bookworm
+          for delay in 0 3 9; do
+            sleep "$delay"
+            if sudo docker -H unix:///var/run/docker.sock pull docker.m.daocloud.io/library/python:3.12-slim-bookworm; then
+              break
+            fi
+            if [ "$delay" = 9 ]; then exit 1; fi
+          done
           sudo docker -H unix:///var/run/docker.sock tag docker.m.daocloud.io/library/python:3.12-slim-bookworm python:3.12-slim-bookworm
       - name: Verify Docker tool audit, autonomous repair isolation, independent verdict and ZIP replay
         working-directory: backend

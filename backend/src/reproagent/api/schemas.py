@@ -188,7 +188,7 @@ class ApiErrorDetail(BaseModel):
         "model_revision_conflict", "invalid_model_settings", CredentialCode,
         "idempotency_conflict", "stale_revision", "invalid_transition",
         "approval_resolved", "approval_expired",
-        "outbound_denied", "sandbox_conflict",
+        "outbound_denied", "request_limit_exceeded", "sandbox_conflict",
         "not_found", "stale_confirmation", "confirmation_conflict", "invalid_cursor",
         "attachment_too_large", "invalid_workspace_input", "unsupported_url", "import_failed", "adapter_unavailable",
         "budget_revision_conflict",

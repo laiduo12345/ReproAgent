@@ -10,6 +10,7 @@ import re
 from sqlite3 import Connection
 from time import perf_counter_ns, time_ns
 
+from reproagent.infrastructure.storage.live_budget import current
 from reproagent.domain.models import canonical_json_sha256
 from reproagent.domain.ports import RunnerError
 from reproagent.infrastructure.search.public import CommunityResearch, providers
@@ -80,7 +81,7 @@ class OutboundPolicy:
     @staticmethod
     def request_limit() -> int:
         try:
-            limit = int(getenv("REPROAGENT_REQUEST_LIMIT", "300"))
+            limit = int(getenv("REPROAGENT_REQUEST_LIMIT", "1000"))
             if not 1 <= limit <= 2**31 - 1:
                 raise ValueError
         except ValueError:
@@ -224,7 +225,11 @@ class OutboundPolicy:
                 # Only a turn already admitted against that exact revision can finish on it.
                 match = next((r for r in [record, *record.get("history", [])]
                               if r["scope"] == self.scope and r.get("revision", 1) == self.selection_revision), None)
-                if not match or self.limit != self.task_limit(record):
+                # Only this live turn can adopt a grant just extended by its own approval.
+                live = current.get()
+                extended = (live and live.grants.get("requests") == record["limit"]
+                            and record.get("bindings") == (match or {}).get("bindings"))
+                if not match or (self.limit != self.task_limit(record) and not extended):
                     raise denied
                 directory.settings(self.pinned_role, self.bindings[self.pinned_role])
             elif record["scope"] != self.scope or self.resolve(self.database, directory, record).scope != self.scope:
@@ -261,6 +266,21 @@ class OutboundPolicy:
             db.execute("COMMIT")
 
 
+async def reserve_live(policy, task_id, count=1, **options):
+    gate = current.get()
+    if gate:
+        await gate.ready()
+    while True:
+        try:
+            return policy.reserve(task_id, **options) if count == 1 and not options else policy.reserve(task_id, count, **options)
+        except RequestLimitExceeded as error:
+            if not gate:
+                raise
+            with closing(connect(policy.database)) as db:
+                limit = grant_record(db, task_id)["limit"]
+            await gate.extend("requests", limit, error.minimum, 2**31 - 1)
+
+
 def grant_record(db, task_id):
     row = db.execute("SELECT value_json FROM settings WHERE key=?", ("outbound:" + task_id,)).fetchone()
     return json.loads(row[0]) if row else None
@@ -290,9 +310,9 @@ class TaskModel:
     async def _request(self, invoke: Callable[[], Awaitable[AgentTurn]]) -> AgentTurn:
         retry = attempt_number.get() and "按逻辑请求计数" in self.policy.notice
         if retry:
-            self.policy.reserve(self.task_id, 0)
+            await reserve_live(self.policy, self.task_id, 0)
         else:
-            self.policy.reserve(self.task_id)
+            await reserve_live(self.policy, self.task_id)
         started = perf_counter_ns()
         try:
             turn = await invoke()
@@ -312,10 +332,10 @@ class TaskSearch:
         selected = providers(query, sources)
         if not selected:
             return [{"warning": "source_unavailable_or_invalid_package"}]
-        self.policy.reserve(self.task_id, len(selected), leave_for_model=True,
+        await reserve_live(self.policy, self.task_id, len(selected), leave_for_model=True,
                             extended=bool({"brave", "pypi"}.intersection(selected)))
         return await self.source.search(query, limit=limit, **({"sources": selected} if sources else {}))
 
     async def fetch(self, url: str, **page) -> dict[str, str]:
-        self.policy.reserve(self.task_id, leave_for_model=True, public_page=True)
+        await reserve_live(self.policy, self.task_id, leave_for_model=True, public_page=True)
         return await self.source.fetch(url, **page)

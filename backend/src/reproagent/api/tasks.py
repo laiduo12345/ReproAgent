@@ -224,14 +224,14 @@ async def upload_attachment(
     filename = _filename(file.filename or "", fallback="attachment")
     capacity = upload_capacity(services.tasks.list_messages(id), filename)
     if file.size is not None and file.size > capacity:
-        raise _error(413, "attachment_too_large", "实验输入合计不能超过 16 MiB，请缩小附件后重试。")
+        raise _error(413, "attachment_too_large", "实验输入合计不能超过 64 MiB，请缩小附件后重试。")
 
     async def chunks() -> AsyncIterator[bytes]:
         size = 0
         while chunk := await file.read(64 * 1024):
             size += len(chunk)
             if size > capacity:
-                raise _error(413, "attachment_too_large", "实验输入合计不能超过 16 MiB，请缩小附件后重试。")
+                raise _error(413, "attachment_too_large", "实验输入合计不能超过 64 MiB，请缩小附件后重试。")
             yield chunk
 
     artifact = await services.artifacts.publish(chunks(), media_type="application/octet-stream")

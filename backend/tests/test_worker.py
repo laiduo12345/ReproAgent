@@ -253,7 +253,7 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
                 source.search.reset_mock()
                 with self.assertRaisesRegex(LeaseAbort, "lease"):
                     await self.make_worker()._dispatch(job, task)
-                source.search.assert_awaited_once_with("first", limit=5)
+                source.search.assert_awaited_once_with("first", limit=8)
 
     async def test_tool_authorization_is_rechecked_and_denial_survives_expired_lease(self):
         task = self.enqueue_research()
@@ -288,7 +288,7 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
         self.workflow.research = ProbeResearch()
         with self.assertRaisesRegex(RunnerError, "Probe finished"):
             await self.make_worker()._dispatch(job, task)
-        source.search.assert_awaited_once_with("initial lookup", limit=5)
+        source.search.assert_awaited_once_with("initial lookup", limit=8)
         audits = [TaskEvent.from_stored(record).root for record in self.events.list_after(task.task_id)]
         self.assertEqual([event.payload.outcome for event in audits], ["completed", "denied", "denied", "denied"])
         for event in audits:
@@ -434,6 +434,50 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
             self.database, tid, db=db,
         ).scope)
         return policy
+
+    async def test_live_time_extension_keeps_the_same_worker_run_and_attempt(self):
+        from reproagent.application.approvals import SQLiteApprovalBridge, DecisionInput
+        from reproagent.application.commands import put
+        from reproagent.infrastructure.storage.budget_ledger import effective_limits
+        task = self.enqueue_research()
+        worker = self.make_worker(interactive_budgets=True)
+        await worker.run_once()
+        task = self.tasks.get_task(task.task_id)
+        plan = self.tasks.get_plan_draft(task.task_id)
+        self.orchestrator.confirm_plan(task.task_id, review(task, plan), ("stub-candidate",))
+        with closing(connect(self.database)) as db:
+            limits = effective_limits(db, task.task_id).model_dump()
+            limits["max_execution_ms"] = 150
+            put(db, "budget_extension:" + task.task_id, {"limits": limits}, 1)
+        original = self.agent.run_attempt
+        calls = []
+
+        async def slow(context, package, attempt):
+            calls.append(context.run_id)
+            await asyncio.sleep(0.18)
+            return await original(context, package, attempt)
+
+        self.agent.run_attempt = slow
+        bridge = SQLiteApprovalBridge(self.database)
+        execution = asyncio.create_task(worker.run_once())
+        seen = []
+        async with asyncio.timeout(8):
+            while not execution.done():
+                await asyncio.sleep(0.02)
+                for item in bridge.list(task.task_id):
+                    if item.status == "pending":
+                        self.assertEqual(item.offer.dimension, "execution_ms")
+                        self.assertIsNone(item.expires_at)
+                        self.assertEqual(item.run_id, calls[0])
+                        seen.append(item.request_id)
+                        bridge.decide(task.task_id, item.request_id, DecisionInput(
+                            action="extend", expected_revision=item.revision, command_id=item.request_id))
+            await execution
+        self.assertTrue(seen)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(self.query("SELECT run_id FROM jobs WHERE kind='execute'"), [(calls[0],)])
+        self.assertEqual(self.tasks.get_task(task.task_id).status, "COMPLETED")
+        self.assertEqual(self.query("SELECT count(*) FROM budget_ledger WHERE settled_at IS NULL"), [(0,)])
 
     async def test_request_limit_stops_execution_and_approval_restarts_only_once(self):
         task = self.enqueue_research()

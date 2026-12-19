@@ -36,6 +36,17 @@ def project(url=URL):
     ]}).encode()
 
 
+def streamed(index):
+    contents = iter([b"changed", b"wheel"])
+
+    async def read(url, *, sink=None, **kwargs):
+        if sink is None:
+            return index
+        sink.write(next(contents))
+        return b""
+    return read
+
+
 class ResolutionTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory()))
@@ -43,7 +54,7 @@ class ResolutionTests(unittest.IsolatedAsyncioTestCase):
         self.fetch = self.enterContext(patch("reproagent.infrastructure.sandbox.wheels.fetch_public_bytes"))
 
     async def test_only_listed_binary_wheels_with_matching_hashes_are_frozen(self):
-        self.fetch.side_effect = [project(), b"changed", b"wheel"]
+        self.fetch.side_effect = streamed(project())
         html = await self.index.index("sample")
         self.assertIn(DIGEST.encode(), html)
         self.assertNotIn(b"tar.gz", html)
@@ -51,7 +62,7 @@ class ResolutionTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(EnvironmentUnsupported, "SHA-256"):
             await self.index.wheel(NAME)
         self.assertFalse((self.root / NAME).exists())
-        self.assertEqual(await self.index.wheel(NAME), b"wheel")
+        self.assertEqual((await self.index.wheel(NAME)).read_bytes(), b"wheel")
         self.index.selected = {NAME: "0" * 64}
         with self.assertRaises(EnvironmentUnsupported):
             self.index.freeze(self.root / "frozen")
@@ -63,12 +74,12 @@ class ResolutionTests(unittest.IsolatedAsyncioTestCase):
         index = WheelIndex(self.root, None, mirror=True)
         origin = "https://pypi.tuna.tsinghua.edu.cn"
         path = f"/packages/ab/12/23/{NAME}"
-        self.fetch.side_effect = [project("../.." + path), b"changed", b"wheel"]
+        self.fetch.side_effect = streamed(project("../.." + path))
         await index.index("sample")
         self.assertEqual(self.fetch.await_args.args[0], origin + "/simple/sample/")
         with self.assertRaisesRegex(EnvironmentUnsupported, "SHA-256"):
             await index.wheel(NAME)
-        self.assertEqual(await index.wheel(NAME), b"wheel")
+        self.assertEqual((await index.wheel(NAME)).read_bytes(), b"wheel")
         self.assertEqual(self.fetch.await_args.args[0], origin + path)
         for bad in (URL, "//other.example.org" + path, "../.." + path + "?redirect=1"):
             self.fetch.side_effect = [project(bad)]

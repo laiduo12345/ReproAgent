@@ -1,7 +1,6 @@
 """Export untrusted experiments as bounded workspace files and verified package selections."""
 
 import asyncio
-from hashlib import sha256
 from io import BytesIO
 import json
 from pathlib import PurePosixPath
@@ -14,6 +13,7 @@ from packaging.version import Version
 from reproagent.application.verification.replay import INSTALL, installation
 from reproagent.domain.models import EnvironmentLock, LockedPackage
 from reproagent.domain.ports import SandboxError
+from .wheels import digest_of
 from .git_workspace import files_in
 from .preflight import EnvironmentUnsupported
 
@@ -39,8 +39,9 @@ async def install(docker, box, directory):
     try:
         params, data = await asyncio.to_thread(installation, lock.model_dump(mode="json"), directory,
                                                experiment=box.repair)
-        await docker.run("exec", "-i", "--user=0:0", box.name, box.python, "-ISB", "-c", INSTALL, params,
-                         data=data, timeout=180)
+        with data:
+            await docker.run("exec", "-i", "--user=0:0", box.name, box.python, "-ISB", "-c", INSTALL, params,
+                             data=data, timeout=1200)
     except (OSError, ValueError, SandboxError) as exc:
         raise EnvironmentUnsupported(f"Cannot reconstruct the locked environment: {exc}") from exc
     box.variables = dict(lock.variables)
@@ -68,14 +69,14 @@ def checked_archive(raw, check_path):
                 name = member.name.removeprefix("./")
                 if name in ("", ".") and member.isdir():
                     continue
-                if i > 2048 or member.sparse or not (member.isfile() or member.isdir()) or name in seen:
+                if i > 8192 or member.sparse or not (member.isfile() or member.isdir()) or name in seen:
                     raise SandboxError("Unsupported experiment workspace entry.")
                 seen.add(name)
                 if "__pycache__" in PurePosixPath(name).parts:
                     continue
                 check_path(name)
                 total += member.size
-                if total > 16 << 20:
+                if total > 64 << 20:
                     raise SandboxError("Experiment workspace exceeds the export limit.")
                 if member.isfile():
                     clean = tarfile.TarInfo(name)
@@ -120,7 +121,7 @@ def lock_environment(box, state, archive, *, preparing):
             if len(matches) != 1:
                 raise EnvironmentUnsupported(f"No unique verified download for {name}=={version}.")
             filename, digest, source = matches[0]
-            if sha256((box.broker.directory / filename).read_bytes()).hexdigest() != digest:
+            if digest_of(box.broker.directory / filename) != digest:
                 raise EnvironmentUnsupported("Download changed after approval.")
             selected.append(LockedPackage(filename=filename, name=name, version=version, sha256=digest,
                                           source=source, direct=name in direct or kind == "deb"))

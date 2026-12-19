@@ -16,6 +16,8 @@ from uuid import uuid4
 
 from pydantic import TypeAdapter, ValidationError
 
+from reproagent.infrastructure.storage.live_budget import current, live_session
+from reproagent.application.approvals import live_approver
 from reproagent.application.blocker_research import BlockerResearch, enqueue_blocker_research, verify_blocker_source
 from reproagent.application.failure_analysis import infrastructure_failure
 from reproagent.application import research_chat, research_recovery
@@ -54,11 +56,37 @@ _EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 _JOB_STAGES = {"research": TaskStatus.RESEARCHING, "execute": TaskStatus.EXECUTING}
 
 
+async def _execute_live(workflow, context, package, ledger, ticket, allowance):
+    """Keep the coroutine, sandbox and reservation until a decision or lease loss."""
+    gate = current.get()
+    sandbox = getattr(workflow, "sandbox", None)
+    if hasattr(sandbox, "pause_for_budget"):
+        gate.sandbox = sandbox
+    started = gate.clock()
+    operation = asyncio.create_task(workflow.execute(context, package))
+    try:
+        while not operation.done():
+            await gate.ready()
+            remaining = allowance / 1000 - (gate.clock() - started)
+            if remaining <= 0:
+                await ledger.ensure(context.task_id, "execution_ms", max(1, int(-remaining * 1000) + 1))
+                extra = ledger.read(context.task_id).remaining.execution_ms
+                ledger.grow(context.task_id, ticket, "execution_ms", extra)
+                allowance += extra
+                continue
+            await asyncio.wait({operation}, timeout=remaining)
+        return operation.result()
+    finally:
+        operation.cancel()
+        await asyncio.gather(operation, return_exceptions=True)
+        gate.sandbox = None
+
+
 class Worker:
     def __init__(
         self, jobs: JobRepository, tasks: TaskRepository, events: EventRepository,
         workflow: Workflow | Callable[[ClaimedJob], AbstractAsyncContextManager[Workflow]],
-        *, lease_ms: int = 9_000, heartbeat_ms: int = 2_000,
+        *, interactive_budgets: bool = False, lease_ms: int = 9_000, heartbeat_ms: int = 2_000,
     ) -> None:
         if not 0 < heartbeat_ms < lease_ms:
             raise ValueError("Expected 0 < heartbeat_ms < lease_ms.")
@@ -67,6 +95,7 @@ class Worker:
         self.recovery = RecoveryCoordinator(tasks.path)
         self.events = events
         self.workflow = workflow
+        self.interactive_budgets = interactive_budgets
         self.lease_ms = lease_ms
         self.heartbeat_ms = heartbeat_ms
         self._worker_id = uuid4().hex
@@ -83,7 +112,11 @@ class Worker:
         stop = Event()
         lost = Event()
         loop = asyncio.get_running_loop()
-        execution = asyncio.create_task(self._process(job))
+        if self.interactive_budgets:
+            with live_session(live_approver(self.tasks.path, job.task_id, job)):
+                execution = asyncio.create_task(self._process(job))
+        else:
+            execution = asyncio.create_task(self._process(job))
 
         def heartbeat() -> None:
             while not stop.wait(self.heartbeat_ms / 1000):
@@ -122,7 +155,10 @@ class Worker:
         try:
             with self.jobs.active_lease(job) as (db, _):
                 grant = grant_record(db, job.task_id)
-                if grant and grant["used"] >= grant["limit"]:
+            if grant and grant["used"] >= grant["limit"]:
+                if gate := current.get():
+                    await gate.extend("requests", grant["limit"], grant["used"] + 1, 2**31 - 1)
+                else:
                     raise RequestLimitExceeded(grant["used"] + 1)
             live = publish(self.tasks.path, job, task.revision) if job.kind == "research" else nullcontext()
             with live:
@@ -307,6 +343,12 @@ class Worker:
             exhausted = budget.research_exhausted_dimension
             can_continue = (session.searches or payload.get("conversation") or payload.get("revalidate")
                             or (blocker_research and blocker_research.blocker.diagnostics))
+            if current.get():
+                for dimension in ("search_rounds", "tokens", "iterations", "cost_usd_micros"):
+                    if dimension in budget.exhausted and not (dimension == "search_rounds" and can_continue):
+                        await ledger.ensure(job.task_id, dimension)
+                budget = ledger.read(task.task_id)
+                exhausted = budget.research_exhausted_dimension
             if exhausted and not (exhausted == "search_rounds" and can_continue):
                 result = ResearchResult(evidence=(), candidates=(), budget_exhausted=True)
                 return ResearchWork("budget_exhausted", result, exhausted_dimension=exhausted)
@@ -369,14 +411,22 @@ class Worker:
                 context, approved_budget=budget.limits,
                 confirmed_goal=self.tasks.get_goal_version(job.task_id, package.goal_version),
             )
+            if current.get():
+                for key in ("execution_ms", "iterations", "tokens", "cost_usd_micros"):
+                    await ledger.ensure(job.task_id, key)
+                budget = ledger.read(job.task_id)
+                context = replace(context, approved_budget=budget.limits)
             allowance = max(1, budget.remaining.execution_ms)
             ticket = await ledger.reserve(
                 task_id=job.task_id, run_id=job.run_id, job=job, operation_id=job_operation(job, "execution"),
                 estimate=BudgetUsage(execution_ms=allowance),
             )
-            start = monotonic_ns()
+            gate = current.get()
+            start = gate.clock() if gate else monotonic_ns()
             deadline = asyncio.timeout(allowance / 1000)
             try:
+                if gate:
+                    return await _execute_live(workflow, context, package, ledger, ticket, allowance)
                 async with deadline:
                     return await workflow.execute(context, package)
             except TimeoutError:
@@ -384,7 +434,7 @@ class Worker:
                     raise
                 raise BudgetExceeded("execution_ms") from None
             finally:
-                elapsed = (monotonic_ns() - start) // 1_000_000
+                elapsed = int((gate.clock() - start) * 1000) if gate else (monotonic_ns() - start) // 1_000_000
                 await ledger.settle(
                     ticket, BudgetUsage(execution_ms=elapsed),
                     elapsed_ms=elapsed, download_ms=getattr(getattr(workflow, "sandbox", None), "download_ms", None),

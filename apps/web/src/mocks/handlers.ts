@@ -344,7 +344,7 @@ export const handlers = [
     const item = approvalFor(current);
     if (!item || params.requestId !== item.request_id || body.expected_revision !== item.revision)
       return error(409, "approval_resolved", "审批已处理。");
-    if (!item.allowed_actions.includes(body.action) || !body.reason.trim()) return invalid("body", "action", "无效决议");
+    if (!item.allowed_actions.includes(body.action) || (item.source !== "budget_exhausted" && !body.reason?.trim())) return invalid("body", "action", "无效决议");
     return HttpResponse.json(recordDecision(current, item, body));
   }),
   http.get(`${task}/progress`, ({ params }) => {

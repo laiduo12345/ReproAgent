@@ -11,7 +11,7 @@ import shutil
 import stat
 import subprocess
 import tarfile
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, TemporaryFile
 from time import monotonic
 from uuid import uuid4
 
@@ -84,19 +84,28 @@ with tempfile.TemporaryDirectory(dir="/var/tmp") as tmp:
 
 
 def installation(lock, directory, *, experiment=False):
-    files, blocks = [], []
-    for item in lock["files"]:
-        name = item["filename"]
-        if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.+%~-]{0,245}\.(whl|deb)", name):
-            raise ValueError("Invalid locked package name")
-        data = (directory / name).read_bytes()
-        if sha256(data).hexdigest() != item["sha256"]:
-            raise ValueError("Package content changed")
-        files.append((name, len(data), item["sha256"]))
-        blocks.append(data)
-    packages = [(item["name"], item["version"], item["filename"][-3:]) for item in lock["files"]]
-    return json.dumps(dict(files=files, packages=packages, experiment=experiment,
-                           version=lock["version"])), b"".join(blocks)
+    files = []
+    data = TemporaryFile()
+    try:
+        for item in lock["files"]:
+            name = item["filename"]
+            if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.+%~-]{0,245}\.(whl|deb)", name):
+                raise ValueError("Invalid locked package name")
+            digest, start = sha256(), data.tell()
+            with (directory / name).open("rb") as stream:
+                while chunk := stream.read(65536):
+                    digest.update(chunk)
+                    data.write(chunk)
+            if digest.hexdigest() != item["sha256"]:
+                raise ValueError("Package content changed")
+            files.append((name, data.tell() - start, item["sha256"]))
+        packages = [(item["name"], item["version"], item["filename"][-3:]) for item in lock["files"]]
+        data.seek(0)
+        return json.dumps(dict(files=files, packages=packages, experiment=experiment,
+                               version=lock["version"])), data
+    except BaseException:
+        data.close()
+        raise
 
 
 def variable_args(pairs):
@@ -176,7 +185,8 @@ def relative(name):
 def host_command(argv, *, cwd=None, timeout=30, check=True, data=None):
     env = {"PATH": os.defpath, "LC_ALL": "C", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
     result = subprocess.run(
-        argv, cwd=cwd, env=env, input=data, capture_output=True, timeout=timeout,
+        argv, cwd=cwd, env=env, capture_output=True, timeout=timeout,
+        **({"stdin": data} if hasattr(data, "fileno") else {"input": data}),
     )
     if check and result.returncode:
         message = result.stderr.decode("utf-8", "replace").strip()
@@ -220,10 +230,10 @@ def sandbox(private, image, environment, lock=None):
         "create", "--name", name, "--label", "io.reproagent.sandbox=replay", "--pull=never",
         "--user=10001:10001", "--cap-drop=ALL", "--security-opt=no-new-privileges",
         "--network=none", "--ipc=private", "--cgroupns=private", "--read-only",
-        "--pids-limit=32", "--memory", memory, "--memory-swap", memory,
+        "--pids-limit=128", "--memory", memory, "--memory-swap", memory,
         "--cpus", f"{environment['cpu_millicores'] / 1000:.3f}",
         "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777",
-        "--tmpfs", "/workspace:rw,noexec,nosuid,nodev,size=16m,uid=10001,gid=10001,mode=0700",
+        "--tmpfs", "/workspace:rw,noexec,nosuid,nodev,size=64m,uid=10001,gid=10001,mode=0700",
         "--mount", bind(private / "oracle", "/oracle"),
         "--workdir", "/workspace", "--no-healthcheck", "--entrypoint", python,
     ]
@@ -241,7 +251,7 @@ def sandbox(private, image, environment, lock=None):
     if requirements:
         args.extend((
             "--mount", bind(private / "wheels", "/wheels"),
-            "--tmpfs", "/deps:rw,exec,nosuid,nodev,size=320m,uid=10001,gid=10001,mode=0700",
+            "--tmpfs", "/deps:rw,exec,nosuid,nodev,size=1024m,uid=10001,gid=10001,mode=0700",
         ))
 
     def execute(*argv, timeout=30, check=True, data=None):
@@ -267,8 +277,9 @@ def sandbox(private, image, environment, lock=None):
             raise RuntimeError("The image Python version differs from the manifest.")
         if v2:
             params, data = installation(lock, private / "packages")
-            host_command((*DOCKER, "exec", "-i", "--user=0:0", name, python, "-ISB", "-c", INSTALL, params),
-                         data=data, timeout=180)
+            with data:
+                host_command((*DOCKER, "exec", "-i", "--user=0:0", name, python, "-ISB", "-c", INSTALL, params),
+                             data=data, timeout=1200)
             shutil.copytree(private / "oracle", pending, dirs_exist_ok=True)
         if requirements:
             execute(PYTHON, "-I", "-m", "venv", "--without-pip", "/deps")
@@ -362,7 +373,7 @@ def patched_snapshot(snapshot, patch_path, candidate):
     with tarfile.open(fileobj=target, mode="w") as archive:
         for count, path in enumerate(workspace_files(candidate), 1):
             size += path.stat().st_size if path.is_file() else 0
-            if count > 2048 or size > 16 * 1024**2:
+            if count > 8192 or size > 64 * 1024**2:
                 raise RuntimeError("The replay workspace exceeds the snapshot limit.")
             name = relative(path.relative_to(candidate).as_posix())
             archive.add(path, arcname=str(name), recursive=False)

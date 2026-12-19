@@ -152,4 +152,4 @@ class PublicFetchTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(all(c.args[0].message == "research search_public denied" for c in emit.await_args_list))
             query = "Flask-SocketIO token decoding error"
             await client.call_tool("search_public", {"query": query})
-            source.search.assert_awaited_once_with(query, limit=5)
+            source.search.assert_awaited_once_with(query, limit=8)

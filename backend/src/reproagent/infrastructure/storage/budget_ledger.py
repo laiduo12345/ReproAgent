@@ -11,11 +11,12 @@ from uuid import uuid4
 from pydantic import BaseModel
 
 from reproagent.domain.models import BudgetLimits, BudgetUsage
-from reproagent.domain.ports import BudgetDimension, BudgetExceeded
+from reproagent.domain.ports import BudgetDimension, BudgetExceeded, RunnerError
 from reproagent.domain.research_outcome import ExecutionResearchSource, ResearchOutcome
 from reproagent.domain.state_machine import NotFound
 
 from .budget_defaults import initial_budget
+from .live_budget import current
 from .database import connect
 from .events import EventRepository
 from .jobs import ClaimedJob, JobRepository, LeaseLost
@@ -201,13 +202,57 @@ class SQLiteBudgetLedger:
                 dimensions += ("iterations",)
             for key in dimensions:
                 if key in budget.exhausted:
-                    self._stop(db, job.task_id, key, now)
+                    if not current.get():
+                        self._stop(db, job.task_id, key, now)
                     break
             else:
                 return
         raise BudgetExceeded(key)
 
-    async def reserve(self, *, task_id: str, run_id: str | None, operation_id: str, estimate: BudgetUsage,
+    async def ensure(self, task_id, key, amount=1):
+        gate = current.get()
+        if not gate:
+            raise BudgetExceeded(key)
+        snapshot = self.read(task_id)
+        left = getattr(snapshot.remaining, key)
+        if left is None:
+            if getattr(snapshot.limits, "max_" + key) is not None:
+                raise RunnerError("缺少模型费率，无法在费用上限内继续。")
+            return
+        if left < amount:
+            limit = getattr(snapshot.limits, "max_" + key)
+            required = getattr(snapshot.used, key) + getattr(snapshot.reserved, key) + amount
+            await gate.extend(key, limit, required)
+
+    async def reserve(self, **kwargs):
+        gate = current.get()
+        if gate:
+            await gate.ready()
+        while True:
+            try:
+                return self._reserve(**kwargs)
+            except BudgetExceeded as error:
+                if not gate:
+                    raise
+                if error.dimension == "cost_usd_micros" and not kwargs.get("cost_known", True):
+                    raise RunnerError("缺少模型费率，无法在费用上限内继续。") from error
+                await self.ensure(kwargs["task_id"], error.dimension,
+                                  max(1, getattr(kwargs["estimate"], error.dimension)))
+
+    def grow(self, task_id, reservation_id, dimension, amount):
+        """Grow only the live reservation, accounting for concurrent reservations."""
+        with closing(connect(self.path)) as db:
+            db.execute("BEGIN IMMEDIATE")
+            snapshot = _snapshot(db, task_id, None)
+            charge = next(c for c in snapshot.charges if c.reservation_id == reservation_id)
+            old = getattr(charge.amounts, dimension)
+            if charge.status != "reserved" or not 0 < amount <= getattr(snapshot.remaining, dimension):
+                raise BudgetReconciliationConflict("Cannot grow an inactive or overdrawn reservation.")
+            db.execute("UPDATE budget_ledger SET estimate_json=json_set(estimate_json,?,?) WHERE reservation_id=?",
+                       ("$." + dimension, old + amount, reservation_id))
+            db.execute("COMMIT")
+
+    def _reserve(self, *, task_id: str, run_id: str | None, operation_id: str, estimate: BudgetUsage,
                       category: Category = "compute", cost_known: bool = True,
                       job: ClaimedJob | None = None, model_info: dict | None = None) -> str:
         with closing(connect(self.path)) as db:
@@ -241,8 +286,9 @@ class SQLiteBudgetLedger:
                 # if the task cannot reserve any tokens or priced usage for that turn.
                 no_model_budget = category == "search" and key in ("tokens", "cost_usd_micros") and left == 0
                 if unpriced or no_model_budget or (left is not None and amount > left):
-                    self._stop(db, task_id, key, now)
-                    db.execute("COMMIT")
+                    if not current.get():
+                        self._stop(db, task_id, key, now)
+                        db.execute("COMMIT")
                     raise BudgetExceeded(key)
             reservation = uuid4().hex
             db.execute("""
@@ -322,6 +368,7 @@ class SQLiteBudgetLedger:
                   cost_known, reservation_id))
             # Keep a provider overrun in full. It cannot be erased by rejecting the bill.
             budget = _snapshot(db, task_id, None)
+            over = []
             if records_exhausted:
                 self._stop(db, task_id, "record_bytes", now)
             if timed_out:
@@ -329,9 +376,14 @@ class SQLiteBudgetLedger:
             for key, amount in usage.model_dump().items():
                 limit = getattr(budget.limits, "max_" + key)
                 if amount and limit is not None and (getattr(budget.used, key) or 0) > limit:
-                    self._stop(db, task_id, key, now)
-                    break
+                    if current.get():
+                        over.append(key)
+                    else:
+                        self._stop(db, task_id, key, now)
+                        break
             db.execute("COMMIT")
+        for key in over:
+            await self.ensure(task_id, key)
 
     def stop_requests(self, job: ClaimedJob, minimum: int) -> None:
         with JobRepository(self.path).active_lease(job) as (db, now):

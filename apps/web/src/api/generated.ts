@@ -895,7 +895,7 @@ export interface components {
              * Code
              * @enum {string}
              */
-            code: "model_revision_conflict" | "invalid_model_settings" | "credential_unavailable" | "credential_bridge_unavailable" | "credential_store_locked" | "credential_access_denied" | "credential_write_failed" | "credential_read_failed" | "credential_missing" | "credential_env_invalid" | "credential_env_mismatch" | "credential_env_missing" | "idempotency_conflict" | "stale_revision" | "invalid_transition" | "approval_resolved" | "approval_expired" | "outbound_denied" | "sandbox_conflict" | "not_found" | "stale_confirmation" | "confirmation_conflict" | "invalid_cursor" | "attachment_too_large" | "invalid_workspace_input" | "unsupported_url" | "import_failed" | "adapter_unavailable" | "budget_revision_conflict";
+            code: "model_revision_conflict" | "invalid_model_settings" | "credential_unavailable" | "credential_bridge_unavailable" | "credential_store_locked" | "credential_access_denied" | "credential_write_failed" | "credential_read_failed" | "credential_missing" | "credential_env_invalid" | "credential_env_mismatch" | "credential_env_missing" | "idempotency_conflict" | "stale_revision" | "invalid_transition" | "approval_resolved" | "approval_expired" | "outbound_denied" | "request_limit_exceeded" | "sandbox_conflict" | "not_found" | "stale_confirmation" | "confirmation_conflict" | "invalid_cursor" | "attachment_too_large" | "invalid_workspace_input" | "unsupported_url" | "import_failed" | "adapter_unavailable" | "budget_revision_conflict";
             /** Message */
             message: string;
         };
@@ -921,6 +921,7 @@ export interface components {
             /** Expires At */
             expires_at?: number | null;
             goal_version?: components["schemas"]["VersionRef"] | null;
+            offer?: components["schemas"]["BudgetOffer"] | null;
             package_version?: components["schemas"]["VersionRef"] | null;
             /** Reason */
             reason: string;
@@ -1033,6 +1034,19 @@ export interface components {
             max_tokens: number;
             /** Sandbox Ttl Ms */
             sandbox_ttl_ms: number;
+        };
+        /** BudgetOffer */
+        BudgetOffer: {
+            /** Dimension */
+            dimension: string;
+            /** Owner */
+            owner: string;
+            /** Previous */
+            previous: number;
+            /** Proposed */
+            proposed: number;
+            /** Scope */
+            scope?: string | null;
         };
         /** BudgetReconciliation */
         BudgetReconciliation: {
@@ -1332,7 +1346,7 @@ export interface components {
             expected_revision: number;
             limits?: components["schemas"]["BudgetLimits"] | null;
             /** Reason */
-            reason: string;
+            reason?: string | null;
             /** Request Limit */
             request_limit?: number | null;
         };
@@ -1486,17 +1500,17 @@ export interface components {
             identity: "container-root";
             /**
              * Max Bytes
-             * @default 536870912
+             * @default 2147483648
              */
             max_bytes: number;
             /**
              * Max Requests
-             * @default 256
+             * @default 512
              */
             max_requests: number;
             /**
              * Max Seconds
-             * @default 300
+             * @default 1800
              */
             max_seconds: number;
             /**
