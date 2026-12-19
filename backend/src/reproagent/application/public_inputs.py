@@ -139,7 +139,14 @@ class Materials:
             for item in self.selected():
                 with tarfile.open(self.artifacts / item.archive.artifact_id, "r:") as source:
                     for entry in source:
-                        names.add(entry.name)
+                        try:
+                            names.add(entry.name)
+                        except ValueError as exc:
+                            raise ValueError(
+                                f"{exc}: {redact(entry.name)[:90]}. Use inspect_input() to list selected IDs. "
+                                "Call select_input(input_id, false) on the redundant tree before resubmitting. "
+                                "Do not re-download or unpack it."
+                            ) from exc
         await asyncio.to_thread(validate)
 
     def save(self, key, **values):
@@ -218,9 +225,11 @@ class Materials:
             script: Annotated[str, Field(min_length=1, max_length=65536)],
             target: str, purpose: Annotated[str, Field(min_length=1, max_length=400)],
             python_packages: list[str] | None = None, system_packages: list[str] | None = None,
+            selected: bool = True,
         ) -> dict:
             """Process named public inputs offline with Bash or Python. Read /inputs/<target>. Write only
             files intended for the experiment under /outputs. They appear under /workspace/<target>/.
+            Set selected=false for diagnostics. Each selected result is mounted, including earlier versions.
             Only output files are returned, so save any diagnostics to /outputs and inspect_input afterwards.
             The container starts clean each time. Declare required wheels and Debian packages on each call."""
             try:
@@ -232,7 +241,7 @@ class Materials:
             except (ValueError, KeyError) as exc:
                 raise ToolExecutionError("输入或处理参数无效") from exc
             recipe = dict(language=language, script=script, python=python_packages or [], system=system_packages or [])
-            return await self.obtain(req, purpose, True, parents=parents, recipe=recipe)
+            return await self.obtain(req, purpose, selected, parents=parents, recipe=recipe)
 
         @server.tool
         async def inspect_input(input_id: str = "", path: str = "", offset: int = 0) -> dict:

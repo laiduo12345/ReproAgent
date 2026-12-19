@@ -287,6 +287,24 @@ class DockerInputs(unittest.IsolatedAsyncioTestCase):
         view = await self.tool("inspect_input", input_id=item["id"], path=index["path"])
         self.assertEqual(view["text"], "demo")
 
+    async def test_intermediate_outputs_and_overlapping_versions(self):
+        async def response(*args, **kwargs):
+            yield b"sample"
+
+        with patch("reproagent.infrastructure.inputs.transport.upstream", response):
+            raw = await self.tool("acquire_input", argv=["curl", "-o", "raw.csv", "https://example.org/a"],
+                                  purpose="input")
+        args = dict(input_ids=[raw["id"]], language="shell", target="repro", purpose="trial")
+        first = await self.tool("process_input", **args, script="echo one > /outputs/example", selected=False)
+        self.assertFalse(first["selected"])
+        await self.tool("process_input", **args, script="echo two > /outputs/example")
+        await self.materials.validate_selection(())
+        await self.tool("select_input", input_id=first["id"], selected=True)
+        with self.assertRaisesRegex(ValueError, "repro/example.*select_input"):
+            await self.materials.validate_selection(())
+        await self.tool("select_input", input_id=first["id"], selected=False)
+        await self.materials.validate_selection(())
+
     async def test_download_process_frozen_run_and_offline_replay(self):
         async def response(*args, **kwargs):
             yield b"9007199254740993\n"
