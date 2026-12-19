@@ -196,10 +196,6 @@ def _setup_permissions(draft, preflight: _Preflight, warnings: list[str]) -> Non
         draft.proposed_scope = draft.proposed_scope.model_copy(update={
             "setup_network_hosts": tuple(h for h in hosts if h != "docker.io"),
         })
-    if draft.proposed_scope.experiment:
-        warnings.append("实验容器内允许 root 自主安装与配置。依赖名和版本可能发送到已批准的仓库。正式验证和回放断网。")
-    if "pypi.org" in hosts:
-        warnings.append("确认后将从 PyPI 下载并冻结依赖及传递依赖的预编译 wheel，随后断网安装。")
 
 
 _CANDIDATE_LANGUAGE = (
