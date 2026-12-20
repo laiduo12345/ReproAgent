@@ -76,6 +76,7 @@ def model_network(state):
     if not state.get("bridge"):
         proxies = getproxies_environment()
         return {"REPROAGENT_MODEL_PROXY": proxies.get("https") or proxies.get("all") or proxies.get("http", ""),
+                "REPROAGENT_MODEL_HTTP_PROXY": proxies.get("http") or proxies.get("all", ""),
                 "REPROAGENT_MODEL_NO_PROXY": proxies.get("no", "")}
     try:
         mode = subprocess.run(["wslinfo", "--networking-mode"], check=True, text=True,

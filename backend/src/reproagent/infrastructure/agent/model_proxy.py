@@ -1,6 +1,7 @@
 """Per-model routes. Never change the process-wide network environment."""
 from contextlib import contextmanager
 from dataclasses import dataclass
+from http.client import HTTPException, parse_headers
 from ipaddress import ip_address
 import os
 from pathlib import Path
@@ -24,7 +25,51 @@ def _loopback(host):
 
 def _authority(url):
     host = url.raw_host.decode("ascii")
-    return f"[{host}]:{url.port or 443}" if ":" in host else f"{host}:{url.port or 443}"
+    port = url.port or (80 if url.scheme == "http" else 443)
+    return f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+
+
+def _forward_http(handler, helper, proxy, endpoint, first):
+    # HTTPX uses absolute-form requests, not CONNECT, for an HTTP origin.
+    # Rebuild exactly one request for this endpoint. Keep paths, credentials
+    # and the body off the command line and do not pass hop-by-hop headers.
+    method = b"GET" if endpoint.path.endswith("/models") else b"POST"
+    request = method + b" " + str(endpoint).encode("ascii") + b" HTTP/1.1\r\n"
+    if first != request:
+        handler.wfile.write(b"HTTP/1.1 403 Forbidden\r\n\r\n")
+        return
+    headers = parse_headers(handler.rfile)
+    length = headers.get("Content-Length", "0")
+    if ("Transfer-Encoding" in headers or not length.isascii() or not length.isdigit()
+            or len(length) > 12 or len(headers.get_all("Content-Length", [])) > 1):
+        return
+    remaining = int(length)
+    if remaining and method == b"GET":
+        return
+    request += b"Host: " + endpoint.netloc + b"\r\n"
+    for name in ("Authorization", "Content-Type", "Accept", "User-Agent"):
+        if name in headers:
+            value = headers[name]
+            if not value.isascii() or not value.isprintable():
+                return
+            request += f"{name}: {value}\r\n".encode("ascii")
+    request += f"Content-Length: {remaining}\r\nConnection: close\r\n\r\n".encode()
+    with subprocess.Popen([helper, "--http", proxy], stdin=subprocess.PIPE,
+                          stdout=handler.connection, stderr=subprocess.DEVNULL) as child:
+        try:
+            with child.stdin as stream:
+                stream.write(request)
+                while remaining:
+                    chunk = handler.rfile.read(min(remaining, 65536))
+                    if not chunk:
+                        return
+                    stream.write(chunk)
+                    remaining -= len(chunk)
+                handler.connection.settimeout(None)
+            child.wait(timeout=1210)
+        finally:
+            if child.poll() is None:
+                child.kill()
 
 
 def _mirrored(proxy):
@@ -43,6 +88,7 @@ class Route:
     proxy: str | None = None
     relay: tuple[str, str] | None = None
     trust_env: bool = False
+    http_endpoint: httpx.URL | None = None
 
     @contextmanager
     def options(self):
@@ -51,14 +97,17 @@ class Route:
             return
         helper, target = self.relay
         command = [helper, "--relay", self.proxy, target]
+        endpoint = self.http_endpoint
+        proxy = self.proxy
 
         class Tunnel(StreamRequestHandler):
             def handle(self):
-                # Accept only the exact CONNECT for this client. Rebuild the request
-                # on Windows instead of passing any incoming headers to the proxy.
                 self.connection.settimeout(5)
                 try:
-                    first = self.rfile.readline(2048)
+                    first = self.rfile.readline(8192)
+                    if endpoint is not None:
+                        return _forward_http(self, helper, proxy, endpoint, first)
+                    # Only the expected HTTPS authority may open a tunnel.
                     if first not in (f"CONNECT {target} HTTP/1.{v}\r\n".encode() for v in (0, 1)):
                         self.wfile.write(b"HTTP/1.1 403 Forbidden\r\n\r\n")
                         return
@@ -77,7 +126,7 @@ class Route:
                     # stdin/stdout. TLS to the model stays end-to-end in HTTPX.
                     subprocess.run(command, stdin=self.connection, stdout=self.connection,
                                    stderr=subprocess.DEVNULL, timeout=1210)
-                except (OSError, subprocess.SubprocessError):
+                except (OSError, subprocess.SubprocessError, HTTPException):
                     return
 
         with ThreadingTCPServer(("127.0.0.1", 0), Tunnel) as server:
@@ -99,13 +148,14 @@ def resolve(endpoint: str) -> Route:
         if windows:
             helper = str(Path(os.environ["REPROAGENT_WINDOWS_VAULT_PYTHON"]).with_name("ModelProxy.exe"))
             target = _authority(url)
-            result = subprocess.run([helper, "--resolve"], input=f"https://{target}/\n".encode(),
+            result = subprocess.run([helper, "--resolve"], input=f"{url.scheme}://{target}/\n".encode(),
                                     check=True, capture_output=True, timeout=8)
             value = result.stdout.strip().decode("ascii")
             if value == "DIRECT":
                 return Route()
         elif "REPROAGENT_MODEL_PROXY" in os.environ:
-            value = os.environ["REPROAGENT_MODEL_PROXY"]
+            value = (os.getenv("REPROAGENT_MODEL_HTTP_PROXY", "") if url.scheme == "http"
+                     else os.environ["REPROAGENT_MODEL_PROXY"])
             bypass = os.getenv("REPROAGENT_MODEL_NO_PROXY", "")
             if not value or proxy_bypass_environment(_authority(url), {"no": bypass}):
                 return Route()
@@ -117,7 +167,7 @@ def resolve(endpoint: str) -> Route:
         if proxy.scheme not in ("http", "https") or not proxy.host:
             raise ValueError()
         if windows and _loopback(proxy.host) and not _mirrored(proxy):
-            return Route(value, (helper, target))
+            return Route(value, (helper, target), http_endpoint=url if url.scheme == "http" else None)
         return Route(value)
     except (ValueError, KeyError, OSError, subprocess.SubprocessError, httpx.InvalidURL):
         raise OSError("Model proxy unavailable") from None

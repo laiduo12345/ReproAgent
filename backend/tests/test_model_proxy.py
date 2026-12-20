@@ -34,10 +34,13 @@ class ModelProxyTests(TestCase):
         os.environ.update(HTTPS_PROXY="http://127.0.0.1:3128", HTTP_PROXY="fallback:9000",
                           NO_PROXY=".internal,models.invalid:8443")
         network = host.model_network({})
-        self.assertEqual(set(network), {"REPROAGENT_MODEL_PROXY", "REPROAGENT_MODEL_NO_PROXY"})
+        self.assertEqual(set(network), {"REPROAGENT_MODEL_PROXY", "REPROAGENT_MODEL_HTTP_PROXY",
+                                        "REPROAGENT_MODEL_NO_PROXY"})
         os.environ.clear()
         os.environ.update(network)
         self.assertEqual(model_proxy.resolve(URL).proxy, "http://127.0.0.1:3128")
+        self.assertEqual(model_proxy.resolve("http://models.invalid/v1").proxy, "http://fallback:9000")
+        self.assertIsNone(model_proxy.resolve("http://models.invalid:8443/v1").proxy)
         for name in ("test.internal", "models.invalid:8443", "localhost", "127.0.0.1", "[::1]"):
             self.assertEqual(model_proxy.resolve("https://" + name), model_proxy.Route())
         os.environ["REPROAGENT_MODEL_NO_PROXY"] = "*"
@@ -77,6 +80,32 @@ class ModelProxyTests(TestCase):
             run.return_value.stdout = b"http://[::1]:7890"
             self.assertTrue(model_proxy.resolve(URL).relay)
             self.assertEqual(connect.call_count, 2)
+
+    def test_http_proxy_resolution_uses_the_original_scheme_and_port(self):
+        self.windows()
+        with patch("subprocess.run") as run:
+            run.return_value.stdout = b"DIRECT"
+            self.assertEqual(model_proxy.resolve("http://192.168.0.9:8080/v1"), model_proxy.Route())
+            self.assertEqual(run.call_args.kwargs["input"], b"http://192.168.0.9:8080/\n")
+            run.return_value.stdout = b"http://127.0.0.1:7890"
+            route = model_proxy.resolve("http://models.invalid/v1/models")
+            self.assertEqual(run.call_args.kwargs["input"], b"http://models.invalid:80/\n")
+        with route.options() as options, patch("subprocess.Popen") as child:
+            address = ("127.0.0.1", int(options["proxy"].rsplit(":", 1)[-1]))
+            for path in ("http://elsewhere.invalid/v1/models", "http://models.invalid/other"):
+                with socket.create_connection(address, 2) as client:
+                    client.sendall(f"GET {path} HTTP/1.1\r\n\r\n".encode())
+                    self.assertIn(b"403", client.recv(100))
+            child.assert_not_called()
+            with socket.create_connection(address, 2) as client:
+                client.sendall(b"GET http://models.invalid/v1/models HTTP/1.1\r\nHost: other.invalid\r\n"
+                               b"Authorization: Bearer fixture\r\nProxy-Authorization: private\r\n\r\n")
+                self.assertEqual(client.recv(100), b"")
+            self.assertEqual(child.call_args.args[0], [route.relay[0], "--http", route.proxy])
+            pipe = child.return_value.__enter__.return_value.stdin.__enter__.return_value
+            self.assertEqual(pipe.write.call_args.args[0],
+                             b"GET http://models.invalid/v1/models HTTP/1.1\r\nHost: models.invalid\r\n"
+                             b"Authorization: Bearer fixture\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
 
     def test_failed_resolution_never_bypasses_proxy_or_reports_secrets(self):
         self.windows()

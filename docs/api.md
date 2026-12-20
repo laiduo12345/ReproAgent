@@ -444,7 +444,7 @@ SSE 的 `id` 等于 `event_id`，客户端可通过标准 `message` 事件接收
 
 目录保存后，旧接口读取对应默认值，写入建立独立的角色配置。对 `/api/settings/models/{role}` 分别操作 `research` 与 `execution`。GET 返回当前生效配置，例如 `{"provider":"openai-compatible","model":"local","endpoint":"http://127.0.0.1:9000/v1","revision":1,"masked_key":null}`。已配置凭据时只返回固定掩码。初始值取自宿主机，离线未配置时为待填写的空表单。
 
-PUT 请求示例为 `{"expected_revision":1,"provider":"openai-compatible","model":"local","endpoint":"http://127.0.0.1:9000/v1","credential":"clear"}`，返回版本递增的配置。只允许 HTTPS 或回环 HTTP，禁止 URL 内凭据、查询串和片段。`keep` 仅保留同角色、提供方及完全相同端点的凭据，`replace` 须额外提交只写字段 `api_key`，`clear` 清除引用且不会再继承环境密钥。`provider` 仅接受 `openai-compatible`。保存不探测。版本过期返回 409 model_revision_conflict，非法输入返回 422 invalid_model_settings，不回显输入，凭据库不可用返回 503 credential_unavailable。
+PUT 请求示例为 `{"expected_revision":1,"provider":"openai-compatible","model":"local","endpoint":"http://127.0.0.1:9000/v1","credential":"clear"}`，返回版本递增的配置。供应商目录和角色配置都允许本机及非本机的 HTTP、HTTPS 模型端点，禁止 URL 内凭据、查询串和片段。HTTP 不加密 API Key 与请求内容，请仅在可信网络使用。`keep` 仅保留同角色、提供方及完全相同端点的凭据，`replace` 须额外提交只写字段 `api_key`，`clear` 清除引用且不会再继承环境密钥。`provider` 仅接受 `openai-compatible`。保存不探测。版本过期返回 409 model_revision_conflict，非法输入返回 422 invalid_model_settings，不回显输入，凭据库不可用返回 503 credential_unavailable。
 
 真实模式向同一路径追加 `/test` 并 POST 相同草稿，即向目标模型发送一次固定的 `ping`，可能产生费用。测试不附带任务内容，不保存草稿，无需单独的外发授权头。离线模式返回 403，版本过期返回 409。探测不使用任务额度。200 示例为 `{"result":"connected"}`，未分类的服务故障报告 `provider_error`。其他结果见[模型错误](#模型错误)。
 

@@ -34,7 +34,7 @@ Windows 也可用 `--preflight Ubuntu 检查文件路径` 导出 UTF-8 检查结
 
 安装时自动检测 Windows 当前用户的系统代理和 WSL 网络模式。模型列表、连接测试、研究和执行在创建连接客户端时按目标地址重新读取系统规则，包括直连例外。WSL 无法直达 Windows 本机代理时，程序自动转发模型连接。工作台优先使用 WSL 自带的 localhost 转发，连接被拒绝时由托盘管理器转发本机端口，此时请保留托盘进程。无需开启代理的局域网访问或更改 `.wslconfig`。
 
-原生 Linux 启动服务时依次读取 `HTTPS_PROXY`、`ALL_PROXY`、`HTTP_PROXY`，遵循 `NO_PROXY`，也识别小写变量。更改后执行 `./reproagent restart`。模型使用 HTTP 或 HTTPS 代理，本机回环模型始终直连。代理连接失败时沿用模型连接错误处理，避免绕过系统规则。公开资料、Docker 和实验沙箱沿用原有网络配置。
+模型 Base URL 支持局域网或远程 HTTP 服务，如 `http://192.168.1.8:8000/v1`。HTTP 会明文发送 API Key 和模型消息，在不可信网络上请使用 HTTPS。原生 Linux 启动时按端点协议读取 `HTTP_PROXY` 或 `HTTPS_PROXY`，未设置时使用 `ALL_PROXY`，HTTPS 最后可回退到 `HTTP_PROXY`。遵循 `NO_PROXY`，也识别小写变量。更改后执行 `./reproagent restart`。模型使用 HTTP 或 HTTPS 代理，本机回环模型始终直连。代理连接失败时沿用模型连接错误处理，避免绕过系统规则。公开资料、Docker 和实验沙箱沿用原有网络配置。
 
 ### 维护与升级
 

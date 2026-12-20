@@ -4,6 +4,7 @@ import httpx
 import asyncio
 import json
 import os
+import socket
 import threading
 from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -231,6 +232,26 @@ class CatalogTests(TestCase):
                     self.assertEqual(response.json()["detail"]["code"], code)
                     self.assertNotIn(SECRET, response.text)
             self.assertFalse(self.calls)
+
+    def test_http_model_on_another_host_supports_discovery_probe_and_task(self):
+        # Map the fixture hostname to this test's listener without leaving the machine.
+        lookup = socket.getaddrinfo
+        def local_fixture(host, *args, **kwargs):
+            self.assertIn(host, ("model.invalid", b"model.invalid"))
+            return lookup("127.0.0.1", *args, **kwargs)
+
+        endpoint = self.receiver.replace("127.0.0.1", "model.invalid")
+        self.save({**self.provider, "endpoint": endpoint}, status=422)  # May not reuse keys across hosts.
+        self.save({**self.provider, "endpoint": endpoint}, {"k": SECRET, "k2": "secondary-key"})
+        body = {"expected_revision": self.catalog()["revision"]}
+        url = ADMIN + "/providers/first"
+        with patch.dict(os.environ, REPROAGENT_MODEL_PROXY=""), patch("socket.getaddrinfo", local_fixture):
+            discovered = self.client.post(url + "/discover", json=body)
+            self.assertEqual(discovered.json(), {"result": "connected", "models": ["new"]})
+            checked = self.client.post(url + "/test", json={**body, "model_id": "a"})
+            self.assertEqual(checked.json()["result"], "connected")
+            self.create(prompt="start")
+        self.assertEqual([call[1] for call in self.calls], ["/v1/models", "alpha", "alpha"])
 
     def test_probe_and_discovery_distinguish_provider_failures_from_host_errors(self):
         for op in ("test", "discover"):

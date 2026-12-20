@@ -146,6 +146,10 @@ it("reloads the winning revision on conflict without writing a second time", asy
   expect((await settings.model(role)).revision).toBe(saved.revision + 1);
 });
 
-it.each(["http://remote.test", "https://user:pass@host.test/v1", "https://endpoint.test/?key=abc", "broken"])(
+it.each(["http://remote.test", "http://192.168.1.8:9000/v1", "http://[fd00::1]:8888/v1"])(
+  "accepts HTTP model endpoint %s", (input) => expect(normalizeEndpoint(input + "/")).toBe(input),
+);
+
+it.each(["ftp://remote.test", "http://u@remote.test", "https://user:pass@host.test/v1", "https://endpoint.test/?key=abc", "broken"])(
   "rejects unsafe or malformed endpoint %s", (input) => expect(normalizeEndpoint(input)).toBeNull(),
 );
