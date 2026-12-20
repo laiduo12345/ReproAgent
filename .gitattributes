@@ -1,0 +1,3 @@
+deploy/reproagent text eol=lf
+deploy/*.sh text eol=lf
+deploy/windows/*.sh text eol=lf

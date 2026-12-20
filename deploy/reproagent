@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+umask 077
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
+export REPROAGENT_DISTRIBUTION="$ROOT"
+exec "$ROOT/runtime/bin/python3" -I -B -m reproagent.launcher "$@"
