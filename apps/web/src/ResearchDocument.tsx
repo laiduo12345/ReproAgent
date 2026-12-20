@@ -3,6 +3,7 @@ import { Lock, ScanSearch } from "lucide-react";
 import type { Schema } from "./api/contracts";
 import { CandidateSolution } from "./CandidateSolution";
 import { EmptyState } from "./components";
+import { researchModeLabels } from "./display";
 import { ResearchEvidence } from "./ResearchEvidence";
 import type { PlanReview } from "./useResearchReview";
 
@@ -55,11 +56,7 @@ export function ResearchDocument({
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-ink-secondary">
             <span className="inline-flex items-center gap-1.5 text-indigo-300">
               <ScanSearch className="size-4" aria-hidden="true" />
-              {!goal
-                ? "研究草稿"
-                : goal.research_mode === "specified"
-                  ? "验证指定方案"
-                  : "自动研究"}
+              {goal ? researchModeLabels[goal.research_mode] : "研究草稿"}
             </span>
             {goal && (
               <span className="inline-flex items-center gap-1">

@@ -66,8 +66,7 @@ function useResourceCapacity() {
 
 export function DiskPolicy() {
   const { data } = useResourceCapacity();
-  if (data?.layer_quota) return <>容器可写层支持强制限额，任务总占用接近上限时停止。</>;
-  return <>{data?.layer_quota === false ? "磁盘监控" : "磁盘无法强制限额时将启用监控"}，接近上限时停止，采样间隔内可能短暂超额。</>;
+  return <>任务磁盘接近上限时将自动停止实验。{!data?.layer_quota && "两次监测之间可能短暂超额。"}</>;
 }
 
 export function ResourceFields({ limits, compact = false }: {limits: Limits; compact?: boolean}) {
@@ -91,22 +90,13 @@ export function ResourceFields({ limits, compact = false }: {limits: Limits; com
   </div>;
 }
 
-export function ResourceSummary({limits}: {limits: Pick<Schema["EnvironmentSpec"], keyof Limits>}) {
+export function CapacityWarning({limits}: {limits: Pick<Schema["EnvironmentSpec"], keyof Limits>}) {
   const { data: host } = useResourceCapacity();
   const over = host && fields.filter(([key]) => {
     const maximum = key === "disk_bytes" ? host.disk_total_bytes : host[key];
     return maximum != null && (limits[key] ?? 0) > maximum;
   }).map(([, label]) => label);
-  return <>
-    <dl className="grid grid-cols-3 gap-2 text-xs tabular-nums">
-      {fields.map(([key, label]) => <div className="space-y-0.5" key={key}>
-        <dt className="text-ink-secondary">{label}</dt>
-        <dd className="break-words text-[13px] font-semibold text-ink">{key === "cpu_millicores"
-          ? formatCPU(limits[key]) + " 核" : limits[key] == null ? "历史未记录" : formatMemory(limits[key])}</dd>
-      </div>)}
-    </dl>
-    {!!over?.length && <p role="alert" className="leading-5 text-amber-200">
-      {over.join("、")}额度超过当前主机容量，请在执行前调低额度。
-    </p>}
-  </>;
+  return over?.length ? <p role="alert" className="leading-5 text-amber-200">
+    {over.join("、")}额度超过当前主机容量，请在执行前调低额度。
+  </p> : null;
 }

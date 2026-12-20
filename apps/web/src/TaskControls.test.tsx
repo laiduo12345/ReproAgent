@@ -8,6 +8,7 @@ import type { Schema } from "./api/contracts";
 import { mountResource, useMockServer } from "./mocks/resource-test";
 import { snapshot } from "./mocks/sandboxes";
 import { TaskControls } from "./TaskControls";
+import { TaskManagement } from "./TaskManagement";
 
 useMockServer();
 const task: Schema["TaskDetail"] = {
@@ -15,6 +16,33 @@ const task: Schema["TaskDetail"] = {
   created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z",
   controls: { allowed_actions: ["pause", "cancel"] },
 };
+
+it("moves focus through management actions, dismisses on Escape and opens the original dialog", async () => {
+  const user = userEvent.setup();
+  mountResource(<TaskManagement task={task} />);
+  const trigger = screen.getByRole("button", { name: "任务管理" });
+  expect(screen.queryByRole("menu")).toBeNull();
+  await user.click(trigger);
+  const budget = await screen.findByRole("menuitem", { name: "任务预算" });
+  budget.focus();
+  await user.keyboard("{ArrowDown}");
+  expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "外发记录" }));
+  await user.keyboard("{Escape}");
+  expect(screen.queryByRole("menu")).toBeNull();
+  expect(document.activeElement).toBe(trigger);
+  await user.keyboard("{ArrowDown}{ArrowUp}{Enter}");
+  expect(screen.queryByRole("menu")).toBeNull();
+  expect(screen.getByRole("dialog", { name: "任务控制" })).toBeTruthy();
+  await user.keyboard("{Escape}");
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("keeps a pending control reachable outside the menu without duplicating it", async () => {
+  mountResource(<TaskManagement task={{ ...task, controls: { allowed_actions: ["cancel"], pending_action: "pause" } }} />);
+  expect(screen.getByRole("button", { name: "任务控制" }).textContent).toContain("等待暂停");
+  await userEvent.click(screen.getByRole("button", { name: "任务管理" }));
+  expect(screen.queryByRole("menuitem", { name: "任务控制" })).toBeNull();
+});
 
 function LiveControls({ id }: { id: string }) {
   const { data } = useQuery({ queryKey: ["task", id], queryFn: () => api.task(id) });

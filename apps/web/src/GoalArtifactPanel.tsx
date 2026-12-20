@@ -10,7 +10,7 @@ import {
 } from "lucide-react";
 import { Link } from "react-router-dom";
 import type { Schema } from "./api/contracts";
-import { formatUnits } from "./display";
+import { formatUnits, researchModeLabels } from "./display";
 import {
   Button,
   EmptyState,
@@ -172,9 +172,7 @@ export function GoalArtifactPanel({
                     aria-hidden="true"
                   />
                   <span className="truncate font-medium">
-                    {card.research_mode === "auto_discover"
-                      ? "自动研究"
-                      : "验证指定方案"}
+                    {researchModeLabels[card.research_mode]}
                   </span>
                   <span className="truncate font-mono text-[11px] text-[#7C859B] tabular-nums">
                     · {card.budget.max_tokens.toLocaleString()} Token ·{" "}

@@ -160,7 +160,9 @@ it("separates estimates, reservations, missing timings and unknown prices from t
     amounts: { ...model.amounts, tokens: 11, cost_usd_micros: null } });
   bill.charges.push({ ...model, status: "reserved", settled_at: null, reservation_id: "hold",
     amounts: { ...model.amounts, tokens: 90, cost_usd_micros: 9 } });
-  bill.charges.find(c => c.category === "compute")!.scheduling_ms = null;
+  const compute = bill.charges.find(c => c.category === "compute")!;
+  compute.scheduling_ms = null;
+  compute.amounts.record_bytes = 2 ** 21;
   vi.spyOn(api, "budget").mockResolvedValueOnce(bill);
   mountResource(<TaskBudget task={await api.task(id)} />);
   const user = userEvent.setup();
@@ -174,6 +176,7 @@ it("separates estimates, reservations, missing timings and unknown prices from t
   expect(dialog.textContent).toContain("实际 · 11 Token · 费用未知");
   expect(dialog.textContent).toContain("预估 · 200 Token · $0.00002");
   expect(dialog.textContent).toContain("预留中 · 90 Token · $0.000009");
+  expect(dialog.textContent).toContain("2 MB 运行记录");
   expect(dialog.textContent).toContain("本地调度 未记录");
   expect(dialog.textContent).toContain("宿主费率 0.1 美元/百万 Token");
   await user.click(screen.getByLabelText("仅看所选运行"));

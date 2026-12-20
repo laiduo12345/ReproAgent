@@ -751,7 +751,8 @@ it("reads and refreshes the task grant without replaying a write or showing stal
   mountApp(["/tasks/t17/chat"]);
   await ready();
   expect(reads).toBe(0);
-  await userEvent.click(screen.getByRole("button", { name: "外发记录" }));
+  await userEvent.click(screen.getByRole("button", { name: "任务管理" }));
+  await userEvent.click(screen.getByRole("menuitem", { name: "外发记录" }));
   await screen.findByText("授权范围有效");
   expect(screen.getByText("1 / 2")).toBeTruthy();
   await userEvent.click(screen.getByText("刷新记录"));

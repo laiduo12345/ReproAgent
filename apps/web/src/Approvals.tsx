@@ -63,7 +63,10 @@ export function Approvals({ task }: { task: Schema["TaskDetail"] }) {
     <Button variant="ghost" size="sm" aria-label="人工审批" title="人工审批" onClick={() => setOpen(true)}>
       <ListChecks className="size-4" />
       {(waiting || pending.length > 0) && <span className="text-amber-200" aria-live="polite">
-        {exhaustion ? "预算不足" : "人工审批"} {pending.length || ""}
+        {exhaustion ? "预算不足" : "人工审批"}
+        {pending.length > 0 && <span className="ml-1.5 inline-block min-w-4 rounded-full bg-amber-300 px-1 text-center text-[11px] font-semibold text-canvas tabular-nums">
+          {pending.length}
+        </span>}
       </span>}
     </Button>
     {open && <Dialog title="人工审批" onDismiss={() => setOpen(false)}>

@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { api } from "./api/client";
 import type { Schema } from "./api/contracts";
-import { formatUnits } from "./display";
+import { experimentSourceLabels, formatMemory, formatUnits } from "./display";
 import { budgetFields } from "./BudgetFields";
 import { ReportFile } from "./ReportFile";
 
@@ -22,11 +22,11 @@ function ScopeChange({ item }: { item: Item }) {
   return <div className="space-y-2 rounded-lg bg-canvas p-3">
     <h4 className="font-medium">执行权限对照</h4>
     {item.requested_scope?.experiment && <div>
-      <p>容器内 root · {item.requested_scope.experiment.sources.join("、") || "离线"}</p>
+      <p>容器内 root · {item.requested_scope.experiment.sources.map(source => experimentSourceLabels[source]).join("、") || "离线"}</p>
       <p>申请下载上限 · {item.requested_scope.experiment.max_requests} 次，
-        {item.requested_scope.experiment.max_bytes} 字节，{item.requested_scope.experiment.max_seconds} 秒</p>
+        {formatMemory(item.requested_scope.experiment.max_bytes)}，{item.requested_scope.experiment.max_seconds} 秒</p>
       {original?.experiment && <p className="text-ink-secondary">原上限 · {original.experiment.max_requests} 次，
-        {original.experiment.max_bytes} 字节，{original.experiment.max_seconds} 秒</p>}
+        {formatMemory(original.experiment.max_bytes)}，{original.experiment.max_seconds} 秒</p>}
     </div>}
     {!original && <p className="text-amber-200">{!ref ? "尚无冻结资料包" :
       history.isPending ? "正在读取原授权…" : "无法核对该版本的原授权"}</p>}
@@ -56,10 +56,14 @@ function BudgetChange({ item, pending }: { item: Item; pending: boolean }) {
   });
   const current = item.current_budget ?? (pending ? ledger.data?.limits : undefined);
   const proposed = item.approved_limits ?? item.requested_budget;
+  function amountText(value: number, key: keyof Limits, places: number) {
+    return key === "max_record_bytes" ? (value / 2 ** 20).toLocaleString("zh-CN", { maximumFractionDigits: 3 })
+      : formatUnits(value, places);
+  }
   function display(limits: Limits | undefined, key: keyof Limits, places: number) {
     if (!limits) return "未知";
     const value = limits[key];
-    return value == null ? "未设" : formatUnits(value, places);
+    return value == null ? "未设" : amountText(value, key, places);
   }
   return <div className="space-y-1">
     <table className="w-full text-right tabular-nums">
@@ -79,7 +83,7 @@ function BudgetChange({ item, pending }: { item: Item; pending: boolean }) {
             {display(proposed, key, places)}
           </td>}
           {pending && ledger.data && <td>{!amount ? "—" :
-            used == null ? "未知" : formatUnits(used, places)}</td>}
+            used == null ? "未知" : amountText(used, key, places)}</td>}
         </tr>;
       })}</tbody>
     </table>
@@ -93,10 +97,7 @@ export function ApprovalContext({ item, pending }: { item: Item; pending: boolea
       <p>{new Date(item.created_at).toLocaleString()}
         {item.expires_at != null && " · 截止 " + new Date(item.expires_at).toLocaleString()}</p>
       {([["目标", item.goal_version], ["资料包", item.package_version]] as const).map(([name, ref]) =>
-        ref && <details key={name}>
-          <summary className="cursor-pointer">{name} v{ref.version} · 已冻结</summary>
-          <p className="font-mono">{ref.object_id} · SHA-256 {ref.content_hash}</p>
-        </details>)}
+        ref && <span key={name} className="mr-4 inline-block">{name} v{ref.version} · 已冻结</span>)}
     </div>
     {item.requested_scope && <ScopeChange item={item} />}
     {!item.request_budget && !item.offer && (item.requested_budget || item.approved_limits || item.source === "budget_exhausted") &&

@@ -1,8 +1,7 @@
 import { taskTitle } from "./display";
 import { ModelCatalog } from "./ModelCatalog";
 import { SettingsWorkspace } from "./SettingsWorkspace";
-import { ConsentHistory } from "./OutboundConsent";
-import { TaskControls } from "./TaskControls";
+import { TaskManagement } from "./TaskManagement";
 import { TaskEventProvider } from "./TaskEventProvider";
 import { EventConnectionStatus } from "./EventConnectionStatus";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -66,7 +65,6 @@ import { useWorkspace } from "./store";
 
 const ReportWorkspace = lazy(() => import("./ReportWorkspace").then(module => ({ default: module.ReportWorkspace })));
 const ResearchWorkspace = lazy(() => import("./ResearchWorkspace").then(module => ({ default: module.ResearchWorkspace })));
-const TaskBudget = lazy(() => import("./TaskBudget").then(module => ({ default: module.TaskBudget })));
 
 function statusDotColor(status: TaskStatus): string {
   const tone = statusTone(status);
@@ -594,7 +592,7 @@ function TaskLayout() {
   const layout = (
     <div className="@container/task group/task flex min-h-0 flex-1 flex-col overflow-hidden">
       {/* Compact Unified Single-Bar Task Header with 4-Stage Segmented Control */}
-      <header className="shrink-0 border-b border-[#1A202D] bg-[#0B0E15]/95 px-3 py-2 backdrop-blur sm:px-4">
+      <header className="relative z-30 shrink-0 border-b border-[#1A202D] bg-[#0B0E15]/95 px-3 py-2 backdrop-blur sm:px-4">
         <div className={`flex flex-wrap items-center justify-between gap-2.5 ${isChatRoute ? "@min-[1040px]/task:flex-nowrap" : ""}`}>
           {/* Left: Sidebar Toggle + Task Title + Status */}
           <div className="flex min-w-0 items-center gap-2">
@@ -656,12 +654,10 @@ function TaskLayout() {
           </nav>
 
           {/* Stage actions */}
-          <div className="flex shrink-0 items-center gap-2">
-            <Suspense fallback={null}><TaskBudget key={`budget:${id}`} task={task} /></Suspense>
-            <ConsentHistory key={id} taskId={id} />
+          <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-2 sm:ml-0">
             <Approvals key={`approvals:${id}`} task={task} />
             {showEvents && <EventConnectionStatus task={task} execution={isExecutionRoute} />}
-            <TaskControls task={task} key={`controls:${id}`} />
+            <TaskManagement task={task} key={id} />
             {(isChatRoute || isResearchRoute) && isMock && (
               <DemoFlowAdvanceButton key={`demo:${id}`} task={task} />
             )}

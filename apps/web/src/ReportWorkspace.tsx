@@ -107,6 +107,7 @@ export function ReportWorkspace() {
     if (summary.isError) {
       const unpublished = summary.error instanceof ApiRequestError && summary.error.status === 404;
       return <>
+        {selected?.resources && <RunResourcePanel data={selected.resources} />}
         <ErrorNotice message={unpublished ? "报告尚未发布或暂不可用。" : summary.error.message}
           retry={() => void summary.refetch()} />
         {active && <RunBill key={runId} task={task} runId={runId} />}
@@ -279,7 +280,7 @@ function RunReport({ task, report, archive, versions, runName, filesOpen }: {
             <dd className="whitespace-pre-wrap text-[13px] leading-relaxed"><ReportText text={expected || "未记录"} /></dd>
           </div>
         </dl>}
-        {archive?.resources && <RunResourcePanel data={archive.resources} />}
+        {archive?.resources?.stop && <RunResourcePanel data={archive.resources} />}
         {archive && <FrozenCriteria run={archive} versions={versions} goal={goal} />}
       </section>
       {removed ? <p className="text-amber-200">原始报告不可用，以下展示归档摘要与保留的验证记录。</p>
@@ -302,6 +303,7 @@ function RunReport({ task, report, archive, versions, runName, filesOpen }: {
           <VerificationChecks taskId={id} result={primary} />
         </section>
       )}
+      {archive?.resources && !archive.resources.stop && <RunResourcePanel data={archive.resources} />}
       {archive && <RunBill task={task} runId={report.run_id} />}
     </>
   );

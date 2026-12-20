@@ -1,10 +1,11 @@
-import { formatUnits, parseUnits } from "./display";
+import { formatUnits, parseUnits, taskTitle } from "./display";
 import { useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, Bot, Cable, ChevronRight, Download, KeyRound, Network, Plus, Server, Trash2 } from "lucide-react";
 import { models, type CatalogView, type Provider } from "./api/catalog";
-import { isMock } from "./api/client";
+import { api, isMock } from "./api/client";
+import { taskPath } from "./api/task-navigation";
 import { probeFailures, type Role } from "./api/model-settings";
 import { Button, ErrorNotice, Panel, Skeleton } from "./components";
 import { Dialog } from "./Dialog";
@@ -166,6 +167,11 @@ function ProviderEditor({ initial, creating, saved, data, dirty, setDirty, cance
   const revision = data.catalog.revision;
   const changedEndpoint = initial.endpoint !== p.endpoint.trim().replace(/\/+$/, "");
   const active = data.references[p.id] ?? [];
+  const tasks = useQuery({
+    queryKey: ["tasks"], queryFn: () => api.tasks(),
+    enabled: deleting && active.length > 0, staleTime: 30_000, retry: false,
+    select: rows => new Map(rows.map(task => [task.id, task])),
+  });
   const defaults = Object.entries(data.catalog.defaults ?? {}).filter(([, id]) => initial.models.some(m => m.id === id));
   const references = [
     ...defaults.map(([r]) => roles[r as Role]),
@@ -341,7 +347,14 @@ function ProviderEditor({ initial, creating, saved, data, dirty, setDirty, cance
     {deleting && <Dialog title="删除供应商" onDismiss={() => setDeleting(false)}>
       <p>将删除 {initial.name} 及其模型和保存的密钥。</p>
       {references && <p>请先解除以下引用。{references}</p>}
-      {active.length > 0 && <p className="max-h-28 overflow-auto font-mono text-xs break-all">{active.join(" · ")}</p>}
+      {active.length > 0 && <ul className="max-h-32 space-y-1 overflow-auto text-sm wrap-anywhere">
+        {active.map((id, index) => {
+          const task = tasks.data?.get(id);
+          return <li key={id}>{task
+            ? <Link className="text-indigo-300 underline underline-offset-2" to={taskPath(task)}>{taskTitle(task)}</Link>
+            : "活动任务 " + (index + 1)}</li>;
+        })}
+      </ul>}
       <div className="flex justify-end gap-2">
         <Button onClick={() => setDeleting(false)}>取消</Button>
         <Button variant="danger" onClick={() => void commit(true)}>确认删除</Button>

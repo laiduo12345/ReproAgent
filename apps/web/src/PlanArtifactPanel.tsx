@@ -1,6 +1,6 @@
 import { TaskResources } from "./TaskResources";
 import { ExperimentDetails } from "./ExperimentDetails";
-import { formatCPU, formatDuration, formatMemory, formatUSD } from "./display";
+import { formatCPU, formatDuration, formatMemory, formatUSD, ruleModeLabels } from "./display";
 import { FileDetails } from "./FileDetails";
 import { candidateLabel } from "./run-labels";
 import { useEffect, useRef, useState, type ReactNode } from "react";
@@ -60,8 +60,7 @@ function Verification({ draft }: { draft: ReviewContent }) {
   const assertions = [
     ["故障", oracle.failure_assertions],
     ["验收", oracle.rules?.length ? oracle.rules.map(rule =>
-      [rule.mode === "explicit" ? "明确答案" : rule.mode === "reference" ? "独立计算" : "运行后补充检查",
-       rule.input, rule.basis].join(" · ")) : oracle.acceptance_assertions],
+      [ruleModeLabels[rule.mode], rule.input, rule.basis].join(" · ")) : oracle.acceptance_assertions],
     ["回归", oracle.regression_assertions],
   ] as const;
   return (
@@ -122,7 +121,7 @@ function ExecutionScope({ draft }: { draft: ReviewContent }) {
         执行边界
       </h3>
       <ExperimentDetails plan={draft} />
-      <dl className="space-y-2.5 tabular-nums">
+      <dl className="mt-3 space-y-2.5 tabular-nums">
         {!scope.experiment && <Detail label="安装网络">{scope.setup_network_hosts.join("、") || "离线"}</Detail>}
         <Detail label="可写路径">
           <code>{scope.writable_paths.join("、") || "只读"}</code>
@@ -138,15 +137,15 @@ function ExecutionScope({ draft }: { draft: ReviewContent }) {
         </Detail>
       </dl>
       <Disclosure
-        title="运行环境与完整预算"
+        title={scope.experiment ? "资源与完整预算" : "运行环境与完整预算"}
         icon={<SlidersHorizontal className="size-4" aria-hidden="true" />}
       >
         <dl className="space-y-2.5 tabular-nums">
-          <Detail label="运行镜像">
-            <code>{env.base_image}</code>
-          </Detail>
-          <Detail label="Python">{env.python_version ?? "未指定"}</Detail>
-          <Detail label="依赖">{env.dependencies.join("、") || "未声明"}</Detail>
+          {!scope.experiment && <>
+            <Detail label="运行镜像"><code>{env.base_image}</code></Detail>
+            <Detail label="Python">{env.python_version ?? "未指定"}</Detail>
+            <Detail label="依赖">{env.dependencies.join("、") || "未声明"}</Detail>
+          </>}
           <Detail label="资源上限">
             {formatCPU(env.cpu_millicores)} 核 · {formatMemory(env.memory_bytes)}
             {env.disk_bytes != null && " · 磁盘 " + formatMemory(env.disk_bytes)}

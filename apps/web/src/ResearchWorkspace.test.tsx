@@ -141,6 +141,26 @@ const button = () => screen.getByRole<HTMLButtonElement>("button", { name: "冻�
 const boxes = () => screen.findAllByRole<HTMLInputElement>("checkbox");
 const click = (name: string | RegExp) => userEvent.click(screen.getByRole("button", { name }));
 
+it("keeps network permission visible before confirmation and groups detailed limits", async () => {
+  task.research_chat = true;
+  plan!.execution_scope.experiment = { identity: "container-root", version: 3, sources: ["pypi", "debian-bookworm"],
+    max_bytes: 2 ** 29, max_requests: 24, max_seconds: 120, variables: ["LANG"] };
+  mount();
+  await userEvent.click(await screen.findByRole("checkbox", { name: /执行 读取 CSV/ }, { timeout: 3000 }));
+  await click(/审阅并执行/);
+  const details = screen.getByText("查看完整环境与下载限制").closest("details")!;
+  expect(details.open).toBe(false);
+  expect(screen.getByText(/允许联网安装依赖/).closest("details")).toBeNull();
+  expect(screen.getByText(/独立验证与回放均断网/).closest("details")).toBeNull();
+  expect(screen.getByText("允许写入 · reproduce.py")).toBeTruthy();
+  await userEvent.click(details.querySelector("summary")!);
+  expect(details.open).toBe(true);
+  expect(details.textContent).toContain("pypi.tuna.tsinghua.edu.cn");
+  expect(details.textContent).toContain("Debian 系统包");
+  expect(details.textContent).toContain("24 次，512 MiB，120 秒");
+  expect(sent).toHaveLength(0);
+});
+
 it.each(["WAITING_USER", "COMPLETED", "FAILED"] as const)("keeps failure discussion available in %s", async status => {
   task = {...task, status, research_chat:true, latest_run_id:"run-18", research_status:"analyzed",
     waiting_reason:status === "WAITING_USER" ? "research_followup" : null};

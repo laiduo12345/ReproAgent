@@ -30,10 +30,8 @@ export function InputActivity({ id, requests }: { id: string; requests?: InputRe
       </p>
       <p>{row.source === "processed" ? "断网处理" : row.source} · {row.purpose}</p>
       <p>{row.unpacked_bytes != null && "文件共 " + formatFileSize(row.unpacked_bytes) + " · "}
-        {row.disk_available != null && "开始时可用 " + formatFileSize(row.disk_available) + " · "}
         {(row.elapsed_ms / 1000).toFixed(1)} 秒</p>
-      {row.sha256 && <p>快照 SHA-256 {row.sha256}</p>}
-      {row.commit && <p>Git commit {row.commit}</p>}
+      {row.commit && <p title={row.commit}>Git commit {row.commit.slice(0, 12)}</p>}
       {row.error && <p className="text-amber-200">{row.error}</p>}
     </div>)}
     {cancel.error && <p role="alert">{cancel.error.message}</p>}
@@ -42,19 +40,16 @@ export function InputActivity({ id, requests }: { id: string; requests?: InputRe
 
 export function FrozenInputs({ oracle }: {oracle: Schema["PlanDraft"]["verification_oracle"]}) {
   if (!oracle.public_inputs?.length) return null;
-  return <section className="my-3 space-y-2 text-xs leading-5 text-ink-secondary">
+  return <section className="my-2 space-y-1 text-xs leading-5 text-ink-secondary">
     <h4 className="font-semibold text-ink">已选实验材料</h4>
-    <p>如执行时缺少公开材料，Agent 可在剩余预算内补齐并重建基线。原候选与验收判据保持不变。</p>
+    <p>材料缺失时，Agent 可在剩余预算内补齐并重建基线，方案与验收判据不变。</p>
     {oracle.public_inputs.map(item => <details key={item.archive.artifact_id} className="break-all">
       <summary className="cursor-pointer text-indigo-200">
         {item.target} · {item.file_count} 个文件 · {formatFileSize(item.unpacked_bytes)}
-        {item.commit && " · " + item.commit.slice(0, 12)}
+        {item.commit && <span title={item.commit}> · {item.commit.slice(0, 12)}</span>}
       </summary>
       <p>{item.purpose}</p>
       <p>{item.source === "processed" ? "断网处理" : item.source}</p>
-      {item.commit && <p>Git commit {item.commit}</p>}
-      <p>快照 SHA-256 {item.archive.sha256}</p>
-      {item.recipe && <p>处理记录 SHA-256 {item.recipe.sha256}</p>}
     </details>)}
   </section>;
 }

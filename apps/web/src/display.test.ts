@@ -1,11 +1,31 @@
 import { expect, it } from "vitest";
-import { formatCPU, formatDuration, formatFileSize, formatMemory, formatUSD, formatUnits, parseUnits } from "./display";
+import {
+  assertionLabel, experimentSourceLabels, formatCommandDuration, formatCPU, formatDuration, formatFileSize, formatMemory,
+  formatUSD, formatUnits, parseUnits, reportConditions, researchModeLabels, ruleModeLabels, systemCheckLabels,
+} from "./display";
 import { attemptLabels } from "./run-labels";
+
+it("labels experiment policies and rounds only command durations", () => {
+  expect(researchModeLabels.auto_discover).toBe("自动研究");
+  expect(ruleModeLabels.reference).toBe("独立计算");
+  expect(experimentSourceLabels["debian-bookworm"]).toBe("Debian 系统包");
+  expect(systemCheckLabels.get("system.runtime")).toBe("运行环境");
+  expect([0, 999, 1000, 1236, 1999].map(formatCommandDuration)).toEqual(["< 1 秒", "< 1 秒", "1 秒", "1.24 秒", "2 秒"]);
+});
 
 it("formats resource units without treating missing measurements as zero", () => {
   expect([512, 12800, 2621440, 2 ** 30].map(formatFileSize)).toEqual(["512 B", "12.5 KB", "2.5 MB", "1 GB"]);
   expect([null, 0, 200, 1000].map(formatCPU)).toEqual(["—", "0", "0.2", "1"]);
   expect([null, 512 * 2 ** 20, 2 ** 31].map(formatMemory)).toEqual(["—", "512 MiB", "2 GiB"]);
+});
+
+it("preserves named assertions and real constraints when summarizing archived reports", () => {
+  expect(assertionLabel("system.runtime", 0)).toBe("运行环境");
+  expect(assertionLabel("system.unknown", 1)).toBe("系统检查 2");
+  expect(assertionLabel("business.1", 0)).toBe("验收项 1");
+  expect(assertionLabel("原始结果可复现", 0)).toBe("原始结果可复现");
+  expect(reportConditions(["Oracle: csv (" + "a".repeat(64) + ")", "Dependencies: pandas", "只验证本次样本"]))
+    .toEqual(["基线依赖 · pandas", "只验证本次样本"]);
 });
 
 it("keeps exact wire precision for small charges, execution time and model rates", () => {

@@ -71,10 +71,12 @@ async function openDecision(item: Schema["Approval"]) {
 
 it("compares the requested scope to the exact frozen package and exposes evidence, never direct allow", async () => {
   const current = sampleGoal(active.id).budget;
-  const { user } = await openDecision({
+  await openDecision({
     ...request, source: "plan_change", allowed_actions: ["request_revision", "deny"],
-    requested_scope: { writable_paths: ["new.py"], setup_network_hosts: ["packages.example"] },
-    current_budget: current, requested_budget: { ...current, max_tokens: 4321 },
+    requested_scope: { writable_paths: ["new.py"], setup_network_hosts: ["packages.example"],
+      experiment: { identity:"container-root", version:3, sources:["pypi"], variables:[],
+        max_requests:10, max_bytes:2 ** 29, max_seconds:20 } },
+    current_budget: current, requested_budget: { ...current, max_tokens: 4321, max_record_bytes: 2 ** 31 },
     artifacts: [{ artifact_id: "reason.txt", size_bytes: 17, sha256: "a".repeat(64) }],
   });
   await screen.findByText("移除 · reproduce.py");
@@ -85,8 +87,11 @@ it("compares the requested scope to the exact frozen package and exposes evidenc
   expect(screen.getByText("现场证据 1")).toBeTruthy();
   expect(screen.queryByText(/reason\.txt/)).toBeNull();
   expect(screen.queryByText("允许本次")).toBeNull();
-  await user.click(screen.getByText("资料包 v1 · 已冻结"));
-  expect(screen.getByText(/SHA-256 c{64}/)).toBeTruthy();
+  expect(screen.getByText("资料包 v1 · 已冻结")).toBeTruthy();
+  expect(screen.getByText(/PyPI 依赖源/)).toBeTruthy();
+  expect(screen.getByText(/申请下载上限.*512 MiB/)).toBeTruthy();
+  expect(screen.getByText("2,048")).toBeTruthy();
+  expect(screen.getByRole("dialog").textContent).not.toMatch(/demo-4-plan|c{64}|2147483648/);
 });
 
 it("links a resolved decision to the precise resumed run without displaying its ID", async () => {

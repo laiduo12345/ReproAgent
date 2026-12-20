@@ -39,9 +39,9 @@ export function ConsentHistory({ taskId }: { taskId: string }) {
   });
   return (
     <>
-      <Button size="sm" variant="ghost" aria-label="外发记录" title="外发记录" onClick={() => setOpen(true)}>
+      <Button size="sm" variant="ghost" role="menuitem" aria-label="外发记录" onClick={() => setOpen(true)}>
         <ShieldCheck className="size-4" aria-hidden="true" />
-        <span className="hidden @min-[950px]/task:inline">外发记录</span>
+        外发记录
       </Button>
       {open && (
         <Dialog title="外发记录" onDismiss={() => setOpen(false)}>
