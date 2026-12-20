@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 # WSL itself uses UTF-16 on stderr. Keep Linux diagnostics on the UTF-8 pipe.
-exec 2>&1
+if [ "$RA_COMMAND" != loopback ]; then exec 2>&1; fi
 umask 077
 export PATH="$PATH:/usr/local/bin:/usr/bin:/bin:/mnt/c/Windows/System32"
 if [ "$(uname -m)" != x86_64 ]; then
@@ -18,6 +18,10 @@ if [ "$RA_COMMAND" = preflight ] && { ! command -v wsl.exe >/dev/null || [ ! -x 
     echo "WSL 无法访问 Windows 程序。请确认 Windows 盘已挂载，并在 /etc/wsl.conf 中启用 [interop] enabled=true。保存工作并重启该发行版后重新检测。"
     exit 1
 fi
+if [ "$RA_COMMAND" = preflight ] && ! "$(dirname "$REPROAGENT_WINDOWS_VAULT_PYTHON")/ModelProxy.exe" --check >/dev/null 2>&1; then
+    echo "无法读取 Windows 系统代理。请检查安装文件和 WSL 互操作后重新检测。"
+    exit 1
+fi
 base="$HOME/.local/share/reproagent-host"
 cache="$HOME/.cache/reproagent-host"
 if [ "$RA_CHECK" != 0 ]; then
@@ -25,6 +29,9 @@ if [ "$RA_CHECK" != 0 ]; then
     base="$HOME/.cache/reproagent-host-check/$RA_CHECK"
 fi
 dir="$cache/$RA_BUILD"
+if [ "$RA_COMMAND" = loopback ]; then
+    exec "$dir/reproagent/runtime/bin/python3" -I -B -m reproagent.launcher.loopback "$base" "$RA_PORT"
+fi
 mkdir -p "$cache"
 if [ ! -x "$dir/reproagent/reproagent" ]; then
     if [ "$(sha256sum "$RA_BUNDLE" | cut -d' ' -f1)" != "$RA_BUILD" ]; then

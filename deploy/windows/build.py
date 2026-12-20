@@ -11,11 +11,15 @@ import zipfile
 HERE = Path(__file__).resolve().parent
 
 
-def bridge(output):
+def bridge(output, compiler):
     py = Path(sys.base_prefix)
     if sys.version_info[:2] != (3, 12) or sys.platform != "win32" or sys.prefix == sys.base_prefix:
         raise RuntimeError("Use the Windows uv environment with managed Python 3.12")
+    helper = output.with_name("ModelProxy.exe")
+    subprocess.run([compiler, "/nologo", "/target:exe", "/platform:x64", "/optimize+",
+                    f"/out:{helper}", HERE / "ModelProxy.cs"], check=True)
     with zipfile.ZipFile(output, "w", zipfile.ZIP_DEFLATED, compresslevel=4) as z:
+        z.write(helper, helper.name)
         for path in py.rglob("*"):
             name = path.relative_to(py)
             if (path.is_file() and name.parts[0] in ("DLLs", "Lib", "python.exe", "python3.dll",
@@ -48,14 +52,16 @@ if __name__ == "__main__":
     output.parent.mkdir(exist_ok=True, parents=True)
     with TemporaryDirectory() as tmp, archive.open("rb") as f:
         work = Path(tmp)
-        bridge(work / "bridge.zip")
+        compiler = Path(r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe")
+        bridge(work / "bridge.zip", compiler)
         shutil.copyfile(HERE / "start.sh", work / "start.sh")
+        shutil.copyfile(HERE / "Loopback.cs", work / "Loopback.cs")
         (work / "Bootstrap.cs").write_text((HERE / "Bootstrap.cs").read_text(encoding="utf8"), encoding="utf-8-sig")
         (work / "Host.cs").write_text((HERE / "Host.cs").read_text(encoding="utf8").replace(
             "LINUX_TARBALL_SHA256", hashlib.file_digest(f, "sha256").hexdigest()), encoding="utf-8-sig")
-        compiler = Path(r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe")
         subprocess.run([compiler, "/nologo", "/target:winexe", "/platform:x64", "/optimize+",
                         "/r:System.IO.Compression.FileSystem.dll", "/r:System.Web.Extensions.dll",
                         "/resource:bridge.zip,bridge", f"/resource:{archive},linux",
-                        "/resource:start.sh,start", f"/out:{output}", "Host.cs", "Bootstrap.cs"], cwd=work, check=True)
+                        "/resource:start.sh,start", f"/out:{output}", "Host.cs", "Bootstrap.cs", "Loopback.cs"],
+                       cwd=work, check=True)
     print(output, output.stat().st_size)

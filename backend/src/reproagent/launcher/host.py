@@ -9,6 +9,7 @@ import socket
 import ssl
 import subprocess
 import time
+from urllib.request import getproxies_environment
 from uuid import uuid4
 
 from . import bundle
@@ -70,6 +71,20 @@ def vault_env(home, state):
     return {"REPROAGENT_VAULT_DIR": str(home / "vault"), "REPROAGENT_VAULT_KEY_FILE": str(home / "private/vault.key")}
 
 
+def model_network(state):
+    # Never export global proxies to the managed services, Docker or public inputs.
+    if not state.get("bridge"):
+        proxies = getproxies_environment()
+        return {"REPROAGENT_MODEL_PROXY": proxies.get("https") or proxies.get("all") or proxies.get("http", ""),
+                "REPROAGENT_MODEL_NO_PROXY": proxies.get("no", "")}
+    try:
+        mode = subprocess.run(["wslinfo", "--networking-mode"], check=True, text=True,
+                              capture_output=True, timeout=3).stdout.strip().lower()
+    except (OSError, subprocess.SubprocessError):
+        mode = "unknown"
+    return {"REPROAGENT_MODEL_WSL": mode}
+
+
 def service_env(home, state):
     root = release(home, state)
     spec = read(root / "release.json")
@@ -81,6 +96,7 @@ def service_env(home, state):
                REPROAGENT_INPUT_IMAGE=bundle.local_image(spec["images"][bundle.INPUT_TAG]),
                REPROAGENT_BUNDLED_PYTHON=bundle.local_image(spec["images"][bundle.PYTHON_TAG]))
     env.update(vault_env(home, state))
+    env.update(model_network(state))
     return env
 
 
@@ -115,13 +131,23 @@ def activate(run):
     wait_for(lambda: (run / "take").exists(), "新版已完成切换，但服务未就绪，请运行 doctor 检查。", 40)
 
 
-def port_for_new_instance():
-    with socket.socket() as sock:
-        try:
-            sock.bind(("127.0.0.1", 8020))
-        except OSError:
-            sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
+def port_for_new_instance(bridge=None):
+    # Linux can pick an ephemeral port that Windows reserves or already uses.
+    for attempt in range(12):
+        with socket.socket() as sock:
+            try:
+                sock.bind(("127.0.0.1", 0 if attempt else 8020))
+            except OSError:
+                continue
+            port = sock.getsockname()[1]
+        if bridge:
+            helper = Path(bridge).with_name("ModelProxy.exe")
+            result = subprocess.run([helper, "--port", str(port)], capture_output=True, timeout=5)
+            if result.returncode == 3:
+                continue
+            result.check_returncode()
+        return port
+    raise RuntimeError("无法找到可用的本机工作台端口。")
 
 
 def provision(home, source, spec, previous):
@@ -245,7 +271,7 @@ def up(home, source):
         backup_marker(home, previous)
         state = new_state(home, previous, build, spec, key)
         if not previous:
-            state["port"] = port_for_new_instance()
+            state["port"] = port_for_new_instance(bridge)
         if bridge:
             state["bridge"] = bridge
         return state

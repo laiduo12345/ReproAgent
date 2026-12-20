@@ -2,18 +2,15 @@
 
 import httpx
 import asyncio
-import io
 import json
 import os
 import threading
 from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from ssl import SSLCertVerificationError
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
-from urllib.error import HTTPError, URLError
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
@@ -242,23 +239,17 @@ class CatalogTests(TestCase):
             if op == "test":
                 body["model_id"] = "a"
             for reason, code in ((401, "auth_failed"), (403, "access_denied"), (429, "rate_limited"),
-                                 (404, "endpoint_not_found"), (TimeoutError(), "timeout"),
-                                 (SSLCertVerificationError(), "tls_failed")):
-                with self.subTest(operation=op, code=code), patch(
-                    "reproagent.infrastructure.agent.openai_compatible.build_opener"
-                ) as opener:
-                    error = (HTTPError(self.receiver, reason, SECRET, {}, io.BytesIO(SECRET.encode()))
-                             if isinstance(reason, int) else URLError(reason))
-                    opener.return_value.open.side_effect = error
-                    with patch("httpx.AsyncHTTPTransport.handle_async_request") as send:
-                        if isinstance(reason, int):
-                            send.return_value = httpx.Response(reason, content=SECRET.encode())
-                        elif isinstance(reason, TimeoutError):
-                            send.side_effect = httpx.ReadTimeout("timeout")
-                        else:
-                            send.side_effect = httpx.ConnectError("CERTIFICATE_VERIFY_FAILED")
-                        response = self.client.post(url, json=body)
-                        (send if op == "test" else opener.return_value.open).assert_called_once()
+                                 (404, "endpoint_not_found"), (httpx.ReadTimeout("timeout"), "timeout"),
+                                 (httpx.ConnectError("CERTIFICATE_VERIFY_FAILED"), "tls_failed")):
+                transport = ("httpx.AsyncHTTPTransport.handle_async_request" if op == "test"
+                             else "httpx.HTTPTransport.handle_request")
+                with self.subTest(operation=op, code=code), patch(transport) as send:
+                    if isinstance(reason, int):
+                        send.return_value = httpx.Response(reason, content=SECRET.encode())
+                    else:
+                        send.side_effect = reason
+                    response = self.client.post(url, json=body)
+                    send.assert_called_once()
                     self.assertEqual(response.json()["result"], code)
                     self.assertNotIn(SECRET, response.text)
 

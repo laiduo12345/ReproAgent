@@ -27,7 +27,9 @@ jobs:
         shell: pwsh
         run: |
           $compiler = "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
-          & $compiler /nologo /codepage:65001 /target:winexe /platform:x64 /r:System.IO.Compression.FileSystem.dll /r:System.Web.Extensions.dll Host.cs Bootstrap.cs
+          & $compiler /nologo /codepage:65001 /target:winexe /platform:x64 /r:System.IO.Compression.FileSystem.dll /r:System.Web.Extensions.dll Host.cs Bootstrap.cs Loopback.cs
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          & $compiler /nologo /platform:x64 ModelProxy.cs
           if ($LASTEXITCODE -ne 0) { exit 1 }
           & $compiler /nologo /codepage:65001 /platform:x64 /out:TestBootstrap.exe Bootstrap.cs TestBootstrap.cs
           if ($LASTEXITCODE -ne 0) { exit 1 }

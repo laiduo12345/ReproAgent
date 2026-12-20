@@ -28,10 +28,13 @@ Windows 管理器打开时读取 WSL 版本，优先使用曾经选定的发行�
 | 没有发行版或仍是 WSL 1 | 用 `wsl --list --verbose` 核对。新机可按提示安装 Ubuntu，已有发行版请先备份再转换，详见 [WSL 命令](https://learn.microsoft.com/windows/wsl/basic-commands) |
 | 找不到 Linux Docker CLI 或未检测到 `/var/run/docker.sock` | 在 [Docker Desktop](https://docs.docker.com/desktop/features/wsl/) 启用 WSL 2 引擎和 Linux 容器，在 Settings → Resources → WSL Integration 勾选管理器中的同名发行版并应用设置。Docker VMM 仅提供命令行互操作，缺少本项目所需的 WSL Socket |
 | 已有 Socket 但连接失败 | 确认引擎已运行、未暂停。可在所选发行版中执行 `docker -H unix:///var/run/docker.sock version`，应同时出现客户端和服务端版本。权限不足请检查用户授权，避免将 Socket 开放给所有人 |
-| localhost 代理提示 | 此提示单独显示，不妨碍本机启动。仅当外部模型或材料下载受影响时再检查 WSL 网络 |
 | 0.2.1 提示「发行镜像标签冲突」 | 保留 Docker 镜像和原发行版，使用同一渠道的 0.2.2 或更新完整包点击「启动」。可复用已导入的同一镜像。如仍报冲突，请保留本机 ID 与发行包允许的 ID 以供核对，不要清空 Docker 数据 |
 
 Windows 也可用 `--preflight Ubuntu 检查文件路径` 导出 UTF-8 检查结果。原生 Linux 运行 `./reproagent preflight`。检查不会迁移数据库或导入镜像。工具搜索路径只在当前程序内补充，不修改用户的 shell、WSL 全局设置或 Docker 配置。「诊断」会进一步核对发行包与各镜像。首次安装前缺少的镜像显示为待自动导入，已存在的镜像显示该主机实际使用的 ID。
+
+安装时自动检测 Windows 当前用户的系统代理和 WSL 网络模式。模型列表、连接测试、研究和执行在创建连接客户端时按目标地址重新读取系统规则，包括直连例外。WSL 无法直达 Windows 本机代理时，程序自动转发模型连接。工作台优先使用 WSL 自带的 localhost 转发，连接被拒绝时由托盘管理器转发本机端口，此时请保留托盘进程。无需开启代理的局域网访问或更改 `.wslconfig`。
+
+原生 Linux 启动服务时依次读取 `HTTPS_PROXY`、`ALL_PROXY`、`HTTP_PROXY`，遵循 `NO_PROXY`，也识别小写变量。更改后执行 `./reproagent restart`。模型使用 HTTP 或 HTTPS 代理，本机回环模型始终直连。代理连接失败时沿用模型连接错误处理，避免绕过系统规则。公开资料、Docker 和实验沙箱沿用原有网络配置。
 
 ### 维护与升级
 

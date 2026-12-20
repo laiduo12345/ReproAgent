@@ -60,10 +60,11 @@ sealed class Host : Form {
 
     static readonly HashSet<string> warnings=new HashSet<string>();
 
-    static Bootstrap.Result InvokeLinux(string action, string lan, string secret) {
+    static ProcessStartInfo LinuxCommand(string action, string lan) {
         if (String.IsNullOrEmpty(distro) || distro.Contains("\"") || distro.Any(Char.IsWhiteSpace))
             throw new Exception("请选择名称中不含空白的 WSL 2 发行版");
-        var spec = Bootstrap.WslInfo("-d " + distro + " --cd ~ --exec /bin/bash -c \"exec bash \\\"$RA_ENTRY\\\" 2>&1\"");
+        var redirect = action == "loopback" ? "" : " 2>&1";
+        var spec = Bootstrap.WslInfo("-d " + distro + " --cd ~ --exec /bin/bash -c \"exec bash \\\"$RA_ENTRY\\\"" + redirect + "\"");
         var env = spec.EnvironmentVariables;
         env["RA_ENTRY"] = Path.Combine(Folder, "start.sh");
         env["RA_BUNDLE"] = Path.Combine(Folder, "host.tar.gz");
@@ -75,11 +76,17 @@ sealed class Host : Form {
         env["REPROAGENT_WINDOWS_VAULT_PYTHON"] = Path.Combine(Folder,
             File.ReadAllText(Path.Combine(Folder, "complete")), "python.exe");
         env["WSLENV"] = "RA_ENTRY/p:RA_BUNDLE/p:RA_CERT/p:RA_COMMAND:RA_BUILD:RA_LAN:RA_CHECK:REPROAGENT_WINDOWS_VAULT_PYTHON/p";
+        return spec;
+    }
+
+    static Bootstrap.Result InvokeLinux(string action, string lan, string secret) {
+        var spec=LinuxCommand(action,lan);
         var result=Bootstrap.Execute(spec,action=="preflight" ? 90 : 0,secret);
         foreach (var line in result.Error.Split(new[]{'\r','\n'},StringSplitOptions.RemoveEmptyEntries)) {
             if (line.IndexOf("localhost",StringComparison.OrdinalIgnoreCase)>=0 &&
                     line.IndexOf("NAT",StringComparison.OrdinalIgnoreCase)>=0) {
-                warnings.Add("WSL 未继承 Windows 的 localhost 代理。本机启动不依赖该代理，联网受影响时请检查 WSL 代理设置。");
+                // Model traffic uses the Windows user's proxy even in NAT mode.
+                continue;
             } else if (result.Code!=0) result.Text+="\r\n"+line;
             else warnings.Add(line);
         }
@@ -119,11 +126,39 @@ sealed class Host : Form {
             return BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-","").ToLowerInvariant();
     }
 
-    static void CheckWeb(Status current) {
+    static Loopback localRelay;
+
+    static Loopback NewLoopback(int port, int destination) {
+        var spec=LinuxCommand("loopback",null);
+        spec.EnvironmentVariables["RA_PORT"]=destination.ToString();
+        spec.EnvironmentVariables["WSLENV"]+=":RA_PORT";
+        return new Loopback(port,()=>spec);
+    }
+
+    static void CloseLocal() {
+        var old=Interlocked.Exchange(ref localRelay,null);
+        if (old!=null) old.Dispose();
+    }
+
+    static void EnsureWeb(Status current) {
+        if (!current.running) { CloseLocal(); return; }
+        if (localRelay!=null && localRelay.Port!=current.port) CloseLocal();
+        try { CheckWeb(current); }
+        catch (WebException e) {
+            if (e.Status!=WebExceptionStatus.ConnectFailure || localRelay!=null) throw;
+            localRelay=NewLoopback(current.port,current.port);
+            try { CheckWeb(current); }
+            catch { CloseLocal(); throw; }
+        }
+    }
+
+    static void CheckWeb(Status current, int testPort=0) {
         bool tls=!String.IsNullOrEmpty(current.certificate);
         string local=(tls?"https":"http")+"://127.0.0.1:"+current.port;
         if (current.url!=local) throw new Exception("工作台地址不一致");
+        if (testPort!=0) local=(tls?"https":"http")+"://127.0.0.1:"+testPort;
         var req=(HttpWebRequest)WebRequest.Create(local+"/");
+        if (testPort!=0) req.Host=new Uri(current.url).Authority;
         req.Proxy=null; req.AllowAutoRedirect=false; req.Timeout=5000; req.ReadWriteTimeout=5000;
         req.KeepAlive=false;
         if (tls) req.ServerCertificateValidationCallback=(s,cert,chain,errors)=>
@@ -245,7 +280,7 @@ sealed class Host : Form {
                 }
                 string result=Command(command,lan,password);
                 var current=ReadStatus();
-                if (current.running) CheckWeb(current);
+                EnsureWeb(current);
                 status=current;
                 return result;
             });
@@ -336,7 +371,7 @@ sealed class Host : Form {
             if (!exiting && e.CloseReason==CloseReason.UserClosing && status!=null && status.running) {
                 e.Cancel=true; Hide(); return;
             }
-            CloseRelay(); tray.Dispose();
+            CloseLocal(); CloseRelay(); tray.Dispose();
         };
         Shown+=(s,e)=>RefreshHosts(true);
     }
@@ -358,7 +393,8 @@ sealed class Host : Form {
                 attempted=true;
                 lines+=Command("up",null,null);
                 var result=ReadStatus();
-                CheckWeb(result);
+                EnsureWeb(result);
+                using (var fallback=NewLoopback(0,result.port)) CheckWeb(result,fallback.Port);
                 lines+=Command("doctor",null,null);
                 using (var client=new WebClient()) {
                     client.Proxy=null;
@@ -368,12 +404,13 @@ sealed class Host : Form {
                 var secured=ReadStatus();
                 if (String.IsNullOrEmpty(secured.tls_hash) || secured.remote.Length!=0)
                     throw new Exception("本机 HTTPS 范围错误");
-                CheckWeb(secured);
-                lines+="\nPASS Windows loopback, Web digest, vault and HTTPS certificate\n";
+                EnsureWeb(secured);
+                using (var fallback=NewLoopback(0,secured.port)) CheckWeb(secured,fallback.Port);
+                lines+="\nPASS Windows loopback, WSL fallback, Web digest, vault and HTTPS certificate\n";
                 File.WriteAllText(args[2],lines+Warnings(),Utf8);
                 return result.running && result.vault && secured.running && secured.vault ? 0 : 2;
             } catch (Exception e) {File.WriteAllText(args[2],e.Message+Warnings(),Utf8);return 1;}
-            finally { if (attempted) try {Command("stop",null,null);} catch(Exception) {} }
+            finally { CloseLocal(); if (attempted) try {Command("stop",null,null);} catch(Exception) {} }
         }
         Application.EnableVisualStyles();
         bool first;

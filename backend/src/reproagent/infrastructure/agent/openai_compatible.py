@@ -6,15 +6,12 @@ from time import time
 from reproagent.application.agents.errors import ContextWindowExceededError
 import json
 from collections.abc import Sequence
-from http.client import HTTPException
-from ssl import SSLCertVerificationError
 from typing import Literal
-from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
-from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 import httpx
 
+from . import model_proxy
 from .adapters import (
     AgentBackendError, AgentTurn, JSON, ToolCall, TransientModelError, chat_payload, model_stream, reported_token_count,
     transient_http_status,
@@ -33,37 +30,31 @@ class ModelConnectionError(AgentBackendError):
         self.reason = reason
 
 
-def _http_failure(error: HTTPError) -> ConnectionFailure:
-    if error.code == 401:
+def _http_failure(status: int, body: bytes) -> ConnectionFailure:
+    if status == 401:
         return "auth_failed"
-    if error.code == 403:
+    if status == 403:
         return "access_denied"
-    if error.code == 429:
+    if status == 429:
         return "rate_limited"
-    if error.code in {408, 504}:
+    if status in {408, 504}:
         return "timeout"
-    if error.code in {400, 404}:
+    if status in {400, 404}:
         try:
-            payload = json.loads(error.read(4096))
+            payload = json.loads(body[:4096])
             if payload["error"]["code"] == "model_not_found":
                 return "model_not_found"
-        except (KeyError, TypeError, ValueError, OSError, HTTPException):
+        except (KeyError, TypeError, ValueError):
             pass
-    return "endpoint_not_found" if error.code == 404 else "provider_error"
+    return "endpoint_not_found" if status == 404 else "provider_error"
 
 
 def _network_failure(error) -> ConnectionFailure:
-    cause = error.reason if isinstance(error, URLError) else error
-    if isinstance(cause, TimeoutError):
+    if isinstance(error, (TimeoutError, httpx.TimeoutException)):
         return "timeout"
-    if isinstance(cause, SSLCertVerificationError):
+    if isinstance(error, httpx.ConnectError) and "CERTIFICATE_VERIFY_FAILED" in str(error):
         return "tls_failed"
     return "unreachable"
-
-
-class _NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
 
 
 def validate_base_url(base_url: str) -> None:
@@ -80,25 +71,27 @@ def validate_base_url(base_url: str) -> None:
 def discover_models(base_url: str, api_key: str | None) -> list[str]:
     validate_base_url(base_url)
     headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
-    request = Request(base_url.rstrip("/") + "/models", headers=headers)
-    local = urlsplit(base_url).hostname in {"localhost", "127.0.0.1", "::1"}
-    opener = build_opener(_NoRedirect(), ProxyHandler({}) if local else ProxyHandler())
+    endpoint = base_url.rstrip("/") + "/models"
     try:
-        with opener.open(request, timeout=10) as response:
-            items = json.loads(response.read(2**20))["data"]
+        with (model_proxy.resolve(endpoint).options() as options,
+              httpx.Client(timeout=10, follow_redirects=False, **options) as client,
+              client.stream("GET", endpoint, headers=headers) as response):
+            body = bytearray()
+            limit = 2**20 if response.is_success else 4096
+            for part in response.iter_bytes(16384):
+                body.extend(part)
+                if len(body) >= limit:
+                    break
+            if not response.is_success:
+                raise ModelConnectionError(_http_failure(response.status_code, body), "Could not list models")
+            items = json.loads(body)["data"]
         if not isinstance(items, list):
             raise ValueError()
         return sorted({item["id"] for item in items if isinstance(item, dict)
                        and isinstance(item.get("id"), str) and 0 < len(item["id"]) <= 256
                        and item["id"].isprintable() and item["id"].strip() == item["id"]
                        and (not api_key or api_key not in item["id"])})[:1000]
-    except HTTPError as exc:
-        try:
-            reason = _http_failure(exc)
-        finally:
-            exc.close()
-        raise ModelConnectionError(reason, "Could not list models") from None
-    except (OSError, HTTPException) as exc:
+    except (OSError, httpx.HTTPError, httpx.InvalidURL) as exc:
         raise ModelConnectionError(_network_failure(exc), "Could not list models") from None
     except (ValueError, TypeError, KeyError):
         raise ModelConnectionError("invalid_response", "Invalid model list") from None
@@ -189,11 +182,17 @@ class OpenAICompatibleModel:
         async with AsyncExitStack() as own:
             stack, pool = _clients.get() or (own, {})
             if self not in pool:
-                local = urlsplit(self._endpoint).hostname in {"localhost", "127.0.0.1", "::1"}
-                pool[self] = await stack.enter_async_context(httpx.AsyncClient(
-                    timeout=httpx.Timeout(self._timeout, connect=min(15, self._timeout)),
-                    trust_env=not local, follow_redirects=False,
-                ))
+                try:
+                    route = await asyncio.to_thread(model_proxy.resolve, self._endpoint)
+                    options = stack.enter_context(route.options())
+                    pool[self] = await stack.enter_async_context(httpx.AsyncClient(
+                        timeout=httpx.Timeout(self._timeout, connect=min(15, self._timeout)),
+                        follow_redirects=False, **options,
+                    ))
+                except (OSError, ValueError, httpx.InvalidURL):
+                    if self._probe:
+                        raise ModelConnectionError("unreachable", "Model proxy unavailable") from None
+                    raise TransientModelError("Model proxy unavailable") from None
             try:
                 async with asyncio.timeout(1200):
                     return await self._stream(payload, emit, pool[self])
@@ -323,11 +322,11 @@ class OpenAICompatibleModel:
                     retry_after=_retry_after(delay),
                 ) from None
             raise AgentBackendError(f"Model endpoint returned HTTP {status}") from None
-        except (httpx.NetworkError, httpx.TimeoutException, httpx.RemoteProtocolError, TimeoutError) as exc:
-            if isinstance(exc, httpx.ConnectError) and "CERTIFICATE_VERIFY_FAILED" in str(exc):
+        except (httpx.NetworkError, httpx.TimeoutException, httpx.RemoteProtocolError, httpx.ProxyError, TimeoutError) as exc:
+            reason = _network_failure(exc)
+            if reason == "tls_failed":
                 raise ModelConnectionError("tls_failed", "Model TLS verification failed") from None
             if self._probe:
-                reason = "timeout" if isinstance(exc, (TimeoutError, httpx.TimeoutException)) else "unreachable"
                 raise ModelConnectionError(reason, "Model endpoint connection failed") from None
             raise TransientModelError("Model stream interrupted", total_tokens=count) from None
         except (httpx.HTTPError, ValueError, AttributeError, TypeError, KeyError, IndexError):

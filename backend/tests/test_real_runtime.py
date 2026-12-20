@@ -252,8 +252,6 @@ class RealRuntimeTests(unittest.TestCase):
 
         # Preserve URL parsing, provider fan-out and request serialization.
         self.enterContext(patch("reproagent.infrastructure.search.public._resolve", return_value="8.8.8.8"))
-        self.enterContext(patch("reproagent.infrastructure.agent.openai_compatible.build_opener",
-                                return_value=SimpleNamespace(open=receive_model)))
         def respond(request):
             if request.method == "GET":
                 return receive_public(request)
@@ -840,8 +838,6 @@ class RealRuntimeTests(unittest.TestCase):
 
                 with (patch.dict(os.environ, configured, clear=True),
                       model_transport(complete),
-                      patch("reproagent.infrastructure.agent.openai_compatible.build_opener",
-                            return_value=SimpleNamespace(open=complete)),
                       patch("reproagent.worker.runtime.sys", SimpleNamespace(platform="linux")),
                       patch("reproagent.worker.runtime.shutil.which", return_value="docker"),
                       patch.object(Path, "is_socket", return_value=True),
