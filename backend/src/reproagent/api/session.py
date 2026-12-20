@@ -19,7 +19,15 @@ from reproagent.infrastructure.storage.access import Access, Grant, digest
 from reproagent.infrastructure.storage.database import connect
 
 router = APIRouter(prefix="/api", tags=["Session"])
-COOKIE = "__Host-reproagent"
+
+
+def cookie_name(request: Request) -> str:
+    if request.url.scheme == "https":
+        return "__Host-reproagent"
+    # Browser cookies are shared across ports. Keep local instances separate.
+    return f"reproagent-http-{request.url.port or 80}"
+
+
 EXTENSION = re.compile(r"chrome-extension://[a-p]{32}")
 LOCAL = {"127.0.0.1", "::1", "localhost"}
 PICKERS = {"http://tauri.localhost", "https://tauri.localhost", "tauri://localhost"}
@@ -40,12 +48,16 @@ def origin_set(value: str) -> set[str]:
         if not raw:
             continue
         parsed = urlsplit(raw)
-        if (not parsed.hostname or parsed.scheme != "https" or parsed.username is not None
+        if (not parsed.hostname or parsed.scheme not in {"http", "https"} or parsed.username is not None
                 or parsed.port == 0 or parsed.netloc.endswith(":") or re.search(r"[\s\\]", raw)
                 or parsed.path or parsed.query or parsed.fragment or parsed.netloc.lower() != parsed.netloc):
-            raise ValueError("REPROAGENT_PUBLIC_ORIGINS requires comma separated HTTPS origins")
-        origins.add(f"https://{parsed.netloc.removesuffix(':443')}")
+            raise ValueError("REPROAGENT_PUBLIC_ORIGINS requires comma separated HTTP(S) origins")
+        origins.add(site_origin(parsed.scheme, parsed.netloc))
     return origins
+
+
+def site_origin(scheme: str, host: str) -> str:
+    return scheme + "://" + host.removesuffix(":443" if scheme == "https" else ":80")
 
 
 class Sessions:
@@ -80,7 +92,7 @@ class Sessions:
                 grant = await asyncio.to_thread(
                     self.access.login, password, request.state.audience,
                     change_to=body.new_password.get_secret_value() if isinstance(body, Change) else None,
-                    current=request.cookies.get(COOKIE),
+                    current=request.cookies.get(cookie_name(request)),
                 )
             except ValueError as error:
                 raise HTTPException(400, str(error)) from None
@@ -90,12 +102,12 @@ class Sessions:
         return grant
 
 
-def _browser(grant: Grant, *, fresh: bool = False):
+def _browser(request: Request, grant: Grant, *, fresh: bool = False):
     response = JSONResponse(dict(instance_id=grant.instance_id, expires=grant.expires,
                                  csrf=digest("csrf:" + grant.token), mode="password"))
     if fresh:
-        response.set_cookie(COOKIE, grant.token, max_age=grant.expires-int(time()), path="/",
-                            secure=True, httponly=True, samesite="lax")
+        response.set_cookie(cookie_name(request), grant.token, max_age=grant.expires-int(time()), path="/",
+                            secure=request.url.scheme == "https", httponly=True, samesite="lax")
     return response
 
 
@@ -103,17 +115,17 @@ def _browser(grant: Grant, *, fresh: bool = False):
 async def session(request: Request):
     if not request.app.state.sessions.enabled:
         return {"mode": "local"}
-    return _browser(request.state.grant)
+    return _browser(request, request.state.grant)
 
 
 @router.post("/session")
 async def login(request: Request, body: Password):
-    return _browser(await request.app.state.sessions.issue(request, body), fresh=True)
+    return _browser(request, await request.app.state.sessions.issue(request, body), fresh=True)
 
 
 @router.put("/settings/access-password")
 async def rotate(request: Request, body: Change):
-    return _browser(await request.app.state.sessions.issue(request, body), fresh=True)
+    return _browser(request, await request.app.state.sessions.issue(request, body), fresh=True)
 
 
 @router.delete("/session")
@@ -121,7 +133,7 @@ async def logout(request: Request):
     if request.app.state.sessions.enabled:
         await asyncio.to_thread(request.app.state.sessions.access.revoke, request.state.grant.token)
     response = JSONResponse({"signed_out": True})
-    response.delete_cookie(COOKIE, secure=True, httponly=True, samesite="lax")
+    response.delete_cookie(cookie_name(request), secure=request.url.scheme == "https", httponly=True, samesite="lax")
     return response
 
 
@@ -153,7 +165,7 @@ class AccessGate:
         host = request.headers.get("host", "").lower()
         path, method = scope["path"], request.method
         origin = request.headers.get("origin", "")
-        audience = f"https://{host.removesuffix(':443')}"
+        audience = site_origin(request.url.scheme, host)
         request.state.extension = False
 
         async def reject(status: int):
@@ -173,7 +185,7 @@ class AccessGate:
                 return await reject(403)
             return await self.app(scope, receive, send)
 
-        if request.url.scheme != "https" or audience not in sessions.origins:
+        if audience not in sessions.origins:
             return await reject(403)
         if path == "/api/health" and method == "GET" and origin in PICKERS:
             # Native connection preflight. No credentials, task data or instance identity.
@@ -193,7 +205,7 @@ class AccessGate:
             if not ((method == "POST" and path in ("/api/extension/session", "/api/tasks"))
                     or (method == "GET" and path.startswith("/api/extension/submissions/"))):
                 return await reject(403)
-            audience = origin
+            audience = origin + "@" + audience
         elif path.startswith("/api/extension/") or (origin and origin != audience):
             return await reject(403)
         request.state.audience = audience
@@ -211,7 +223,7 @@ class AccessGate:
                 auth = request.headers.get("authorization", "")
                 token = auth[7:] if auth.startswith("Bearer ") else ""
             else:
-                token = request.cookies.get(COOKIE, "")
+                token = request.cookies.get(cookie_name(request), "")
             grant = await asyncio.to_thread(sessions.access.lookup, token, audience)
             if not grant:
                 return await reject(401)

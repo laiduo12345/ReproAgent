@@ -57,13 +57,3 @@ esac
 format=()
 if [[ "$RA_COMMAND" == status || "$RA_COMMAND" == preflight ]]; then format=(--json); fi
 "$cli" --home "$base" "${format[@]}" "${args[@]}"
-if [ "$RA_CHECK" = 0 ] && [ -e "$base/active.json" ] && [ "$RA_COMMAND" != logs ] && [ "$RA_COMMAND" != preflight ]; then
-    python="$dir/reproagent/runtime/bin/python3"
-    "$python" -I -B -c '
-import json, pathlib, sys, shutil
-base = pathlib.Path(sys.argv[1])
-cert = json.loads((base / "active.json").read_text())["tls"]
-if cert:
-    shutil.copyfile(base/"tls"/cert/"root.crt", sys.argv[2])
-' "$base" "$RA_CERT"
-fi

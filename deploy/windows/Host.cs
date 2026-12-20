@@ -7,6 +7,7 @@ using System.IO;
 using System.IO.Compression;
 using System.Linq;
 using System.Net;
+using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Reflection;
 using System.Security.Cryptography;
@@ -21,7 +22,6 @@ sealed class Host : Form {
     static readonly string Root = Path.Combine(Environment.GetFolderPath(
         Environment.SpecialFolder.LocalApplicationData), "ReproAgentHost");
     static readonly string Folder = Path.Combine(Root, Build);
-    static readonly string Cert = Path.Combine(Folder, "ReproAgent-root.crt");
     static readonly Encoding Utf8 = new UTF8Encoding(false);
     static bool smoke;
     static readonly string CheckId=Guid.NewGuid().ToString("N");
@@ -35,9 +35,7 @@ sealed class Host : Form {
         public int port {get;set;}
         public string[] remote {get;set;}
         public string data {get;set;}
-        public string certificate {get;set;}
-        public string tls_hash {get;set;}
-        public string ca_hash {get;set;}
+        public bool auth {get;set;}
         public string web_hash {get;set;}
     }
 
@@ -68,14 +66,13 @@ sealed class Host : Form {
         var env = spec.EnvironmentVariables;
         env["RA_ENTRY"] = Path.Combine(Folder, "start.sh");
         env["RA_BUNDLE"] = Path.Combine(Folder, "host.tar.gz");
-        env["RA_CERT"] = Cert;
         env["RA_COMMAND"] = action;
         env["RA_BUILD"] = Build;
         env["RA_LAN"] = lan ?? "";
         env["RA_CHECK"] = smoke ? CheckId : "0";
         env["REPROAGENT_WINDOWS_VAULT_PYTHON"] = Path.Combine(Folder,
             File.ReadAllText(Path.Combine(Folder, "complete")), "python.exe");
-        env["WSLENV"] = "RA_ENTRY/p:RA_BUNDLE/p:RA_CERT/p:RA_COMMAND:RA_BUILD:RA_LAN:RA_CHECK:REPROAGENT_WINDOWS_VAULT_PYTHON/p";
+        env["WSLENV"] = "RA_ENTRY/p:RA_BUNDLE/p:RA_COMMAND:RA_BUILD:RA_LAN:RA_CHECK:REPROAGENT_WINDOWS_VAULT_PYTHON/p";
         return spec;
     }
 
@@ -153,26 +150,32 @@ sealed class Host : Form {
     }
 
     static void CheckWeb(Status current, int testPort=0) {
-        bool tls=!String.IsNullOrEmpty(current.certificate);
-        string local=(tls?"https":"http")+"://127.0.0.1:"+current.port;
+        string local="http://127.0.0.1:"+current.port;
         if (current.url!=local) throw new Exception("工作台地址不一致");
-        if (testPort!=0) local=(tls?"https":"http")+"://127.0.0.1:"+testPort;
+        if (testPort!=0) local="http://127.0.0.1:"+testPort;
         var req=(HttpWebRequest)WebRequest.Create(local+"/");
         if (testPort!=0) req.Host=new Uri(current.url).Authority;
         req.Proxy=null; req.AllowAutoRedirect=false; req.Timeout=5000; req.ReadWriteTimeout=5000;
         req.KeepAlive=false;
-        if (tls) req.ServerCertificateValidationCallback=(s,cert,chain,errors)=>
-            cert!=null && Digest(cert.GetRawCertData())==current.tls_hash;
         using (var response=req.GetResponse())
         using (var data=new MemoryStream()) {
             response.GetResponseStream().CopyTo(data);
             if (Digest(data.ToArray())!=current.web_hash)
                 throw new Exception("Windows 本机端口被占用，或 WSL 转发没有连接到当前工作台。");
         }
+        if (!current.auth) return;
+        var session=(HttpWebRequest)WebRequest.Create(local+"/api/session");
+        if (testPort!=0) session.Host=new Uri(current.url).Authority;
+        session.Proxy=null; session.AllowAutoRedirect=false; session.Timeout=5000; session.KeepAlive=false;
+        try { using (session.GetResponse()) throw new Exception("工作台未要求登录，已停止转发。"); }
+        catch (WebException e) {
+            using (var response=e.Response as HttpWebResponse) {
+                if (response==null || response.StatusCode!=HttpStatusCode.Unauthorized) throw;
+            }
+        }
     }
 
-    // Forward only encrypted traffic from the selected Windows LAN address.
-    // The WSL service itself verifies HTTPS origins, sessions and permissions.
+    // Bind only the selected LAN interface. WSL verifies origins and sessions.
     TcpListener relay;
     readonly HashSet<TcpClient> clients = new HashSet<TcpClient>();
     async void Forward(TcpClient client, Status current) {
@@ -180,7 +183,7 @@ sealed class Host : Form {
         try {
             using (client) using (var peer = new TcpClient()) {
                 // Fail closed if WSL shut down or the selected service changed.
-                if (String.IsNullOrEmpty(current.tls_hash)) return;
+                if (!current.auth) return;
                 await Task.Run(()=>CheckWeb(current));
                 await peer.ConnectAsync(IPAddress.Loopback, current.port);
                 var upstream = client.GetStream().CopyToAsync(peer.GetStream());
@@ -295,17 +298,15 @@ sealed class Host : Form {
                     "\r\n\r\n" + (command=="logs" || command=="doctor" ? output.Text : checks);
                 if (command=="up" || command=="restart" || command=="enable" || command=="disable") {
                     CloseRelay();
-                    if (status.remote.Length>0) {
+                    if (status.auth && status.remote.Length>0) {
                         var address=IPAddress.Parse(new Uri(status.remote[0]).Host);
                         relay=new TcpListener(address,status.port);
                         relay.Start(); Serve(relay,status);
                     }
                 }
                 if (status.remote.Length>0) output.AppendText("\r\n局域网  "+status.remote[0] +
-                    "\r\n请在自己的设备上核对证书，并按需要允许当前端口通过专用网络防火墙。");
-                if (status.certificate.Length>0) output.AppendText("\r\n公开根证书  "+Cert+
-                    "\r\nSHA-256  "+status.ca_hash);
-                if (command=="up" && status.certificate.Length==0) OpenWeb();
+                    "\r\nHTTP 仅用于可信局域网。请按需允许当前端口通过专用网络防火墙。");
+                if (command=="up" || command=="enable") OpenWeb();
             }
             output.AppendText(Warnings());
             output.SelectionStart=0;output.ScrollToCaret();
@@ -317,28 +318,37 @@ sealed class Host : Form {
 
     void Configure() {
         if (status==null || !status.running) return;
-        using (var form=new Form {Text="启用 HTTPS",ClientSize=new Size(485,275),
+        using (var form=new Form {Text="多端访问 · 可信局域网 HTTP",ClientSize=new Size(485,275),
                 Font=Font,StartPosition=FormStartPosition.CenterParent,FormBorderStyle=FormBorderStyle.FixedDialog}) {
             var list=new ComboBox {Left=20,Top=50,Width=435,DropDownStyle=ComboBoxStyle.DropDownList};
-            list.Items.Add("仅本机 HTTPS");
-            foreach (var addr in Dns.GetHostAddresses(Dns.GetHostName())) {
+            list.Items.Add("仅本机，启用密码登录");
+            // Prefer the active LAN over host-only WSL and Docker adapters.
+            var networks=NetworkInterface.GetAllNetworkInterfaces()
+                .Where(n=>n.OperationalStatus==OperationalStatus.Up)
+                .Select(n=>n.GetIPProperties())
+                .OrderByDescending(n=>n.GatewayAddresses.Any(g=>g.Address.AddressFamily==AddressFamily.InterNetwork));
+            foreach (var addr in networks.SelectMany(n=>n.UnicastAddresses).Select(ip=>ip.Address).Distinct()) {
                 var b=addr.GetAddressBytes();
                 if (b.Length==4 && (b[0]==10 || b[0]==192 && b[1]==168 || b[0]==172 && b[1]>=16 && b[1]<=31))
                     list.Items.Add(addr.ToString());
             }
-            list.SelectedIndex=0;
-            bool fresh=status.certificate.Length==0;
+            list.SelectedIndex=list.Items.Count>1 ? 1 : 0;
+            if (status.remote.Length>0) {
+                var active=new Uri(status.remote[0]).Host;
+                list.SelectedIndex=list.Items.Contains(active) ? list.Items.IndexOf(active) : 0;
+            }
+            bool fresh=!status.auth;
             var a=new TextBox {Left=20,Top=121,Width=435,UseSystemPasswordChar=true,Visible=fresh};
             var b2=new TextBox {Left=20,Top=156,Width=435,UseSystemPasswordChar=true,Visible=fresh};
             var ok=new Button {Left=322,Top=214,Width=134,Height=35,Text="确认并重启",DialogResult=DialogResult.OK};
             form.Controls.AddRange(new Control[]{list,a,b2,ok,
                 new Label {Left=20,Top=14,AutoSize=true,Text="选择监听地址，端口 "+status.port+"。登录者可管理所有设置。"},
-                new Label {Left=20,Top=90,AutoSize=true,Text=fresh?"输入并确认实例密码（12 至 256 字符）":"沿用现有密码。请在每台使用设备上信任根证书。"}});
+                new Label {Left=20,Top=90,AutoSize=true,Text=fresh?"输入并确认实例密码（12 至 256 字符）":"沿用现有密码。HTTP 不加密，请仅在可信局域网使用。"}});
             if (form.ShowDialog(this)!=DialogResult.OK) return;
             if (fresh && (a.Text!=b2.Text || a.Text.Length<12 || a.Text.Length>256)) {
                 MessageBox.Show("密码不符合要求或输入不一致。");return;
             }
-            if (list.SelectedIndex>0 && !status.remote.Contains("https://"+list.Text+":"+status.port)) {
+            if (list.SelectedIndex>0 && !status.remote.Contains("http://"+list.Text+":"+status.port)) {
                 var probe=new TcpListener(IPAddress.Parse(list.Text),status.port);
                 try { probe.Start(); }
                 catch (SocketException) { MessageBox.Show("该地址或端口不可用，请选择其他网卡。");return; }
@@ -357,7 +367,6 @@ sealed class Host : Form {
         Button("诊断",()=>Run("doctor")); Button("日志",()=>Run("logs"));
         Button("停止",()=>Run("stop")); Button("重启",()=>Run("restart"));
         Button("多端访问",Configure); Button("关闭局域网",()=>Run("disable"));
-        Button("查看证书",()=>{if(File.Exists(Cert)) Process.Start("explorer.exe","/select,\""+Cert+"\"");});
         Button("数据目录",()=>{if(status!=null && status.data!=null) Process.Start("explorer.exe",
             "\"\\\\wsl.localhost\\"+distro+status.data.Replace('/','\\')+"\"");});
         Button("卸载主机程序",()=>{if(MessageBox.Show("停止并移除已安装的 Linux 程序？将保留数据、配置和备份。",
@@ -402,11 +411,11 @@ sealed class Host : Form {
                 }
                 Command("enable",null,Guid.NewGuid().ToString("N"));
                 var secured=ReadStatus();
-                if (String.IsNullOrEmpty(secured.tls_hash) || secured.remote.Length!=0)
-                    throw new Exception("本机 HTTPS 范围错误");
+                if (!secured.auth || secured.remote.Length!=0 || !secured.url.StartsWith("http://"))
+                    throw new Exception("本机 HTTP 登录范围错误");
                 EnsureWeb(secured);
                 using (var fallback=NewLoopback(0,secured.port)) CheckWeb(secured,fallback.Port);
-                lines+="\nPASS Windows loopback, WSL fallback, Web digest, vault and HTTPS certificate\n";
+                lines+="\nPASS Windows loopback, WSL fallback, Web digest, vault and HTTP password login\n";
                 File.WriteAllText(args[2],lines+Warnings(),Utf8);
                 return result.running && result.vault && secured.running && secured.vault ? 0 : 2;
             } catch (Exception e) {File.WriteAllText(args[2],e.Message+Warnings(),Utf8);return 1;}

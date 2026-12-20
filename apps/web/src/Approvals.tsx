@@ -1,3 +1,4 @@
+import { requestId } from "./lan";
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useIsMutating, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
@@ -114,7 +115,7 @@ function Decision({ item, revision, close }: { item: Item; revision: number; clo
       action, expected_revision: item.revision, ...(!budget && { reason: reason.trim() }),
     };
     const fingerprint = JSON.stringify(input);
-    if (intent.current.fingerprint !== fingerprint) intent.current = { fingerprint, id: crypto.randomUUID() };
+    if (intent.current.fingerprint !== fingerprint) intent.current = { fingerprint, id: requestId() };
     submit.mutate({ ...input, command_id: intent.current.id });
   }
 

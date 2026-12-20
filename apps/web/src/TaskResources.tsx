@@ -1,3 +1,4 @@
+import { requestId } from "./lan";
 import { useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Info, RotateCcw } from "lucide-react";
@@ -52,7 +53,7 @@ export function TaskResources({id, revision, plan, disabled, onEditing, onApplie
   const save = useMutation({
     retry:false,
     mutationFn: async (resources: Limits): Promise<Snapshot> => {
-      const body: Schema["ResourceUpdate"] = {command_id:crypto.randomUUID(), expected_revision:revision,
+      const body: Schema["ResourceUpdate"] = {command_id:requestId(), expected_revision:revision,
         reviewed:plan.reference, resources};
       return (await fetchOk(url,{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)})).json();
     },

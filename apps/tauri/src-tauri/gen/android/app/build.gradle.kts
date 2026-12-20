@@ -18,7 +18,7 @@ android {
     compileSdk = 36
     namespace = "app.reproagent.client"
     defaultConfig {
-        manifestPlaceholders["usesCleartextTraffic"] = "false"
+        manifestPlaceholders["usesCleartextTraffic"] = "true"
         applicationId = "app.reproagent.client"
         minSdk = 24
         targetSdk = 36

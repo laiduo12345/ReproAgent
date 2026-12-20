@@ -1,3 +1,4 @@
+import { requestId } from "./lan";
 import { TaskResources } from "./TaskResources";
 import { ExperimentDetails } from "./ExperimentDetails";
 import { localKey } from "./api/session";
@@ -24,7 +25,7 @@ type Plan = Schema["PlanDraft"];
 type Candidate = Schema["CandidateSolution"];
 type Goal = Schema["GoalCardVersion"];
 type Action = Schema["ResearchMessage"]["action"];
-const uid = () => crypto.randomUUID().replaceAll("-", "");
+const uid = () => requestId().replaceAll("-", "");
 const card = "space-y-3 rounded-xl border border-indigo-300/20 bg-indigo-400/5 p-4";
 const muted = "text-xs leading-5 text-ink-secondary";
 

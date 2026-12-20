@@ -59,6 +59,39 @@ class AccessTests(TestCase):
         with self.assertRaises(ValueError):
             self.access.configure(PASSWORD)
 
+    def test_http_lan_remembers_login_checks_origin_and_revokes_other_devices(self):
+        self.access.configure(PASSWORD)
+        site = "http://192.168.1.20:8020"
+        other = "http://192.168.1.20:8021"
+        app = create_app(self.path, origins=site + "," + other)
+        with TestClient(app, base_url=site) as c:
+            self.assertEqual(c.get("/api/tasks").status_code, 401)
+            auth = c.post("/api/session", headers={"Origin": site}, json={"password": PASSWORD})
+            self.assertEqual(auth.status_code, 200)
+            self.assertIn("HttpOnly", auth.headers["set-cookie"])
+            self.assertIn("Max-Age=", auth.headers["set-cookie"])
+            self.assertNotIn("Secure", auth.headers["set-cookie"])
+            headers = {"Origin": site, "X-CSRF-Token": auth.json()["csrf"]}
+            self.assertEqual(c.get(other + "/api/tasks").status_code, 401)
+            self.assertEqual(c.get("https://192.168.1.20:8020/api/tasks").status_code, 403)
+            self.assertEqual(c.post("/api/tasks", headers={"Origin": site}, json={}).status_code, 403)
+            self.assertEqual(c.post("/api/tasks", headers={**headers, "Origin": other}, json={}).status_code, 403)
+            self.assertEqual(c.post("/api/tasks", headers=headers, json={}).status_code, 201)
+            saved = c.cookies.get("reproagent-http-8020")
+            extension = self.login(c, True)
+            self.assertEqual(c.get(other + "/api/extension/submissions/" + str(uuid4()), headers=extension).status_code, 401)
+        with TestClient(create_app(self.path, origins=site), base_url=site) as reopened:
+            reopened.cookies.set("reproagent-http-8020", saved)
+            self.assertEqual(reopened.get("/api/session").status_code, 200)
+            updated = reopened.put("/api/settings/access-password", headers=headers,
+                                   json={"password": PASSWORD, "new_password": PASSWORD + "-new"})
+            self.assertEqual(updated.status_code, 200)
+            self.assertIsNone(self.access.lookup(saved, site))
+            self.assertEqual(reopened.get("/api/extension/submissions/" + str(uuid4()), headers=extension).status_code, 401)
+            headers["X-CSRF-Token"] = updated.json()["csrf"]
+            self.assertEqual(reopened.delete("/api/session", headers=headers).status_code, 200)
+            self.assertEqual(reopened.get("/api/session").status_code, 401)
+
     def test_origin_transport_csrf_secret_redaction_and_logout(self):
         c = self.start()
         for path in ["/api/session", "/api/tasks", "/api/settings/models/research",
@@ -91,7 +124,7 @@ class AccessTests(TestCase):
                      json={"password": PASSWORD, "new_password": PASSWORD + "-new"})
         self.assertEqual(200, resp.status_code, resp.text)
         self.assertIsNone(self.access.lookup(old, SITE))
-        self.assertIsNone(self.access.lookup(ext["Authorization"][7:], EXT))
+        self.assertIsNone(self.access.lookup(ext["Authorization"][7:], EXT + "@" + SITE))
         self.assertEqual(200, c.get("/api/session").status_code)
         self.assertEqual(401, c.post("/api/session", headers={"Origin": SITE}, json={"password": PASSWORD}).status_code)
         self.access.configure(PASSWORD, reset=True)

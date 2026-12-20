@@ -65,7 +65,7 @@ jobs:
             mkdir "$RUNNER_TEMP/test$n"
             tar xzf "$RUNNER_TEMP/test$n.tar.gz" -C "$RUNNER_TEMP/test$n"
           done
-      - name: Exercise first import, recovery, upgrade and HTTPS
+      - name: Exercise first import, recovery, upgrade and HTTP login
         run: |
           # Drop only the two build aliases in this ephemeral CI job.
           python3 - "$RUNNER_TEMP/test1/reproagent/release.json" <<'PY'

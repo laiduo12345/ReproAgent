@@ -90,6 +90,9 @@ def new_state(home, previous, build, spec, key):
     from ..infrastructure.storage.database import migrate
     generation = uuid4().hex
     state = dict(previous or {"instance": uuid4().hex, "lan": "", "tls": "", "port": 8020})
+    # Older releases coupled password setup to TLS. Migrate only the candidate
+    # so a failed upgrade can still start the original HTTPS service.
+    state.update(auth=bool(state.get("auth") or state["tls"]), tls="")
     state.update(generation=generation, build=build, version=spec["version"], key=key)
     target = database(home, state)
     target.parent.mkdir(parents=True, mode=0o700)

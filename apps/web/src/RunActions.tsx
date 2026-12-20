@@ -1,3 +1,4 @@
+import { requestId } from "./lan";
 import { useLayoutEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "react-router-dom";
@@ -32,7 +33,7 @@ export function RunActions({ task, run, pinRun }: {
     if (!pkg || !goal || pending) return;
     // A lost receipt may change latest_run_id. Keep the original command and source for a retry.
     pinRun?.();
-    const intent = retry?.action === action ? retry : { action, id: crypto.randomUUID(), revision: task.revision };
+    const intent = retry?.action === action ? retry : { action, id: requestId(), revision: task.revision };
     const command = { command_id: intent.id, expected_revision: intent.revision, package_version: pkg };
     setPending(action);
     setError("");

@@ -10,10 +10,10 @@
 <main>
   <div class="brand"><svg viewBox="0 0 36 36" width="32" height="32" fill="none" stroke="currentColor" stroke-width="3"><path d="M8 19a11 11 0 1 0 3-9M4 5v10h10"/><path d="m15 12 9 6-9 6Z" fill="currentColor" stroke="none"/></svg>ReproAgent</div>
   <h1>连接实验主机</h1>
-  <p>输入工作台的 HTTPS 地址。连接后，在服务器登录页使用实例密码。</p>
+  <p>输入主机显示的工作台地址，连接后使用实例密码登录。请在可信局域网中使用 HTTP。</p>
   <form>
     <label for="address">服务器地址</label>
-    <input id="address" autocomplete="url" autocapitalize="none" spellcheck="false" type="url" required placeholder="https://lab.example.org">
+    <input id="address" autocomplete="url" autocapitalize="none" spellcheck="false" type="url" required placeholder="http://192.168.1.20:8020">
     <button>连接工作台 <span>→</span></button>
     <p id="message" role="status"></p>
   </form>

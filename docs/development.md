@@ -53,11 +53,11 @@ Linux 在解压目录运行以下命令。默认实例位于 `~/.local/share/rep
 
 恢复记录位于 `backups/*/instance.json`，对应的历史数据库和工件保留在 `data/<generation>/`。这些目录共用一块磁盘。做异机备份前先停止服务，另行保护 `private/`、`vault/`、`tls/` 或 Windows 凭据库。密钥丢失时从原备份恢复，不能通过重新生成密钥解密旧凭据。旧版本也无法启动时保留整个实例目录，查看 `logs` 与 `pending.json`，避免手动覆盖活动库。
 
-### 可选的 HTTPS 向导
+### 局域网多端访问
 
-Windows 点击「多端访问」。Linux 使用 `./reproagent remote enable` 开启本机 HTTPS，或使用 `./reproagent remote enable --lan 192.168.1.20` 选择主机实际持有的私网 IPv4。确认范围，首次设置 12 至 256 字符的实例密码，等待重启。登录者可以管理任务与设置。将公开根证书安全地传到自己的设备，核对 SHA-256 指纹后自行确认信任。不要复制任何私钥。按需允许对应的专用网络防火墙端口。向导不安装系统根证书、不配置公网转发。
+默认仅限本机。Windows 点击「多端访问」，选择电脑在当前网络的私网 IPv4。Linux 运行 `./reproagent remote enable --lan 192.168.1.20`，将示例地址替换为主机实际地址。省略 `--lan` 仅在本机启用密码登录。首次设置 12 至 256 个字符的实例密码并确认重启。其他设备使用显示的完整 `http://地址:端口` 连接，无需安装证书。登录后可以管理任务和设置。
 
-Windows 需保留托盘管理器进行局域网转发。关闭管理窗口会收至托盘。点击「关闭局域网」或运行 `./reproagent remote disable` 后，外部连接关闭，本机保留 HTTPS 和密码。地址改变或站点证书到期时，重新运行向导。手动配置域名或反向代理见[远程工作台与客户端](#远程工作台与客户端)。
+HTTP 会明文传输密码、会话和任务内容，仅在可信局域网启用。按需在防火墙中允许专用网络访问该端口。Windows 需要托盘管理器转发，关闭窗口会收至托盘。点击「关闭局域网」或运行 `./reproagent remote disable` 后，仅保留本机访问和实例密码。升级旧版时保留密码和原局域网选择，地址改用 HTTP，各端首次需要重新登录。
 
 ### 构建和验收完整包
 
@@ -74,7 +74,7 @@ uv sync --project backend --managed-python --python 3.12 --locked --no-editable 
   --key "$SIGNING_KEY" --output ReproAgent-linux-x86_64.tar.gz
 ```
 
-在 Windows x64 的仓库根目录放入上述归档，使用 .NET Framework 4.x 编译器打包。以下 PowerShell 命令的末两行会使用独立测试实例启动本机服务、核对跨进程凭据与 Windows 端 HTTPS，随后停止服务。按需替换发行版名称。
+在 Windows x64 的仓库根目录放入上述归档，使用 .NET Framework 4.x 编译器打包。以下 PowerShell 命令的末两行会使用独立测试实例启动本机服务、核对跨进程凭据与 Windows 端 HTTP 登录要求，随后停止服务。按需替换发行版名称。
 
 ```powershell
 $env:UV_PROJECT_ENVIRONMENT = "$env:TEMP\ReproAgent-bridge-build"
@@ -84,7 +84,7 @@ $test = Start-Process .\ReproAgent-Setup.exe -ArgumentList '--check Ubuntu "%TEM
 if ($test.ExitCode -ne 0) { throw "请查看 $env:TEMP\host-check.txt" }
 ```
 
-两份同密钥、版本递增的发行包分开解压，执行 `python3 deploy/check_release.py /旧版/reproagent/reproagent /新版/reproagent/reproagent`。脚本在临时目录验证并发启动、HTTPS 登录、升级前故障回滚、历史工件保留和卸载重装。执行受控修复验收时，设置 `REPROAGENT_TEST_LAUNCHER` 为解压后启动器的绝对路径，可让 `test_repair_workflow` 额外核对发行包回放结果。
+两份同密钥、版本递增的发行包分开解压，执行 `python3 deploy/check_release.py /旧版/reproagent/reproagent /新版/reproagent/reproagent`。脚本在临时目录验证并发启动、HTTP 登录、升级前故障回滚、历史工件保留和卸载重装。执行受控修复验收时，设置 `REPROAGENT_TEST_LAUNCHER` 为解压后启动器的绝对路径，可让 `test_repair_workflow` 额外核对发行包回放结果。
 
 ## 本地启动
 
@@ -112,7 +112,7 @@ PowerShell 中使用 `$env:REPROAGENT_API_MODE = "stub"`，再运行 uvicorn 命
 
 ## 远程工作台与客户端
 
-首版面向单人自托管。主机运行 API、Worker 和 Resource Supervisor，客户端只需连接可达的 HTTPS 站点。局域网和公网使用相同的密码和权限。公网还需要可达的地址、正确的证书和防火墙规则。项目不提供内网穿透。用户可自行接入已有网络服务。
+工作台面向单人自托管。主机运行 API、Worker 和 Resource Supervisor，客户端连接同一工作台。完整发行包可直接使用[多端访问向导](#局域网多端访问)。手动部署时只将服务开放给可信网络，项目不提供内网穿透。
 
 ### 从源码手动部署和升级
 
@@ -122,7 +122,7 @@ PowerShell 中使用 `$env:REPROAGENT_API_MODE = "stub"`，再运行 uvicorn 命
 (cd apps/web && npm ci && npm run build)
 export REPROAGENT_WEB_DIST="$PWD/apps/web/dist"
 export REPROAGENT_DB_PATH="$PWD/var/reproagent.sqlite3"
-export REPROAGENT_PUBLIC_ORIGINS="https://lab.example.org"
+export REPROAGENT_PUBLIC_ORIGINS="http://192.168.1.20:8010"
 cd backend
 uv sync --locked
 uv run --locked python -m reproagent.access init
@@ -130,7 +130,7 @@ uv run --locked python -m reproagent.access init
 
 `init` 仅执行一次。在终端或 SSH 输入 12 至 256 个字符的实例密码。自动部署可用 `--password-file` 读取受保护的 UTF-8 文件。请勿将密码放进命令行参数、仓库或日志。已经有密码时可从设置修改。忘记时在主机上指定同一数据库，执行 `uv run --locked python -m reproagent.access reset`。改密会注销旧会话，任务和模型凭据保留。
 
-`REPROAGENT_PUBLIC_ORIGINS` 用逗号分隔完整的 HTTPS 来源，包含非默认端口，不含路径。例如局域网可用 `https://192.168.1.20:8443`。地址须与客户端输入一致。已设密码但缺少来源，或仅配置来源而没有初始化密码时 API 拒绝启动。两者都未设置时仅支持回环开发。切勿将开发服务器转发到外网。
+`REPROAGENT_PUBLIC_ORIGINS` 用逗号分隔完整的 HTTP 或 HTTPS 来源，包含非默认端口，不含路径。例如局域网可用 `http://192.168.1.20:8010`。地址须与客户端输入一致。已设密码但缺少来源，或仅配置来源而没有初始化密码时 API 拒绝启动。两者都未设置时仅支持回环开发。切勿将开发服务器转发到外网。
 
 ### 无桌面服务器的模型密钥
 
@@ -153,26 +153,27 @@ uv run --locked python -c 'from cryptography.fernet import Fernet; import os; op
 在 `backend/` 下用不同终端或服务管理器启动以下进程，继承上述环境。真实实验还需准备本文的 Docker 运行环境并在工作台选择两个角色的默认模型。
 
 ```sh
-uv run --locked uvicorn reproagent.api.main:app --host 127.0.0.1 --port 8010 --proxy-headers --forwarded-allow-ips=127.0.0.1
+uv run --locked uvicorn reproagent.api.main:app --host 192.168.1.20 --port 8010 --no-proxy-headers
 uv run --locked python -m reproagent.worker --mode real
 uv run --locked python -m reproagent.supervisor
 ```
 
-同机 Caddy 可使用[配置示例](../deploy/Caddyfile)。在仓库根目录运行 `REPROAGENT_SITE=lab.example.org caddy run --config deploy/Caddyfile`。反向代理应保留 Host，覆盖外部传入的转发头、支持分块上传和下载，避免缓存或缓冲 SSE。只开放 HTTPS 入口。局域网可使用设备信任的内部 CA 和匹配证书名称的地址。WSL 需核对从其他设备到代理的系统防火墙及转发。已有证书时也可直接用 Uvicorn 的 `--ssl-certfile`、`--ssl-keyfile`、`--no-proxy-headers` 及实际监听地址替代代理。
+将示例中的 `192.168.1.20` 全部替换为主机地址。WSL 手动部署需自行配置到所选接口的转发及防火墙。自行使用[反向代理](../deploy/Caddyfile)时将 API 绑定在回环地址，保留 Host，仅信任来自代理的转发头，并关闭 SSE 缓冲。
 
 连接后先访问 `/api/health`，确认未登录的 `/api/tasks` 返回 401，再登录检查 `/settings/models` 和任务深链接。只验证交互时将 API 改用 `REPROAGENT_API_MODE=stub` 并配套[离线 Worker](#启动离线-worker)。如需停用扩展或澄清时读网页，分别设置 `REPROAGENT_DISABLE_EXTENSION=1`、`REPROAGENT_DISABLE_CLARIFICATION_LINKS=1` 并重启 API。回退时先关闭外部入口，再恢复匹配的服务、数据库和工件备份。
 
 ### 安装与使用
 
-- Windows x64 安装 NSIS 包，客户端需要 WebView2。Android ARM64 安装 APK，测试包使用调试签名。两端填入 HTTPS 站点根地址，在服务器登录页输入实例密码。设置页可退出、改密或更换服务器。远程端可以管理全部设置。实验在部署主机执行，客户端不需要 Docker。
-- Chrome 打开 `chrome://extensions`，Edge 打开 `edge://extensions`。开启开发者模式，选择“加载已解压的扩展程序”，选中包含 `manifest.json` 的 `apps/extension/` 或解压目录。首次发送需授权访问指定实例。检查当前网址，必要时粘贴回复的永久链接。选区可修改或删除。发送后在任一工作台继续，插件不会打开新标签页。插件凭据与待核对请求只在浏览器会话内保留。结果未知先核对回执，浏览器已重启时先查看工作台。
+- Windows x64 安装 NSIS 包，客户端需要 WebView2。Android ARM64 或 x86_64 安装 APK，测试包使用调试签名。两端填入完整的 HTTP 站点根地址，在登录页输入实例密码。下次自动连接上次地址。浏览器与客户端通过最长 180 天的可撤销会话保持登录，密码不会写入页面本地存储。设置页可退出、改密或更换服务器。远程端可以管理全部设置。实验在部署主机执行，客户端不需要 Docker。
+- Chrome 打开 `chrome://extensions`，Edge 打开 `edge://extensions`。启用开发者模式，加载包含 `manifest.json` 的已解压扩展目录。首次打开插件，填写工作台地址和实例密码，点击「测试连接并登录」，允许访问所选站点。登录不会创建任务。成功后插件在本机加密保存密码，仅用于该地址。点击右上角的主机地址可以切换工作台或忘记密码。
+- 在普通网页打开插件，核对自动填入的网址和可选摘录。可手动粘贴永久链接。不填提示词也能点击「发送并新建」。成功后弹窗显示任务编号，留在当前网页。失败时根据提示处理。结果未知时先核对回执，只有查不到回执时才用原编号重发。待核对记录仅在当前浏览器会话保留，重启后请先检查工作台。
 - 任务发送后由 Agent 决定是否读取明确提供的公开 HTTPS 链接。可在提示词中要求仅记录网址。长摘录最多保留前 12000 个字符，首次澄清对每条消息仅展示开头 4000 个字符。重要要求请放在前面。工作台的显式导入操作仍会请求网页。
 
 ### 构建和联测
 
-在 `apps/tauri/` 执行 `npm ci`，安装 Rust、相应平台构建工具和 SDK。Windows 使用 `npm run tauri -- build --bundles nsis --ci`。Android 使用 JDK 17、SDK 36、NDK 和 `aarch64-linux-android` Rust 目标，运行 `npm run tauri -- android build --apk --target aarch64 --debug`。项目已包含 Android 工程，自定义文件选择和下载处理应随源码保留。正式分发需配置自己的签名。Web 构建更新后刷新工作台即可加载，原生变更需要重装或升级客户端。
+在 `apps/tauri/` 执行 `npm ci`，安装 Rust、相应平台构建工具和 SDK。Windows 使用 `npm run tauri -- build --bundles nsis --ci`。Android 使用 JDK 17、SDK 36、NDK 和 `aarch64-linux-android`、`x86_64-linux-android` Rust 目标，运行 `npm run tauri -- android build --apk --target aarch64 x86_64 --debug`。项目已包含 Android 工程，自定义文件选择和下载处理应随源码保留。正式分发需配置自己的签名。Web 构建更新后刷新工作台即可加载，原生变更需要重装或升级客户端。
 
-仓库根目录运行 `node --test tests/extension.test.mjs`。完成后端依赖同步和 Web 构建后，在独立的测试 Python 环境安装 `cryptography`、`playwright` 并运行 `python -m playwright install chromium`。用 `python tests/smoke_clients.py` 或 `python tests/smoke_clients.py msedge` 在临时 HTTPS 实例上验证。`CHROMIUM_EXECUTABLE` 可指向 Chrome for Testing。脚本只给测试副本预授权回环地址，使用临时浏览器配置和仅对本次证书生效的公钥指纹。测试从扩展页面手填链接，验证单次建单、回执核对、窄屏任务刷新、密码轮换和退出。详见[多端验收记录](clients-verification.md)。
+仓库根目录运行 `node --test tests/extension.test.mjs`。完成后端依赖同步和 Web 构建后，在独立的测试 Python 环境安装 `playwright` 并运行 `python -m playwright install chromium`。用 `python tests/smoke_clients.py` 或 `python tests/smoke_clients.py msedge` 在临时 HTTP 实例上验证。`CHROMIUM_EXECUTABLE` 可指向 Chrome for Testing。脚本只给测试副本预授权映射到回环的 `reproagent.test`，使用临时浏览器配置。测试覆盖独立登录、自动取址、仅发网址、手填链接、令牌续期、重启免登录、回执核对、窄屏刷新、密码轮换、忘记密码与退出。详见[多端验收记录](clients-verification.md)。
 
 ## 前端 M0 演示与契约生成
 

@@ -35,7 +35,9 @@ export async function readArtifactText(
     bytes.set(chunk, offset);
     offset += chunk.byteLength;
   }
-  const digest = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)))
+  const hash = crypto.subtle ? new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))
+    : (await import("@noble/hashes/sha2.js")).sha256(bytes);
+  const digest = Array.from(hash)
     .map((value) => value.toString(16).padStart(2, "0"))
     .join("");
   if (digest !== artifact.sha256) throw new Error("工件内容与 SHA-256 引用不符。");

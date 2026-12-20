@@ -80,7 +80,8 @@ class Access:
                     return None
                 db.execute("UPDATE instance_access SET password_hash=?", (replacement,))
                 db.execute("DELETE FROM client_sessions")
-            expires = now + (8 * 3600 if origin.startswith("chrome-extension://") else 7 * 86400)
+            # A remembered device holds a revocable credential, never the instance password.
+            expires = now + (8 * 3600 if origin.startswith("chrome-extension://") else 180 * 86400)
             token = token_urlsafe(32)
             db.execute("INSERT INTO client_sessions VALUES (?,?,?)", (digest(token), origin, expires))
             db.execute("COMMIT")

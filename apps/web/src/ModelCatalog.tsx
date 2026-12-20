@@ -1,3 +1,4 @@
+import { requestId } from "./lan";
 import { formatUnits, parseUnits, taskTitle } from "./display";
 import { useRef, useState } from "react";
 import { Link } from "react-router-dom";
@@ -11,7 +12,7 @@ import { Button, ErrorNotice, Panel, Skeleton } from "./components";
 import { Dialog } from "./Dialog";
 
 const catalogKey = ["model-catalog"];
-const uid = () => crypto.randomUUID();
+const uid = () => requestId();
 // One dollar per million tokens is 1,000 microdollars per thousand tokens.
 function withRate(model: Provider["models"][number], draft?: string) {
   if (draft === undefined) return model;

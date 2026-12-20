@@ -1,3 +1,4 @@
+import { copyText, requestId } from "./lan";
 import { consentStatus, useTaskConsent } from "./OutboundConsent";
 import { ModelPicker, useModelSelection } from "./ModelPicker";
 import { ReasoningPreview } from "./ReasoningPreview";
@@ -77,8 +78,7 @@ function CopyTextButton({ text }: { text: string }) {
     <button
       type="button"
       onClick={() => {
-        void navigator.clipboard?.writeText(text);
-        setCopied(true);
+        void copyText(text).then(() => setCopied(true), () => setCopied(false));
         window.setTimeout(() => setCopied(false), 1500);
       }}
       title="复制消息"
@@ -459,7 +459,7 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
   function send(value: Exclude<Action, { kind: "confirm" | "retry" }>) {
     if (sending.current) return;
     controller.current = new AbortController();
-    const id = crypto.randomUUID().replaceAll("-", "");
+    const id = requestId().replaceAll("-", "");
     const previous = messages.data?.filter(m => m.role === "user").at(-1)?.message_id;
     sending.current = { id, signal: controller.current.signal,
       previous: taskId && (value.kind === "url" || value.file) ? previous ?? "" : undefined };
@@ -491,7 +491,7 @@ export function GoalConversation({ taskId }: { taskId?: string }) {
   const retryFile = useMutation({
     mutationFn: (index: number) => prepareUploads(taskId!, [files[index]], ([item]) =>
       setFiles(old => old.map((u, i) => i === index ? item : u)),
-      { id: crypto.randomUUID().replaceAll("-", ""), signal: new AbortController().signal }),
+      { id: requestId().replaceAll("-", ""), signal: new AbortController().signal }),
     onSuccess: () => { setInputError(""); action.reset(); },
     onError: err => setInputError(err.message),
   });
