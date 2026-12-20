@@ -1,3 +1,4 @@
+import { createPortal } from "react-dom";
 import { useId, useLayoutEffect, useRef, type ReactNode } from "react";
 import { X } from "lucide-react";
 
@@ -11,7 +12,8 @@ export function Dialog({
     dialog.showModal();
     return () => dialog.close();
   }, []);
-  return (
+  // A menu can hide its trigger while the modal is open.
+  return createPortal(
     <dialog
       ref={ref}
       aria-labelledby={labelledBy}
@@ -39,6 +41,6 @@ export function Dialog({
         </header>
         {children}
       </div>
-    </dialog>
+    </dialog>, document.body,
   );
 }

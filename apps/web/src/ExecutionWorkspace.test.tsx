@@ -292,7 +292,7 @@ it("only previews matching evidence on request, without command headers or varia
   });
   const items = [
     record(1, { kind: "stage", candidate_index: 1, candidate_count: 2, status: "started" }),
-    record(2, { log_artifact_id: "command" }),
+    record(2, { log_artifact_id: "command", elapsed_ms: 1245 }),
     record(3, { log_artifact_id: attempts[1].artifacts[0].artifact_id }),
     record(4, { kind: "attempt_result", verdict: "VERIFIED_CONDITIONAL" }),
   ];
@@ -313,6 +313,7 @@ it("only previews matching evidence on request, without command headers or varia
   expect(screen.getByText(/查看验证结果 · 2\/2 通过/)).toBeTruthy();
   await user.click(output);
   await screen.findByText("2 tests passed");
+  expect(screen.getByText(/命令耗时 1.25 秒/)).toBeTruthy();
   expect(document.body.textContent).not.toContain("hidden-arg");
   await user.click(screen.getByRole("button", { name: "查看改动" }));
   await screen.findByText("reproduce.py");

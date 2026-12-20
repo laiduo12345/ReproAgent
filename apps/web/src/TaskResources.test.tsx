@@ -21,8 +21,11 @@ async function setup() {
   mountResource(<TaskResources id={id} revision={3} plan={plan} disabled={false}
     onApplied={onApplied} onEditing={onEditing} />);
   await screen.findByText("默认额度");
+  expect(screen.getByTitle("CPU / 内存 / 磁盘").textContent).toContain("20 GiB");
+  expect(screen.queryByText(/任务磁盘接近上限/)).toBeNull();
   const user = userEvent.setup();
   await user.click(screen.getByText("调整"));
+  expect(screen.getByText(/任务磁盘接近上限/)).toBeTruthy();
   expect(onEditing).toHaveBeenCalledWith(true);
   return { id, user, onEditing, onApplied, plan };
 }

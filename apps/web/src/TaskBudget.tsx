@@ -25,8 +25,8 @@ export function TaskBudget({ task }: { task: Schema["TaskDetail"] }) {
   const data = query.data;
   const runs = useBillRuns(task, open && !!run);
   return <>
-    <Button size="sm" variant="ghost" aria-label="任务预算" title="任务预算" onClick={() => setOpen(true)}>
-      <Gauge className="size-4" />
+    <Button size="sm" variant="ghost" role="menuitem" aria-label="任务预算" onClick={() => setOpen(true)}>
+      <Gauge className="size-4" />任务预算
     </Button>
     {open && <Dialog title="任务预算" onDismiss={() => setOpen(false)}>
       <p className="text-xs text-ink-secondary">下表始终统计整个任务，已用包含预估结算。筛选只影响下方明细。外发请求次数单独受授权限制。</p>

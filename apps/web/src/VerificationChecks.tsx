@@ -1,6 +1,7 @@
 import type { Schema } from "./api/contracts";
 import { Check, CircleAlert, Minus, X } from "lucide-react";
 import { FileList, ReportFile } from "./ReportFile";
+import { assertionLabel, reportConditions, ruleModeLabels, systemCheckLabels } from "./display";
 
 type Assertion = Schema["AssertionResult"];
 export const stageLabels = {
@@ -9,17 +10,6 @@ export const stageLabels = {
   INCONCLUSIVE: "证据不足",
   NOT_RUN: "未运行",
 };
-const systemChecks: Record<string, string> = {
-  "system.runtime": "运行环境",
-  "system.fixed": "固定依赖",
-  "system.files": "文件变更",
-  "system.dependencies": "依赖变更",
-  "system.variables": "环境变量变更",
-  "system.trigger": "原始故障消失",
-  "system.repeat": "补充检查后复跑",
-};
-
-const ruleMode = { exploratory: "运行后补充检查", explicit: "明确答案", reference: "独立计算" };
 
 export function AssertionCell({ item, baseline }: { item?: Assertion; baseline?: boolean }) {
   if (!item) return <td className="p-3 text-ink-muted">无此项</td>;
@@ -58,7 +48,7 @@ function Measurements({ item, baseline }: { item: Assertion; baseline?: boolean 
         item.passed ? "text-emerald-300" : "text-rose-300"}>{item.observed}</span></span>}
     </div>
     {item.rule && <div className="space-y-0.5 text-ink-secondary">
-      <p className="text-indigo-200">{ruleMode[item.rule.mode]}</p>
+      <p className="text-indigo-200">{ruleModeLabels[item.rule.mode]}</p>
       <p>输入 · {item.rule.input}</p><p>依据 · {item.rule.basis}</p>
     </div>}
   </div>;
@@ -71,11 +61,11 @@ function Checks({ items, baseline = [], title }: { items: Assertion[]; baseline?
   const paired = items.length > 0 && baseline.length > 0;
   return <table aria-label={title} className="w-full table-fixed text-left text-xs leading-relaxed">
     <tbody className="divide-y divide-border">
-      {ids.map(id => {
+      {ids.map((id, index) => {
         const original = before.get(id);
         const check = after.get(id);
         const item = check ?? original!;
-        const system = check?.layer === "system";
+        const system = item.layer === "system" || id.startsWith("system.");
         const hasValues = item.observed != null || item.expected != null;
         return <tr key={id}>
           <th scope="row" className="w-[40%] py-2.5 pr-2 align-top font-medium">
@@ -84,7 +74,7 @@ function Checks({ items, baseline = [], title }: { items: Assertion[]; baseline?
               <div className="min-w-0">
                 {check?.layer && <span className="block text-[11px] text-ink-secondary">
                   {system ? "系统检查" : "业务验收"}</span>}
-                {system && Object.hasOwn(systemChecks, id) ? <>{systemChecks[id]}<span className="block text-[11px] text-ink-muted">{id}</span></> : id}
+                {assertionLabel(id, index, item.layer)}
                 {check && hasValues && <span className={item.passed ? "sr-only" : "ml-1 text-rose-300"}>{item.passed ? "通过" : "失败"}</span>}
               </div>
             </div>
@@ -122,15 +112,6 @@ function stageDetail(detail?: string | null) {
   );
 }
 
-function Condition({ line }: { line: string }) {
-  if (/^Oracle: .+ \([a-f0-9]{64}\)$/.test(line)) {
-    return <details><summary className="hover:text-ink">验证判据标识与摘要</summary>
-      <p className="break-all font-mono">{line}</p>
-    </details>;
-  }
-  return <p className="whitespace-pre-wrap">{line.replace(/^Image: /, "镜像 · ").replace(/^Dependencies: /, "基线依赖 · ")}</p>;
-}
-
 export function VerificationChecks({ result, taskId }: {
   result: Schema["VerificationResult"];
   taskId: string;
@@ -150,6 +131,7 @@ export function VerificationChecks({ result, taskId }: {
   const hasEvidence = stages.some(([, stage]) => stage.artifacts.length || stage.assertions.some(a => a.evidence));
   const notes = stages.filter(([, stage]) => stage.status !== "PASSED" && stage.detail);
   const passed = stages.filter(([, stage]) => stage.status === "PASSED" && stage.detail);
+  const conditions = reportConditions(result.conditions);
 
   return <div className="space-y-3 text-xs leading-relaxed">
     <ol aria-label="三阶段验证" className="flex flex-col gap-2 rounded-lg bg-elevated px-3 py-2.5 @min-[540px]/report:flex-row @min-[540px]/report:flex-wrap @min-[540px]/report:items-center">
@@ -187,7 +169,6 @@ export function VerificationChecks({ result, taskId }: {
       <details key={s.source.sha256} className="space-y-1 text-ink-secondary">
         <summary className="text-amber-200">运行后补充检查 · 第 {s.version} 版</summary>
         <p>{s.reason}</p>
-        <p className="break-all font-mono">SHA-256 · {s.source.sha256}</p>
       </details>
     ))}
     {!!result.unverified_boundaries.length && <div className={"space-y-1 rounded-md border-l-2 px-3 py-2.5 " +
@@ -199,8 +180,8 @@ export function VerificationChecks({ result, taskId }: {
     </div>}
     <div className="flex gap-3 text-ink-secondary">
       <h4 className="shrink-0 font-medium">适用条件</h4>
-      <div className="space-y-1">{result.conditions.length
-        ? result.conditions.map((line, i) => <Condition key={i} line={line} />) : "未提供"}</div>
+      <div className="space-y-1">{conditions.length
+        ? conditions.map((line, i) => <p key={i} className="whitespace-pre-wrap">{line}</p>) : "未提供"}</div>
     </div>
     {!!passed.length && <details className="space-y-1.5 text-ink-secondary">
       <summary className="hover:text-ink">已通过阶段的记录</summary>
@@ -212,9 +193,9 @@ export function VerificationChecks({ result, taskId }: {
         {stages.map(([name, stage]) => (
           <div key={name} className="py-2 empty:hidden">
             <FileList taskId={taskId} files={stage.artifacts} name={name + "证据"} />
-            {stage.assertions.map((a) => a.evidence && (
+            {stage.assertions.map((a, i) => a.evidence && (
               <ReportFile key={a.assertion_id} taskId={taskId}
-                file={a.evidence} name={name + " · " + a.assertion_id} />
+                file={a.evidence} name={name + " · " + (systemCheckLabels.get(a.assertion_id) ?? "检查 " + (i + 1))} />
             ))}
           </div>
         ))}

@@ -6,6 +6,7 @@ import { RunBill } from "./Billing";
 import { Panel, StatusBadge, verdictLabels } from "./components";
 import { ArchivedFiles, ArchiveNotice, ReportFile } from "./ReportFile";
 import { AssertionCell, stageLabels } from "./VerificationChecks";
+import { assertionLabel, reportConditions } from "./display";
 
 type Run = Schema["RunDetail"];
 type Result = Schema["VerificationResult"];
@@ -71,9 +72,9 @@ function AssertionDiff({ left, right }: { left: Result; right: Result }) {
             <td className="p-3">{stageLabels[a.status]}</td>
             <td className="p-3">{stageLabels[b.status]}</td>
           </tr>
-          {rows.map(({ id, x, y, change }) =>
+          {rows.map(({ id, x, y, change }, index) =>
             <tr key={id} className={change ? "bg-amber-500/5" : ""}>
-              <th scope="row" className="p-3 align-top font-normal">{id}
+              <th scope="row" className="p-3 align-top font-normal">{assertionLabel(id, index, x?.layer ?? y?.layer)}
                 {change && <span className="block text-amber-200">{change}</span>}
               </th>
               <AssertionCell item={x} baseline={key === "baseline_reproduction"} />
@@ -118,7 +119,7 @@ export function RunComparison({ task, left, right, versions, runs }: {
           </select> : <p>{picked ? labels.get(picked.attemptId) : result.attempt_id ? "方案信息暂不可用" : "仅基线"}</p>}
           {picked && picked.attemptId !== run.verification?.attempt_id &&
             <p>所选尝试 · <StatusBadge status={picked.result.verdict} /></p>}
-          <p>适用条件 · {result.conditions.join("、") || "未提供"}</p>
+          <p>适用条件 · {reportConditions(result.conditions).join("、") || "未提供"}</p>
           <p>未验证范围 · {result.unverified_boundaries.join("、") || "未提供"}</p>
         </section>)}
     </div>

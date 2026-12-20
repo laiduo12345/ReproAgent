@@ -33,6 +33,10 @@ function TaskSandboxes({ task }: { task: Schema["TaskDetail"] }) {
   </section>;
 }
 
+export function pendingControl(task: Schema["TaskDetail"]) {
+  return task.status === "CANCELLING" ? "cancel" : task.controls?.pending_action;
+}
+
 export function TaskControls({ task, inline = false }: { task: Schema["TaskDetail"]; inline?: boolean }) {
   const client = useQueryClient();
   const [open, setOpen] = useState(false);
@@ -42,7 +46,7 @@ export function TaskControls({ task, inline = false }: { task: Schema["TaskDetai
   const intent = useRef({ fingerprint: "", id: "" });
   const controls = task.controls;
   const cancelled = task.status === "CANCELLED";
-  const pending = task.status === "CANCELLING" ? "cancel" : controls?.pending_action;
+  const pending = pendingControl(task);
   if (!controls?.allowed_actions.length && !pending && !cancelled) return null;
   const point = controls?.checkpoint;
   const actions = controls?.allowed_actions ?? [];
@@ -82,10 +86,10 @@ export function TaskControls({ task, inline = false }: { task: Schema["TaskDetai
 
   const title = inline ? "管理当前任务" : "任务控制";
   return <>
-    <Button size="sm" variant={inline ? "secondary" : "ghost"} aria-label={title} title={title}
+    <Button size="sm" role={inline || pending ? undefined : "menuitem"} variant={inline ? "secondary" : "ghost"} aria-label={title} title={title}
       onClick={() => { setError(""); setRetain(false); setOpen(true); }}>
       <SlidersHorizontal className="size-4" />
-      {inline && title}
+      {(inline || !pending) && title}
       {pending && <span className="text-amber-200">{pending === "pause" ? "等待暂停" : "等待停止"}</span>}
     </Button>
     {open && <Dialog title="任务控制" onDismiss={() => setOpen(false)}>

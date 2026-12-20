@@ -19,13 +19,7 @@ export function RunResourcePanel({data}: {data: Schema["RunResources"]}) {
     ["内存", formatMemory(data.memory_bytes), formatMemory(data.peak_memory)],
     ["磁盘", formatMemory(data.disk_bytes), formatMemory(data.peak_disk)],
   ];
-  return <section aria-label="运行资源" className="space-y-3 rounded-xl border border-border bg-surface p-4 text-xs">
-    <div className="flex flex-wrap items-center justify-between gap-2">
-      <h3 className="flex items-center gap-2 text-sm font-medium"><Cpu size={16} className="text-indigo-300" />运行资源</h3>
-      {data.disk_mode && <span className="text-ink-secondary">
-        {data.disk_mode === "hard" ? "容器磁盘强制限额" : "磁盘监控并停止"}
-      </span>}
-    </div>
+  const table = (
     <table className="w-full text-right tabular-nums">
       <thead className="text-ink-secondary"><tr><th className="text-left font-normal">资源</th>
         <th className="font-normal">采样峰值</th><th className="font-normal">确认上限</th></tr></thead>
@@ -33,7 +27,27 @@ export function RunResourcePanel({data}: {data: Schema["RunResources"]}) {
         <th className="py-2 text-left font-medium">{name}</th><td>{peak}</td><td>{limit}</td>
       </tr>)}</tbody>
     </table>
-    {data.stop && <p className="text-amber-200">{resourceStop(data.stop)}</p>}
+  );
+  if (!data.stop) {
+    return <details className="space-y-3 rounded-xl border border-border bg-surface p-3 text-xs">
+      <summary className="cursor-pointer font-medium">
+        运行资源
+        <span className="ml-3 font-normal text-ink-secondary tabular-nums">
+          {rows.every(([, , peak]) => peak === "—") ? "未记录峰值" : "采样峰值 · " + rows.map(([, , peak]) => peak).join(" / ")}
+        </span>
+      </summary>
+      {table}
+    </details>;
+  }
+  const diskStop = data.stop === "TaskDiskLimit" || data.stop === "DiskMonitorUnavailable";
+  return <section aria-label="运行资源" className="space-y-3 rounded-xl border border-amber-400/30 bg-amber-400/5 p-4 text-xs">
+    <h3 className="flex items-center gap-2 text-sm font-medium"><Cpu size={16} />运行资源</h3>
+    <p role="alert" className="leading-5 text-amber-200">
+      {resourceStop(data.stop)}
+      {diskStop && data.disk_mode === "hard" && "本次使用容器磁盘强制限额。"}
+      {diskStop && data.disk_mode === "monitor" && "本次通过监控磁盘占用执行限额。"}
+    </p>
+    {table}
   </section>;
 }
 

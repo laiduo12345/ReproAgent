@@ -137,6 +137,36 @@ it("opens a frozen report during a later run and returns to live execution witho
   expect(screen.queryByRole("region", { name: "运行主裁决" })).toBeNull();
 });
 
+it.each([null, "TaskDiskLimit", "DiskMonitorUnavailable", "TaskMemoryLimit"])(
+  "keeps resource stops in the verdict and collapses ordinary peaks below the results (%s)", async stop => {
+    const { context, detail } = history();
+    detail.resources = {
+      cpu_millicores: 2000, memory_bytes: 2 ** 31, disk_bytes: 20 * 2 ** 30, disk_mode: "monitor",
+      peak_cpu: 820, peak_memory: 2 ** 28, peak_disk: 120 * 2 ** 20, stop,
+    };
+    const user = mount(context);
+    await user.selectOptions(await screen.findByRole("combobox", { name: "运行记录" }), run);
+    const table = (await screen.findByText("确认上限")).closest("table")!;
+    if (stop) {
+      expect(hero().contains(table)).toBe(true);
+      expect(table.closest("details")).toBeNull();
+      const alert = within(hero()).getByRole("alert");
+      expect(alert.textContent).toContain("实验已停止");
+      expect(alert.textContent?.includes("监控磁盘占用")).toBe(stop !== "TaskMemoryLimit");
+    } else {
+      expect(hero().contains(table)).toBe(false);
+      const panel = table.closest("details")!;
+      expect(panel.open).toBe(false);
+      expect(panel.querySelector("summary")?.textContent).toContain("0.82 核 / 256 MiB / 120 MiB");
+      expect(panel.nextElementSibling?.textContent).toContain("运行账单");
+      await user.click(panel.querySelector("summary")!);
+      expect(panel.open).toBe(true);
+      expect(panel.textContent).toContain("20 GiB");
+      expect(panel.textContent).not.toContain("磁盘监控");
+    }
+  },
+);
+
 it("never falls back to the current report on a foreign history response", async () => {
   const { context, detail } = history();
   vi.mocked(api.run).mockResolvedValue({ ...detail, task_id: "other" });
@@ -166,7 +196,7 @@ it("keeps the primary verdict while switching independently ordered attempts and
   expect(row.textContent).toContain("实际 Int64");
   expect(within(screen.getByRole("row", { name: /missing-ids/ })).getByText("无此项")).toBeTruthy();
   await user.click(screen.getByText("验证证据"));
-  await user.click(button("下载独立验证 · id-dtype"));
+  await user.click(button("下载独立验证 · 检查 1"));
   await waitFor(() => expect(download).toHaveBeenCalledWith(id, "read-int64.txt"));
   await user.click(tab("原理与步骤"));
   expect(screen.getByRole("link", { name: /pandas.read_csv.html/ })).toBeTruthy();
@@ -208,6 +238,7 @@ it("shows measured evidence and identifies the checks added after a run", async 
     {assertion_id: "business.1", passed: true, layer: "business", observed: "42", expected: "42",
       rule: {mode: "exploratory", input: "原始样本", basis: "按已确认公式计算"}},
   ];
+  doc.verifications[1].conditions.push("Oracle: key (" + "d".repeat(64) + ")");
   stage.supplements = [{version: 1, reason: "从独立日志提取整数", source: summary.report,
     observation: summary.report}];
   publish();
@@ -218,6 +249,8 @@ it("shows measured evidence and identifies the checks added after a run", async 
   expect(screen.getByText("业务验收")).toBeTruthy();
   expect(screen.getByText("依据 · 按已确认公式计算")).toBeTruthy();
   expect(screen.getByText("运行后补充检查")).toBeTruthy();
+  expect(screen.getByText("原始故障消失")).toBeTruthy();
+  expect(document.body.textContent).not.toMatch(/system.trigger|business\.1|验证判据标识|d{64}|SHA-256 ·/);
   expect(screen.getByText("从独立日志提取整数")).toBeTruthy();
 });
 
@@ -314,7 +347,7 @@ it("summarizes failed checks and preserves verdicts without measured values", as
   expect(screen.getByRole("row", { name: /shape/ }).textContent).toContain("通过");
   expect(screen.getByText(/输出尺寸不符合要求/)).toBeTruthy();
   expect(screen.getByText("镜像 · python:3.12")).toBeTruthy();
-  expect(screen.getByText(/Oracle: oracle/).closest("details")?.open).toBe(false);
+  expect(screen.queryByText(/Oracle: oracle/)).toBeNull();
   expect(screen.getByText("设备须支持浮点运算")).toBeTruthy();
 });
 

@@ -15,13 +15,14 @@ it("runs each explicit provider operation exactly once and saves referenced prov
     enabled: true, models: [{ id: "m", upstream: "mini", enabled: true }], keys: [],
   };
   const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+    if (url === "/api/tasks") return Response.json([{ id:"a".repeat(32), title:"验证 CSV 读取", status:"EXECUTING" }]);
     if (init?.method === "POST") return Response.json({ result: "connected",
       models: String(url).endsWith("/discover") ? ["mini", "new-model"] : [] });
     const saved = init?.method === "PUT";
     return Response.json({
       catalog: { defaults: { research: "m" }, providers: [saved ? { ...provider, name: "新名称" } : provider],
         revision: saved ? 5 : 4 },
-      references: { local: ["task-a"] }, offline: false,
+      references: { local: ["a".repeat(32), "b".repeat(32)] }, offline: false,
     });
   });
   const view = mountResource(<ModelCatalog />);
@@ -50,6 +51,10 @@ it("runs each explicit provider operation exactly once and saves referenced prov
     expect(JSON.parse(String(writes[1][1]?.body))).toMatchObject({ expected_revision: 4, model_id: "m" });
     await user.click(screen.getByText("删除供应商"));
     expect(screen.getByText("确认删除")).toBeTruthy();
+    const task = await screen.findByRole("link", { name: "验证 CSV 读取" });
+    expect(task.getAttribute("href")).toBe("/tasks/" + "a".repeat(32) + "/execution");
+    expect(screen.getByText("活动任务 2")).toBeTruthy();
+    expect(screen.getByRole("dialog").textContent).not.toMatch(/a{32}|b{32}/);
     expect(fetch.mock.calls.some(([, init]) => init?.method === "DELETE")).toBe(false);
   } finally {
     view.unmount();

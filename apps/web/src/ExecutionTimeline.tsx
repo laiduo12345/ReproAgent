@@ -5,6 +5,7 @@ import { readArtifactText } from "./api/artifacts";
 import type { Schema } from "./api/contracts";
 import { isRecord } from "./api/execution-artifacts";
 import { ErrorNotice, verdictLabels } from "./components";
+import { formatCommandDuration, systemCheckLabels } from "./display";
 import type { Group, Step, Tone } from "./execution-timeline";
 import type { ExecutionRun } from "./useExecutionRun";
 import { PatchPreview } from "./RunChanges";
@@ -97,7 +98,7 @@ function StepRow({ step, taskId, file }: { step: Step; taskId: string; file?: Sc
       </button>}
     </div>
     {open && file && <div className="mt-2 ml-6 space-y-2 rounded-lg border border-border bg-terminal p-3 text-xs leading-5">
-      {a.elapsed_ms != null && <p>命令耗时 {a.elapsed_ms} ms{a.exit_code != null && " · 退出码 " + a.exit_code}</p>}
+      {a.elapsed_ms != null && <p>命令耗时 {formatCommandDuration(a.elapsed_ms)}{a.exit_code != null && " · 退出码 " + a.exit_code}</p>}
       <Output taskId={taskId} file={file} />
     </div>}
   </li>;
@@ -128,7 +129,7 @@ function GroupSteps({ taskId, run, group }: Props & { group: Group }) {
       <summary className="cursor-pointer text-indigo-300">查看验证结果 · {checks.filter(c => c.passed).length}/{checks.length} 通过</summary>
       {checks.map((c, i) => <div key={i} className="mt-2 flex items-start gap-2 break-all">
         <StatusMark small tone={c.passed ? "done" : "failed"} />
-        <div className="leading-5">{typeof c.rule?.basis === "string" ? c.rule.basis : c.assertion_id}
+        <div className="leading-5">{c.rule?.basis || systemCheckLabels.get(c.assertion_id) || "检查 " + (i + 1)}
           {(c.expected != null || c.observed != null) &&
             <p className="text-ink-muted">预期 {c.expected ?? "无记录"} · 实际 {c.observed ?? "无记录"}</p>}
         </div>

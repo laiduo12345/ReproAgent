@@ -1,7 +1,7 @@
 import { TaskResources } from "./TaskResources";
 import { ExperimentDetails } from "./ExperimentDetails";
 import { localKey } from "./api/session";
-import { formatFileSize } from "./display";
+import { formatFileSize, researchModeLabels } from "./display";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, BookOpen, FileText, MessageSquare, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -37,7 +37,7 @@ function GoalChange({before, goal, pending, approve}: {
     约束:g.constraints.map(f => f.value).join("；"),
     验收:g.acceptance_criteria.map(f => f.value).join("；"),
     复现:g.reproduction_steps.map(f => f.value).join("；"),
-    方法:g.specified_solution || g.research_mode,
+    方法:g.specified_solution || researchModeLabels[g.research_mode],
   });
   const old = fields(before);
   return <section className={card}>
@@ -140,26 +140,30 @@ function PlanList({id, revision, plan, previous, current, choose, canRun, confir
         <details key={e.evidence_id}><summary className="cursor-pointer break-all text-xs text-indigo-200">{e.source_url}</summary>
           <p className={muted}>{e.excerpt}</p></details>)}
     </div>
-    <footer className="max-h-[62%] shrink-0 space-y-3 overflow-y-auto border-t border-border bg-surface p-4">
+    <footer className="flex max-h-[62%] shrink-0 flex-col gap-2 overflow-y-auto border-t border-border bg-surface px-4 py-3">
       <TaskResources key={version.content_hash} id={id} plan={plan} revision={revision}
         disabled={pending || !canRun} onEditing={value=>{setEditing(value ? version.content_hash : "");setReview("")}}
         onApplied={updated=>{
           if (updated.reviewed) setPreserve({hash:updated.reviewed.content_hash, ids:checked.map(c=>c.candidate_id)});
         }} />
       {review === version.content_hash && canRun ?
-        <><p className="text-sm">确认执行 v{version.version} 的 {checked.map(c => c.title).join("、")}？</p>
-          <div className="max-h-40 overflow-auto break-all text-sm">
-            <p>基础镜像 · {plan.environment_spec.base_image}</p>
-            <p>依赖 · {plan.environment_spec.dependencies.join("、") || "无需额外安装"}</p>
+        <><div className="min-h-12 space-y-1.5 overflow-y-auto text-xs leading-5 [overflow-wrap:anywhere]">
+            <p className="text-sm font-medium">确认执行 v{version.version} 的 {checked.map(c => c.title).join("、")}？</p>
             <p>允许写入 · {plan.execution_scope.writable_paths.join("、") || "无"}</p>
-            <FrozenInputs oracle={plan.verification_oracle}/>
+            {!plan.execution_scope.experiment && <>
+              <p>基础镜像 · {plan.environment_spec.base_image}</p>
+              <p>依赖 · {plan.environment_spec.dependencies.join("、") || "无需额外安装"}</p>
+            </>}
             {plan.execution_scope.experiment ? <ExperimentDetails plan={plan} /> : plan.execution_scope.setup_network_hosts.length ?
               <p className="text-amber-200">确认后允许准备阶段访问 {plan.execution_scope.setup_network_hosts.join("、")}
                 {plan.execution_scope.setup_network_hosts.some(host => host === "pypi.org" || host === "pypi.tuna.tsinghua.edu.cn") && " 下载依赖及其传递依赖的 wheel"}。实验阶段断网。</p>
               : <p>准备与实验阶段均断网。</p>}
+            <FrozenInputs oracle={plan.verification_oracle}/>
           </div>
-          <Button size="sm" disabled={pending} onClick={() => confirm(checked.map(c => c.candidate_id))}>确认并开始执行</Button>
-          <button className="ml-4 text-xs" onClick={() => setReview("")}>返回审阅</button></> :
+          <div className="flex shrink-0 items-center gap-3">
+            <Button size="sm" variant="primary" disabled={pending} onClick={() => confirm(checked.map(c => c.candidate_id))}>确认并开始执行</Button>
+            <Button size="sm" variant="ghost" onClick={() => setReview("")}>返回审阅</Button>
+          </div></> :
         <Button className="w-full" variant="primary" disabled={adjusting || !checked.length || !canRun || pending} onClick={() => setReview(version.content_hash)}>
           审阅并执行 · 已选 {checked.length} 项</Button>}
     </footer>

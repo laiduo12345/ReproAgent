@@ -1,12 +1,12 @@
 import { useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Cpu, Info, RotateCcw } from "lucide-react";
+import { Info, RotateCcw } from "lucide-react";
 import { ApiRequestError, fetchOk } from "./api/client";
 import type { Schema } from "./api/contracts";
 import { sameVersion } from "./api/report";
 import { Button, ErrorNotice } from "./components";
-import { formatFileSize, formatMemory } from "./display";
-import { DiskPolicy, ResourceFields, ResourceSummary, readResources, sameLimits } from "./ResourceFields";
+import { formatCPU, formatFileSize, formatMemory } from "./display";
+import { CapacityWarning, DiskPolicy, ResourceFields, readResources, sameLimits } from "./ResourceFields";
 
 type Limits = Schema["ResourceLimits"];
 type Snapshot = Schema["TaskResources"];
@@ -83,16 +83,20 @@ export function TaskResources({id, revision, plan, disabled, onEditing, onApplie
       save.mutate(next);
     } catch (e) { setError((e as Error).message); }
   }
-  return <section aria-label="任务资源" className="space-y-2.5 border-b border-border pb-3 text-xs">
-    <div className="flex flex-wrap items-center justify-between gap-1">
-      <h3 className="flex items-center gap-2 text-[13px] font-semibold text-ink">
-        <Cpu className="size-4 text-indigo-300" aria-hidden />任务资源
-        <span className={"text-xs font-normal " + (dirty || modified ? "text-indigo-300" : "text-ink-secondary")}>
-          {locked ? "已冻结" : dirty ? "未应用" : modified ? "本任务已调整" : snapshot && !stale && env.disk_bytes != null ? "默认额度" : ""}
-        </span>
-      </h3>
+  return <section aria-label="任务资源" className="space-y-2 border-b border-border pb-2 text-xs">
+    <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+      <h3 className="font-semibold">任务资源</h3>
+      {!values && <span className="tabular-nums" title="CPU / 内存 / 磁盘">
+        <span className="sr-only">CPU </span>{formatCPU(env.cpu_millicores)} 核 /{" "}
+        <span className="sr-only">内存 </span>{formatMemory(env.memory_bytes)} /{" "}
+        <span className="sr-only">磁盘 </span>{env.disk_bytes == null ? "历史未记录" : formatMemory(env.disk_bytes)}
+      </span>}
+      <span className={"rounded-md px-1.5 py-0.5 text-[11px] empty:hidden " +
+        (dirty || modified ? "bg-indigo-400/10 text-indigo-200" : "bg-elevated text-ink-secondary")}>
+        {locked ? "已冻结" : dirty ? "未应用" : modified ? "已调整" : snapshot && !stale && env.disk_bytes != null ? "默认额度" : ""}
+      </span>
       {!values && !locked && <button ref={edit} type="button" disabled={disabled || !snapshot || stale}
-        className="rounded-md px-2 py-1 font-medium text-indigo-300 hover:bg-indigo-400/10 disabled:opacity-50"
+        className="ml-auto rounded-md px-1.5 py-1 font-medium text-indigo-300 hover:bg-indigo-400/10 disabled:opacity-50"
         aria-expanded={false} onClick={open}>调整</button>}
     </div>
     {values && snapshot ? <form ref={form} className="space-y-2" onChange={()=>{setDirty(true);setError("")}}
@@ -114,13 +118,13 @@ export function TaskResources({id, revision, plan, disabled, onEditing, onApplie
         </div>
       </fieldset>
       {error && <ErrorNotice message={error}/>}
-    </form> : <ResourceSummary limits={env} />}
+    </form> : <CapacityWarning limits={env} />}
     {(query.isError || stale) && !locked && !disabled && <ErrorNotice message={stale ? "方案已变化，请重新读取。" : "未能读取任务额度。"}
       retry={()=>void refresh()} />}
-    <div className="flex items-start gap-1.5 leading-5 text-ink-secondary">
+    {(locked || values) && <div className="flex items-start gap-1.5 leading-5 text-ink-secondary">
       <Info className="mt-0.5 size-3.5 shrink-0" aria-hidden/>
       <span>{locked ? "仅重新验证沿用原环境。调整额度需重新执行完整方案。" :
         <>{values && snapshot ? "磁盘已用 " + used + "。" : ""}<DiskPolicy /></>}</span>
-    </div>
+    </div>}
   </section>;
 }
