@@ -2,25 +2,79 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <title>新建 ReproAgent 任务</title>
+  <title>ReproAgent · 发送网页</title>
   <link rel="stylesheet" href="popup.css">
   <script type="module" src="popup.js"></script>
 </head>
 <body>
-  <header><strong>ReproAgent</strong><span>新建任务</span></header>
-  <form>
-    <label>目标实例<input type="url" id="site" placeholder="http://192.168.1.20:8020" required></label>
-    <small>仅在可信网络使用 HTTP。登录后记住此实例。</small>
-    <button type="button" id="forget" hidden>忘记密码</button>
-    <label id="auth">实例密码<input type="password" id="password" autocomplete="off"></label>
-    <section id="compose">
-      <label>网页地址<input type="url" id="link" placeholder="粘贴网页或回复的永久链接"></label>
-      <small id="notice">请检查网址中是否包含私人信息。</small>
-      <label>提示词<textarea id="instruction" rows="4" placeholder="希望 Agent 帮你解决什么问题？"></textarea></label>
-      <label id="selection" hidden>网页摘录 · 可修改或清空<textarea id="quote" rows="3"></textarea></label>
+  <header>
+    <span class="brand">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6m-5 0v7L4 19a1.5 1.5 0 0 0 1.4 2h13.2a1.5 1.5 0 0 0 1.4-2l-6-9V3M7 15h10"/></svg>
+    </span>
+    <strong>ReproAgent</strong>
+    <button id="settings" class="plain" hidden title="连接设置">
+      <span class="dot"></span><span id="host"></span>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+    </button>
+  </header>
+  <main>
+    <form id="auth" hidden>
+      <h1>连接工作台</h1>
+      <label for="site">工作台地址</label>
+      <div class="field">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 7.5h.1M7 17.5h.1"/></svg>
+        <input id="site" inputmode="url" autocomplete="off" spellcheck="false" placeholder="http://192.168.1.20:8020" required>
+      </div>
+      <label for="password">实例密码</label>
+      <div class="field">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 4v3"/></svg>
+        <input type="password" id="password" autocomplete="off" placeholder="输入主机上设置的密码" maxlength="256" required>
+      </div>
+      <small>登录后自动记住地址和密码。HTTP 仅适用于可信局域网。</small>
+      <button id="connect" class="primary">
+        <span>测试连接并登录</span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-6-6 6 6-6 6"/></svg>
+      </button>
+      <div id="manage" hidden>
+        <button type="button" id="back" class="plain">返回新建任务</button>
+        <button type="button" id="forget" class="plain">忘记密码</button>
+      </div>
+    </form>
+
+    <form id="task" hidden>
+      <h1 id="taskTitle">新建任务</h1>
+      <section id="compose">
+        <label for="link">网页地址</label>
+        <div class="field url">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7 .5l3-3a5 5 0 0 0-7-7l-2 2m3 6a5 5 0 0 0-7-.5l-3 3a5 5 0 0 0 7 7l2-2"/></svg>
+          <textarea id="link" rows="2" spellcheck="false" placeholder="粘贴网页或回复的永久链接" required></textarea>
+        </div>
+        <small id="notice"></small>
+        <label id="selection" hidden>网页摘录<span>可编辑或清空</span>
+          <textarea id="quote" rows="2"></textarea>
+        </label>
+        <label for="instruction">提示词<span>可选</span></label>
+        <textarea id="instruction" rows="4" placeholder="想让 Agent 关注什么？留空即可直接发送网页。"></textarea>
+      </section>
+      <section id="review" hidden>
+        <label for="preview">上次提交</label>
+        <textarea id="preview" readonly rows="5"></textarea>
+        <small>请先核对创建结果，避免重复创建任务。</small>
+        <button type="button" id="dismiss" class="plain">清除记录</button>
+      </section>
+      <button id="send" class="primary">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m21 3-7 18-4-8-8-4 19-6Zm0 0L10 13"/></svg>
+        <span>发送并新建</span>
+      </button>
+    </form>
+
+    <section id="success" role="status" hidden>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/></svg>
+      <h1>任务已创建</h1>
+      <p>可在工作台查看任务进度</p>
+      <code id="taskId"></code>
+      <button id="finish" class="primary">完成</button>
     </section>
-    <section id="review" hidden><label>上次提交<textarea id="preview" readonly rows="5"></textarea></label></section>
-    <p role="status" id="status"></p>
-    <footer><button type="button" id="cancel">取消</button><button id="send" disabled>发送并新建</button></footer>
-  </form>
-</body></html>
+    <p id="status" role="status" aria-live="polite"></p>
+  </main>
+</body>
+</html>

@@ -36,28 +36,59 @@ def smoke(folder, site, password):
         browser = launch()
         try:
             worker = (browser.service_workers or [browser.wait_for_event("serviceworker", timeout=10000)])[0]
-            popup = browser.new_page()
-            popup.on("pageerror", lambda exc: print("popup error", exc))
-            popup.goto(worker.url.rsplit("/", 1)[0] + "/popup.html")
-            popup.locator("#site").fill(site)
-            popup.locator("#password").fill(password)
-            popup.locator("#link").fill("https://github.com/fixture/repo/issues/1#issuecomment-42")
-            popup.locator("#instruction").fill("测试跨端接续，不访问网页")
-            popup.locator("#send").click()
-            expect(popup.locator("#status")).to_contain_text("任务已创建", timeout=20000)
-            assert len(browser.pages) == 2
-            state = worker.evaluate("chrome.storage.local.get(null)")
-            assert state == {"site": site, "remembered": site}
-            popup.close()
             page = browser.pages[0]
-            page.set_viewport_size({"width": 390, "height": 844})
+            popup_url = worker.url.rsplit("/", 1)[0] + "/popup.html"
+
+            def open_popup():
+                # Keep the source tab active, as a real toolbar popup does.
+                with browser.expect_page() as opened:
+                    worker.evaluate("url => chrome.tabs.create({url, active: false})", popup_url)
+                tab = opened.value
+                tab.on("pageerror", lambda exc: print("popup error", exc))
+                tab.wait_for_url(popup_url)
+                return tab
+
             page.goto(site + "/settings")
+            popup = open_popup()
+            expect(popup.locator("#task")).to_be_hidden()
+            expect(popup.locator("#forget")).to_be_hidden()
+            popup.locator("#site").fill(site.removeprefix("http://"))
+            popup.locator("#password").fill("wrong-test-password")
+            popup.locator("#connect").click()
+            expect(popup.locator("#status")).to_contain_text("密码错误")
+            assert not worker.evaluate("chrome.storage.local.get(null)")
+            popup.locator("#password").fill(password)
+            popup.locator("#connect").click()
+            expect(popup.locator("#status")).to_contain_text("连接成功")
+            expect(popup.locator("#link")).to_have_value(site + "/settings")
+            assert not worker.evaluate("chrome.storage.session.get('pending')")
             page.locator('input[name="password"]').fill(password)
             page.get_by_text("进入工作台").click()
             expect(page.get_by_text("退出登录")).to_be_visible()
+            assert page.evaluate("fetch('/api/tasks').then(r=>r.json())") == []
+            popup.close()
+            popup = open_popup()
+            expect(popup.locator("#auth")).to_be_hidden()
+            expect(popup.locator("#link")).to_have_value(site + "/settings")
+            # A rejected short-lived token should refresh with the saved password.
+            worker.evaluate("""async () => {
+              const {login} = await chrome.storage.session.get("login");
+              await chrome.storage.session.set({login: {...login, token: "expired-test-token"}});
+            }""")
+            popup.locator("#link").fill("https://github.com/fixture/repo/issues/1#issuecomment-42")
+            popup.locator("#instruction").fill("测试跨端接续，不访问网页")
+            popup.locator("#send").click()
+            expect(popup.locator("#success")).to_be_visible(timeout=20000)
+            assert worker.evaluate("chrome.storage.session.get('login').then(x => x.login.token !== 'expired-test-token')")
+            assert len(browser.pages) == 2
+            state = worker.evaluate("chrome.storage.local.get(null)")
+            assert state == {"site": site, "remembered": site}
             data = page.evaluate("fetch('/api/tasks').then(r => r.json())")
             assert len(data) == 1, len(data)
             task = data[0]["id"]
+            expect(popup.locator("#taskId")).to_have_text(task)
+            popup.close()
+            page.set_viewport_size({"width": 390, "height": 844})
             # Simulate worker loss just after the server committed, before the popup received its reply.
             await_receipt = """async ({id, prompt}) => {
               const {login} = await chrome.storage.session.get("login");
@@ -67,11 +98,10 @@ def smoke(folder, site, password):
                 "id": task,
                 "prompt": "来源网址 https://github.com/fixture/repo/issues/1#issuecomment-42\n\n测试跨端接续，不访问网页",
             })
-            verify = browser.new_page()
-            verify.goto(worker.url.rsplit("/", 1)[0] + "/popup.html")
+            verify = open_popup()
             verify.get_by_text("核对回执", exact=True).click()
             expect(verify.locator("#send")).to_be_hidden()
-            expect(verify.locator("#status")).to_contain_text("任务已创建")
+            expect(verify.locator("#taskId")).to_have_text(task)
             verify.close()
             assert page.evaluate("fetch('/api/tasks').then(r => r.json()).then(tasks => tasks.length)") == 1
             page.goto(site + "/tasks/" + task + "/chat")
@@ -81,20 +111,23 @@ def smoke(folder, site, password):
             assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
             page.goto(site + "/settings")
             assert not page.evaluate("isSecureContext")
-            popup_url = worker.url.rsplit("/", 1)[0] + "/popup.html"
             browser.close()
             browser = launch()
+            worker = (browser.service_workers or [browser.wait_for_event("serviceworker", timeout=10000)])[0]
             page = browser.pages[0]
             page.goto(site + "/settings")
             expect(page.get_by_text("退出登录")).to_be_visible()
-            again = browser.new_page()
-            again.goto(popup_url)
+            again = open_popup()
             expect(again.locator("#site")).to_have_value(site)
             expect(again.locator("#auth")).to_be_hidden()
-            again.locator("#link").fill("https://example.org/reopened")
-            again.locator("#instruction").fill("重新打开后发送")
+            expect(again.locator("#link")).to_have_value(site + "/settings")
+            expect(again.locator("#instruction")).to_have_value("")
             again.locator("#send").click()
-            expect(again.locator("#status")).to_contain_text("任务已创建", timeout=20000)
+            expect(again.locator("#success")).to_be_visible(timeout=20000)
+            second = again.locator("#taskId").inner_text()
+            assert second != task
+            messages = page.evaluate("id => fetch('/api/tasks/'+id+'/messages').then(r=>r.json())", second)
+            assert messages[0]["text"] == "来源网址 " + site + "/settings"
             again.close()
             page.get_by_text("修改实例密码").click()
             page.locator('input[name="password"]').fill(password)
@@ -102,18 +135,30 @@ def smoke(folder, site, password):
                 page.locator('input[name="' + field + '"]').fill(password + "2")
             page.get_by_text("保存新密码").click()
             expect(page.get_by_text("密码已更新", exact=False)).to_be_visible()
-            probe = browser.new_page()
-            probe.goto(popup_url)
+            probe = open_popup()
             probe.locator("#link").fill("https://example.org/")
             probe.locator("#instruction").fill("会话已失效，不能提交")
             probe.locator("#send").click()
             expect(probe.locator("#status")).to_contain_text("登录已失效")
             expect(probe.locator("#auth")).to_be_visible()
+            probe.locator("#password").fill(password + "2")
+            probe.locator("#connect").click()
+            expect(probe.locator("#status")).to_contain_text("连接成功")
+            probe.locator("#settings").click()
+            probe.locator("#forget").click()
+            expect(probe.locator("#status")).to_contain_text("已清除")
+            expect(probe.locator("#forget")).to_be_hidden()
+            assert worker.evaluate("chrome.storage.local.get(null)") == {"site": site}
+            probe.close()
+            probe = open_popup()
+            expect(probe.locator("#auth")).to_be_visible()
+            expect(probe.locator("#site")).to_have_value(site)
             probe.close()
             assert page.evaluate("fetch('/api/tasks').then(r => r.json()).then(tasks => tasks.length)") == 2
             page.get_by_text("退出登录").click()
             expect(page.get_by_text("进入工作台")).to_be_visible()
-            print("PASS", browser.browser.version, "HTTP, receipt", task, "deep link, mobile width, browser and extension reopen, rotation and logout")
+            print("PASS", browser.browser.version, "HTTP login, active URL, URL-only submit, receipt", task,
+                  "deep link, mobile width, browser and extension reopen, rotation, forget and logout")
         finally:
             browser.close()
 

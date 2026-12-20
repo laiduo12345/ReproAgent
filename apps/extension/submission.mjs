@@ -1,6 +1,7 @@
 export function instance(address) {
   let url;
-  try { url = new URL(address); } catch { /* handled below */ }
+  const text = address.trim();
+  try { url = new URL(text.includes("://") ? text : "http://" + text); } catch { /* handled below */ }
   if (!url || !["http:", "https:"].includes(url.protocol) || url.port === "0" || url.href !== url.origin + "/") {
     throw Error("请输入工作台根地址，不含路径、密码或查询参数。");
   }
@@ -20,12 +21,13 @@ export function cleanLink(value) {
   return url.href;
 }
 
-export function compose({ link, instruction, quote }) {
+export function compose({ link, instruction = "", quote = "" }) {
   const url = cleanLink(link);
-  if (!url || url.length > 2048 || url !== link) throw Error("请检查网址，移除敏感参数。");
-  if (!instruction.trim()) throw Error("请填写提示词。");
-  const text = "来源网址 " + url + "\n\n" + instruction.trim() +
-    (quote.trim() ? "\n\n[网页摘录]\n" + quote.trim() : "");
+  if (!url) throw Error("请填写有效的 HTTP 或 HTTPS 网页地址。");
+  if (url.length > 2048) throw Error("网址超过 2048 个字符，请使用更短的永久链接。");
+  if (url !== link) throw Error("请检查网址，移除敏感参数。");
+  const text = ["来源网址 " + url, instruction.trim(), quote.trim() && "[网页摘录]\n" + quote.trim()]
+    .filter(Boolean).join("\n\n");
   if (text.length > 50000) throw Error("内容过长，请缩短摘录。");
   return text;
 }

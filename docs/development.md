@@ -165,14 +165,15 @@ uv run --locked python -m reproagent.supervisor
 ### 安装与使用
 
 - Windows x64 安装 NSIS 包，客户端需要 WebView2。Android ARM64 或 x86_64 安装 APK，测试包使用调试签名。两端填入完整的 HTTP 站点根地址，在登录页输入实例密码。下次自动连接上次地址。浏览器与客户端通过最长 180 天的可撤销会话保持登录，密码不会写入页面本地存储。设置页可退出、改密或更换服务器。远程端可以管理全部设置。实验在部署主机执行，客户端不需要 Docker。
-- Chrome 打开 `chrome://extensions`，Edge 打开 `edge://extensions`。开启开发者模式，选择“加载已解压的扩展程序”，选中包含 `manifest.json` 的 `apps/extension/` 或解压目录。首次发送需授权访问指定实例。检查当前网址，必要时粘贴回复的永久链接。选区可修改或删除。发送后在任一工作台继续，插件不会打开新标签页。首次登录成功后默认记住地址，扩展在当前浏览器配置中加密保存密码，限原地址使用。可点「忘记密码」清除。授权令牌和待核对请求仅在当前浏览器会话保留。结果未知先核对回执，浏览器已重启时先查看工作台。
+- Chrome 打开 `chrome://extensions`，Edge 打开 `edge://extensions`。启用开发者模式，加载包含 `manifest.json` 的已解压扩展目录。首次打开插件，填写工作台地址和实例密码，点击「测试连接并登录」，允许访问所选站点。登录不会创建任务。成功后插件在本机加密保存密码，仅用于该地址。点击右上角的主机地址可以切换工作台或忘记密码。
+- 在普通网页打开插件，核对自动填入的网址和可选摘录。可手动粘贴永久链接。不填提示词也能点击「发送并新建」。成功后弹窗显示任务编号，留在当前网页。失败时根据提示处理。结果未知时先核对回执，只有查不到回执时才用原编号重发。待核对记录仅在当前浏览器会话保留，重启后请先检查工作台。
 - 任务发送后由 Agent 决定是否读取明确提供的公开 HTTPS 链接。可在提示词中要求仅记录网址。长摘录最多保留前 12000 个字符，首次澄清对每条消息仅展示开头 4000 个字符。重要要求请放在前面。工作台的显式导入操作仍会请求网页。
 
 ### 构建和联测
 
 在 `apps/tauri/` 执行 `npm ci`，安装 Rust、相应平台构建工具和 SDK。Windows 使用 `npm run tauri -- build --bundles nsis --ci`。Android 使用 JDK 17、SDK 36、NDK 和 `aarch64-linux-android`、`x86_64-linux-android` Rust 目标，运行 `npm run tauri -- android build --apk --target aarch64 x86_64 --debug`。项目已包含 Android 工程，自定义文件选择和下载处理应随源码保留。正式分发需配置自己的签名。Web 构建更新后刷新工作台即可加载，原生变更需要重装或升级客户端。
 
-仓库根目录运行 `node --test tests/extension.test.mjs`。完成后端依赖同步和 Web 构建后，在独立的测试 Python 环境安装 `playwright` 并运行 `python -m playwright install chromium`。用 `python tests/smoke_clients.py` 或 `python tests/smoke_clients.py msedge` 在临时 HTTP 实例上验证。`CHROMIUM_EXECUTABLE` 可指向 Chrome for Testing。脚本只给测试副本预授权映射到回环的 `reproagent.test`，使用临时浏览器配置。测试从扩展页面手填链接，验证建单、重启后自动登录、回执核对、窄屏任务刷新、密码轮换和退出。详见[多端验收记录](clients-verification.md)。
+仓库根目录运行 `node --test tests/extension.test.mjs`。完成后端依赖同步和 Web 构建后，在独立的测试 Python 环境安装 `playwright` 并运行 `python -m playwright install chromium`。用 `python tests/smoke_clients.py` 或 `python tests/smoke_clients.py msedge` 在临时 HTTP 实例上验证。`CHROMIUM_EXECUTABLE` 可指向 Chrome for Testing。脚本只给测试副本预授权映射到回环的 `reproagent.test`，使用临时浏览器配置。测试覆盖独立登录、自动取址、仅发网址、手填链接、令牌续期、重启免登录、回执核对、窄屏刷新、密码轮换、忘记密码与退出。详见[多端验收记录](clients-verification.md)。
 
 ## 前端 M0 演示与契约生成
 

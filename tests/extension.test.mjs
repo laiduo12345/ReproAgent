@@ -6,9 +6,19 @@ import { cleanLink, compose, instance, matches } from "../apps/extension/submiss
 test("only server origins are accepted", () => {
   assert.equal(instance("https://192.168.1.100:8443/"), "https://192.168.1.100:8443");
   assert.equal(instance("http://192.168.1.100:8020/"), "http://192.168.1.100:8020");
+  assert.equal(instance(" 192.168.1.100:8020 "), "http://192.168.1.100:8020");
   for (const input of ["ftp://example.org", "http://x:y@host", "http://site.com/foo", "https://x:y@site.com", "https://site.com/foo"]) {
     assert.throws(() => instance(input));
   }
+});
+
+test("a URL alone or with a selection makes a complete task", () => {
+  const link = "https://example.org/article#reply";
+  assert.equal(compose({ link }), "来源网址 " + link);
+  assert.equal(compose({ link, instruction: "  ", quote: "  一段摘录 " }),
+    "来源网址 " + link + "\n\n[网页摘录]\n一段摘录");
+  for (const bad of ["", "about:blank", "file:///secret", link + "?token=abc", "https://host/?token=abc"])
+    assert.throws(() => compose({ link: bad }));
 });
 
 test("keeps reply and optional selection, strips credentials", () => {

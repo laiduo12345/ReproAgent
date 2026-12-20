@@ -2,6 +2,7 @@ import { compose, instance, matches } from "./submission.mjs";
 import { forget, recall, remember } from "./remember.mjs";
 
 const store = chrome.storage.session;
+const sessionPath = "/api/extension/session";
 let busy = false;
 
 async function request(site, path, { token, body, id } = {}) {
@@ -15,82 +16,146 @@ async function request(site, path, { token, body, id } = {}) {
       method: body ? "POST" : "GET", body: JSON.stringify(body), headers,
       credentials: "omit", redirect: "error", signal: AbortSignal.timeout(15000),
     });
-  } catch {
-    throw Error("无法连接实例。请检查网络、地址和站点权限。若已发出，请先核对回执。");
+  } catch (error) {
+    throw Error(error.name === "TimeoutError" ? "连接超时，请检查主机是否在线。" :
+      "无法连接工作台，请检查地址、网络和多端访问设置。");
   }
-  if (result.status === 401) {
-    if ((await chrome.storage.local.get("remembered")).remembered === site) await forget();
-    else await store.remove("login");
-    throw Error("密码错误或登录已失效，请重新输入密码。");
-  }
-  if (!body && result.status === 404) return null;
+  const data = await result.json().catch(() => null);
   if (!result.ok) {
-    const { detail } = await result.json().catch(() => ({}));
-    if (result.status === 409 && detail?.code !== "invalid_model_settings") {
-      throw Error("提交编号冲突，请核对回执或到工作台检查。");
-    }
-    // A proxy failure may occur after the task was committed. Keep the original id in that case.
-    if (id && (detail?.code === "invalid_model_settings" || [400, 403, 422, 429].includes(result.status))) {
-      await store.remove("pending");
-    }
-    throw Error((typeof detail === "string" ? detail : detail?.message) || "实例拒绝请求，请检查设置和默认模型。");
+    const detail = data?.detail;
+    if (!body && result.status === 404 && detail === "没有提交记录。") return null;
+    const reason = typeof detail === "string" ? detail : detail?.message;
+    const hint = {
+      401: "实例密码错误，请重新输入。",
+      403: "主机拒绝访问，请检查多端访问地址和插件权限。",
+      404: "未找到工作台接口，请检查地址和主机版本。",
+      429: "尝试次数过多，请稍后重试。",
+    }[result.status];
+    const message = path === sessionPath && hint ? hint : reason || hint || "工作台请求失败（HTTP " + result.status + "）。";
+    throw Object.assign(Error(message), { status: result.status, code: detail?.code });
   }
-  return result.json();
+  if (!data) throw Error("工作台返回了无效响应，请核对地址。");
+  return data;
 }
 
-async function send(message) {
-  const site = instance(message.site);
-  let { login, pending } = await store.get(["login", "pending"]);
-  if (pending && pending.site !== site) throw Error("请先核对此前的提交。");
-  const valid = login?.site === site && login.expires > Date.now() / 1000;
-  const password = message.password || (!valid && await recall(site));
-  if (password) {
-    const grant = await request(site, "/api/extension/session", { body: { password } });
-    if (!grant.token || !grant.instance_id) throw Error("实例未启用插件登录。");
-    login = { site, ...grant };
-    await store.set({ login });
-    if (message.password) await remember(site, password);
+async function authenticate(site, password, save) {
+  if (!password) throw Error("请输入实例密码。");
+  let grant;
+  try {
+    grant = await request(site, sessionPath, { body: { password } });
+  } catch (error) {
+    if (!save && error.status === 401) {
+      await forget();
+      throw Error("登录已失效，请使用当前实例密码重新登录。");
+    }
+    throw error;
+  }
+  if (!grant.token || !grant.instance_id || !(grant.expires > Date.now() / 1000)) {
+    throw Error("未获得有效登录凭据，请检查主机版本与多端访问设置。");
+  }
+  if (save) {
+    await remember(site, password);
     await chrome.storage.local.set({ site, remembered: site });
   }
-  if (login?.site !== site || login.expires <= Date.now() / 1000) {
-    throw Error("请先输入此实例的密码。");
+  const login = { site, ...grant };
+  await store.set({ login });
+  return login;
+}
+
+async function restore(site) {
+  const password = await recall(site).catch(() => "");
+  if (!password) {
+    await forget();
+    throw Error("无法读取已保存的凭据，请重新登录。");
   }
-  const { token } = login;
+  return authenticate(site, password, false);
+}
+
+async function submit(site, message, login, pending) {
   if (pending) {
     if (pending.instance !== login.instance_id) throw Error("此地址的实例已更换，请手动核对。");
-    const receipt = await request(site, "/api/extension/submissions/" + pending.id, { token });
+    const path = "/api/extension/submissions/" + pending.id;
+    const receipt = await request(site, path, { token: login.token });
     if (receipt) {
       if (!await matches(receipt, pending)) throw Error("回执内容不符，请到工作台检查。");
       return complete(receipt.task_id);
     }
     if (message.action !== "retry" || message.id !== pending.id) {
-      return { missing: true, info: "尚无回执。可用原编号重新发送。" };
+      return { missing: true, info: "主机尚无回执，可使用原编号重发。" };
     }
   } else {
-    if (message.action !== "send") throw Error("没有待确认的提交。");
+    if (message.action !== "send") throw Error("没有待核对的提交。");
     pending = { site, instance: login.instance_id, id: crypto.randomUUID(), prompt: compose(message) };
-    await store.set({ pending, info: "" });
+    await store.set({ pending });
   }
-  const task = await request(site, "/api/tasks", {
-    token, body: { prompt: pending.prompt }, id: pending.id,
-  });
-  if (task.id !== pending.id.replaceAll("-", "")) throw Error("任务编号不符，请核对回执。");
+  let task;
+  try {
+    task = await request(site, "/api/tasks", {
+      token: login.token, body: { prompt: pending.prompt }, id: pending.id,
+    });
+  } catch (error) {
+    // A lost reply, duplicate ID or gateway failure can follow a committed task.
+    if ([400, 403, 404, 422, 429].includes(error.status) ||
+        error.code === "invalid_model_settings" || error.code?.startsWith("credential_")) {
+      await store.remove("pending");
+    }
+    throw error;
+  }
+  if (task.id !== pending.id.replaceAll("-", "")) throw Error("返回的任务编号不符，请核对回执。");
   return complete(task.id);
 }
 
 async function complete(id) {
-  const info = "任务已创建 · " + id.slice(0, 8) + "，可在任意工作台继续。";
-  await store.set({ info, pending: null });
-  return { done: true, info };
+  const info = "任务已创建 · " + id.slice(0, 8);
+  await store.set({ pending: null, outcome: { info } });
+  return { done: true, id, info };
+}
+
+async function handle(message) {
+  if (message.action === "forget") {
+    await forget();
+    await store.remove("outcome");
+    return {};
+  }
+  if (message.action === "dismiss") {
+    await store.remove(["pending", "outcome"]);
+    return {};
+  }
+  const site = instance(message.site);
+  const { login, pending } = await store.get(["login", "pending"]);
+  if (pending && pending.site !== site) throw Error("请先核对此前的提交。");
+  if (message.action === "login") {
+    await authenticate(site, message.password, true);
+    await store.remove("outcome");
+    return {};
+  }
+  const saved = await chrome.storage.local.get("remembered");
+  if (saved.remembered !== site) throw Error("请先登录此工作台。");
+  await store.remove("outcome");
+  const valid = login?.site === site && login.expires > Date.now() / 1000;
+  const grant = valid ? login : await restore(site);
+  try {
+    return await submit(site, message, grant, pending);
+  } catch (error) {
+    if (error.status !== 401 || !valid) throw error;
+    // A revoked token does not necessarily mean the saved password is wrong.
+    await store.remove("login");
+    if (!pending) await store.remove("pending"); // the server rejected this POST before creation
+    const renewed = await restore(site);
+    if (renewed.instance_id !== grant.instance_id) throw Error("工作台实例已变化，请核对地址后再提交。");
+    return submit(site, message, renewed, pending);
+  }
 }
 
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (sender.url !== chrome.runtime.getURL("popup.html")) return;
-  if (busy) { respond({ info: "正在提交，请稍后核对。" }); return; }
+  if (busy) { respond({ error: "上一项操作仍在进行，请稍后核对。" }); return; }
   busy = true;
-  const operation = message.action === "forget" ? forget().then(() => ({})) : message.action === "dismiss"
-    ? store.remove(["pending", "info"]).then(() => ({}))
-    : send(message);
-  operation.then(respond, e => respond({ error: e.message })).finally(() => { busy = false; });
+  handle(message).catch(async error => {
+    const result = { error: error.message };
+    if (["send", "verify", "retry"].includes(message.action)) await store.set({ outcome: result });
+    return result;
+  }).then(respond, () => respond({ error: "无法保存提交状态，请到工作台确认。" }))
+    .finally(() => { busy = false; });
   return true;
 });
