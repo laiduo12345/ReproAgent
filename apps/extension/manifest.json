@@ -11,5 +11,5 @@
   },
   "permissions": ["activeTab", "scripting", "storage"],
   "optional_host_permissions": ["http://*/*", "https://*/*"],
-  "background": { "service_worker": "background.js", "type": "module" }
+  "background": { "service_worker": "worker.js", "type": "module" }
 }

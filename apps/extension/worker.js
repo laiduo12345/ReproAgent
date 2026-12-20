@@ -1,3 +1,4 @@
+// New entry URL so in-place upgrades cannot resume the 0.2.5 background.js worker.
 import { compose, instance, matches } from "./submission.mjs";
 import { forget, recall, remember } from "./remember.mjs";
 
