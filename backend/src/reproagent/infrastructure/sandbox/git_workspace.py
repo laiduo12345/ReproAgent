@@ -71,7 +71,7 @@ class GitIndex:
     def run(self, *args: str, data: bytes | None = None) -> bytes:
         try:
             result = subprocess.run(
-                ("git", *args), cwd=self.root, env=self.env, input=data,
+                (os.getenv("REPROAGENT_GIT", "git"), *args), cwd=self.root, env=self.env, input=data,
                 capture_output=True, timeout=15, check=True,
             )
         except subprocess.CalledProcessError as error:

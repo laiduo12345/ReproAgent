@@ -15,6 +15,7 @@ from pydantic import Field, TypeAdapter
 from reproagent.domain.models import EnvironmentSpec, ExecutionScope
 from reproagent.domain.ports import SandboxError
 
+from .bundled import PYTHON_TAG, bundled_id
 from .docker_client import DockerClient
 from .preflight import (
     DOCKER_HOSTS, DOCKER_MIRROR, PYTHON_PATH, SYSTEM_PATH, EnvironmentUnsupported, HostPreflightChecker, permits_pypi, registry,
@@ -144,6 +145,8 @@ class EnvironmentPlanner:
                                        "--filter", f"reference={DOCKER_MIRROR}/library/python:*",
                                        "--format", "{{.Repository}}:{{.Tag}}", timeout=8)
         tags = dict.fromkeys(tag for tag in result.stdout.decode().splitlines() if OFFICIAL_PYTHON.fullmatch(tag))
+        if bundled_id(PYTHON_TAG):
+            tags = {PYTHON_TAG: None, **tags}
         images = []
         for tag in list(tags)[:16]:
             try:
@@ -164,7 +167,10 @@ class EnvironmentPlanner:
         return Inventory(tuple(images), tuple(sorted(wheels)))
 
     async def _inspect(self, tag: str) -> Image | None:
-        meta = await self.docker.json("image", "inspect", "--format", "{{json .}}", tag)
+        pinned = bundled_id(tag)
+        meta = await self.docker.json("image", "inspect", "--format", "{{json .}}", pinned or tag)
+        if pinned and meta["Id"] != pinned:
+            return None
         if (meta["Os"] != "linux" or meta["Config"].get("Volumes")
                 or not re.fullmatch(r"sha256:[a-f0-9]{64}", meta["Id"])):
             return None

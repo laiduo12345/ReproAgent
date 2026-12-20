@@ -2,9 +2,89 @@
 
 对话和研究页共用流式 Markdown。查看长回复时上翻可停止跟随，使用「回到底部」继续跟随。确认意图会打开审阅卡，点击卡片后才提交当前目标。
 
-后端需要 Python 3.12 及以上和 uv，前端需要 Node.js 22.12 及以上和 npm。使用仓库中的锁文件安装依赖。
+源码开发时，后端需要 Python 3.12 及以上和 uv，前端需要 Node.js 22.12 及以上和 npm。使用仓库中的锁文件安装依赖。使用完整主机包时可以跳过这些步骤。
 
 [M2 联合验收记录](m2-e2e/README.md)汇总五项演练、历史模型联调与外部检索、三类案例、补研换版、重跑和复现包核对结果。
+
+## 完整主机包
+
+### 首次启动
+
+从可信渠道获取同一版本的安装包及校验值，先比对 SHA-256。Linux 使用 `sha256sum`，Windows 使用 `Get-FileHash`。测试构建使用本地签名，未作 Windows 发布者签名。安装包提供 Web、服务端、Python、Git、Python 3.12 实验镜像和材料处理镜像。首次启动可离线进行。访问模型、下载公开材料及获取额外的 Python 版本或依赖仍需相应的服务与授权。
+
+| 主机 | 准备 | 启动 |
+| --- | --- | --- |
+| Windows x64 | WSL 2 的 Ubuntu、Docker Desktop 的 Linux 容器和该发行版的 WSL 集成 | 双击 `ReproAgent-Setup.exe`。有多个发行版时选定一个并一直使用它。托盘管理器可启动、停止、重启、诊断及打开数据目录。连接已有站点用下文的 Tauri 客户端 |
+| 原生 Linux x86-64 | glibc 系统，当前用户可用 Docker CLI 与本机 `/var/run/docker.sock` | 在 Linux 文件系统执行 `tar xzf ReproAgent-linux-x86_64.tar.gz`、`cd reproagent`、`./reproagent up`。无桌面时按提示通过 SSH 转发到本机端口 |
+
+Docker 需启用 cgroup v2、seccomp、CPU、内存、交换空间和进程数限制。工作台默认使用 `http://127.0.0.1:8020`，初次遇到占用会另选端口。以启动器显示为准。进入「设置」配置模型及两种角色的默认值。诊断只检查本地配置和凭据可读性，模型网络连通性通过工作台测试。关闭浏览器后任务继续运行。系统或 WSL 关机后重新运行同一入口。
+
+### 启动前的环境检查
+
+Windows 管理器打开时读取 WSL 版本，优先使用曾经选定的发行版。多个可用发行版且没有历史选择时，请手动选定。点击「启动」时会先从所选 Linux 环境检查 CLI、Socket、Docker 引擎、资源限制和磁盘。缺少本机连接时，管理器尝试启动默认路径下的 Docker Desktop，等待引擎就绪再复查。完成提示中的操作后点「重新检测」，通过后点「启动」。重新检测会刷新发行版列表，不会启动实验或切换版本。
+
+| 提示 | 建议操作 |
+| --- | --- |
+| 没有发行版或仍是 WSL 1 | 用 `wsl --list --verbose` 核对。新机可按提示安装 Ubuntu，已有发行版请先备份再转换，详见 [WSL 命令](https://learn.microsoft.com/windows/wsl/basic-commands) |
+| 找不到 Linux Docker CLI 或未检测到 `/var/run/docker.sock` | 在 [Docker Desktop](https://docs.docker.com/desktop/features/wsl/) 启用 WSL 2 引擎和 Linux 容器，在 Settings → Resources → WSL Integration 勾选管理器中的同名发行版并应用设置。Docker VMM 仅提供命令行互操作，缺少本项目所需的 WSL Socket |
+| 已有 Socket 但连接失败 | 确认引擎已运行、未暂停。可在所选发行版中执行 `docker -H unix:///var/run/docker.sock version`，应同时出现客户端和服务端版本。权限不足请检查用户授权，避免将 Socket 开放给所有人 |
+| 0.2.1 提示「发行镜像标签冲突」 | 保留 Docker 镜像和原发行版，使用同一渠道的 0.2.2 或更新完整包点击「启动」。可复用已导入的同一镜像。如仍报冲突，请保留本机 ID 与发行包允许的 ID 以供核对，不要清空 Docker 数据 |
+
+Windows 也可用 `--preflight Ubuntu 检查文件路径` 导出 UTF-8 检查结果。原生 Linux 运行 `./reproagent preflight`。检查不会迁移数据库或导入镜像。工具搜索路径只在当前程序内补充，不修改用户的 shell、WSL 全局设置或 Docker 配置。「诊断」会进一步核对发行包与各镜像。首次安装前缺少的镜像显示为待自动导入，已存在的镜像显示该主机实际使用的 ID。
+
+安装时自动检测 Windows 当前用户的系统代理和 WSL 网络模式。模型列表、连接测试、研究和执行在创建连接客户端时按目标地址重新读取系统规则，包括直连例外。WSL 无法直达 Windows 本机代理时，程序自动转发模型连接。工作台优先使用 WSL 自带的 localhost 转发，连接被拒绝时由托盘管理器转发本机端口，此时请保留托盘进程。无需开启代理的局域网访问或更改 `.wslconfig`。
+
+模型 Base URL 支持局域网或远程 HTTP 服务，如 `http://192.168.1.8:8000/v1`。HTTP 会明文发送 API Key 和模型消息，在不可信网络上请使用 HTTPS。原生 Linux 启动时按端点协议读取 `HTTP_PROXY` 或 `HTTPS_PROXY`，未设置时使用 `ALL_PROXY`，HTTPS 最后可回退到 `HTTP_PROXY`。遵循 `NO_PROXY`，也识别小写变量。更改后执行 `./reproagent restart`。模型使用 HTTP 或 HTTPS 代理，本机回环模型始终直连。代理连接失败时沿用模型连接错误处理，避免绕过系统规则。公开资料、Docker 和实验沙箱沿用原有网络配置。
+
+### 维护与升级
+
+Linux 在解压目录运行以下命令。默认实例位于 `~/.local/share/reproagent-host`。测试时可在子命令前指定 `--home /绝对路径`，目录必须由当前用户独占。Windows 将程序和数据放在所选 Linux 用户目录，Windows 凭据桥和缓存位于 `%LOCALAPPDATA%\ReproAgentHost`，运行和升级期间请保留。不会自动读取或导入开发库、旧端口配置、环境变量中的模型密钥或历史测试目录。
+
+| 命令 | 用途 |
+| --- | --- |
+| `./reproagent status` | 查询版本、地址、数据路径、进程、凭据与模型状态 |
+| `./reproagent doctor` | 检查包、镜像、Docker 资源、当前额度和运行中的 Web/API。修复 Docker 或凭据库问题后再次运行 `up` 或 `restart` |
+| `./reproagent logs` | 查看过滤后的近期日志。在共享前再次核对敏感信息 |
+| `./reproagent stop`、`./reproagent restart` | 停止接单并等待当前工作结束。超过十分钟会取消等待，避免强行终止实验 |
+| `./reproagent replay /已解压的复现包目录` | 使用发行包自带的回放代码、Python 和 Git。仍需 Docker 及原任务记录的镜像和所需依赖。单独执行 ZIP 的 `replay.py` 时还需自行准备 Python 和 Git |
+| `./reproagent uninstall` | 停止并移除已安装的发行程序。保留数据、设置、备份、凭据、缓存与 Docker 镜像。使用相同发行包重新运行 `up` 可恢复 |
+
+升级时下载更高版本的完整包并解压到新目录，使用同一系统用户、发行版和实例路径启动。Windows 先退出旧托盘管理器以释放局域网监听。程序会检查签名、磁盘与镜像，保留旧数据并迁移副本。请为新程序、镜像和一份完整数据副本预留空间。切换前检查失败会恢复旧版。若升级中断，重新运行启动入口，程序根据已保存的版本记录继续恢复。新版本允许写入后不会自动用旧数据覆盖新任务。
+
+恢复记录位于 `backups/*/instance.json`，对应的历史数据库和工件保留在 `data/<generation>/`。这些目录共用一块磁盘。做异机备份前先停止服务，另行保护 `private/`、`vault/`、`tls/` 或 Windows 凭据库。密钥丢失时从原备份恢复，不能通过重新生成密钥解密旧凭据。旧版本也无法启动时保留整个实例目录，查看 `logs` 与 `pending.json`，避免手动覆盖活动库。
+
+### 可选的 HTTPS 向导
+
+Windows 点击「多端访问」。Linux 使用 `./reproagent remote enable` 开启本机 HTTPS，或使用 `./reproagent remote enable --lan 192.168.1.20` 选择主机实际持有的私网 IPv4。确认范围，首次设置 12 至 256 字符的实例密码，等待重启。登录者可以管理任务与设置。将公开根证书安全地传到自己的设备，核对 SHA-256 指纹后自行确认信任。不要复制任何私钥。按需允许对应的专用网络防火墙端口。向导不安装系统根证书、不配置公网转发。
+
+Windows 需保留托盘管理器进行局域网转发。关闭管理窗口会收至托盘。点击「关闭局域网」或运行 `./reproagent remote disable` 后，外部连接关闭，本机保留 HTTPS 和密码。地址改变或站点证书到期时，重新运行向导。手动配置域名或反向代理见[远程工作台与客户端](#远程工作台与客户端)。
+
+### 构建和验收完整包
+
+在独立 Linux x86-64 构建机的仓库根目录执行以下命令。`SIGNING_KEY` 指向仓库外权限为 0600 的 32 字节 Ed25519 私钥种子。仅在为新测试渠道首次创建密钥时执行 `(umask 077; set -C; head -c 32 /dev/urandom > "$SIGNING_KEY")`。同一安装渠道升级须保持签名密钥一致。首装时的公钥来自发行包，可信来源和独立校验值仍然必要。
+
+```bash
+npm ci --prefix apps/web
+npm run build --prefix apps/web
+docker pull python:3.12-slim-bookworm
+docker build -f backend/Dockerfile.inputs -t reproagent-inputs:1 backend
+export UV_PROJECT_ENVIRONMENT="$HOME/.cache/reproagent-package"
+uv sync --project backend --managed-python --python 3.12 --locked --no-editable --reinstall-package reproagent
+"$UV_PROJECT_ENVIRONMENT/bin/python" deploy/build.py --version 0.2.2 \
+  --key "$SIGNING_KEY" --output ReproAgent-linux-x86_64.tar.gz
+```
+
+在 Windows x64 的仓库根目录放入上述归档，使用 .NET Framework 4.x 编译器打包。以下 PowerShell 命令的末两行会使用独立测试实例启动本机服务、核对跨进程凭据与 Windows 端 HTTPS，随后停止服务。按需替换发行版名称。
+
+```powershell
+$env:UV_PROJECT_ENVIRONMENT = "$env:TEMP\ReproAgent-bridge-build"
+uv sync --project backend --managed-python --python 3.12 --locked --no-editable
+& "$env:UV_PROJECT_ENVIRONMENT\Scripts\python.exe" deploy/windows/build.py ReproAgent-linux-x86_64.tar.gz ReproAgent-Setup.exe
+$test = Start-Process .\ReproAgent-Setup.exe -ArgumentList '--check Ubuntu "%TEMP%\host-check.txt"'.Replace('%TEMP%', $env:TEMP) -WindowStyle Hidden -PassThru -Wait
+if ($test.ExitCode -ne 0) { throw "请查看 $env:TEMP\host-check.txt" }
+```
+
+两份同密钥、版本递增的发行包分开解压，执行 `python3 deploy/check_release.py /旧版/reproagent/reproagent /新版/reproagent/reproagent`。脚本在临时目录验证并发启动、HTTPS 登录、升级前故障回滚、历史工件保留和卸载重装。执行受控修复验收时，设置 `REPROAGENT_TEST_LAUNCHER` 为解压后启动器的绝对路径，可让 `test_repair_workflow` 额外核对发行包回放结果。
 
 ## 本地启动
 
@@ -34,7 +114,7 @@ PowerShell 中使用 `$env:REPROAGENT_API_MODE = "stub"`，再运行 uvicorn 命
 
 首版面向单人自托管。主机运行 API、Worker 和 Resource Supervisor，客户端只需连接可达的 HTTPS 站点。局域网和公网使用相同的密码和权限。公网还需要可达的地址、正确的证书和防火墙规则。项目不提供内网穿透。用户可自行接入已有网络服务。
 
-### 首次部署和升级
+### 从源码手动部署和升级
 
 以下示例从仓库根目录开始，适用于 Linux 或 WSL 的服务账户。先关闭对外入口，停止旧进程，备份数据库及工件。保留已有实例的数据库路径。使用同一个服务账户启动三个进程。
 

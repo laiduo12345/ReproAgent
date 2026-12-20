@@ -1,0 +1,14 @@
+#!/bin/sh
+set -eu
+umask 077
+PATH="$PATH:/usr/local/bin:/usr/bin:/bin"
+if [ -n "${WSL_DISTRO_NAME:-}" ]; then
+    PATH="$PATH:/mnt/c/Windows/System32"
+    if ! command -v docker >/dev/null && [ -S /var/run/docker.sock ]; then
+        PATH="$PATH:/mnt/wsl/docker-desktop/cli-tools/usr/bin"
+    fi
+fi
+export PATH
+ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
+export REPROAGENT_DISTRIBUTION="$ROOT"
+exec "$ROOT/runtime/bin/python3" -I -B -X utf8 -m reproagent.launcher "$@"

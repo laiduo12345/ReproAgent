@@ -14,6 +14,12 @@
 | Windows x64 | Rust 地址校验测试通过。NSIS 构建成功。从构建目录启动客户端，选择实例、登录、加载设置并返回连接页通过。安装包未做发布者签名 |
 | Android ARM64 | APK 调试构建成功。用 SDK 36 的 `apksigner verify --verbose` 验证 v2 签名通过。应用 ID 为 `app.reproagent.client.debug` |
 
+## 完整主机包联测
+
+Windows x64、WSL 2 Ubuntu 26.04 与 Docker Desktop 引擎 29.9.2 环境中，使用[安装器自检](development.md#构建和验收完整包)在独立测试目录启动 Linux 服务，从 Windows 访问空任务列表，核对 Web 摘要、API 与 Worker 跨进程凭据读写、本机 HTTPS 证书和停止流程。Linux 启动器另测并发首装、开启 HTTPS 后未登录请求返回 401、登录、凭据桥故障回滚、正常升级、原工件校验与保留密码。Ubuntu 24.04 无网络测试容器验证随包解释器、Git、签名和数据库初始化，未挂载宿主 Docker 套接字。
+
+以上自动测试不覆盖 Windows 交互窗口操作、系统重启、物理局域网或客户端信任安装。仍需在独立设备复测新主机包与 Windows、Android、Chrome、Edge 之间的登录、任务、上传下载、事件流和断开局域网后的连接撤销。下文的客户端单项验证不能替代这一轮联测。
+
 ## 复测步骤与限制
 
 [安装、构建和联测](development.md#安装与使用)列出启动和自动化命令。临时测试库会在脚本结束后清理。以下项目保留为发布前的现场验收。

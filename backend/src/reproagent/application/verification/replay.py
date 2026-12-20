@@ -267,6 +267,10 @@ def host_command(argv, *, cwd=None, timeout=30, check=True, data=None, output=No
     if isinstance(data, Path):
         with data.open("rb") as stream:
             return host_command(argv, cwd=cwd, timeout=timeout, check=check, data=stream, output=output)
+    if argv[0] == "git" and os.environ.get("REPROAGENT_GIT"):
+        argv = (os.environ["REPROAGENT_GIT"], *argv[1:])
+    if argv[0] == "docker" and os.environ.get("REPROAGENT_DISTRIBUTION"):
+        argv = (shutil.which("docker") or "docker", *argv[1:])
     env = {"PATH": os.defpath, "LC_ALL": "C", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
     result = subprocess.run(
         argv, cwd=cwd, env=env, stdout=output or subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout,

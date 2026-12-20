@@ -333,10 +333,14 @@ class DockerSandboxProvider:
     async def _image(self, environment: EnvironmentSpec, scope: ExecutionScope) -> str:
         image = environment.base_image
         host = registry(image)
-        inspect_args = ("image", "inspect", "--format", "{{json .}}", image)
+        from .bundled import bundled_id
+        pinned = bundled_id(image)
+        inspect_args = ("image", "inspect", "--format", "{{json .}}", pinned or image)
         started = monotonic()
         inspect = await self._docker.run(*inspect_args, check=False)
         cached = not inspect.code
+        if pinned and not cached:
+            raise EnvironmentUnsupported("发行包的 Python 镜像缺失，请用原安装包修复。")
         download_ms = 0
         if inspect.code:
             if (host not in DOCKER_HOSTS or host not in scope.setup_network_hosts
@@ -354,6 +358,8 @@ class DockerSandboxProvider:
             except (SandboxError, TimeoutError) as error:
                 raise EnvironmentUnsupported(f"Cannot prepare the Docker image: {error}") from error
         metadata = json.loads(inspect.stdout)
+        if pinned and metadata["Id"] != pinned:
+            raise EnvironmentUnsupported("发行包的 Python 镜像与清单不一致。")
         if metadata["Os"] != "linux" or metadata["Config"].get("Volumes"):
             raise EnvironmentUnsupported("Use a Linux Python image without predeclared writable volumes.")
         image_id = metadata["Id"]

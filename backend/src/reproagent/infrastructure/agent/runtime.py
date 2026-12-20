@@ -58,7 +58,7 @@ def model_configuration(role: ModelRole | None = None) -> ModelConfiguration:
         validate_base_url(base_url)
     except ValueError:
         raise RuntimeConfigurationError(
-            f"Set a valid HTTP(S) model base URL in {role_prefix}MODEL_BASE_URL. Remote endpoints require HTTPS."
+            f"Set a valid HTTP(S) model base URL in {role_prefix}MODEL_BASE_URL."
         ) from None
 
     # A shared credential belongs to the exact shared API base, including its path.

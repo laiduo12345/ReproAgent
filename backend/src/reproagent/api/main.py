@@ -136,11 +136,20 @@ def create_app(
         application.state.sessions = Sessions(
             path, origins if origins is not None else getenv("REPROAGENT_PUBLIC_ORIGINS", "")
         )
-        await asyncio.to_thread(LocalArtifactStore(path).reap_abandoned_temporary_files)
         capacity = sandbox_capacity if sandbox_capacity is not None else int(getenv("REPROAGENT_SANDBOX_CAPACITY", "1"))
-        configure_capacity(path, capacity)
         application.state.services = services
-        services().commands.recover()
+
+        async def activate():
+            await asyncio.to_thread(LocalArtifactStore(path).reap_abandoned_temporary_files)
+            configure_capacity(path, capacity)
+            services().commands.recover()
+
+        # A packaged upgrade validates the candidate in maintenance mode before
+        # allowing recovery, user writes or worker/cleanup side effects.
+        if getattr(application.state, "maintenance", False):
+            application.state.activate = activate
+        else:
+            await activate()
         try:
             yield
         finally:

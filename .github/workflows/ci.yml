@@ -125,6 +125,8 @@ jobs:
           uv run --locked python -m unittest discover -s tests -p test_approval_api.py
           uv run --locked python -m unittest discover -s tests -p test_research_outcomes.py
           uv run --locked python -m unittest discover -s tests -p test_sqlite_storage.py
+          uv run --locked python -m unittest discover -s tests -p test_launcher.py
+          uv run --locked python -m unittest discover -s tests -p test_model_proxy.py
           uv run --locked python -m unittest discover -s tests -p test_budget_ledger.py
           uv run --locked python -m unittest discover -s tests -p test_sandbox_quota.py
           uv run --locked python -m unittest discover -s tests -p test_resource_limits.py

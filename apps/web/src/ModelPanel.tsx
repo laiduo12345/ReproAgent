@@ -66,7 +66,7 @@ function ModelForm({ role, saved, written, onSave }: {
   async function submit(action: "save" | "test") {
     if (pending || conflict) return;
     const fail = (text: string) => setFeedback({ ok: false, text });
-    if (!address) return fail("请填写不含凭据、查询参数和片段的 HTTPS 端点。本机地址可用 HTTP。");
+    if (!address) return fail("请填写不含凭据、查询参数和片段的 HTTP 或 HTTPS 端点。");
     if (!model.trim()) return fail("请填写模型名称。");
     const replace = !!key.current?.value.trim();
     if (hasInput && !replace) return fail("密钥不能只包含空格。");

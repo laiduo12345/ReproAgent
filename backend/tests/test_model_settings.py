@@ -131,7 +131,8 @@ class ModelSettingsTests(TestCase):
 
     def test_validation_errors_do_not_echo_invalid_input_or_fallback_to_plaintext(self):
         for change in (dict(credential="keep"), dict(api_key=None), dict(endpoint="https://a:b@invalid"),
-                       dict(endpoint="https://invalid/?api_key=" + _SECRET), dict(endpoint="http://example.org"),
+                       dict(endpoint="https://invalid/?api_key=" + _SECRET), dict(endpoint="ftp://example.org"),
+                       dict(endpoint="http://user:password@example.org/"), dict(endpoint="http://example.org/#x"),
                        dict(expected_revision=True), dict(provider="codex"), {_SECRET: True}):
             response = self.client.put(_RESEARCH, json={**self.body, **change})
             self.assertEqual(response.status_code, 422)

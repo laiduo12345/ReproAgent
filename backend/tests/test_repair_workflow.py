@@ -146,3 +146,9 @@ sys.exit(0 if passed else 1)
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout)["verdict"], "VERIFIED_CONDITIONAL")
+        if launcher := os.environ.get("REPROAGENT_TEST_LAUNCHER"):
+            packaged = await asyncio.to_thread(
+                subprocess.run, [launcher, "replay", replay], cwd=root, capture_output=True, timeout=150,
+            )
+            self.assertEqual(packaged.returncode, 0, packaged.stderr)
+            self.assertEqual(json.loads(packaged.stdout), json.loads(result.stdout))

@@ -25,8 +25,7 @@ export type Defaults = Schema["BudgetDefaults"];
 export function normalizeEndpoint(value: string) {
   try {
     const url = new URL(value.trim());
-    if (url.protocol !== "https:" && !(url.protocol === "http:" &&
-        ["127.0.0.1", "[::1]", "localhost"].includes(url.hostname))) return null;
+    if (url.protocol !== "https:" && url.protocol !== "http:") return null;
     if (url.username || url.password || /[?#]/.test(url.href)) return null;
     return url.href.replace(/\/+$/, "");
   } catch {
