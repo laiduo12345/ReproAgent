@@ -1,8 +1,8 @@
 export function instance(address) {
   let url;
   try { url = new URL(address); } catch { /* handled below */ }
-  if (!url || url.protocol !== "https:" || url.href !== url.origin + "/") {
-    throw Error("请输入 HTTPS 实例根地址，不含路径、密码或查询参数。");
+  if (!url || !["http:", "https:"].includes(url.protocol) || url.port === "0" || url.href !== url.origin + "/") {
+    throw Error("请输入工作台根地址，不含路径、密码或查询参数。");
   }
   return url.origin;
 }

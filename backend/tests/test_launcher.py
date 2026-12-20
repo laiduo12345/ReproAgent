@@ -13,7 +13,6 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
-from cryptography import x509
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
@@ -265,18 +264,16 @@ class HostTests(unittest.TestCase):
             self.assertEqual(result.images[0].tag, PYTHON_TAG)
             self.assertEqual(docker.json.await_args.args[-1], image)
 
-    def test_tls_disable_retains_local_origin_and_trust(self):
-        first = remote.issue(self.root, "192.168.1.10")
-        second = remote.issue(self.root, "")
-        def cert(name):
-            return (self.root / "tls" / name / "root.crt").read_bytes()
-        self.assertEqual(cert(first), cert(second))
-        leaf = x509.load_pem_x509_certificate((self.root / "tls" / second / "server.pem").read_bytes())
-        issuer = x509.load_pem_x509_certificate(cert(first))
-        self.assertEqual(leaf.extensions.get_extension_for_class(x509.AuthorityKeyIdentifier).value.key_identifier,
-                         issuer.extensions.get_extension_for_class(x509.SubjectKeyIdentifier).value.digest)
-        leaf.verify_directly_issued_by(x509.load_pem_x509_certificate(cert(first)))
-        self.assertEqual(origins(dict(self.old, tls=second)), "https://127.0.0.1:8020")
+    def test_http_access_preserves_login_on_disable_and_upgrade(self):
+        self.assertEqual(origins(self.old), "")
+        private = dict(self.old, auth=True, lan="192.168.1.10")
+        self.assertEqual(origins(private), "http://127.0.0.1:8020,http://192.168.1.10:8020")
+        self.assertEqual(origins(dict(private, lan="")), "http://127.0.0.1:8020")
+        previous = dict(self.old, tls="legacy", lan=private["lan"])
+        migrated = new_state(self.root, previous, "next", {"schema": self.version, "version": "0.2.5"}, "key")
+        self.assertEqual(origins(migrated), origins(private))
+        self.assertEqual(previous["tls"], "legacy")
+        self.assertFalse((self.root / "tls").exists())
         for invalid in ("0.0.0.0", "8.8.8.8", "127.0.0.1", "example.org"):
             with self.assertRaises(ValueError):
                 remote.private_ip(invalid)

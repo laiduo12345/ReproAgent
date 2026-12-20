@@ -8,15 +8,15 @@ API 启动后可在 FastAPI 的交互式文档中查看接口结构并发起请�
 
 ## 实例访问
 
-未配置远程访问的开发实例只接受本机回环访问。设置密码和 `REPROAGENT_PUBLIC_ORIGINS` 后，所有工作台使用相同的 HTTPS 地址和权限。静态页面、静态资源、健康检查及登录入口允许匿名访问。其余接口（含文档、设置、上传、工件和事件流）均须登录。连接页对健康检查的跨域 GET 可获得 `workbench: 1` 兼容标识，响应不含实例数据。
+未配置远程访问的开发实例只接受本机回环访问。设置密码和 `REPROAGENT_PUBLIC_ORIGINS` 后，工作台支持局域网 HTTP，协议、主机和端口须与配置来源匹配。静态页面、静态资源、健康检查及登录入口允许匿名访问。其余接口（含文档、设置、上传、工件和事件流）均须登录。连接页对健康检查的跨域 GET 可获得 `workbench: 1` 兼容标识，响应不含实例数据。
 
 | 请求 | 行为 |
 | --- | --- |
-| `POST /api/session` | 请求体 `{"password":"…"}`。返回 `mode`、`instance_id`、`expires`（Unix 秒）和 `csrf`。设置 7 天有效的 Secure、HttpOnly、SameSite=Lax 主机 Cookie |
+| `POST /api/session` | 请求体 `{"password":"…"}`。返回 `mode`、`instance_id`、`expires`（Unix 秒）和 `csrf`。设置 180 天有效的 HttpOnly、SameSite=Lax 主机 Cookie。HTTP 按端口命名，HTTPS 使用 Secure 和 `__Host-` 前缀 |
 | `GET /api/session` | 返回当前会话信息。开发实例返回 `{"mode":"local"}` |
 | `DELETE /api/session` | 撤销当前会话，关闭其事件流，返回 `{"signed_out":true}` |
 | `PUT /api/settings/access-password` | 请求体含 `password` 和 `new_password`。更新后换发新会话并撤销所有旧会话和插件凭据 |
-| `POST /api/extension/session` | 同一实例密码，携带扩展 Origin。返回 `instance_id`、`expires` 和有效期 8 小时的 `token` |
+| `POST /api/extension/session` | 同一实例密码，携带扩展 Origin。返回 `instance_id`、`expires` 和有效期 8 小时的 `token`，仅对当前扩展和目标站点有效 |
 | `GET /api/extension/submissions/{uuid}` | 仅扩展可核对。返回 `task_id` 和 `payload_hash`，无回执为 404 |
 
 工作台的写请求须同源，登录后附上 `X-CSRF-Token`。401 表示未登录、密码错误或会话过期，403 表示来源、操作或 CSRF 校验失败，429 表示短期登录次数过多。客户端恢复后先重读会话和最新业务版本，禁止自动重放确认操作。

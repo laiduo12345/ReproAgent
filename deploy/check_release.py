@@ -34,6 +34,7 @@ def exercise(first, second, home):
 
     def http(status, path, method="GET", body=None, expected=200, cookie=None):
         headers = {"Content-Type": "application/json", "Origin": status["url"]}
+        headers["Host"] = status["url"].split("://", 1)[1]
         if cookie:
             headers["Cookie"] = cookie
         if status["certificate"]:
@@ -106,11 +107,20 @@ def exercise(first, second, home):
         assert history(updated) == tasks
         assert (Path(updated["data"]) / "artifacts/fixture.txt").read_bytes() == blob.read_bytes()
         print("PASS upgrade preserved tasks, artifacts and original data", flush=True)
+        # Simulate the Windows relay without opening a physical network interface.
+        enabled = run(second, "remote", "enable", "--yes", "--windows-relay", "--lan", "192.168.1.20")
+        assert enabled["remote"] == [f"http://192.168.1.20:{enabled['port']}"]
+        remote = dict(enabled, url=enabled["remote"][0])
+        http(remote, "/api/tasks", expected=401)
+        remote_cookie = login(remote)
+        assert json.loads(http(remote, "/api/tasks", cookie=remote_cookie)) == tasks
+        http(enabled, "/api/tasks", cookie=remote_cookie, expected=401)
         disabled = run(second, "remote", "disable", "--yes")
-        assert disabled["certificate"] and not disabled["remote"]
+        assert disabled["auth"] and not disabled["certificate"] and not disabled["remote"]
+        http(remote, "/api/tasks", cookie=remote_cookie, expected=403)
         http(disabled, "/api/tasks", expected=401)
         assert history(disabled) == tasks
-        print("PASS local TLS, login, disable LAN and retain password", flush=True)
+        print("PASS local HTTP, login, disable LAN and retain password", flush=True)
         assert not run(second, "uninstall")["installed"]
         assert blob.is_file()
         assert history(run(second, "up")) == tasks

@@ -1,4 +1,5 @@
 import { compose, instance, matches } from "./submission.mjs";
+import { forget, recall, remember } from "./remember.mjs";
 
 const store = chrome.storage.session;
 let busy = false;
@@ -15,10 +16,11 @@ async function request(site, path, { token, body, id } = {}) {
       credentials: "omit", redirect: "error", signal: AbortSignal.timeout(15000),
     });
   } catch {
-    throw Error("无法连接实例。请检查网络、证书和站点权限。若已发出，请先核对回执。");
+    throw Error("无法连接实例。请检查网络、地址和站点权限。若已发出，请先核对回执。");
   }
   if (result.status === 401) {
-    await store.remove("login");
+    if ((await chrome.storage.local.get("remembered")).remembered === site) await forget();
+    else await store.remove("login");
     throw Error("密码错误或登录已失效，请重新输入密码。");
   }
   if (!body && result.status === 404) return null;
@@ -40,12 +42,15 @@ async function send(message) {
   const site = instance(message.site);
   let { login, pending } = await store.get(["login", "pending"]);
   if (pending && pending.site !== site) throw Error("请先核对此前的提交。");
-  if (message.password) {
-    const grant = await request(site, "/api/extension/session", { body: { password: message.password } });
+  const valid = login?.site === site && login.expires > Date.now() / 1000;
+  const password = message.password || (!valid && await recall(site));
+  if (password) {
+    const grant = await request(site, "/api/extension/session", { body: { password } });
     if (!grant.token || !grant.instance_id) throw Error("实例未启用插件登录。");
     login = { site, ...grant };
     await store.set({ login });
-    await chrome.storage.local.set({ site });
+    if (message.password) await remember(site, password);
+    await chrome.storage.local.set({ site, remembered: site });
   }
   if (login?.site !== site || login.expires <= Date.now() / 1000) {
     throw Error("请先输入此实例的密码。");
@@ -83,7 +88,7 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (sender.url !== chrome.runtime.getURL("popup.html")) return;
   if (busy) { respond({ info: "正在提交，请稍后核对。" }); return; }
   busy = true;
-  const operation = message.action === "dismiss"
+  const operation = message.action === "forget" ? forget().then(() => ({})) : message.action === "dismiss"
     ? store.remove(["pending", "info"]).then(() => ({}))
     : send(message);
   operation.then(respond, e => respond({ error: e.message })).finally(() => { busy = false; });

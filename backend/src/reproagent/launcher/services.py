@@ -20,10 +20,11 @@ def address(state):
 
 
 def origins(state):
-    if not state["tls"]:
+    if not state.get("auth") and not state["tls"]:
         return ""
     local = address(state)
-    return local + (f",https://{state['lan']}:{state['port']}" if state["lan"] else "")
+    scheme = "https" if state["tls"] else "http"
+    return local + (f",{scheme}://{state['lan']}:{state['port']}" if state["lan"] else "")
 
 
 def touch(run, name):

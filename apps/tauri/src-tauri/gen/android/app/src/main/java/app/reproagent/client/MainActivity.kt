@@ -8,7 +8,7 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import java.net.URL
 import java.net.URLDecoder
-import javax.net.ssl.HttpsURLConnection
+import java.net.HttpURLConnection
 import kotlin.concurrent.thread
 
 class MainActivity : TauriActivity() {
@@ -22,10 +22,15 @@ class MainActivity : TauriActivity() {
     if (target != null && address != null && trusted(address)) download(address, target)
   }
 
+  override fun onPause() {
+    CookieManager.getInstance().flush()
+    super.onPause()
+  }
+
   private fun trusted(address: String): Boolean {
     val file = Uri.parse(address)
     val site = Uri.parse(view.url ?: return false)
-    return file.scheme == "https" && site.scheme == file.scheme && site.authority == file.authority &&
+    return (file.scheme == "http" || file.scheme == "https") && site.scheme == file.scheme && site.authority == file.authority &&
       file.userInfo == null && file.query == null && allowed.matches(file.encodedPath ?: "")
   }
 
@@ -47,7 +52,7 @@ class MainActivity : TauriActivity() {
     val cookie = CookieManager.getInstance().getCookie(address)
     thread(name = "workbench-save") {
       val result = runCatching {
-        val http = URL(address).openConnection() as HttpsURLConnection
+        val http = URL(address).openConnection() as HttpURLConnection
         try {
           http.instanceFollowRedirects = false
           http.connectTimeout = 15000

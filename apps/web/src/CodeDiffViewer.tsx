@@ -1,3 +1,4 @@
+import { copyText } from "./lan";
 import { useMemo, useState } from "react";
 import { Check, Copy, FileCode2 } from "lucide-react";
 
@@ -131,7 +132,7 @@ export function CodeDiffViewer({ diff }: { diff: string }) {
 
   const handleCopy = async () => {
     try {
-      await navigator.clipboard.writeText(diff);
+      await copyText(diff);
       setCopyLabel("已复制");
     } catch {
       setCopyLabel("请手动复制");

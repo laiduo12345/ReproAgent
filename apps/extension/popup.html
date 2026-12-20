@@ -9,7 +9,9 @@
 <body>
   <header><strong>ReproAgent</strong><span>新建任务</span></header>
   <form>
-    <label>目标实例<input type="url" id="site" placeholder="https://repro.example.org" required></label>
+    <label>目标实例<input type="url" id="site" placeholder="http://192.168.1.20:8020" required></label>
+    <small>仅在可信网络使用 HTTP。登录后记住此实例。</small>
+    <button type="button" id="forget" hidden>忘记密码</button>
     <label id="auth">实例密码<input type="password" id="password" autocomplete="off"></label>
     <section id="compose">
       <label>网页地址<input type="url" id="link" placeholder="粘贴网页或回复的永久链接"></label>

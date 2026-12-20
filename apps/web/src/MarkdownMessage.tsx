@@ -1,3 +1,4 @@
+import { copyText } from "./lan";
 import { memo, useEffect, useState, type ComponentPropsWithoutRef } from "react";
 import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -39,7 +40,7 @@ const renderers: Components = {
         <button className="inline-flex items-center gap-1 hover:text-white" type="button" onClick={async e => {
           const raw = e.currentTarget.parentElement?.nextElementSibling?.textContent ?? "";
           try {
-            await navigator.clipboard.writeText(raw.replace(/\n$/, ""));
+            await copyText(raw.replace(/\n$/, ""));
             setCopied(true);
             window.setTimeout(() => setCopied(false), 1500);
           } catch { setCopied(false); }

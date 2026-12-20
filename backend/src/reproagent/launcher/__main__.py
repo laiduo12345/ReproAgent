@@ -50,7 +50,7 @@ def describe(home, state):
         entry["tls_hash"] = hashlib.sha256(ssl.PEM_cert_to_DER_cert((path / "server.pem").read_text())).hexdigest()
         entry["ca_hash"] = hashlib.sha256(ssl.PEM_cert_to_DER_cert((path / "root.crt").read_text())).hexdigest()
     entry.update(version=state["version"], instance=state["instance"], url=address(state),
-                 remote=origins(state).split(",")[1:], data=str(database(home, state).parent),
+                 auth=bool(origins(state)), remote=origins(state).split(",")[1:], data=str(database(home, state).parent),
                  models=models_ready(home, state), log=str(run / "service.log") if run else "",
                  components={role: bool(run and (run / (role + ".ready")).exists()) for role in
                              ("api", "worker", "supervisor")},
@@ -143,7 +143,7 @@ def main():
     commands.add_parser("replay", help="回放已解压的复现包").add_argument("folder", type=Path)
     remote = commands.add_parser("remote")
     remote.add_argument("action", choices=("enable", "disable"))
-    remote.add_argument("--lan", metavar="IP", help="要开放的主机局域网 IPv4 地址，省略时仅启用本机 HTTPS")
+    remote.add_argument("--lan", metavar="IP", help="可信局域网 HTTP 的主机 IPv4 地址，省略时仅启用本机密码登录")
     remote.add_argument("--yes", action="store_true")
     remote.add_argument("--password-stdin", action="store_true")
     remote.add_argument("--windows-relay", action="store_true", help=argparse.SUPPRESS)
@@ -206,7 +206,7 @@ def main():
                 show(home, state, True)
             return
         show(home, state, args.json)
-    if (args.command == "up" and not args.json and not state["tls"] and not os.getenv("WSL_DISTRO_NAME")
+    if (args.command == "up" and not args.json and not os.getenv("WSL_DISTRO_NAME")
             and (os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY"))):
         import webbrowser
         webbrowser.open(address(state))

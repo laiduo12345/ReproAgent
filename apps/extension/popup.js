@@ -1,7 +1,7 @@
 import { cleanLink, compose, instance } from "./submission.mjs";
 
 const $ = id => document.getElementById(id);
-let pending, login, retry = false;
+let pending, login, remembered, retry = false;
 
 function status(info, error = false) {
   $("status").textContent = info || "";
@@ -9,13 +9,16 @@ function status(info, error = false) {
 }
 
 function auth() {
-  $("auth").hidden = login?.site === $("site").value && login.expires > Date.now() / 1000;
+  const site = $("site").value;
+  $("auth").hidden = remembered === site || (login?.site === site && login.expires > Date.now() / 1000);
+  $("forget").hidden = !$("auth").hidden;
   $("password").required = !$("auth").hidden;
 }
 
 async function refresh() {
   const state = await chrome.storage.session.get(["pending", "login", "info"]);
   ({ pending, login } = state);
+  ({ remembered } = await chrome.storage.local.get("remembered"));
   if (pending) {
     $("site").value = pending.site;
     $("preview").value = pending.prompt;
@@ -56,7 +59,12 @@ async function init() {
   } catch { /* Restricted pages can still be submitted by URL. */ }
 }
 
-$("site").oninput = auth;
+$("site").oninput = () => { $("password").value = ""; auth(); };
+$("forget").onclick = async () => {
+  await chrome.runtime.sendMessage({ action: "forget" });
+  await refresh();
+  status("已忘记实例密码。");
+};
 $("cancel").onclick = async () => {
   if (pending && !confirm("请先在工作台核对。清除记录不会撤销已提交的任务，再次发送可能重复。")) return;
   await chrome.runtime.sendMessage({ action: "dismiss" });
@@ -77,7 +85,8 @@ document.querySelector("form").onsubmit = async event => {
       }
       compose(data);
     }
-    const origins = ["https://" + new URL(site).hostname + "/*"];
+    const url = new URL(site);
+    const origins = [url.protocol + "//" + url.hostname + "/*"];
     if (!await chrome.permissions.request({ origins })) throw Error("尚未授权访问实例。");
     status("正在联系实例…");
     const password = $("auth").hidden ? "" : $("password").value;

@@ -5,7 +5,8 @@ import { cleanLink, compose, instance, matches } from "../apps/extension/submiss
 
 test("only server origins are accepted", () => {
   assert.equal(instance("https://192.168.1.100:8443/"), "https://192.168.1.100:8443");
-  for (const input of ["http://example.org", "https://x:y@site.com", "https://site.com/foo"]) {
+  assert.equal(instance("http://192.168.1.100:8020/"), "http://192.168.1.100:8020");
+  for (const input of ["ftp://example.org", "http://x:y@host", "http://site.com/foo", "https://x:y@site.com", "https://site.com/foo"]) {
     assert.throws(() => instance(input));
   }
 });

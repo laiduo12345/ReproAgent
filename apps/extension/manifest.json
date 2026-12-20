@@ -2,9 +2,9 @@
   "manifest_version": 3,
   "name": "ReproAgent · 发送网页",
   "description": "将当前网址、你的问题和可选摘录发送到自己的 ReproAgent 实例，创建一个新任务。",
-  "version": "0.1.0",
+  "version": "0.2.5",
   "action": { "default_title": "新建 ReproAgent 任务", "default_popup": "popup.html" },
   "permissions": ["activeTab", "scripting", "storage"],
-  "optional_host_permissions": ["https://*/*"],
+  "optional_host_permissions": ["http://*/*", "https://*/*"],
   "background": { "service_worker": "background.js", "type": "module" }
 }

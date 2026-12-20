@@ -1,3 +1,4 @@
+import { requestId } from "./lan";
 import { taskTitle } from "./display";
 import { useRef, useState } from "react";
 import { SlidersHorizontal } from "lucide-react";
@@ -60,7 +61,7 @@ export function TaskControls({ task, inline = false }: { task: Schema["TaskDetai
       ...(action === "cancel" ? { retention_policy: policy } as const : {}),
     };
     const fingerprint = JSON.stringify([task.id, action, input]);
-    if (intent.current.fingerprint !== fingerprint) intent.current = { fingerprint, id: crypto.randomUUID() };
+    if (intent.current.fingerprint !== fingerprint) intent.current = { fingerprint, id: requestId() };
     setBusy(true);
     setError("");
     try {

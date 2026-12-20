@@ -1,3 +1,4 @@
+import { requestId } from "./lan";
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -40,7 +41,7 @@ export function useModelSelection(id?: string) {
         if (!option?.scope || option.fingerprint !== fingerprint) throw new Error("模型配置已变化，请重新选择。");
         const revision = current.revision;
         current = await models.switch(taskId, {
-          command_id: crypto.randomUUID(), expected_selection_revision: current.revision, role, model_id,
+          command_id: requestId(), expected_selection_revision: current.revision, role, model_id,
         }, option.scope);
         if (current.revision !== revision + 1 || current.selected[role] !== model_id) {
           throw new Error("任务模型已在其他窗口变更，请核对后重新选择。");

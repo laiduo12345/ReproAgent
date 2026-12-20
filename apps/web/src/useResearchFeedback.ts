@@ -1,3 +1,4 @@
+import { requestId } from "./lan";
 import { useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { api, ApiRequestError } from "./api/client";
@@ -65,7 +66,7 @@ export function useResearchFeedback(task: Schema["TaskDetail"], key: string, cle
     if (busy || form?.key !== key || !task.goal_version) return;
     const body = { ...input, goal_version: task.goal_version, expected_revision: task.revision };
     const serialized = JSON.stringify(body);
-    if (intent.current?.body !== serialized) intent.current = { body: serialized, id: crypto.randomUUID() };
+    if (intent.current?.body !== serialized) intent.current = { body: serialized, id: requestId() };
     clearSelection();
     mutation.mutate({ ...body, command_id: intent.current.id });
   }
