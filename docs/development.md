@@ -19,6 +19,19 @@
 
 Docker 需启用 cgroup v2、seccomp、CPU、内存、交换空间和进程数限制。工作台默认使用 `http://127.0.0.1:8020`，初次遇到占用会另选端口。以启动器显示为准。进入「设置」配置模型及两种角色的默认值。诊断只检查本地配置和凭据可读性，模型网络连通性通过工作台测试。关闭浏览器后任务继续运行。系统或 WSL 关机后重新运行同一入口。
 
+### 启动前的环境检查
+
+Windows 管理器打开时读取 WSL 版本，优先使用曾经选定的发行版。多个可用发行版且没有历史选择时，请手动选定。点击「启动」时会先从所选 Linux 环境检查 CLI、Socket、Docker 引擎、资源限制和磁盘。缺少本机连接时，管理器尝试启动默认路径下的 Docker Desktop，等待引擎就绪再复查。完成提示中的操作后点「重新检测」，通过后点「启动」。重新检测会刷新发行版列表，不会启动实验或切换版本。
+
+| 提示 | 建议操作 |
+| --- | --- |
+| 没有发行版或仍是 WSL 1 | 用 `wsl --list --verbose` 核对。新机可按提示安装 Ubuntu，已有发行版请先备份再转换，详见 [WSL 命令](https://learn.microsoft.com/windows/wsl/basic-commands) |
+| 找不到 Linux Docker CLI 或未检测到 `/var/run/docker.sock` | 在 [Docker Desktop](https://docs.docker.com/desktop/features/wsl/) 启用 WSL 2 引擎和 Linux 容器，在 Settings → Resources → WSL Integration 勾选管理器中的同名发行版并应用设置。Docker VMM 仅提供命令行互操作，缺少本项目所需的 WSL Socket |
+| 已有 Socket 但连接失败 | 确认引擎已运行、未暂停。可在所选发行版中执行 `docker -H unix:///var/run/docker.sock version`，应同时出现客户端和服务端版本。权限不足请检查用户授权，避免将 Socket 开放给所有人 |
+| localhost 代理提示 | 此提示单独显示，不妨碍本机启动。仅当外部模型或材料下载受影响时再检查 WSL 网络 |
+
+Windows 也可用 `--preflight Ubuntu 检查文件路径` 导出 UTF-8 检查结果。原生 Linux 运行 `./reproagent preflight`。检查不会迁移数据库或导入镜像。工具搜索路径只在当前程序内补充，不修改用户的 shell、WSL 全局设置或 Docker 配置。
+
 ### 维护与升级
 
 Linux 在解压目录运行以下命令。默认实例位于 `~/.local/share/reproagent-host`。测试时可在子命令前指定 `--home /绝对路径`，目录必须由当前用户独占。Windows 将程序和数据放在所选 Linux 用户目录，Windows 凭据桥和缓存位于 `%LOCALAPPDATA%\ReproAgentHost`，运行和升级期间请保留。不会自动读取或导入开发库、旧端口配置、环境变量中的模型密钥或历史测试目录。
@@ -53,7 +66,7 @@ docker pull python:3.12-slim-bookworm
 docker build -f backend/Dockerfile.inputs -t reproagent-inputs:1 backend
 export UV_PROJECT_ENVIRONMENT="$HOME/.cache/reproagent-package"
 uv sync --project backend --managed-python --python 3.12 --locked --no-editable --reinstall-package reproagent
-"$UV_PROJECT_ENVIRONMENT/bin/python" deploy/build.py --version 0.2.0 \
+"$UV_PROJECT_ENVIRONMENT/bin/python" deploy/build.py --version 0.2.1 \
   --key "$SIGNING_KEY" --output ReproAgent-linux-x86_64.tar.gz
 ```
 

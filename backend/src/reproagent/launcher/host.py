@@ -211,6 +211,7 @@ def up(home, source):
     same = previous and previous["build"] == spec["version"] + "-" + bundle.digest(source / "release.json")[:16]
     run = current_run(home)
     if same and run:
+        bundle.engine()
         if not all(bundle.image_id(entry["alias"]) == entry["id"] for entry in spec["images"].values()):
             bundle.images(source, spec)
         check_http(home, previous)
@@ -221,8 +222,6 @@ def up(home, source):
             map(int, previous["version"].split("."))):
         raise RuntimeError("请使用当前版本或更高版本的发行包。")
     resources = bundle.capacity(home)
-    if not resources["seccomp"]:
-        raise RuntimeError("Docker 必须支持 seccomp")
     if resources["docker_MiB"] < spec.get("image_space_MiB", 512):
         raise RuntimeError("Docker 数据盘可用空间不足，清理后再运行 up。")
     bundle.images(source, spec)

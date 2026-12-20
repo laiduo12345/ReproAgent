@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import ssl
 import sys
 
@@ -128,7 +129,7 @@ def main():
     parser.add_argument("--home", type=Path, default=Path.home() / ".local/share/reproagent-host")
     parser.add_argument("--json", action="store_true")
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("up", "status", "doctor", "stop", "restart", "logs", "uninstall"):
+    for name in ("preflight", "up", "status", "doctor", "stop", "restart", "logs", "uninstall"):
         commands.add_parser(name)
     commands.add_parser("replay", help="回放已解压的复现包").add_argument("folder", type=Path)
     remote = commands.add_parser("remote")
@@ -140,6 +141,16 @@ def main():
     args = parser.parse_args()
     home = args.home.expanduser().resolve()
     source = Path(os.environ["REPROAGENT_DISTRIBUTION"]).resolve()
+    if args.command == "preflight":
+        state_dir = next(p for p in (home, *home.parents) if p.exists())
+        info = bundle.capacity(state_dir)
+        info.update(cli=shutil.which("docker"), socket=str(bundle.SOCKET))
+        if args.json:
+            print(json.dumps(info, ensure_ascii=False))
+        else:
+            print("环境检查通过。Docker CLI", info["cli"], "已连接", info["socket"])
+            print(f"CPU {info['cpu']} 核，内存 {info['memory_MiB']} MiB，Docker 可用空间 {info['docker_MiB']} MiB")
+        return
     if args.command == "replay":
         from ..application.verification.replay import replay
         bundle.verify(source)
@@ -168,12 +179,12 @@ def main():
         elif args.command == "stop":
             host.stop(home)
         elif args.command == "restart":
+            bundle.capacity(home)
             host.stop(home)
             state = host.up(home, release(home, state))
         elif args.command == "remote":
             state = configure(home, state, args)
         elif args.command == "uninstall":
-            import shutil
             host.stop(home)
             # Only remove verified program trees. Never delete data, credentials or Docker images.
             for path in (home / "releases").iterdir():
@@ -197,5 +208,10 @@ if __name__ == "__main__":
         main()
     except KeyboardInterrupt:
         sys.exit("已取消。")
+    except bundle.EngineOffline as error:
+        print(error, file=sys.stderr)
+        sys.exit(78)
+    except RuntimeError as error:
+        sys.exit(str(error))
     except Exception as error:
         sys.exit(f"ReproAgent · {type(error).__name__} {error}")

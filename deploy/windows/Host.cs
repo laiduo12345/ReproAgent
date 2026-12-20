@@ -21,7 +21,6 @@ sealed class Host : Form {
     static readonly string Root = Path.Combine(Environment.GetFolderPath(
         Environment.SpecialFolder.LocalApplicationData), "ReproAgentHost");
     static readonly string Folder = Path.Combine(Root, Build);
-    static readonly string Wsl = Path.Combine(Environment.SystemDirectory, "wsl.exe");
     static readonly string Cert = Path.Combine(Folder, "ReproAgent-root.crt");
     static readonly Encoding Utf8 = new UTF8Encoding(false);
     static bool smoke;
@@ -59,29 +58,12 @@ sealed class Host : Form {
         File.WriteAllText(Path.Combine(Folder, "complete"), name);
     }
 
-    static ProcessStartInfo WslInfo(string args) {
-        return new ProcessStartInfo(Wsl, args) {
-            UseShellExecute=false, CreateNoWindow=true, RedirectStandardOutput=true,
-            RedirectStandardError=true, RedirectStandardInput=true, StandardOutputEncoding=Utf8
-        };
-    }
+    static readonly HashSet<string> warnings=new HashSet<string>();
 
-    static string[] Distributions() {
-        var spec = WslInfo("--list --quiet");
-        spec.StandardOutputEncoding = Encoding.Unicode;
-        using (var p = Process.Start(spec)) {
-            string text = p.StandardOutput.ReadToEnd();
-            p.WaitForExit();
-            if (p.ExitCode != 0) throw new Exception("请安装 WSL 2，并准备可用的 Linux 发行版。");
-            return text.Split('\n').Select(x=>x.Trim().Trim('\0')).Where(x=>x.Length>0 &&
-                !x.StartsWith("docker-desktop") && !x.Contains("\"")).ToArray();
-        }
-    }
-
-    static string Command(string action, string lan, string secret) {
+    static Bootstrap.Result InvokeLinux(string action, string lan, string secret) {
         if (String.IsNullOrEmpty(distro) || distro.Contains("\"") || distro.Any(Char.IsWhiteSpace))
             throw new Exception("请选择名称中不含空白的 WSL 2 发行版");
-        var spec = WslInfo("-d " + distro + " --cd ~ --exec /bin/bash -c \"exec bash \\\"$RA_ENTRY\\\"\"");
+        var spec = Bootstrap.WslInfo("-d " + distro + " --cd ~ --exec /bin/bash -c \"exec bash \\\"$RA_ENTRY\\\" 2>&1\"");
         var env = spec.EnvironmentVariables;
         env["RA_ENTRY"] = Path.Combine(Folder, "start.sh");
         env["RA_BUNDLE"] = Path.Combine(Folder, "host.tar.gz");
@@ -93,18 +75,39 @@ sealed class Host : Form {
         env["REPROAGENT_WINDOWS_VAULT_PYTHON"] = Path.Combine(Folder,
             File.ReadAllText(Path.Combine(Folder, "complete")), "python.exe");
         env["WSLENV"] = "RA_ENTRY/p:RA_BUNDLE/p:RA_CERT/p:RA_COMMAND:RA_BUILD:RA_LAN:RA_CHECK:REPROAGENT_WINDOWS_VAULT_PYTHON/p";
-        using (var p = Process.Start(spec)) {
-            var output = p.StandardOutput.ReadToEndAsync();
-            var errors = p.StandardError.ReadToEndAsync();
-            if (secret != null) {
-                var bytes = Utf8.GetBytes(secret + "\n");
-                p.StandardInput.BaseStream.Write(bytes,0,bytes.Length);
-            }
-            p.StandardInput.Close();
-            p.WaitForExit();
-            if (p.ExitCode != 0) throw new Exception(output.Result + "\n" + errors.Result.Replace("\0",""));
-            return output.Result;
+        var result=Bootstrap.Execute(spec,action=="preflight" ? 90 : 0,secret);
+        foreach (var line in result.Error.Split(new[]{'\r','\n'},StringSplitOptions.RemoveEmptyEntries)) {
+            if (line.IndexOf("localhost",StringComparison.OrdinalIgnoreCase)>=0 &&
+                    line.IndexOf("NAT",StringComparison.OrdinalIgnoreCase)>=0) {
+                warnings.Add("WSL 未继承 Windows 的 localhost 代理。本机启动不依赖该代理，联网受影响时请检查 WSL 代理设置。");
+            } else if (result.Code!=0) result.Text+="\r\n"+line;
+            else warnings.Add(line);
         }
+        if (result.Code!=0 && (String.IsNullOrWhiteSpace(result.Text) || result.Code==127 ||
+                result.Text.Contains("Wsl/") || result.Text.Contains("execvpe")))
+            result.Text="无法启动 "+distro+"。请先在 PowerShell 运行 wsl -d "+distro+
+                " 完成用户初始化，检查 /bin/bash 和 Windows 盘挂载，再点击「重新检测」。\r\n"+result.Text;
+        return result;
+    }
+
+    static string Command(string action,string lan,string secret) {
+        var result=InvokeLinux(action,lan,secret);
+        if (result.Code!=0) throw new Exception(result.Text);
+        return result.Text;
+    }
+
+    static string Warnings() {
+        return warnings.Count==0 ? "" : "\r\n\r\n提示（不阻止启动）\r\n"+String.Join("\r\n",warnings);
+    }
+
+    static string Preflight(Action<string> report) {
+        report("正在检测 "+distro+" 中的 Docker CLI、Socket 和引擎…");
+        var text=Bootstrap.EnsureDocker(()=>InvokeLinux("preflight",null,null),
+            ()=>Bootstrap.StartDesktop(report),report,()=>Thread.Sleep(2000));
+        var info=new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(text);
+        return "环境检查通过  ·  "+distro+" / WSL 2\r\nDocker CLI  "+info["cli"]+
+            "\r\nSocket  "+info["socket"]+"  ·  引擎可连接\r\n"+
+            "CPU "+info["cpu"]+" 核   内存 "+info["memory_MiB"]+" MiB   Docker 可用空间 "+info["docker_MiB"]+" MiB";
     }
 
     static Status ReadStatus() {
@@ -173,7 +176,7 @@ sealed class Host : Form {
     readonly ComboBox distros = new ComboBox {DropDownStyle=ComboBoxStyle.DropDownList, Width=202};
     readonly TextBox output = new TextBox {Multiline=true, ReadOnly=true, ScrollBars=ScrollBars.Vertical,
         BorderStyle=BorderStyle.FixedSingle, BackColor=Color.White, Dock=DockStyle.Fill};
-    readonly FlowLayoutPanel buttons = new FlowLayoutPanel {Dock=DockStyle.Top,Height=112};
+    readonly FlowLayoutPanel buttons = new FlowLayoutPanel {Dock=DockStyle.Top,AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,Padding=new Padding(0,0,0,12)};
     readonly NotifyIcon tray = new NotifyIcon {Text="ReproAgent 实验主机",Icon=SystemIcons.Application};
     Status status;
     bool exiting;
@@ -188,29 +191,73 @@ sealed class Host : Form {
         if (status!=null && status.running) Process.Start(status.url);
     }
 
+    async void RefreshHosts(bool initial) {
+        buttons.Enabled=false;
+        output.Text="正在检查 WSL 发行版和版本…";
+        string selected=distros.SelectedItem as string;
+        try {
+            var versions=await Task.Run(()=>Bootstrap.Distributions());
+            var choice=Path.Combine(Root,"distro.txt");
+            if (selected==null && File.Exists(choice)) selected=File.ReadAllText(choice);
+            var names=versions.Keys.ToArray();
+            distros.Items.Clear();
+            distros.Items.AddRange(names);
+            if (selected!=null && versions.ContainsKey(selected)) distros.SelectedItem=selected;
+            else if (selected!=null) {
+                output.Text="未找到上次使用的 "+selected+"。请检查 wsl --list --verbose，恢复原发行版后重新检测。选择其他发行版会使用独立的数据目录。";
+                distros.Enabled=true;
+                return;
+            } else if (names.Length==1) distros.SelectedIndex=0;
+            else if (versions.Count(x=>x.Value==2)==1) distros.SelectedItem=versions.First(x=>x.Value==2).Key;
+            if (distros.SelectedIndex<0) {
+                output.Text="请选择主机使用的 WSL 2 发行版，点击「重新检测」或「启动」。\r\n\r\n"+
+                    String.Join("\r\n",versions.Select(x=>x.Key+"  ·  WSL "+x.Value));
+                return;
+            }
+        } catch (Exception error) {
+            output.Text=error.Message+"\r\n完成后点击「重新检测」。";
+            return;
+        } finally {buttons.Enabled=true;}
+        Run(initial?"up":"preflight");
+    }
+
+    void Progress(string message) {
+        if (!IsDisposed && IsHandleCreated)
+            BeginInvoke(new Action(()=>output.Text=message));
+    }
+
     async void Run(string command, string lan=null, string password=null) {
         if (distros.SelectedItem == null) {output.Text="请先选择 Linux 发行版。";return;}
         distro=distros.SelectedItem.ToString();
         buttons.Enabled=false;
-        output.Text="正在检查 WSL、安装文件和服务状态。首次启动将导入基础镜像，请稍候…";
+        warnings.Clear();
+        output.Text="正在检查 "+distro+" 及安装文件…";
+        string checks="";
         try {
             if (command=="disable" || command=="stop" || command=="uninstall") CloseRelay();
             string log = await Task.Run(()=> {
+                Bootstrap.CheckVersion(Bootstrap.Distributions(),distro);
                 Prepare();
+                if (command=="preflight" || command=="doctor" || command=="up" || command=="restart") {
+                    checks=Preflight(Progress);
+                    if (command=="preflight") return checks+"\r\n\r\n可点击「启动」打开工作台。";
+                    Progress(checks+"\r\n\r\n正在执行操作。首次启动将导入基础镜像，请稍候…");
+                }
                 string result=Command(command,lan,password);
                 var current=ReadStatus();
                 if (current.running) CheckWeb(current);
                 status=current;
                 return result;
             });
+            if (command=="preflight") {output.Text=log+Warnings();return;}
             distros.Enabled=!status.running;
-            output.Text=log.Replace("\n","\r\n");
+            output.Text=log.Replace("\r\n","\n").Replace("\n","\r\n");
             if (status.running) {
                 File.WriteAllText(Path.Combine(Root,"distro.txt"),distro);
                 output.Text = "工作台  " + status.url + "\r\n" +
                     (status.models?"已选择模型":"请在工作台设置中选择研究与执行模型") +
                     (status.vault?"":"\r\nWindows 凭据桥不可用，请检查 WSL 互操作。") +
-                    "\r\n\r\n" + (command=="logs" || command=="doctor" ? output.Text : "");
+                    "\r\n\r\n" + (command=="logs" || command=="doctor" ? output.Text : checks);
                 if (command=="up" || command=="restart" || command=="enable" || command=="disable") {
                     CloseRelay();
                     if (status.remote.Length>0) {
@@ -225,9 +272,11 @@ sealed class Host : Form {
                     "\r\nSHA-256  "+status.ca_hash);
                 if (command=="up" && status.certificate.Length==0) OpenWeb();
             }
+            output.AppendText(Warnings());
+            output.SelectionStart=0;output.ScrollToCaret();
         } catch(Exception ex) {
             if (command=="up" || command=="enable" || command=="restart") CloseRelay();
-            output.Text="操作未完成。请检查 WSL 2、Docker Desktop 和所选发行版的集成设置。\r\n"+ex.Message;
+            output.Text=distro+"  ·  操作未完成\r\n\r\n"+ex.Message.Replace("\r\n","\n").Replace("\n","\r\n")+Warnings();
         } finally {buttons.Enabled=true;}
     }
 
@@ -266,10 +315,10 @@ sealed class Host : Form {
 
     Host() {
         Text="ReproAgent  ·  实验主机"; Font=new Font("Microsoft YaHei UI",10);
-        ClientSize=new Size(750,400); MinimumSize=new Size(740,410);
+        ClientSize=new Size(810,460); MinimumSize=new Size(740,410);
         Padding=new Padding(16); StartPosition=FormStartPosition.CenterScreen;
         Controls.Add(output); Controls.Add(buttons); buttons.Controls.Add(distros);
-        Button("启动",()=>Run("up")); Button("打开工作台",OpenWeb);
+        Button("启动",()=>Run("up")); Button("重新检测",()=>RefreshHosts(false)); Button("打开工作台",OpenWeb);
         Button("诊断",()=>Run("doctor")); Button("日志",()=>Run("logs"));
         Button("停止",()=>Run("stop")); Button("重启",()=>Run("restart"));
         Button("多端访问",Configure); Button("关闭局域网",()=>Run("disable"));
@@ -289,27 +338,25 @@ sealed class Host : Form {
             }
             CloseRelay(); tray.Dispose();
         };
-        Shown+=(s,e)=>{
-            try {
-                string[] names=Distributions();
-                distros.Items.AddRange(names);
-                var choice=Path.Combine(Root,"distro.txt");
-                if (File.Exists(choice)) distros.SelectedItem=File.ReadAllText(choice);
-                if (names.Length==1) distros.SelectedIndex=0;
-                if (distros.SelectedIndex>=0) Run("up");
-                else output.Text="请选择已启用 Docker 集成的 WSL 2 发行版并点击启动。";
-            } catch (Exception err) {output.Text="请先安装 WSL 2 并开启 Docker 集成。\r\n"+err.Message;}
-        };
+        Shown+=(s,e)=>RefreshHosts(true);
     }
 
     [STAThread]
     static int Main(string[] args) {
         ServicePointManager.SecurityProtocol=SecurityProtocolType.Tls12;
-        if (args.Length==3 && args[0]=="--check") {
+        if (args.Length==3 && (args[0]=="--check" || args[0]=="--preflight")) {
             smoke=true; distro=args[1];
+            bool attempted=false;
             try {
+                Bootstrap.CheckVersion(Bootstrap.Distributions(),distro);
                 Prepare();
-                var lines=Command("up",null,null);
+                var lines=Preflight(s=>{})+"\r\n";
+                if (args[0]=="--preflight") {
+                    File.WriteAllText(args[2],lines+Warnings(),Utf8);
+                    return 0;
+                }
+                attempted=true;
+                lines+=Command("up",null,null);
                 var result=ReadStatus();
                 CheckWeb(result);
                 lines+=Command("doctor",null,null);
@@ -323,10 +370,10 @@ sealed class Host : Form {
                     throw new Exception("本机 HTTPS 范围错误");
                 CheckWeb(secured);
                 lines+="\nPASS Windows loopback, Web digest, vault and HTTPS certificate\n";
-                File.WriteAllText(args[2],lines,Utf8);
+                File.WriteAllText(args[2],lines+Warnings(),Utf8);
                 return result.running && result.vault && secured.running && secured.vault ? 0 : 2;
-            } catch (Exception e) {File.WriteAllText(args[2],e.ToString(),Utf8);return 1;}
-            finally { try {Command("stop",null,null);} catch(Exception) {} }
+            } catch (Exception e) {File.WriteAllText(args[2],e.Message+Warnings(),Utf8);return 1;}
+            finally { if (attempted) try {Command("stop",null,null);} catch(Exception) {} }
         }
         Application.EnableVisualStyles();
         bool first;

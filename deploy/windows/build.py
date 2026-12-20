@@ -50,11 +50,12 @@ if __name__ == "__main__":
         work = Path(tmp)
         bridge(work / "bridge.zip")
         shutil.copyfile(HERE / "start.sh", work / "start.sh")
+        (work / "Bootstrap.cs").write_text((HERE / "Bootstrap.cs").read_text(encoding="utf8"), encoding="utf-8-sig")
         (work / "Host.cs").write_text((HERE / "Host.cs").read_text(encoding="utf8").replace(
             "LINUX_TARBALL_SHA256", hashlib.file_digest(f, "sha256").hexdigest()), encoding="utf-8-sig")
         compiler = Path(r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe")
         subprocess.run([compiler, "/nologo", "/target:winexe", "/platform:x64", "/optimize+",
                         "/r:System.IO.Compression.FileSystem.dll", "/r:System.Web.Extensions.dll",
                         "/resource:bridge.zip,bridge", f"/resource:{archive},linux",
-                        "/resource:start.sh,start", f"/out:{output}", "Host.cs"], cwd=work, check=True)
+                        "/resource:start.sh,start", f"/out:{output}", "Host.cs", "Bootstrap.cs"], cwd=work, check=True)
     print(output, output.stat().st_size)

@@ -14,6 +14,24 @@ permissions:
   contents: read
 
 jobs:
+  windows:
+    name: Windows installer preflight
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Compile the host and test diagnostics without changing Desktop or WSL
+        working-directory: deploy/windows
+        shell: pwsh
+        run: |
+          $compiler = "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+          & $compiler /nologo /codepage:65001 /target:winexe /platform:x64 /r:System.IO.Compression.FileSystem.dll /r:System.Web.Extensions.dll Host.cs Bootstrap.cs
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          & $compiler /nologo /codepage:65001 /platform:x64 /out:TestBootstrap.exe Bootstrap.cs TestBootstrap.cs
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          .\TestBootstrap.exe
   linux:
     name: Linux installation and upgrade
     runs-on: ubuntu-latest

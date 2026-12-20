@@ -15,6 +15,25 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from ..infrastructure.sandbox.bundled import PYTHON_TAG
 
 INPUT_TAG = "reproagent-inputs:1"
+SOCKET = Path("/var/run/docker.sock")
+
+
+class EngineOffline(RuntimeError):
+    """The Windows manager may start Docker Desktop and retry these failures."""
+
+
+def offline(reason):
+    distro = os.getenv("WSL_DISTRO_NAME")
+    if distro:
+        return EngineOffline(
+            f"{distro} · {reason}\n"
+            "1. 打开 Docker Desktop，在 Settings → General 启用 Use the WSL 2 based engine。\n"
+            f"2. 在 Settings → Resources → WSL Integration 勾选 {distro}，点击 Apply 或 Apply & Restart。\n"
+            "3. 等 Docker 就绪后点击「重新检测」。若没有集成选项，检查 Linux containers 模式。"
+            "Docker VMM 不提供所需的 WSL Socket，请使用 WSL 2 引擎。"
+        )
+    return EngineOffline(f"{reason}。请安装本机 Docker Engine 和 Linux CLI，启动 Docker 服务"
+                         "（systemd 主机可执行 sudo systemctl start docker），再运行 ./reproagent up。")
 
 
 def digest(path):
@@ -62,9 +81,21 @@ def verify(root, expected_key=None):
 
 def docker(*args, required=True, timeout=35):
     with TemporaryDirectory() as temp:
-        proc = subprocess.run(["docker", "--config", temp, "-H", "unix:///var/run/docker.sock", *args],
-                              text=True, capture_output=True, timeout=timeout, stdin=subprocess.DEVNULL)
+        try:
+            proc = subprocess.run(["docker", "--config", temp, "-H", "unix:///var/run/docker.sock", *args],
+                                  text=True, capture_output=True, timeout=timeout, stdin=subprocess.DEVNULL)
+        except subprocess.TimeoutExpired:
+            if args[0] == "info":
+                raise offline("Docker 引擎响应超时") from None
+            raise RuntimeError(f"Docker {args[0]} 超时，请检查磁盘空间及 Docker 服务后重试。") from None
         if proc.returncode:
+            if args[0] == "info":
+                detail = proc.stderr.lower()
+                if "permission denied" in detail:
+                    raise socket_denied()
+                if "client version" in detail or "client is" in detail and "too old" in detail:
+                    raise RuntimeError("Docker CLI 与引擎版本不兼容，请更新 Docker Desktop 或本机 Docker CLI。")
+                raise offline("已找到 Docker CLI 和 Socket，但无法连接本机 Docker 引擎")
             if required:
                 raise RuntimeError(f"Docker {args[0]} 失败，请检查本机引擎、权限、磁盘与 WSL 集成。")
             return None
@@ -75,15 +106,35 @@ def image_id(name):
     return docker("image", "inspect", "--format", "{{.Id}}", name, required=False)
 
 
+def socket_denied():
+    action = ("请在 Docker Desktop 的 WSL Integration 重新启用所选发行版并应用设置。"
+              if os.getenv("WSL_DISTRO_NAME") else "请让管理员为当前用户配置 Docker 访问权限，重新登录后重试。")
+    return RuntimeError(f"当前用户无权访问 {SOCKET}。{action}")
+
+
 def engine():
-    if not shutil.which("docker") or not Path("/var/run/docker.sock").is_socket():
-        raise RuntimeError("需要本机 Linux Docker CLI 与 /var/run/docker.sock，请检查 Docker 和 WSL 集成。")
-    info = json.loads(docker("info", "--format", "{{json .}}"))
-    if info["OSType"] != "linux" or str(info["CgroupVersion"]) != "2":
-        raise RuntimeError("请启用 Linux 容器和 cgroup v2。")
+    missing = []
+    if not shutil.which("docker"):
+        missing.append("找不到 Linux Docker CLI（docker）")
+    try:
+        if not SOCKET.is_socket():
+            missing.append(f"未检测到 Docker Socket（{SOCKET}）")
+    except PermissionError:
+        raise socket_denied() from None
+    if missing:
+        raise offline("，".join(missing))
+    if not os.access(SOCKET, os.W_OK):
+        raise socket_denied()
+    info = json.loads(docker("info", "--format", "{{json .}}", timeout=10))
+    if info["OSType"] != "linux":
+        raise RuntimeError("Docker 正在使用 Windows 容器，请在托盘菜单选择 Switch to Linux containers 后重试。")
+    if str(info["CgroupVersion"]) != "2":
+        raise RuntimeError("需要 cgroup v2。请更新 Docker Desktop 和 WSL 2，或在 Linux 主机启用 cgroup v2。")
     missing = [s for s in ("MemoryLimit", "SwapLimit", "CpuCfsQuota", "PidsLimit") if not info.get(s)]
     if missing:
-        raise RuntimeError("Docker 未启用必要的资源限制 " + ", ".join(missing))
+        raise RuntimeError("Docker 未启用必要的资源限制 " + ", ".join(missing) + "。请检查引擎的 cgroup 控制器。")
+    if not any("seccomp" in s for s in info.get("SecurityOptions") or []):
+        raise RuntimeError("Docker 缺少 seccomp 支持，请启用默认安全配置后重试。")
     return info
 
 
@@ -113,7 +164,13 @@ def capacity(home):
     info = engine()
     docker_root = Path(info["DockerRootDir"])
     system = info["OperatingSystem"]
-    disk = _docker_free_bytes(docker_root, system)
+    try:
+        disk = _docker_free_bytes(docker_root, system)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        if os.getenv("WSL_DISTRO_NAME") and system == "Docker Desktop":
+            raise RuntimeError("无法读取 Docker Desktop 数据盘容量。请在 Ubuntu 中检查 wsl.exe --list --verbose "
+                               "能否运行，确认 WSL Windows 互操作已开启、docker-desktop 正在运行。") from error
+        raise RuntimeError(f"无法读取 Docker 数据盘容量，请检查 {docker_root} 的挂载和访问权限。") from error
     state = shutil.disk_usage(home).free
     return {"cpu": info["NCPU"], "memory_MiB": info["MemTotal"] >> 20, "state_MiB": state >> 20,
             "docker_MiB": disk >> 20, "disk_mode": "强制限制" if supports_layer_quota(

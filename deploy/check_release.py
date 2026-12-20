@@ -53,6 +53,8 @@ def exercise(first, second, home):
             conn.close()
 
     try:
+        assert run(second, "preflight")["socket"] == "/var/run/docker.sock"
+        assert not (home / "active.json").exists()
         before = time.monotonic()
         with ThreadPoolExecutor(max_workers=2) as pool:
             initial, other = list(pool.map(lambda _: run(first, "up"), range(2)))

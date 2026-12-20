@@ -10,7 +10,7 @@
 
 面向 `main` 的 PR 修改 MCP、沙箱、沙箱审批、执行 Agent、Worker 服务、网关验收用例、后端依赖声明、锁文件或[验收工作流](../.github/workflows/docker-gateway.yml)时，还会触发 `Docker gateway acceptance`。该工作流在 Ubuntu 上优先从 DaoCloud 准备官方 Python 测试镜像，重试失败后从 Docker Hub 获取同一标签。该回退仅适用于 CI。工作流用真实 Docker 检查执行工具、Run 审计、模型凭据隔离、修复权限、独立验证和复现包回放。测试使用受控模型响应，无需模型账户。真实用例跳过即失败。研究角色权限、任务历史与 SSE 回放用离线测试验证。
 
-修改发行入口、主机启动器、材料镜像构建文件或[发行验收工作流](../.github/workflows/host-distribution.yml)时，`Linux installation and upgrade` 使用一次性测试密钥构建两版完整包，检查本机安装、HTTPS、故障回滚、升级及重装。此工作流也可手动运行，不发布构建产物。
+修改发行入口、主机启动器、材料镜像构建文件或[发行验收工作流](../.github/workflows/host-distribution.yml)时，`Linux installation and upgrade` 使用一次性测试密钥构建两版完整包，检查本机安装、HTTPS、故障回滚、升级及重装。`Windows installer preflight` 编译管理器并测试发行版识别、中文解码和自动重试逻辑。此工作流也可手动运行，不发布构建产物。
 
 ## 提交信息与 PR 标题
 

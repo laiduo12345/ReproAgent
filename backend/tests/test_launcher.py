@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import socket
 import sqlite3
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
@@ -27,6 +28,53 @@ from reproagent.launcher.services import origins
 from reproagent.launcher.state import (
     database, locked, new_state, occupied, read, recovery_target, save, snapshot, validate_data,
 )
+
+
+class PreflightTests(unittest.TestCase):
+    def test_cli_and_socket_are_diagnosed_independently(self):
+        for cli, socket, expected in ((None, True, (True, False)), ("/bin/docker", False, (False, True)),
+                                      (None, False, (True, True))):
+            with self.subTest(cli=cli, socket=socket), patch.dict(os.environ, WSL_DISTRO_NAME="Ubuntu"), \
+                    patch.object(bundle.shutil, "which", return_value=cli), \
+                    patch.object(Path, "is_socket", return_value=socket), patch.object(bundle, "docker") as call:
+                with self.assertRaises(bundle.EngineOffline) as error:
+                    bundle.engine()
+                detail = str(error.exception)
+                self.assertEqual(("找不到 Linux Docker CLI" in detail, "/var/run/docker.sock" in detail), expected)
+                self.assertIn("WSL Integration 勾选 Ubuntu", detail)
+                call.assert_not_called()
+
+    def test_linux_guidance_does_not_require_desktop(self):
+        with patch.dict(os.environ, WSL_DISTRO_NAME=""), patch.object(Path, "is_socket", return_value=False):
+            with self.assertRaises(bundle.EngineOffline) as error:
+                bundle.engine()
+            self.assertIn("systemctl start docker", str(error.exception))
+            self.assertNotIn("WSL Integration", str(error.exception))
+
+    def test_permissions_and_timeouts_are_different(self):
+        with patch.object(bundle.shutil, "which", return_value="/usr/bin/docker"), \
+                patch.object(Path, "is_socket", return_value=True), patch.object(bundle.os, "access", return_value=False):
+            with self.assertRaisesRegex(RuntimeError, "无权访问") as denied:
+                bundle.engine()
+            self.assertNotIsInstance(denied.exception, bundle.EngineOffline)
+        with patch.object(subprocess, "run", side_effect=subprocess.TimeoutExpired("docker", 10)):
+            with self.assertRaisesRegex(bundle.EngineOffline, "响应超时"):
+                bundle.docker("info")
+        for error, message in (("permission denied", "无权访问"), ("Cannot connect", "无法连接")):
+            with patch.object(subprocess, "run", return_value=Mock(returncode=1, stderr=error)):
+                with self.assertRaisesRegex(RuntimeError, message):
+                    bundle.docker("info")
+
+    def test_backend_modes_and_limits(self):
+        info = dict(OSType="linux", CgroupVersion="2", SecurityOptions=["name=seccomp"], MemoryLimit=True,
+                    SwapLimit=True, CpuCfsQuota=True, PidsLimit=True)
+        for field, value, detail in (("OSType", "windows", "Switch to Linux"), ("CgroupVersion", "1", "cgroup v2"),
+                                     ("SecurityOptions", [], "seccomp"), ("MemoryLimit", False, "MemoryLimit")):
+            with self.subTest(field=field), patch.object(bundle.shutil, "which", return_value="/bin/docker"), \
+                    patch.object(Path, "is_socket", return_value=True), patch.object(bundle.os, "access", return_value=True), \
+                    patch.object(bundle, "docker", return_value=json.dumps({**info, field: value})):
+                with self.assertRaisesRegex(RuntimeError, detail):
+                    bundle.engine()
 
 
 class HostTests(unittest.TestCase):
