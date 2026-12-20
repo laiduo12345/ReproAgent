@@ -39,6 +39,48 @@ def stage_runtime(target):
         subprocess.run([runtime / "bin/python3", "-I", "-B", "-c", code], cwd=work, check=True)
 
 
+def record_image_ids(packed, entries):
+    """Sign only identities tied to this alias and its exact Linux amd64 config."""
+    def sha(raw):
+        return "sha256:" + hashlib.sha256(raw).hexdigest()
+
+    def blob(identity):
+        data = packed.extractfile("blobs/" + identity.replace(":", "/")).read()
+        if sha(data) != identity:
+            raise ValueError("Incorrect Docker descriptor digest")
+        return json.loads(data)
+
+    by_alias = {item["alias"]: item for item in entries.values()}
+    for row in json.load(packed.extractfile("manifest.json")):
+        raw = packed.extractfile(row["Config"]).read()
+        config = json.loads(raw)
+        if (config["os"], config["architecture"]) != ("linux", "amd64"):
+            raise ValueError("Expected a Linux amd64 image configuration")
+        for alias in row.get("RepoTags") or []:
+            if alias not in by_alias:
+                raise ValueError("Unexpected or duplicate Docker archive alias")
+            item = by_alias.pop(alias)
+            item["config_id"] = sha(raw)
+            if item["id"] == item["config_id"]:
+                continue  # Classic Docker already identifies the image by config digest.
+            descriptor = blob(item["id"])
+            candidates = [descriptor]
+            if "manifests" in descriptor:
+                candidates = [child for child in descriptor["manifests"]
+                              if child.get("platform", {}).get("os") == "linux"
+                              and child["platform"].get("architecture") == "amd64"]
+            for candidate in candidates:
+                identity = candidate.get("digest", item["id"])
+                manifest = blob(identity) if "digest" in candidate else candidate
+                if manifest["config"]["digest"] == item["config_id"]:
+                    item["manifest_id"] = identity
+                    break
+            else:
+                raise ValueError("Docker index and saved Linux amd64 configuration disagree")
+    if by_alias:
+        raise ValueError("Missing Docker archive alias")
+
+
 def stage_images(stage, cache):
     entries = {}
     for kind, tag in (("python", PYTHON_TAG), ("inputs", INPUT_TAG)):
@@ -65,10 +107,7 @@ def stage_images(stage, cache):
         shutil.move(tmp, archive)
     shutil.copyfile(archive, stage / "images.tar.gz")
     with tarfile.open(stage / "images.tar.gz", "r:gz") as packed:
-        exported = json.load(packed.extractfile("manifest.json"))
-        aliases = {name for item in exported for name in item.get("RepoTags") or []}
-        if aliases != {entry["alias"] for entry in entries.values()}:
-            raise ValueError("Docker archive must contain only the two distribution aliases")
+        record_image_ids(packed, entries)
     return entries
 
 

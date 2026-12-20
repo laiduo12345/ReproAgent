@@ -78,8 +78,8 @@ def service_env(home, state):
     env.update(REPROAGENT_DB_PATH=str(database(home, state)), REPROAGENT_API_MODE="real",
                REPROAGENT_WEB_DIST=str(root / "web"), REPROAGENT_GIT=str(root / "tools/git"),
                REPROAGENT_PUBLIC_ORIGINS=origins(state),
-               REPROAGENT_INPUT_IMAGE=spec["images"][bundle.INPUT_TAG]["id"],
-               REPROAGENT_BUNDLED_PYTHON=spec["images"][bundle.PYTHON_TAG]["id"])
+               REPROAGENT_INPUT_IMAGE=bundle.local_image(spec["images"][bundle.INPUT_TAG]),
+               REPROAGENT_BUNDLED_PYTHON=bundle.local_image(spec["images"][bundle.PYTHON_TAG]))
     env.update(vault_env(home, state))
     return env
 
@@ -212,7 +212,7 @@ def up(home, source):
     run = current_run(home)
     if same and run:
         bundle.engine()
-        if not all(bundle.image_id(entry["alias"]) == entry["id"] for entry in spec["images"].values()):
+        if not all(bundle.local_image(entry, allow_missing=True) for entry in spec["images"].values()):
             bundle.images(source, spec)
         check_http(home, previous)
         if not (run / "take").exists():

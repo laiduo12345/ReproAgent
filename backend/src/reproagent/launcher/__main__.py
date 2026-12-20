@@ -59,13 +59,17 @@ def describe(home, state):
     return entry
 
 
+def start_hint():
+    return "请点击「启动」" if os.getenv("RA_COMMAND") else "请运行 ./reproagent up"
+
+
 def show(home, state, machine):
     result = describe(home, state)
     if machine:
         print(json.dumps(result, ensure_ascii=False))
         return
     if not result["installed"]:
-        print("尚未安装，请执行 ./reproagent up")
+        print("尚未安装，" + start_hint() + "，将自动导入缺少的镜像并安装。")
         return
     print("ReproAgent", result["version"], "运行中" if result["running"] else "已停止或尚未就绪")
     print("工作台", result["url"], "数据目录", result["data"])
@@ -86,7 +90,8 @@ def show(home, state, machine):
 
 
 def diagnostics(home, state, source):
-    root = release(home, state) if state else source
+    installed = state and release(home, state).is_dir()
+    root = release(home, state) if installed else source
     spec = bundle.verify(root, state and state["key"])
     print("发行包已校验", spec["version"], spec["arch"])
     resources = bundle.capacity(home)
@@ -100,9 +105,13 @@ def diagnostics(home, state, source):
                 or min(resources["state_MiB"], resources["docker_MiB"]) << 20 < quota.disk_bytes + (512 << 20)):
             print("主机资源低于当前任务默认额度，请在设置中调整，执行时将按实际任务重新检查。")
     for tag, item in spec["images"].items():
-        if bundle.image_id(item["alias"]) != item["id"]:
-            raise RuntimeError(f"{tag} 未就绪，请运行 up 修复。")
-        print("镜像已核对", tag)
+        identity = bundle.local_image(item, allow_missing=True)
+        if not identity:
+            if installed:
+                raise RuntimeError(f"{tag} 缺失，{start_hint()}自动修复。")
+            print("首次启动时自动导入", tag)
+        else:
+            print("镜像已核对", tag, identity)
     run = host.current_run(home)
     if state and run:
         host.check_http(home, state)

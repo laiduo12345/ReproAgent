@@ -54,6 +54,10 @@ def exercise(first, second, home):
 
     try:
         assert run(second, "preflight")["socket"] == "/var/run/docker.sock"
+        diagnostic = subprocess.run([second, "--home", home, "doctor"], capture_output=True, text=True, timeout=90)
+        assert diagnostic.returncode == 0, diagnostic.stdout + diagnostic.stderr
+        assert "尚未安装" in diagnostic.stdout
+        print("PASS diagnostic before the first installation", flush=True)
         assert not (home / "active.json").exists()
         before = time.monotonic()
         with ThreadPoolExecutor(max_workers=2) as pool:

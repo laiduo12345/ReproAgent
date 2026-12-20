@@ -73,7 +73,7 @@ def verify(root, expected_key=None):
     if set(spec["images"]) != {INPUT_TAG, PYTHON_TAG}:
         raise ValueError("镜像清单缺失")
     for image in spec["images"].values():
-        if not re.fullmatch(r"sha256:[0-9a-f]{64}", image["id"]) or not re.fullmatch(
+        if not all(re.fullmatch(r"sha256:[0-9a-f]{64}", value) for value in signed_ids(image)) or not re.fullmatch(
                 r"reproagent-release/(inputs|python):[a-f0-9]{16}", image["alias"]):
             raise ValueError("镜像标识无效")
     return spec
@@ -138,24 +138,44 @@ def engine():
     return info
 
 
+def signed_ids(image):
+    # Older releases only recorded the build engine's ID.
+    yield image["id"]
+    for field in ("config_id", "manifest_id"):
+        if field in image:
+            yield image[field]
+
+
+def local_image(image, *, allow_missing=False):
+    """Select an immutable ID understood by this Docker engine, never the mutable tag."""
+    current = image_id(image["alias"])
+    if current is None:
+        if allow_missing:
+            return None
+        raise RuntimeError(f"未找到发行镜像 {image['alias']}，请重新启动安装器导入镜像。")
+    if current not in signed_ids(image):
+        raise RuntimeError(
+            f"发行镜像标签冲突，未覆盖 {image['alias']}。\n本机 ID  {current}\n"
+            f"发行包允许的 ID  {', '.join(signed_ids(image))}\n"
+            "请保留现有镜像并核对安装包版本和校验值。"
+        )
+    return current
+
+
 def images(root, spec):
     engine()
     missing = False
     for image in spec["images"].values():
-        current = image_id(image["alias"])
-        if current and current != image["id"]:
-            raise RuntimeError(f"发行镜像标签冲突，未覆盖 {image['alias']}")
-        missing |= current is None
+        missing |= local_image(image, allow_missing=True) is None
     if missing:
         print("正在导入随包 Docker 镜像…", flush=True)
         docker("image", "load", "--input", str(root / "images.tar.gz"), timeout=600)
     for tag, image in spec["images"].items():
-        if image_id(image["alias"]) != image["id"]:
-            raise RuntimeError(f"镜像导入校验失败 {tag}")
+        current = local_image(image)
         command = ("git --version && curl --version && python --version"
                    if tag == INPUT_TAG else "python -ISB -c 'import sys; assert sys.version_info[:2] == (3,12)'")
         docker("run", "--rm", "--network=none", "--pull=never", "--read-only", "--cap-drop=ALL",
-               "--memory=128m", "--cpus=0.5", "--pids-limit=32", "--entrypoint=/bin/sh", image["id"], "-c", command)
+               "--memory=128m", "--cpus=0.5", "--pids-limit=32", "--entrypoint=/bin/sh", current, "-c", command)
     subprocess.run([root / "tools/git", "--version"], check=True, timeout=10, stdout=subprocess.DEVNULL)
 
 

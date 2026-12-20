@@ -98,11 +98,14 @@ class HostTests(unittest.TestCase):
     def test_does_not_inherit_development_settings(self):
         directory = self.root / "releases/base"
         directory.mkdir(parents=True)
-        save(directory / "release.json", {"images": {name: {"id": "fixture"}
+        save(directory / "release.json", {"images": {name: {"id": "fixture", "alias": name, "config_id": "local"}
                                                     for name in (PYTHON_TAG, bundle.INPUT_TAG)}})
-        with patch.dict(os.environ, REPROAGENT_MODEL_API_KEY="dev-only", HTTPS_PROXY="other",
-                        REPROAGENT_DB_PATH="/other/db", REPROAGENT_WINDOWS_VAULT_PYTHON="/other/python"):
+        with patch.object(bundle, "image_id", return_value="local"), patch.dict(
+                os.environ, REPROAGENT_MODEL_API_KEY="dev-only", HTTPS_PROXY="other",
+                REPROAGENT_DB_PATH="/other/db", REPROAGENT_WINDOWS_VAULT_PYTHON="/other/python"):
             env = host.service_env(self.root, self.old)
+        self.assertEqual(env["REPROAGENT_BUNDLED_PYTHON"], "local")
+        self.assertEqual(env["REPROAGENT_INPUT_IMAGE"], "local")
         self.assertEqual(Path(env["REPROAGENT_DB_PATH"]), self.db)
         self.assertEqual(env["REPROAGENT_PUBLIC_ORIGINS"], "")
         self.assertEqual(Path(env["REPROAGENT_VAULT_DIR"]), self.root / "vault")
@@ -214,6 +217,31 @@ class HostTests(unittest.TestCase):
         (self.root / "release.json").write_bytes(raw + b" ")
         with self.assertRaises(InvalidSignature):
             bundle.verify(self.root, public)
+
+    def test_docker_stores_use_different_ids_for_the_same_signed_image(self):
+        # 0.2.1 exported on Docker Desktop. A second engine reported the config digest.
+        image = {
+            "alias": "reproagent-release/python:44cf1793efa7c7a4",
+            "id": "sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64",
+            "manifest_id": "sha256:1475c4f5b6bcb7d35e57661d6f5d7429ec4041275633c15f2b49350ac898276d",
+            "config_id": "sha256:f4a31709c79ea38eafccf1234211e87d36625b5f9752d3df28319b43b48c0f23",
+        }
+        for field in ("id", "manifest_id", "config_id"):
+            with self.subTest(field=field), patch.object(bundle, "engine"), patch.object(
+                    bundle, "image_id", return_value=image[field]), patch.object(bundle, "docker") as docker, \
+                    patch.object(subprocess, "run"):
+                bundle.images(self.root, {"images": {PYTHON_TAG: image}})
+                docker.assert_called_once()
+                self.assertEqual(docker.call_args.args[0], "run")
+                self.assertIn(image[field], docker.call_args.args)
+        with patch.object(bundle, "image_id", side_effect=[None, image["config_id"]]), \
+                patch.object(bundle, "engine"), patch.object(bundle, "docker") as docker, patch.object(subprocess, "run"):
+            bundle.images(self.root, {"images": {PYTHON_TAG: image}})
+            self.assertEqual(docker.call_args_list[0].args[:2], ("image", "load"))
+            self.assertIn(image["config_id"], docker.call_args_list[1].args)
+        with patch.object(bundle, "image_id", return_value=image["config_id"][:-1] + "4"):
+            with self.assertRaisesRegex(RuntimeError, "标签冲突"):
+                bundle.local_image(image)
 
     def test_no_import_over_conflicting_tag(self):
         with patch.object(bundle, "engine"), patch.object(bundle, "image_id", return_value="other"), patch.object(

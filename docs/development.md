@@ -29,8 +29,9 @@ Windows 管理器打开时读取 WSL 版本，优先使用曾经选定的发行�
 | 找不到 Linux Docker CLI 或未检测到 `/var/run/docker.sock` | 在 [Docker Desktop](https://docs.docker.com/desktop/features/wsl/) 启用 WSL 2 引擎和 Linux 容器，在 Settings → Resources → WSL Integration 勾选管理器中的同名发行版并应用设置。Docker VMM 仅提供命令行互操作，缺少本项目所需的 WSL Socket |
 | 已有 Socket 但连接失败 | 确认引擎已运行、未暂停。可在所选发行版中执行 `docker -H unix:///var/run/docker.sock version`，应同时出现客户端和服务端版本。权限不足请检查用户授权，避免将 Socket 开放给所有人 |
 | localhost 代理提示 | 此提示单独显示，不妨碍本机启动。仅当外部模型或材料下载受影响时再检查 WSL 网络 |
+| 0.2.1 提示「发行镜像标签冲突」 | 保留 Docker 镜像和原发行版，使用同一渠道的 0.2.2 或更新完整包点击「启动」。可复用已导入的同一镜像。如仍报冲突，请保留本机 ID 与发行包允许的 ID 以供核对，不要清空 Docker 数据 |
 
-Windows 也可用 `--preflight Ubuntu 检查文件路径` 导出 UTF-8 检查结果。原生 Linux 运行 `./reproagent preflight`。检查不会迁移数据库或导入镜像。工具搜索路径只在当前程序内补充，不修改用户的 shell、WSL 全局设置或 Docker 配置。
+Windows 也可用 `--preflight Ubuntu 检查文件路径` 导出 UTF-8 检查结果。原生 Linux 运行 `./reproagent preflight`。检查不会迁移数据库或导入镜像。工具搜索路径只在当前程序内补充，不修改用户的 shell、WSL 全局设置或 Docker 配置。「诊断」会进一步核对发行包与各镜像。首次安装前缺少的镜像显示为待自动导入，已存在的镜像显示该主机实际使用的 ID。
 
 ### 维护与升级
 
@@ -66,7 +67,7 @@ docker pull python:3.12-slim-bookworm
 docker build -f backend/Dockerfile.inputs -t reproagent-inputs:1 backend
 export UV_PROJECT_ENVIRONMENT="$HOME/.cache/reproagent-package"
 uv sync --project backend --managed-python --python 3.12 --locked --no-editable --reinstall-package reproagent
-"$UV_PROJECT_ENVIRONMENT/bin/python" deploy/build.py --version 0.2.1 \
+"$UV_PROJECT_ENVIRONMENT/bin/python" deploy/build.py --version 0.2.2 \
   --key "$SIGNING_KEY" --output ReproAgent-linux-x86_64.tar.gz
 ```
 
