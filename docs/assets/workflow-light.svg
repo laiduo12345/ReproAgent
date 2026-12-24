@@ -1,0 +1,111 @@
+<svg width="1200" height="360" viewBox="0 0 1200 360" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1 L 9 5 L 1 9 z" fill="#64748B"/>
+    </marker>
+  </defs>
+
+  <!-- Outer Canvas -->
+  <rect x="1" y="1" width="1198" height="358" rx="20" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <text x="36" y="42" fill="#0F172A" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="18" font-weight="700">四步闭环：从粘贴报错到可复核的修复结论</text>
+  <text x="1164" y="42" fill="#64748B" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12.5" text-anchor="end">关键节点均由你确认后再继续</text>
+  <line x1="36" y1="58" x2="1164" y2="58" stroke="#E2E8F0"/>
+
+  <!-- Step 1 (x=36..270, w=234) -->
+  <g transform="translate(36, 84)">
+    <rect width="234" height="190" rx="14" fill="#FFFFFF" stroke="#C7D2FE" stroke-width="1.4"/>
+    <rect x="18" y="18" width="44" height="24" rx="12" fill="#EEF2FF"/>
+    <text x="40" y="34.5" fill="#4338CA" font-family="'JetBrains Mono', Consolas, monospace" font-size="12" font-weight="700" text-anchor="middle">01</text>
+    <g transform="translate(190, 18)" stroke="#4F46E5" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none">
+      <path d="M21 12a7.5 7.5 0 0 1-11.2 6.5L5 20l1.5-4.3A7.5 7.5 0 1 1 21 12Z"/>
+    </g>
+    <text x="18" y="72" fill="#0F172A" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="18" font-weight="700">聊清问题</text>
+    <text x="18" y="100" fill="#475569" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12.8">贴报错、传文件，或用浏览</text>
+    <text x="18" y="120" fill="#475569" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12.8">器插件一键转发技术网页</text>
+    <rect x="18" y="144" width="198" height="28" rx="7" fill="#F1F5F9" stroke="#E2E8F0"/>
+    <text x="117" y="162.5" fill="#3730A3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12" font-weight="600" text-anchor="middle">输出：结构化目标卡片</text>
+  </g>
+
+  <!-- Step 2 (x=334..568, w=234) -->
+  <g transform="translate(334, 84)">
+    <rect width="234" height="190" rx="14" fill="#FFFFFF" stroke="#BAE6FD" stroke-width="1.4"/>
+    <rect x="18" y="18" width="44" height="24" rx="12" fill="#E0F2FE"/>
+    <text x="40" y="34.5" fill="#0369A1" font-family="'JetBrains Mono', Consolas, monospace" font-size="12" font-weight="700" text-anchor="middle">02</text>
+    <g transform="translate(190, 18)" stroke="#0284C7" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none">
+      <circle cx="11" cy="11" r="7"/>
+      <path d="m20 20-3.8-3.8"/>
+    </g>
+    <text x="18" y="72" fill="#0F172A" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="18" font-weight="700">查资料出方案</text>
+    <text x="18" y="100" fill="#475569" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12.8">检索公开解法并对比方案，</text>
+    <text x="18" y="120" fill="#475569" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12.8">划定改动范围与资源上限</text>
+    <rect x="18" y="144" width="198" height="28" rx="7" fill="#F1F5F9" stroke="#E2E8F0"/>
+    <text x="117" y="162.5" fill="#075985" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12" font-weight="600" text-anchor="middle">输出：候选方案 + 验收规则</text>
+  </g>
+
+  <!-- Step 3 (x=632..866, w=234) -->
+  <g transform="translate(632, 84)">
+    <rect width="234" height="190" rx="14" fill="#FFFFFF" stroke="#DDD6FE" stroke-width="1.4"/>
+    <rect x="18" y="18" width="44" height="24" rx="12" fill="#F3E8FF"/>
+    <text x="40" y="34.5" fill="#6D28D9" font-family="'JetBrains Mono', Consolas, monospace" font-size="12" font-weight="700" text-anchor="middle">03</text>
+    <g transform="translate(190, 18)" stroke="#7C3AED" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none">
+      <path d="M12 3 4 7.5v9L12 21l8-4.5v-9L12 3Z"/>
+      <path d="M12 12 4 7.5M12 12l8-4.5M12 12v9"/>
+    </g>
+    <text x="18" y="72" fill="#0F172A" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="18" font-weight="700">沙箱里真动手</text>
+    <text x="18" y="100" fill="#475569" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12.8">在隔离 Docker 中配环境、</text>
+    <text x="18" y="120" fill="#475569" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12.8">复现报错并多轮迭代修复</text>
+    <rect x="18" y="144" width="198" height="28" rx="7" fill="#F1F5F9" stroke="#E2E8F0"/>
+    <text x="117" y="162.5" fill="#5B21B6" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12" font-weight="600" text-anchor="middle">输出：精确补丁 + 环境锁</text>
+  </g>
+
+  <!-- Step 4 (x=930..1164, w=234) -->
+  <g transform="translate(930, 84)">
+    <rect width="234" height="190" rx="14" fill="#ECFDF5" stroke="#34D399" stroke-width="1.4"/>
+    <rect x="18" y="18" width="44" height="24" rx="12" fill="#D1FAE5"/>
+    <text x="40" y="34.5" fill="#047857" font-family="'JetBrains Mono', Consolas, monospace" font-size="12" font-weight="700" text-anchor="middle">04</text>
+    <g transform="translate(190, 18)" stroke="#059669" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" fill="none">
+      <path d="M12 3 5 6v6c0 4.5 3 7.8 7 9 4-1.2 7-4.5 7-9V6l-7-3Z"/>
+      <path d="m9 12 2 2 4-4"/>
+    </g>
+    <text x="18" y="72" fill="#064E3B" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="18" font-weight="700">断网验真假</text>
+    <text x="18" y="100" fill="#065F46" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12.8">换全新无网容器独立验收，</text>
+    <text x="18" y="120" fill="#065F46" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12.8">杜绝“自测过但其实没修好”</text>
+    <rect x="18" y="144" width="198" height="28" rx="7" fill="#FFFFFF" stroke="#6EE7B7"/>
+    <text x="117" y="162.5" fill="#047857" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12" font-weight="600" text-anchor="middle">交付：验证报告 + 离线 ZIP</text>
+  </g>
+
+  <!-- Connectors & Human Gates (rendered on top with generous 64px gaps) -->
+  <line x1="270" y1="179" x2="328" y2="179" stroke="#64748B" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <g transform="translate(274, 141)">
+    <rect width="56" height="22" rx="11" fill="#FEF3C7" stroke="#F59E0B"/>
+    <text x="28" y="14.5" fill="#B45309" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="10.5" font-weight="700" text-anchor="middle">确认目标</text>
+  </g>
+
+  <line x1="568" y1="179" x2="626" y2="179" stroke="#64748B" stroke-width="1.8" marker-end="url(#arrow)"/>
+  <g transform="translate(572, 141)">
+    <rect width="56" height="22" rx="11" fill="#FEF3C7" stroke="#F59E0B"/>
+    <text x="28" y="14.5" fill="#B45309" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="10.5" font-weight="700" text-anchor="middle">勾选方案</text>
+  </g>
+
+  <line x1="866" y1="179" x2="924" y2="179" stroke="#64748B" stroke-width="1.8" marker-end="url(#arrow)"/>
+
+  <!-- Bottom Guarantees Bar -->
+  <g transform="translate(36, 296)" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12.5">
+    <rect width="1128" height="42" rx="10" fill="#FFFFFF" stroke="#CBD5E1"/>
+    <circle cx="24" cy="21" r="4.5" fill="#D97706"/>
+    <text x="36" y="25.5" fill="#0F172A" font-weight="700">全程可控：</text>
+    <text x="102" y="25.5" fill="#475569">改文件前先确认，超额需审批</text>
+
+    <line x1="362" y1="11" x2="362" y2="31" stroke="#E2E8F0"/>
+    <circle cx="386" cy="21" r="4.5" fill="#0284C7"/>
+    <text x="398" y="25.5" fill="#0F172A" font-weight="700">彻底隔离：</text>
+    <text x="464" y="25.5" fill="#475569">独立容器 + CPU / 内存 / 磁盘硬限制</text>
+
+    <line x1="766" y1="11" x2="766" y2="31" stroke="#E2E8F0"/>
+    <circle cx="790" cy="21" r="4.5" fill="#059669"/>
+    <text x="802" y="25.5" fill="#0F172A" font-weight="700">随时复核：</text>
+    <text x="868" y="25.5" fill="#475569">保留完整日志、补丁与离线重演包</text>
+  </g>
+</svg>

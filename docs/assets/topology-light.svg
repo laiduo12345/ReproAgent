@@ -1,0 +1,96 @@
+<svg width="1200" height="332" viewBox="0 0 1200 332" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1 L 9 5 L 1 9 z" fill="#64748B"/>
+    </marker>
+    <marker id="arrMint" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1 L 9 5 L 1 9 z" fill="#059669"/>
+    </marker>
+  </defs>
+
+  <rect x="1" y="1" width="1198" height="330" rx="20" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.5"/>
+
+  <!-- Column 1: Multi-Client Entry -->
+  <g transform="translate(32, 32)">
+    <text x="4" y="18" fill="#475569" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12.5" font-weight="700" letter-spacing="0.5">多端入口（本机或局域网）</text>
+
+    <rect x="0" y="34" width="256" height="68" rx="12" fill="#FFFFFF" stroke="#CBD5E1"/>
+    <circle cx="26" cy="68" r="14" fill="#EEF2FF"/>
+    <text x="26" y="72.5" fill="#4338CA" font-family="'JetBrains Mono', Consolas, monospace" font-size="11" font-weight="700" text-anchor="middle">WEB</text>
+    <text x="52" y="62" fill="#0F172A" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="14.5" font-weight="700">浏览器工作台</text>
+    <text x="52" y="83" fill="#475569" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12">对话、审阅方案与查看报告</text>
+
+    <rect x="0" y="114" width="256" height="68" rx="12" fill="#FFFFFF" stroke="#CBD5E1"/>
+    <circle cx="26" cy="148" r="14" fill="#FEF3C7"/>
+    <text x="26" y="152.5" fill="#B45309" font-family="'JetBrains Mono', Consolas, monospace" font-size="11" font-weight="700" text-anchor="middle">EXT</text>
+    <text x="52" y="142" fill="#0F172A" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="14.5" font-weight="700">Chrome / Edge 插件</text>
+    <text x="52" y="163" fill="#475569" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12">浏览技术帖子时一键发任务</text>
+
+    <rect x="0" y="194" width="256" height="68" rx="12" fill="#FFFFFF" stroke="#CBD5E1"/>
+    <circle cx="26" cy="228" r="14" fill="#E0F2FE"/>
+    <text x="26" y="232.5" fill="#0369A1" font-family="'JetBrains Mono', Consolas, monospace" font-size="11" font-weight="700" text-anchor="middle">APP</text>
+    <text x="52" y="222" fill="#0F172A" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="14.5" font-weight="700">Windows / Android 端</text>
+    <text x="52" y="243" fill="#475569" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12">局域网直连，关掉不中断任务</text>
+  </g>
+
+  <!-- Arrows Left -> Center -->
+  <path d="M 288 100 L 348 100 L 348 180 L 400 180" stroke="#64748B" stroke-width="1.6" fill="none"/>
+  <path d="M 288 180 L 400 180" stroke="#64748B" stroke-width="1.6" fill="none" marker-end="url(#arr)"/>
+  <path d="M 288 260 L 348 260 L 348 180" stroke="#64748B" stroke-width="1.6" fill="none"/>
+  <rect x="297" y="166" width="96" height="26" rx="13" fill="#FFFFFF" stroke="#CBD5E1"/>
+  <text x="345" y="183" fill="#334155" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11" font-weight="600" text-anchor="middle">密码鉴权连接</text>
+
+  <!-- Column 2: Self-Hosted Server Core -->
+  <g transform="translate(404, 32)">
+    <text x="4" y="18" fill="#4338CA" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12.5" font-weight="700" letter-spacing="0.5">你的主机（Windows WSL 2 / Linux）</text>
+
+    <rect x="0" y="34" width="388" height="228" rx="16" fill="#EEF2FF" stroke="#818CF8" stroke-width="1.5"/>
+
+    <!-- Top Service Row -->
+    <rect x="18" y="54" width="168" height="66" rx="10" fill="#FFFFFF" stroke="#C7D2FE"/>
+    <text x="32" y="80" fill="#0F172A" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="14" font-weight="700">Web + API 服务</text>
+    <text x="32" y="102" fill="#475569" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.5">对话流、鉴权与进度推送</text>
+
+    <rect x="202" y="54" width="168" height="66" rx="10" fill="#FFFFFF" stroke="#C7D2FE"/>
+    <text x="216" y="80" fill="#0F172A" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="14" font-weight="700">后台执行器 Worker</text>
+    <text x="216" y="102" fill="#475569" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.5">研究、修复、验收与打包</text>
+
+    <!-- Bottom Service Row -->
+    <rect x="18" y="136" width="168" height="62" rx="10" fill="#FFFFFF" stroke="#C7D2FE"/>
+    <text x="32" y="162" fill="#0F172A" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="14" font-weight="700">资源监督进程</text>
+    <text x="32" y="182" fill="#475569" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.5">超时强停与容器自动清理</text>
+
+    <rect x="202" y="136" width="168" height="62" rx="10" fill="#FFFFFF" stroke="#C7D2FE"/>
+    <text x="216" y="162" fill="#0F172A" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="14" font-weight="700">本地数据与密钥库</text>
+    <text x="216" y="182" fill="#475569" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.5">SQLite、工件与加密密钥</text>
+
+    <!-- Host footer strip -->
+    <rect x="18" y="214" width="352" height="32" rx="8" fill="#FFFFFF" stroke="#C7D2FE"/>
+    <text x="194" y="234.5" fill="#3730A3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12" font-weight="600" text-anchor="middle">单机自托管 · 默认仅本机访问 · 按需一键开局域网</text>
+  </g>
+
+  <!-- Arrows Center -> Right -->
+  <path d="M 792 126 L 882 126" stroke="#64748B" stroke-width="1.6" fill="none" marker-end="url(#arr)"/>
+  <path d="M 792 232 L 882 232" stroke="#059669" stroke-width="1.6" fill="none" marker-end="url(#arrMint)"/>
+  <text x="837" y="116" fill="#475569" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11" text-anchor="middle">按需外发</text>
+  <text x="837" y="222" fill="#059669" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11" text-anchor="middle">本机隔离</text>
+
+  <!-- Column 3: External Model & Local Docker -->
+  <g transform="translate(888, 32)">
+    <text x="4" y="18" fill="#475569" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12.5" font-weight="700" letter-spacing="0.5">模型与隔离实验层</text>
+
+    <!-- AI Models -->
+    <rect x="0" y="34" width="280" height="106" rx="14" fill="#FFFFFF" stroke="#C7D2FE" stroke-width="1.4"/>
+    <rect x="16" y="48" width="96" height="22" rx="11" fill="#EEF2FF"/>
+    <text x="64" y="63" fill="#4338CA" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11" font-weight="700" text-anchor="middle">OpenAI 兼容</text>
+    <text x="16" y="96" fill="#0F172A" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="15.5" font-weight="700">研究 / 执行模型接口</text>
+    <text x="16" y="120" fill="#475569" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12">云端 API 或本地模型均可，独立计费统计</text>
+
+    <!-- Docker Sandbox -->
+    <rect x="0" y="156" width="280" height="106" rx="14" fill="#ECFDF5" stroke="#34D399" stroke-width="1.4"/>
+    <rect x="16" y="170" width="96" height="22" rx="11" fill="#D1FAE5"/>
+    <text x="64" y="185" fill="#047857" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11" font-weight="700" text-anchor="middle">Docker 沙箱</text>
+    <text x="16" y="218" fill="#064E3B" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="15.5" font-weight="700">实验容器 &amp; 断网验收容器</text>
+    <text x="16" y="242" fill="#065F46" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="12">无特权隔离 · 严格配额 · 验收阶段完全断网</text>
+  </g>
+</svg>
