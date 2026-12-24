@@ -3,7 +3,7 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/hero-banner-dark.svg">
   <source media="(prefers-color-scheme: light)" srcset="docs/assets/hero-banner-light.svg">
-  <img alt="ReproAgent — 把 Python 报错丢给它，自动隔离复现、尝试修复并断网验收" src="docs/assets/hero-banner-dark.svg" width="100%">
+  <img alt="ReproAgent — 面向开发者的自动化排错研究与可信复现验证平台" src="docs/assets/hero-banner-dark.svg" width="100%">
 </picture>
 
 <br />
@@ -19,8 +19,9 @@
 </p>
 
 <p>
-  <strong>自托管 Python 问题复现、修复与独立验证工作台</strong><br />
-  支持代码逻辑错误、数据处理异常、配置错误与依赖冲突
+  <strong>面向开发者的自动化排错研究与可信复现验证平台</strong><br />
+  自动梳理问题、检索解法、在隔离沙箱中复现与验证候选方案，并交付可离线重演的证据报告<br />
+  <sub>当前默认内置 Python 实验环境，覆盖代码逻辑缺陷、数据处理异常、配置错误与依赖冲突等场景</sub>
 </p>
 
 <p>
@@ -38,7 +39,7 @@
 
 ## 它是怎么工作的
 
-把报错信息、代码片段或技术帖子链接丢给 ReproAgent，它会沿着下面四步自动推进，并在关键节点先请你把关：
+遇到棘手 Bug、配置或依赖冲突，或者想验证社区里某个方案靠不靠谱？把问题、代码或技术帖子交给 ReproAgent，它会沿着下面四步自动推进，并在关键节点先请你把关：
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/workflow-dark.svg">

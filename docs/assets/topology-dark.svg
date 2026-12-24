@@ -53,7 +53,7 @@
 
     <rect x="202" y="54" width="168" height="66" rx="10" fill="#171E33" stroke="#2D3959"/>
     <text x="216" y="80" fill="#F8FAFC" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="14" font-weight="700">后台执行器 Worker</text>
-    <text x="216" y="102" fill="#94A3B8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.5">研究、修复、验收与打包</text>
+    <text x="216" y="102" fill="#94A3B8" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="11.5">研究、复现、验收与打包</text>
 
     <!-- Bottom Service Row -->
     <rect x="18" y="136" width="168" height="62" rx="10" fill="#171E33" stroke="#2D3959"/>

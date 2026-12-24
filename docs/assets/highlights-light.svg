@@ -36,8 +36,8 @@
       <path d="m9 12 2 2 4-4"/>
     </g>
     <text x="86" y="46" fill="#0F172A" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="17" font-weight="700">结果经得起复核</text>
-    <text x="86" y="72" fill="#475569" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13.5">修完换全新断网容器独立跑验收，支持多方案并排对比，</text>
-    <text x="86" y="94" fill="#475569" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13.5">并打包成包含补丁与依赖锁的可离线重演 ZIP。</text>
+    <text x="86" y="72" fill="#475569" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13.5">实验完换全新断网容器独立验收，支持多方案并排对比，</text>
+    <text x="86" y="94" fill="#475569" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="13.5">并打包成包含补丁与环境锁的可离线重演 ZIP。</text>
   </g>
 
   <!-- Card 4: Bottom-Right -->
